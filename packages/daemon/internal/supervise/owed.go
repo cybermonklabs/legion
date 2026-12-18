@@ -153,11 +153,11 @@ func (m *Machine) oweWrite(method string, err error) {
 // It is the rule's form for a write whose failure leaves memory ahead of the row and nothing else
 // to say so: persist, persistStop, a provider error's note (providerErrorClears), the write of the
 // claim with its pending delivery (writeClaimAndPending) — a confirmation's (confirmCarrying), an
-// adoption's commits under the task's new id (leftEdits), a start's answer kept again after a read
-// of the claim's row (reread) and a running verdict's write of what it cleared with the delivery
-// whose marks it changed (writeCleared), whose claim and delivery memory both changed first — and
-// a project pause's stop that a retirement writes first (retirePending). A write whose owed
-// failure keeps a mark of its own takes writeFailed instead.
+// adoption's commits with the task they were left for (leftEdits), a start's answer kept again
+// after a read of the claim's row (reread) and a running verdict's write of what it cleared with
+// the delivery whose marks it changed (writeCleared), whose claim and delivery memory both changed
+// first — and a project pause's stop that a retirement writes first (retirePending). A write whose
+// owed failure keeps a mark of its own takes writeFailed instead.
 func (m *Machine) claimWriteFailed(method string, err error) error {
 	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
 		m.oweWrite(method, err)

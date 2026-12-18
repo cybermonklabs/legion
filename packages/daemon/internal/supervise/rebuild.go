@@ -33,13 +33,12 @@ const AwaitsResultLine = "supervise: the task's confirmation rests on no result 
 // ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
 // at Info, once for each take-back the bound decides: no result of the task's prompt came within
 // the bound after the turn's end, so the task is taken back to go out again rather than retired as
-// served. It names the delivery in doubt (delivery), the id the task holds once the take-back
-// returns (sentAs: the new id where its write landed, the id it kept where that write failed) and
+// served. It names the delivery in doubt (delivery), which keeps its id across the take-back, and
 // the event that left it in doubt (event); the claim is the machine logger's own attribute. It
-// records the decision, not the send: the send that follows keeps its own rules (a pause holds it;
-// a busy answer, or a rewrite at the send, gives the task another id), and a refused write of the
-// take-back builds the machine again with the doubt, so the line can come a second time for the
-// same delivery. It is exported for the reason RereadLine is: a production check reads it whole.
+// records the decision, not the send: the send that follows keeps its own rules (a pause holds
+// it), and a refused write of the take-back builds the machine again with the doubt, so the line
+// can come a second time for the same delivery. It is exported for the reason RereadLine is: a
+// production check reads it whole.
 const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
 
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no
@@ -340,12 +339,12 @@ func (m *Machine) rereadWait() error {
 // was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
 // send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
 // outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot, and the refusal of a send that wrote no prompt because an answer reached it
-// first (errSendAnswered); any other outcome of that delivery at its generation with no result
-// recorded is taken, and it settles the confirmation the rebuild leaves in doubt as before a
-// rebuild (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a
-// refusal takes the confirmation back.
+// stale, as are one of that delivery after its result was recorded (Delivery.Ran) and a refusal
+// of a send that wrote no prompt because an answer reached it first (errSendAnswered). An outcome
+// whose send pointer differs from the machine's latest send is stale too (fence=send), even after
+// that send's outcome. Any other outcome of that delivery at its generation with no result
+// recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
+// an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -380,6 +379,7 @@ func (m *Machine) giveBackHeld() {
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
+//   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
 //   - turnOutcomeDecided: a test's hook.
@@ -405,9 +405,9 @@ func (m *Machine) giveBackHeld() {
 //     before any write, until a claim write holding them lands (settleOwedWrite), which the row
 //     read again does not hold yet: recorded again on the rebuilt claim once a read lands (reread).
 //   - carriedStart: the answer of a start at the branch, carried with each keep of it (keepStarted),
-//     the first as soon as the start runs (startRan), before the mark, the adoption and any id
-//     rotation, until a write of the claim and its task holding it lands (startWritten): kept
-//     again on the rebuilt claim's task once a read lands (reread, keepCarriedStart).
+//     the first as soon as the start runs (startRan), before the mark and the adoption, until a
+//     write of the claim and its task holding it lands (startWritten): kept again on the rebuilt
+//     claim's task once a read lands (reread, keepCarriedStart).
 //   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
 //   - committing: the answer of the launch of the generation it names and the phase entry of the
@@ -432,10 +432,10 @@ func (m *Machine) giveBackHeld() {
 //
 // Kept in part:
 //
-//   - restoredDoubt.invalidatedAt: the confirmation that stood when a leftEdits rewrite ran,
-//     where the store refused the rewrite's write. build keeps it only while the row still holds
-//     that confirmation under the same id, since no row records it and a daemon start has none;
-//     the turn's end takes that confirmation back (settle).
+//   - restoredDoubt.invalidatedAt: the confirmation that stood when leftEdits recorded a stale
+//     adoption's commits, where the store refused that decision's write. build keeps it only while
+//     the row still holds that confirmation under the same id, since no row records it and a daemon
+//     start has none; the turn's end takes that confirmation back (settle).
 //   - registeredPods: the row's joined with memory's, since the pods an agent registered in are
 //     none of the row's (build).
 //   - previous, stopUnconfirmed: a process this daemon let go still runs in this runtime, which a

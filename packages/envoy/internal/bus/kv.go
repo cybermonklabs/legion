@@ -109,7 +109,8 @@ type KeyValue struct {
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
 	// other constructor, whose handle waits the owning client's default timeout
-	// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none. A reopen of
+	// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none
+	// (jetStreamOptions). A reopen of
 	// the bucket reads it (DefaultWait).
 	defaultWait time.Duration
 }
@@ -159,28 +160,40 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // EnsureKeyValue's, OpenKeyValue's and WrapKeyValue's), take d as nats.go's default timeout
 // (jetstream.WithDefaultTimeout): the bound nats.go gives each request on that handle whose context
 // names no deadline, a write's acknowledgement (CreateWithin, UpdateWithin, PutWithin, DeleteWithin)
-// and a read of a key or of the stream, in place of its own 5 s on the wall clock, which no clock of
-// the client's (WithClock) reaches. A handle opened with a wait of its own (OpenKeyValueWaiting, the
-// known-session store's serve wait) waits that wait instead: its option comes after the client's
-// and wins. A d of zero or less keeps nats.go's 5 s, as a client without the option does. It is for
-// a test's client whose own clock the test holds (bustest.Held), so a call the test needs answered
-// ends at the test's give-up and not at a bound of nats.go's that a loaded machine can pass. It is
-// not WithRequestWait, which bounds the client's legacy JetStream contexts and which test builds of
-// cmd/listener set (listenerRequestWaitOptions, natsStart.options). No build of a program sets this
-// one, so it changes no deployed client's waits.
+// and a read of a key or of the stream, in place of the client's request wait (jetStreamWait), which
+// no clock of the client's (WithClock) reaches. A handle opened with a wait of its own
+// (OpenKeyValueWaiting, the known-session store's serve wait) waits that wait instead: its option
+// comes after the client's and wins. A d of zero or less keeps the client's request wait, as a
+// client without the option does. It gives a caller a handle wait apart from the client's request
+// wait, which bounds the client's legacy JetStream contexts as well and which test builds of
+// cmd/listener set (listenerRequestWaitOptions, natsStart.options); a caller that wants the two
+// alike, as a test's held client does (bustest.Held), needs no option here. No build of a program
+// sets it, so it changes no deployed client's waits.
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.jetStreamDefaultTimeout = d })
 }
 
 // jetStreamOptions are the options of each jetstream handle the bus opens on the client's
-// connection (wrapKeyValue): the default timeout WithJetStreamDefaultTimeout set, and none, so
-// nats.go's own 5 s, for a client that set none or one of zero or less, a zero-value Client, and a
-// nil one (clientOwning's for a connection no client owns).
+// connection (wrapKeyValue): the default timeout WithJetStreamDefaultTimeout set, and the client's
+// request wait (jetStreamWait: RequestTimeout unless WithRequestWait set another, and
+// RequestTimeout for a zero-value Client and for a connection no client owns) where it set none or
+// one of zero or less. So a call through the handle under a context with no deadline waits the
+// 10 s every store's legacy handle waits in production, where the jetstream package would bound it
+// by 5 s of its own. A request wait of zero or less, which only a test's option makes, sets no
+// option at all: the jetstream package refuses a default timeout of zero or less, and every bucket
+// open on the client would fail with it.
 func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
-	if c == nil || c.jetStreamDefaultTimeout <= 0 {
+	var wait time.Duration
+	if c != nil {
+		wait = c.jetStreamDefaultTimeout
+	}
+	if wait <= 0 {
+		wait = c.jetStreamWait()
+	}
+	if wait <= 0 {
 		return nil
 	}
-	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamDefaultTimeout)}
+	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
 }
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
@@ -208,7 +221,7 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // its caller's context goes through (CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and
 // GetWithin's read) is made with wait as its default timeout (jetstream.WithDefaultTimeout), where
 // a request through it would otherwise wait the owning client's default timeout
-// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none; wait wins over
+// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none; wait wins over
 // the client's default. A watcher's create, which goes through a push context of nats.go's own that
 // the default does not reach, is held to wait where no request wait of the owning client holds it
 // (watchWithin); the legacy handle waits js's MaxWait, which its caller sets. A write or a read
@@ -254,8 +267,9 @@ const (
 // handle's open as well as RequestTimeout does, and the options its jetstream handle is made with
 // (OpenKeyValueWaiting's wait). Its lines, the WARNs of a wait on the member and of an open sent
 // again, go where the client owning conn writes (loggerOwning). The jetstream handle it opens takes
-// the owning client's default timeout (WithJetStreamDefaultTimeout), and nats.go's own on a
-// connection no client owns; a wait among opts, set after it, wins.
+// the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
+// wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
+// among opts, set after it, wins.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -426,7 +440,7 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // under the context it is given and ends the subscription with it (WatchKeys), and no option
 // reaches the push context the create goes through (jetstream/kv.go:891-903). So the wait is a
 // timer that ends that context only while the create is in flight, and the context is shown a
-// deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
+// deadline (clock.WithShownDeadline), so nats.go adds no wait of its own.
 //
 // A watcher the create returns before the wait passes lives until ctx ends. One it returns after
 // ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
@@ -1345,10 +1359,11 @@ func existsOnMismatch(err error) error {
 // jetstream handle, whose calls take a context, where Get's goes through the legacy handle, whose
 // calls take none and wait out its JetStream MaxWait on the wall clock. So the read ends with ctx,
 // and a caller that bounds each of its calls on a clock of its own hands that bound in, shown to
-// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call
-// whose context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
-// nothing, and one that ends first is the read's error, context.DeadlineExceeded or
-// context.Canceled, which a refusal the server reported for the read replaces (refusedAfterOn).
+// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream handle bounds a call
+// whose context reports none by the owning client's request wait (wrapKeyValue), on the wall
+// clock. A ctx that has ended sends nothing, and one that ends first is the read's error,
+// context.DeadlineExceeded or context.Canceled, which a refusal the server reported for the read
+// replaces (refusedAfterOn).
 //
 // Everything else is Get's: the key's check before anything is sent, and the answer in Get's
 // vocabulary (legacyAnswer), a key the bucket does not hold, or whose newest entry is a delete or

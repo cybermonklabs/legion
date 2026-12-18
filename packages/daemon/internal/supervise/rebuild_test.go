@@ -351,6 +351,7 @@ var rebuildFields = map[string]string{
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"lastSend":               "kept: a later send fences an older attempt after its outcome",
 	"goroutines":             "kept: sends and revocations still running report to it",
 	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
 	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
@@ -363,6 +364,8 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":         "kept: the hour bound of a session store's notice",
 	"sentThrough":            "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                 "kept: what this daemon observed of the agent",
+	"markedThrough":          built,
+	"prompts":                built,
 	"steppedAt":              "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":              "kept: what this daemon observed of the agent",
 	"podPark":                "kept: settled by unlock against the rebuilt claim",
@@ -379,7 +382,7 @@ var rebuildFields = map[string]string{
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"carriedEdits":           "kept: stale-adoption commits carried from the moment memory takes them (leftEdits), before any write, re-recorded once a read lands until a write holding them lands",
-	"carriedStart":           "kept: a start's answer, carried with each keep of it, the first as soon as the start runs, before the mark, the adoption and any id rotation, until a write of the claim and its task holding it lands, kept again on the rebuilt claim's task once a read lands",
+	"carriedStart":           "kept: a start's answer, carried with each keep of it, the first as soon as the start runs, before the mark and the adoption, until a write of the claim and its task holding it lands, kept again on the rebuilt claim's task once a read lands",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
@@ -409,7 +412,8 @@ var rebuildFields = map[string]string{
 	"waitAnswer":             built,
 	"answeredFailures":       built,
 	"answeredTask":           built,
-	"resulted":               built,
+	"waitedOut":              built,
+	"shimCopy":               built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
@@ -426,6 +430,7 @@ var rebuildFields = map[string]string{
 	"cutTurnOf":              built,
 	"compacting":             built,
 	"lostCompaction":         built,
+	"replaced":               built,
 	"heldStopBack":           built,
 	"processGone":            built,
 	"goneDeath":              built,
@@ -535,7 +540,7 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.note("prompt " + deliveryID)
 	return c.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -885,12 +890,12 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	if !owed {
 		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
 	}
-	// A write that moved the delivery to a new id committed, and its answer was lost: the row
-	// holds another delivery than the one the repair retires.
+	// A write of another delivery committed, and its answer was lost: the row holds another
+	// delivery than the one the repair retires.
 	h.store.mu.Lock()
-	rotated := h.store.deliveries[h.token]
-	rotated.ID = "delivery-rotated"
-	h.store.deliveries[h.token] = rotated
+	other := h.store.deliveries[h.token]
+	other.ID = "delivery-other"
+	h.store.deliveries[h.token] = other
 	h.store.mu.Unlock()
 
 	_ = h.staleTimer()
@@ -1160,11 +1165,11 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the turn a prompt asked for
-// does not start in time, and the store does not take the take-back's write, so the task is left
-// unsaved under its id (takeBackPending); an observation of the live process, whose row would send
-// that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
-// other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the agent refuses the
+// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
+// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
+// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
+// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
@@ -1172,7 +1177,7 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	h.advance(2 * testRPC)
+	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved

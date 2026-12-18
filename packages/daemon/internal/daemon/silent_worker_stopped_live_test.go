@@ -26,43 +26,76 @@
 // request id and delivery id, and answers it only once the row answers that report: silent
 // (acknowledged and nothing more), refuse (answered with a failure), or take-turn (acknowledged,
 // then agent_start, then, once the row ends it, agent_end and the prompt's result). Outside any
-// prompt the row may signal its own turn: agent_start and, once the row ends it, agent_end, naming
-// no delivery. While the agent holds a prompt unanswered the daemon charges nothing, since it waits
-// for the acknowledgement before it arms the wait for the turn (stream's Conn.Prompt, TimerTurn),
-// so what a row reads at a prompt's arrival is what the last charge or answer left, and it cannot
-// move before the row answers.
+// prompt the row may signal it: own-turn, agent_start and, once the row ends it, agent_end, naming
+// no delivery; late-turn, the turn of the prompt it last answered silent, which Oh My Pi starts
+// once an admitted prompt's pre-turn work is over, ended with that prompt's result; and
+// no-turn-result, that prompt's result saying it ran no turn, Oh My Pi's completion of an admitted
+// prompt that finished locally. While the agent holds a prompt unanswered the daemon charges
+// nothing, since it waits for the acknowledgement before it arms the wait for the turn (stream's
+// Conn.Prompt, TimerTurn), so what a row reads at a prompt's arrival is what the last charge or
+// answer left, and it cannot move before the row answers.
+//
+// A task keeps one delivery id for its whole life, and the shim answers a send of an id it holds
+// from its record (shimwire.Dedupe): once the agent has acknowledged a prompt of the task and said
+// nothing more, every later send of the task to that process is acknowledged by the shim and never
+// reaches the agent. The record ends only where the agent's answer says no turn ran (a refusal, a
+// result that ran no turn) or that its turn ended in an error, where another task's send replaces
+// it, or where the process is relaunched, whose shim holds none. So the first send of a task to a
+// process reaches the agent, and so does the first send after such an answer, and a row reads each
+// of those at its arrival; every other charge of a run comes from a send the shim answered, which
+// the agent never sees, and a row reads it from the daemon. The daemon charges each of those as it
+// charges the first: at the shim's acknowledgement it asks the agent whether it is streaming, the
+// scripted agent says it is not, and the acknowledgement arms the wait for the turn again
+// (supervise's acked).
 //
 // What each row reads:
 //
 //   - the counters: budgets.promptFailures and budgets.promptRetires of
 //     GET /legion/v1/operator/claims?token=, with the claim's generation, session and failure, read
-//     at each prompt's arrival before its answer, and while a turn runs, and compared exactly;
+//     at a prompt's arrival before its answer, at each charge and while a turn runs, and compared
+//     exactly;
+//   - a charge: the daemon's `supervise: acknowledged, and no turn started within the wait` record
+//     of the claim, held to the pending task's delivery and the outcome of silence, and then the
+//     counters once the daemon has taken the acknowledgement of the send after it (the pending
+//     task's deliveredAt later than the record), which only the shim gave, since no prompt reached
+//     the agent. That decision follows the charge's, so the claim read there holds what the charge
+//     left; and the wait that acknowledgement arms holds every send back for its length, so an
+//     answer or a turn a row signals there meets no send in flight;
 //   - the processes: the agent's reported pid and its shim's, the old ones gone and the new ones
 //     running (kill -0, which a zombie still answers, so a zombie counts as gone), and the session
 //     the new process reports it resumed;
 //   - a turn's attribution: the pending task's ConfirmedAt as the store holds it (store.ReadClaim)
 //     and the daemon's `supervise: a turn started` record, which names the delivery only for a
 //     start that takes the task (beginTurn, dateStart);
-//   - an answer: the daemon's `supervise: a turn started` and `supervise: the agent refused the
-//     prompt` records of the claim;
+//   - an answer: the daemon's `supervise: a prompt whose wait for its turn ran out was answered
+//     with no turn; nothing more is charged` and `supervise: the agent refused the prompt` records
+//     of the delivery, and no `supervise: a turn started` record of the claim where no turn may
+//     start;
 //   - the end: the claim failed, and for two relaunch pacings after it no process started for the
 //     claim and no launcher for its pod, and no prompt arrived.
 //
 // The rows, each on a claim of its own issue, each a subtest of its own, so one that fails ends
 // there and the next still runs:
 //
-//   - silent-retire: three silent prompts retire the process and relaunch its session; three more
-//     fail the claim at the retirement bound with nothing relaunched after it;
-//   - answer-between: a refusal after two silent charges reads the run ended, and the first two
-//     silent prompts after it retire nothing; the same again after the first retirement, until the
-//     third silent charge fails the claim; no turn starts in the row;
-//   - task-turn-resets: after one retirement and one more silent charge, the task's next send is
-//     taken by a turn, which the daemon attributes to the task's outstanding prompt; while it runs
-//     both counters read zero; a new task then retires its process only at its third silent charge;
-//   - own-turn-resets: after one retirement, the relaunch's first send is refused, so no prompt of
-//     the task is outstanding, and the agent starts a turn of its own; while it runs both counters
-//     read zero and the task stays unconfirmed; the task, sent again at the turn's end, retires its
-//     process only at its third silent charge, and the claim does not fail.
+//   - silent-retire: the task's send reaches the agent at 0/0 failures/retirements and is answered
+//     silent, and the next two charges read 1/0 and 2/0 with no prompt reaching the agent; the
+//     third retires the process and relaunches its session, whose first send reaches the new
+//     process at 0/1, and after charges at 1/1 and 2/1 the third fails the claim at the retirement
+//     bound with nothing relaunched after it;
+//   - answer-between: after two silent charges the agent writes the result of the prompt it
+//     acknowledged, saying it ran no turn, which ends the run and the shim's record: the next send
+//     reaches the same process at 0/0, and only the third silent charge after it retires; after
+//     the retirement, one silent charge and the same answer read 0/1 at the next send, on the same
+//     process, and the third silent charge after it fails the claim; no turn starts in the row;
+//   - task-turn-resets: after one retirement and one more silent charge, the agent starts the turn
+//     of the prompt it acknowledged, past the wait for it, which the daemon attributes to that
+//     prompt, still outstanding; while it runs both counters read zero; a new task then retires
+//     its process only at its third silent charge;
+//   - own-turn-resets: after one retirement, the relaunch's first send is refused, which ends the
+//     shim's record of it, so no prompt of the task is outstanding, and the agent starts a turn of
+//     its own; while it runs both counters read zero and the task stays unconfirmed; the task,
+//     sent again at the turn's end, reaches the agent and retires its process only at its third
+//     silent charge, and the claim does not fail.
 //
 // A row records every checkpoint that reads another value than the one it is held to, goes on with
 // its sequence where the sequence can go on, and fails at its end naming each mismatch, so a
@@ -96,6 +129,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -130,29 +164,36 @@ const (
 	silentProofWakeBurst      = 1
 )
 
-// silentProofWithin bounds each wait of a row: a prompt, a relaunch, an old process's exit, a
-// turn's start, a refusal's record or a claim settling. A silent charge takes the RPC timeout and
-// the next sweep, and a relaunch up to two pacings and a process's start, so the bound is a fault's
-// and no measure: a row whose prompt never comes stops at it, by name, and the next row runs.
+// silentProofWithin bounds each wait of a row: a prompt, a charge, a relaunch, an old process's
+// exit, a turn's start, an answer's record or a claim settling. A silent charge takes the RPC
+// timeout and the next sweep, and a relaunch up to two pacings and a process's start, so the bound
+// is a fault's and no measure: a row whose prompt never comes stops at it, by name, and the next
+// row runs.
 const silentProofWithin = 3 * time.Minute
 
-// The actions a row answers a prompt with, and the signal it sends outside a prompt, as the
+// The actions a row answers a prompt with, and the signals it sends outside a prompt, as the
 // scripted agent reads them (testdata/silent-worker-agent).
 const (
-	silentProofSilent        = "silent"
-	silentProofRefuse        = "refuse"
-	silentProofTakeTurn      = "take-turn"
-	silentProofOwnTurnSignal = "own-turn"
+	silentProofSilent             = "silent"
+	silentProofRefuse             = "refuse"
+	silentProofTakeTurn           = "take-turn"
+	silentProofOwnTurnSignal      = "own-turn"
+	silentProofLateTurnSignal     = "late-turn"
+	silentProofNoTurnResultSignal = "no-turn-result"
 )
 
 // silentProofSignalWait is how long the control endpoint holds an agent's wait for a signal open
 // before it answers that none came, and the agent asks again.
 const silentProofSignalWait = 20 * time.Second
 
-// The daemon's records a row reads, by their message.
+// The daemon's records a row reads, by their message: a turn's start, a refusal, the wait for an
+// acknowledged prompt's turn running out (noTurn), and the answer of a prompt whose wait ran out
+// (waitedOutAnswer).
 const (
 	silentProofTurnStarted = "supervise: a turn started"
 	silentProofRefused     = "supervise: the agent refused the prompt"
+	silentProofWaitRanOut  = "supervise: acknowledged, and no turn started within the wait"
+	silentProofAnsweredOut = "supervise: a prompt whose wait for its turn ran out was answered with no turn; nothing more is charged"
 )
 
 // silentProof is one run of the proof: the rig, the launch adapter's half, the control endpoint the
@@ -326,8 +367,8 @@ func silentProofNote(format string, args ...any) {
 //     reading the issue gives (silentProofRow.answer), or, for an issue no row reads, take-turn;
 //   - POST /agent/turn: the process started a scripted turn; the answer ends it, which the row gives
 //     (endTurn), or, for an issue no row reads, at once;
-//   - GET /agent/signal?pid=: the process waits for a signal; the answer is own-turn where the row
-//     gave one (ownTurn), or nothing after silentProofSignalWait.
+//   - GET /agent/signal?pid=: the process waits for a signal; the answer is the one the row gave
+//     (signal): own-turn, late-turn or no-turn-result, or nothing after silentProofSignalWait.
 //
 // An issue no row reads has every prompt served by a turn ended at once, which is how each issue's
 // phase task is served before its row and how a row's claim is given back when the row ends.
@@ -566,8 +607,10 @@ func (c *silentProofControl) endTurn(pid int) {
 	}
 }
 
-// ownTurn signals the process pid to start a turn of its own.
-func (c *silentProofControl) ownTurn(pid int) {
+// signal has the process pid act outside any prompt: start a turn of its own (own-turn), start the
+// turn of the prompt it last answered silent (late-turn), or write that prompt's result with no
+// turn run (no-turn-result).
+func (c *silentProofControl) signal(pid int, signal string) {
 	c.mu.Lock()
 	signals := c.signals[pid]
 	c.mu.Unlock()
@@ -575,7 +618,7 @@ func (c *silentProofControl) ownTurn(pid int) {
 		return
 	}
 	select {
-	case signals <- silentProofOwnTurnSignal:
+	case signals <- signal:
 	default:
 	}
 }
@@ -617,6 +660,10 @@ type silentProofRow struct {
 	process silentProofProcess
 	// turnsAtStart is how many turn starts the daemon had logged of the claim when the row began.
 	turnsAtStart int
+	// waits is how many of the daemon's records of the claim's wait for a turn running out
+	// (silentProofWaitRanOut) the row has read: each charge's (charged), and the last of a run's,
+	// which a relaunch or the claim's failure answers.
+	waits int
 	// mismatches is each checkpoint that read another value, with what it read, in order, and
 	// checkpoints their names; stopped says the sequence cannot go on.
 	mismatches  []string
@@ -641,8 +688,8 @@ func (p *silentProof) row(name string, body func(*silentProofRow)) {
 
 // begin settles the row's claim, so it holds no task and runs no turn, has the control hand the
 // row its prompts from here, and reads what the row is measured from: the process the claim runs,
-// which records the claim's session and generation, and how many turn starts the daemon has logged
-// of the claim.
+// which records the claim's session and generation, and how many turn starts and waits for a turn
+// running out the daemon has logged of the claim.
 func (r *silentProofRow) begin() {
 	r.t.Helper()
 	held := r.settle("before the row")
@@ -657,8 +704,9 @@ func (r *silentProofRow) begin() {
 			r.token, held.Session, held.Generation, r.process.PID, r.process.Session, r.process.Generation)
 	}
 	r.turnsAtStart = len(r.turnStarts())
-	silentProofNote("%s is %s at generation %d in session %s: agent process %d under the shim %d; %d turn starts logged",
-		r.token, held.State, held.Generation, held.Session, r.process.PID, r.process.PPID, r.turnsAtStart)
+	r.waits = len(r.records(silentProofWaitRanOut))
+	silentProofNote("%s is %s at generation %d in session %s: agent process %d under the shim %d; %d turn starts and %d waits for a turn running out logged",
+		r.token, held.State, held.Generation, held.Session, r.process.PID, r.process.PPID, r.turnsAtStart, r.waits)
 }
 
 // end gives the row's claim back to the control (quiet) and prints the row's verdict: `ok <row>
@@ -869,20 +917,139 @@ func (r *silentProofRow) counters(checkpoint string, held api.OperatorClaim, fai
 	}
 }
 
-// silentRun answers three prompts silent, holding their arrivals to 0, 1 and 2 failures beside
-// retires retirements, each at the process the row reads: the first two silent charges retire
-// nothing.
+// silentRun is one run of silent charges at the process the row reads: the task's send reaches it,
+// held to 0 failures beside retires retirements at its arrival, and is answered silent, and the
+// run's next two charges, of sends the shim answers from its record of that prompt, are read from
+// the daemon at 1 and 2 failures (charged): neither retires anything. The run's third charge is
+// its caller's to read, a relaunch or the claim failed at the retirement bound.
 func (r *silentProofRow) silentRun(run string, retires int) {
-	for failures := range silentProofFailureLimit {
-		p := r.prompt(fmt.Sprintf("%s, prompt %d", run, failures+1), failures, retires)
-		r.answer(p, silentProofSilent)
+	p := r.prompt(run+", the send that reaches the agent", 0, retires)
+	r.answer(p, silentProofSilent)
+	for failures := 1; failures < silentProofFailureLimit; failures++ {
+		r.charged(fmt.Sprintf("%s, charge %d", run, failures), failures, retires)
 	}
+}
+
+// charged reads one silent charge of the prompt the process the row reads acknowledged last. No
+// arrival shows it: the shim answers every send of the task after that prompt from its record, so
+// the agent sees none of them. It waits for the daemon's next record of the claim's wait for a
+// turn running out (silentProofWaitRanOut, waitRanOut), and then for the daemon to take the
+// acknowledgement of the send after it: the pending task's deliveredAt later than the record, an
+// acknowledgement only the shim gave, since no prompt reached the agent. That acknowledgement's
+// decision comes after the charge's, so the claim read there holds what the charge left, which it
+// holds to failures and retires at the process the row reads; and the wait it arms for the turn
+// holds every send back for its length (sendPending), the window in which a row signals an answer
+// or a turn.
+//
+// A prompt that reaches the process meanwhile is answered silent and recorded: the shim forwarded
+// a send of a delivery it holds acknowledged. One that reaches a process the claim started since
+// stops the row, kept for its end to serve (early): a charge before the run's last retired the
+// process. So does the claim failing, or no charge within the row's bound.
+func (r *silentProofRow) charged(checkpoint string, failures, retires int) {
+	r.t.Helper()
+	if r.stopped {
+		return
+	}
+	var ranOut time.Time
+	deadline := time.Now().Add(silentProofWithin)
+	tick := time.NewTicker(idleRigPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case p := <-r.arrivals:
+			if p.PID != r.process.PID {
+				r.early = p
+				r.stop(checkpoint, "delivery %s reached agent process %d, which started after agent process %d: a charge before the run's last retired the process",
+					p.Delivery, p.PID, r.process.PID)
+				return
+			}
+			p.action <- silentProofSilent
+			r.mismatch(checkpoint, "delivery %s reached agent process %d, whose shim holds it acknowledged: the shim forwarded a send it answers from its record",
+				p.Delivery, p.PID)
+			continue
+		case <-tick.C:
+		}
+		held := r.claim()
+		if held.State == string(supervise.StateFailed) {
+			r.stop(checkpoint, "the claim failed (%s) before the charge was read", silentProofFailure(held))
+			return
+		}
+		if ranOut.IsZero() {
+			if records := r.records(silentProofWaitRanOut); len(records) > r.waits {
+				ranOut = r.waitRanOut(checkpoint, records[r.waits], held)
+				r.waits++
+			}
+		} else if at := silentProofDeliveredAt(held); at.After(ranOut) {
+			silentProofNote("%s: the wait for the turn ran out at %s, and the daemon took the shim's acknowledgement of the next send at %s: %d failures, %d retirements; %s %s at generation %d in session %s",
+				checkpoint, ranOut.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), held.Budgets.PromptFailures, held.Budgets.PromptRetires,
+				r.token, held.State, held.Generation, held.Session)
+			r.counters(checkpoint, held, failures, retires)
+			if held.Session != r.process.Session || held.Generation != r.process.Generation {
+				r.mismatch(checkpoint, "the claim records session %q at generation %d, and the row reads agent process %d of session %q at generation %d",
+					held.Session, held.Generation, r.process.PID, r.process.Session, r.process.Generation)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			if ranOut.IsZero() {
+				r.stop(checkpoint, "the daemon's wait for the turn did not run out within %s", silentProofWithin)
+			} else {
+				r.stop(checkpoint, "the daemon took no acknowledgement of a send within %s after its wait for the turn ran out", silentProofWithin)
+			}
+			return
+		}
+	}
+}
+
+// waitRanOut reads record, the daemon's record of the claim's wait for a turn running out, as a
+// charge of the pending task's prompt (charged): it holds the record to the delivery of the task
+// the claim holds pending and to the outcome of the agent's silence, and answers when the daemon
+// wrote it.
+func (r *silentProofRow) waitRanOut(checkpoint string, record map[string]any, held api.OperatorClaim) time.Time {
+	r.t.Helper()
+	delivery, _ := record["delivery"].(string)
+	if held.Pending == nil || held.Pending.ID != delivery {
+		pending := "no pending task"
+		if held.Pending != nil {
+			pending = "the pending task " + held.Pending.ID
+		}
+		r.mismatch(checkpoint, "the wait that ran out names delivery %q, and the claim holds %s", delivery, pending)
+	}
+	if outcome, _ := record["outcome"].(string); outcome != string(runtime.OutcomeNoTurnStarted) {
+		r.mismatch(checkpoint, "the wait that ran out names outcome %q, want %s, the agent's silence", outcome, runtime.OutcomeNoTurnStarted)
+	}
+	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(record["time"]))
+	if err != nil {
+		r.fatal(checkpoint, "the daemon's record of the wait for the turn running out carries no time the row can read: %v", err)
+	}
+	return at
+}
+
+// answered has the process the row reads write the result of p, the prompt it acknowledged last,
+// saying it ran no turn (no-turn-result), in the window after a charge (charged), and waits for
+// the daemon's record that it took that result for the answer of the prompt whose wait for its
+// turn ran out (waitedOutAnswer), charging nothing more. The result ends the shim's record of the
+// delivery too, so the task's next send reaches the agent, and the row reads what the answer left
+// at that send's arrival.
+func (r *silentProofRow) answered(checkpoint string, p *silentProofPrompt) {
+	r.t.Helper()
+	if p == nil || r.stopped {
+		return
+	}
+	records := r.answers(p.Delivery)
+	r.control.signal(r.process.PID, silentProofNoTurnResultSignal)
+	silentProofNote("signalled agent process %d to write the result of request %s with no turn run", r.process.PID, p.ID)
+	r.within(checkpoint, "the daemon's record of the answer", func() bool { return r.answers(p.Delivery) > records })
+	silentProofNote("%s: the daemon took the result for the answer of delivery %s's prompt, whose wait for its turn ran out, and charged nothing more",
+		checkpoint, p.Delivery)
 }
 
 // relaunched holds what follows the charge that spends a run's last silent failure: the process the
 // row reads gone, its shim gone, and a new process of the same session, resumed, running under a
-// new shim. It stops the row where a prompt reaches the old process instead, where the claim fails
-// instead, or where no process starts within the row's bound.
+// new shim. It stops the row where a prompt reaches the old process instead, where the daemon's
+// wait for the turn runs out again there, where the claim fails instead, or where no process
+// starts within the row's bound. Every wait for a turn that ran out so far was the old process's,
+// that charge's among them, so the row has read them all from here.
 func (r *silentProofRow) relaunched(checkpoint string) {
 	r.t.Helper()
 	if r.stopped {
@@ -906,12 +1073,15 @@ func (r *silentProofRow) relaunched(checkpoint string) {
 	silentProofNote("%s: agent process %d and its shim %d are gone; agent process %d under the shim %d runs session %s at generation %d (resumed %t)",
 		checkpoint, old.PID, old.PPID, next.PID, next.PPID, next.Session, next.Generation, next.Resumed)
 	r.process = next
+	r.waits = len(r.records(silentProofWaitRanOut))
 }
 
 // awaitProcess waits for a process of the row's claim that started after old, and answers it. A
 // prompt of that process is kept for the row's next read (early). It stops the row, answering
-// false, where a prompt reaches old instead, which it answers silent, where the claim fails, or
-// where no process starts within the row's bound.
+// false, where a prompt reaches old instead, which it answers silent, where the claim fails, where
+// the daemon's wait for the turn runs out on old a second time since the row's last charge (the
+// charge that was to retire it retired nothing), or where no process starts within the row's
+// bound.
 func (r *silentProofRow) awaitProcess(checkpoint string, old silentProofProcess) (silentProofProcess, bool) {
 	r.t.Helper()
 	deadline := time.Now().Add(silentProofWithin)
@@ -936,6 +1106,11 @@ func (r *silentProofRow) awaitProcess(checkpoint string, old silentProofProcess)
 			r.stop(checkpoint, "the claim failed (%s) instead of being relaunched", silentProofFailure(held))
 			return silentProofProcess{}, false
 		}
+		if ranOut := len(r.records(silentProofWaitRanOut)); ranOut > r.waits+1 {
+			r.stop(checkpoint, "the daemon's wait for the turn ran out %d times on agent process %d since the row's last charge, and no process started: the charge retired nothing",
+				ranOut-r.waits, old.PID)
+			return silentProofProcess{}, false
+		}
 		if time.Now().After(deadline) {
 			r.stop(checkpoint, "no process of %s started within %s", r.token, silentProofWithin)
 			return silentProofProcess{}, false
@@ -955,7 +1130,8 @@ func (r *silentProofRow) gone(process silentProofProcess) bool {
 // failure.cause prompt_retires_exhausted and failure.attempts at the prompt failure limit and the
 // retirement limit, the process the row read and its shim gone, and, for two relaunch pacings, no
 // process started for the claim, no launcher started for its pod and no prompt arrived. It stops the
-// row where a prompt arrives or a process starts before the claim fails.
+// row where a prompt arrives, a process starts or the daemon's wait for the turn runs out a second
+// time since the row's last charge before the claim fails.
 func (r *silentProofRow) failedAtBound(checkpoint string) {
 	r.t.Helper()
 	if r.stopped {
@@ -982,6 +1158,11 @@ func (r *silentProofRow) failedAtBound(checkpoint string) {
 		}
 		if held = r.claim(); held.State == string(supervise.StateFailed) {
 			break
+		}
+		if ranOut := len(r.records(silentProofWaitRanOut)); ranOut > r.waits+1 {
+			r.stop(checkpoint, "the daemon's wait for the turn ran out %d times on agent process %d since the row's last charge, and the claim is %s: the charge did not fail it at the retirement bound",
+				ranOut-r.waits, old.PID, held.State)
+			return
 		}
 		if time.Now().After(deadline) {
 			r.stop(checkpoint, "the claim did not fail within %s; it is %s", silentProofWithin, held.State)
@@ -1034,16 +1215,27 @@ func (r *silentProofRow) noTurnStarted(checkpoint string) {
 	}
 }
 
-// turnStarts is every `supervise: a turn started` record of the row's claim, in order.
-func (r *silentProofRow) turnStarts() []map[string]any {
-	var starts []map[string]any
-	for _, entry := range r.rig.loggedEntries(silentProofTurnStarted) {
-		if entry["claim"] == string(r.token) {
-			starts = append(starts, entry)
+// records is every record the daemon logged of the row's claim with msg, in order. A wait reads
+// the daemon's whole log at each of its ticks, so a line is decoded only where it holds msg.
+func (r *silentProofRow) records(msg string) []map[string]any {
+	var records []map[string]any
+	for rest := r.rig.logs.String(); rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		if !strings.Contains(line, msg) {
+			continue
 		}
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != msg || entry["claim"] != string(r.token) {
+			continue
+		}
+		records = append(records, entry)
 	}
-	return starts
+	return records
 }
+
+// turnStarts is every `supervise: a turn started` record of the row's claim, in order.
+func (r *silentProofRow) turnStarts() []map[string]any { return r.records(silentProofTurnStarted) }
 
 // refusals is how many `supervise: the agent refused the prompt` records the daemon logged of the
 // row's claim and delivery.
@@ -1051,13 +1243,27 @@ func (r *silentProofRow) refusals(delivery string) int {
 	return r.rig.logged(silentProofRefused, map[string]string{"claim": string(r.token), "delivery": delivery})
 }
 
+// answers is how many records the daemon logged of the row's claim that it took a result with no
+// turn run for the answer of delivery's prompt whose wait for its turn ran out
+// (silentProofAnsweredOut).
+func (r *silentProofRow) answers(delivery string) int {
+	answers := 0
+	for _, record := range r.records(silentProofAnsweredOut) {
+		if record["delivery"] == delivery {
+			answers++
+		}
+	}
+	return answers
+}
+
 // turn holds the turn the agent started after the daemon had logged mark turn starts of the claim,
 // while it runs: the daemon's start record of it and the claim working, both counters at zero, and
 // whom the daemon took the turn for. delivery is the task's delivery for a turn that takes the
-// task, which the daemon confirms (ConfirmedAt set, as store.ReadClaim reads it) and whose start
-// record names it, and "" for the agent's own turn, which leaves the pending task unconfirmed and
-// whose start record names no delivery. A prompt that reaches the agent before its own turn starts
-// is refused, as one before the signal is. Then it has the agent end the turn.
+// task, the late turn of its acknowledged prompt, which the daemon confirms (ConfirmedAt set, as
+// store.ReadClaim reads it) and whose start record names it, and "" for the agent's own turn,
+// which leaves the pending task unconfirmed and whose start record names no delivery. A prompt
+// that reaches the agent before its own turn starts is refused, as one before the signal is. Then
+// it has the agent end the turn.
 func (r *silentProofRow) turn(checkpoint string, mark int, delivery string) {
 	r.t.Helper()
 	if r.stopped {
@@ -1130,10 +1336,11 @@ func (r *silentProofRow) turn(checkpoint string, mark int, delivery string) {
 }
 
 // ownTurn refuses p and holds what follows before the agent's own turn: the daemon's record of the
-// refusal, and the claim at 0 failures and 1 retirement. A send that reaches the agent before the
-// signal is refused and held the same way first, so no prompt of the task is outstanding and no send
-// unanswered when the agent starts its turn. Then it signals the turn, and answers how many turn
-// starts the daemon had logged of the claim by then.
+// refusal, and the claim at 0 failures and 1 retirement. The refusal ends the shim's record of the
+// delivery, so the sweep's next send of the task reaches the agent again: a send that reaches it
+// before the signal is refused and held the same way first, so no prompt of the task is
+// outstanding and no send unanswered when the agent starts its turn. Then it signals the turn, and
+// answers how many turn starts the daemon had logged of the claim by then.
 func (r *silentProofRow) ownTurn(p *silentProofPrompt) int {
 	r.t.Helper()
 	for p != nil && !r.stopped {
@@ -1161,7 +1368,7 @@ func (r *silentProofRow) ownTurn(p *silentProofPrompt) int {
 		return 0
 	}
 	mark := len(r.turnStarts())
-	r.control.ownTurn(r.process.PID)
+	r.control.signal(r.process.PID, silentProofOwnTurnSignal)
 	silentProofNote("signalled agent process %d's own turn", r.process.PID)
 	return mark
 }
@@ -1200,6 +1407,15 @@ func silentProofSendFailures(held api.OperatorClaim) int {
 	return held.Pending.SendFailures
 }
 
+// silentProofDeliveredAt is the latest acknowledgement of a prompt of the claim's pending task as
+// the daemon took it, the zero time where it holds none.
+func silentProofDeliveredAt(held api.OperatorClaim) time.Time {
+	if held.Pending == nil || held.Pending.DeliveredAt == nil {
+		return time.Time{}
+	}
+	return *held.Pending.DeliveredAt
+}
+
 // silentProofFailure is the claim's state and failure record, as a mismatch names them.
 func silentProofFailure(held api.OperatorClaim) string {
 	f := held.Failure
@@ -1231,9 +1447,11 @@ func silentProofGone(pid int) bool {
 
 // ---- the rows ----------------------------------------------------------------------------------------
 
-// silentRetire is the row of a worker that acknowledges every prompt and answers none: three silent
-// prompts retire its process and relaunch its session, at 0/0, 1/0 and 2/0 and then 0/1, and three
-// more fail the claim at the retirement bound, with nothing relaunched after it.
+// silentRetire is the row of a worker that acknowledges every prompt and answers none: the task's
+// send reaches the agent at 0/0 and is answered silent, the next two charges, of sends the shim
+// answers, read 1/0 and 2/0, and the third retires the process and relaunches its session; there
+// the first send reaches the new process at 0/1, the next two charges read 1/1 and 2/1, and the
+// third fails the claim at the retirement bound, with nothing relaunched after it.
 func (r *silentProofRow) silentRetire() {
 	r.deliver("Silent-retire: acknowledge this task and take no turn.")
 	r.silentRun("the first run", 0)
@@ -1242,51 +1460,54 @@ func (r *silentProofRow) silentRetire() {
 	r.failedAtBound("the second run's third charge")
 }
 
-// answerBetween is the row of a worker whose run of silent prompts an answer interrupts: a refusal
-// at 2 failures reads 0 failures and the same process at the next send, and only the third silent
-// prompt after it retires; after that retirement, a refusal at 1 failure and 1 retirement reads 0
-// failures and still 1 retirement, and only the third silent prompt after it reaches the second
-// retirement and fails the claim. No turn starts in the row.
+// answerBetween is the row of a worker whose run of silent charges an answer interrupts. The
+// answer is the result of the prompt the agent acknowledged, written after the run's second charge
+// and saying it ran no turn: the prompt finished locally, as an extension's command does. Every
+// send of the task since that prompt was the shim's to answer, so it is the one prompt the agent
+// can answer. The daemon takes it for the answer of the prompt whose wait ran out and charges
+// nothing more (waitedOutAnswer, answeredLive), and the result ends the shim's record, so the
+// next send reaches the same process, at 0 failures, and only the third silent charge after it
+// retires. After that retirement, one silent charge and the same answer read 0 failures and still
+// 1 retirement at the next send, on the same process, and only the third silent charge after it
+// reaches the second retirement and fails the claim. No turn starts in the row.
 func (r *silentProofRow) answerBetween() {
 	r.deliver("Answer-between: acknowledge this task and take no turn.")
-	p := r.prompt("prompt 1", 0, 0)
+	p := r.prompt("the first run, the send that reaches the agent", 0, 0)
 	r.answer(p, silentProofSilent)
-	p = r.prompt("prompt 2", 1, 0)
+	r.charged("the first run, charge 1", 1, 0)
+	r.charged("the first run, charge 2", 2, 0)
+	r.answered("the result with no turn at 2 failures", p)
+	r.silentRun("after the first answer", 0)
+	r.relaunched("the third silent charge after the first answer")
+	p = r.prompt("the relaunch's run, the send that reaches the agent", 0, 1)
 	r.answer(p, silentProofSilent)
-	p = r.prompt("prompt 3, refused", 2, 0)
-	r.answer(p, silentProofRefuse)
-	r.silentRun("after the first refusal", 0)
-	r.relaunched("the third silent charge after the first refusal")
-	p = r.prompt("the relaunch's prompt 1", 0, 1)
-	r.answer(p, silentProofSilent)
-	p = r.prompt("the relaunch's prompt 2, refused", 1, 1)
-	r.answer(p, silentProofRefuse)
-	r.silentRun("after the second refusal", 1)
-	r.failedAtBound("the third silent charge after the second refusal")
+	r.charged("the relaunch's run, charge 1", 1, 1)
+	r.answered("the result with no turn at 1 failure and 1 retirement", p)
+	r.silentRun("after the second answer", 1)
+	r.failedAtBound("the third silent charge after the second answer")
 	r.noTurnStarted("no turn started in the row")
 }
 
-// taskTurnResets is the row of a turn that takes the task: after one retirement and one more silent
-// charge, the task's next send, under the new id the charge took it back under while the charged
-// prompt is still outstanding, reads 1/1, and the agent takes a turn on it, which the daemon
-// attributes to the task (turnAnswers: turnByPrompt); while it runs both counters read zero. A new
-// task then reads 0/0, 1/0 and 2/0, and only its third silent charge retires and relaunches the
-// session, which reads 0/1 with the claim not failed.
+// taskTurnResets is the row of a turn that takes the task: after one retirement, the relaunch's
+// first send reaches the agent at 0/1 and is answered silent, and its charge reads 1/1. The agent
+// then starts the turn of that prompt, past the wait for it, as Oh My Pi does once a slow pre-turn
+// is over; the prompt is still outstanding, so the daemon attributes the start, which names no
+// delivery, to the task (turnAnswers: turnByPrompt), and while it runs both counters read zero.
+// The turn ends with the prompt's result, which serves the task. A new task then reaches the agent
+// at 0/0, its charges read 1/0 and 2/0, and only its third retires and relaunches the session,
+// whose first send reads 0/1 with the claim not failed.
 func (r *silentProofRow) taskTurnResets() {
 	r.deliver("Task-turn-resets: the first task.")
 	r.silentRun("the first task", 0)
 	r.relaunched("the first task's third charge")
-	charged := r.prompt("the relaunch's prompt 1", 0, 1)
-	r.answer(charged, silentProofSilent)
-	checkpoint := "the task sent again while the charged prompt is outstanding"
-	p := r.prompt(checkpoint, 1, 1)
-	if p != nil && charged != nil && p.Delivery == charged.Delivery {
-		r.mismatch(checkpoint, "the send carries delivery %s, the charged prompt's own: the charge took the task back under no new id", p.Delivery)
-	}
-	mark := len(r.turnStarts())
-	r.answer(p, silentProofTakeTurn)
-	if p != nil {
-		r.turn("the turn that takes the task", mark, p.Delivery)
+	p := r.prompt("the relaunch's send", 0, 1)
+	r.answer(p, silentProofSilent)
+	r.charged("the relaunch's charge", 1, 1)
+	if p != nil && !r.stopped {
+		mark := len(r.turnStarts())
+		r.control.signal(r.process.PID, silentProofLateTurnSignal)
+		silentProofNote("signalled agent process %d to start the turn of request %s", r.process.PID, p.ID)
+		r.turn("the turn of the acknowledged prompt", mark, p.Delivery)
 	}
 	if !r.stopped {
 		r.settle("the task served by its turn")
@@ -1294,7 +1515,7 @@ func (r *silentProofRow) taskTurnResets() {
 	r.deliver("Task-turn-resets: the second task.")
 	r.silentRun("the second task", 0)
 	r.relaunched("the second task's third charge")
-	checkpoint = "the relaunch's prompt 1 after the turn"
+	checkpoint := "the relaunch's send after the turn"
 	p = r.prompt(checkpoint, 0, 1)
 	r.notFailed(checkpoint, p)
 	r.serve(p)
@@ -1304,18 +1525,19 @@ func (r *silentProofRow) taskTurnResets() {
 // send reads 0/1 and is refused, so no prompt of the task is outstanding and no send unanswered;
 // the agent then starts a turn that names no delivery, which the daemon attributes to no task
 // (turnAnswers: turnNone); while it runs both counters read zero and the pending task stays
-// unconfirmed. The task, sent again at the turn's end, reads 0/0, 1/0 and 2/0, and only its third
-// silent charge retires and relaunches the session, which reads 0/1 with the claim not failed.
+// unconfirmed. The task, sent again at the turn's end, reaches the agent at 0/0, its charges read
+// 1/0 and 2/0, and only its third retires and relaunches the session, whose first send reads 0/1
+// with the claim not failed.
 func (r *silentProofRow) ownTurnResets() {
 	r.deliver("Own-turn-resets: acknowledge this task and take no turn.")
 	r.silentRun("the first run", 0)
 	r.relaunched("the first run's third charge")
-	p := r.prompt("the relaunch's prompt 1, refused", 0, 1)
+	p := r.prompt("the relaunch's send, refused", 0, 1)
 	mark := r.ownTurn(p)
 	r.turn("the agent's own turn", mark, "")
 	r.silentRun("the task sent again after the own turn", 0)
 	r.relaunched("the third silent charge after the own turn")
-	checkpoint := "the relaunch's prompt 1 after the own turn"
+	checkpoint := "the relaunch's send after the own turn"
 	p = r.prompt(checkpoint, 0, 1)
 	r.notFailed(checkpoint, p)
 	r.serve(p)

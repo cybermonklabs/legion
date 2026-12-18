@@ -28,10 +28,18 @@
 //     - refuse: the prompt answered with success: false and an error;
 //     - take-turn: the prompt answered with success: true, then agent_start, then, once the driver
 //     ends the turn (POST /agent/turn returns), agent_end and prompt_result with agentInvoked true;
-//     and, outside any prompt, on the driver's signal (GET /agent/signal), own-turn: agent_start,
-//     then, once the driver ends the turn, agent_end, with no prompt held and no delivery named. An
-//     own turn the driver signals while the process holds a prompt starts once that prompt is
-//     answered. A handoff is refused, since the proof asks for none.
+//     and, outside any prompt, the driver's signals (GET /agent/signal), each one of:
+//     - own-turn: agent_start, then, once the driver ends the turn, agent_end, with no prompt held
+//     and no delivery named. An own turn the driver signals while the process holds a prompt
+//     starts once that prompt is answered;
+//     - late-turn: the turn of the prompt the process last answered silent, which Oh My Pi starts
+//     once an admitted prompt's pre-turn work is over: agent_start, then, once the driver ends the
+//     turn, agent_end and that prompt's prompt_result with agentInvoked true;
+//     - no-turn-result: that prompt's prompt_result with agentInvoked false and status completed,
+//     Oh My Pi's completion of an admitted prompt that finished locally, an extension's command
+//     that started no turn (omp://rpc.md, the prompt payload).
+//     Neither of the last two writes anything where no prompt answered silent waits for its
+//     completion, or where a turn runs. A handoff is refused, since the proof asks for none.
 package main
 
 import (
@@ -57,12 +65,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The actions the driver answers a prompt with, and the one signal it sends outside a prompt.
+// The actions the driver answers a prompt with, and the signals it sends outside a prompt.
 const (
-	actionSilent   = "silent"
-	actionRefuse   = "refuse"
-	actionTakeTurn = "take-turn"
-	signalOwnTurn  = "own-turn"
+	actionSilent       = "silent"
+	actionRefuse       = "refuse"
+	actionTakeTurn     = "take-turn"
+	signalOwnTurn      = "own-turn"
+	signalLateTurn     = "late-turn"
+	signalNoTurnResult = "no-turn-result"
 )
 
 // refusal is the error a refused prompt carries. It carries no code: Oh My Pi's one code for a
@@ -89,12 +99,14 @@ type agent struct {
 	out                  *shimwire.Writer
 
 	// mu guards what the prompt goroutine, the signal goroutine and the frame reader share: the
-	// scripted turn running (nil when none), how many prompts are held unanswered, and an own turn
-	// the driver signalled while one was held.
+	// scripted turn running (nil when none), how many prompts are held unanswered, an own turn the
+	// driver signalled while one was held, and the request id of the prompt last answered silent,
+	// which no turn or result has completed since ("" when none).
 	mu         sync.Mutex
 	turn       *turn
 	held       int
 	ownWaiting bool
+	acked      string
 }
 
 // turn is a scripted turn: the request id of the prompt it is the turn of, "" for an own turn.
@@ -323,6 +335,9 @@ func (a *agent) answerOne(p shimwire.Prompt) error {
 	}
 	a.mu.Lock()
 	a.held--
+	if action.Action == actionSilent {
+		a.acked = p.ID
+	}
 	starts := false
 	switch {
 	case action.Action == actionTakeTurn:
@@ -338,9 +353,8 @@ func (a *agent) answerOne(p shimwire.Prompt) error {
 	return nil
 }
 
-// signals waits on the driver's signals for this process for as long as it runs. An own turn
-// starts at once where the process holds no prompt and runs no turn, and once the held prompt is
-// answered where it holds one.
+// signals waits on the driver's signals for this process for as long as it runs, and acts on each:
+// own-turn (ownTurn), late-turn (lateTurn) and no-turn-result (noTurnResult).
 func (a *agent) signals() {
 	for {
 		var signal struct{ Signal string }
@@ -349,28 +363,79 @@ func (a *agent) signals() {
 			time.Sleep(250 * time.Millisecond)
 			continue
 		}
-		if signal.Signal != signalOwnTurn {
-			continue
+		var err error
+		switch signal.Signal {
+		case signalOwnTurn:
+			err = a.ownTurn()
+		case signalLateTurn:
+			err = a.lateTurn()
+		case signalNoTurnResult:
+			err = a.noTurnResult()
 		}
-		a.mu.Lock()
-		start := false
-		switch {
-		case a.turn != nil:
-			fmt.Fprintln(os.Stderr, "silent-worker-agent: an own turn was signalled while a turn runs; it starts none")
-		case a.held > 0:
-			a.ownWaiting = true
-		default:
-			a.turn = &turn{}
-			start = true
-		}
-		a.mu.Unlock()
-		if start {
-			if err := a.runTurn(); err != nil {
-				fmt.Fprintln(os.Stderr, "silent-worker-agent:", err)
-				os.Exit(1)
-			}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "silent-worker-agent:", err)
+			os.Exit(1)
 		}
 	}
+}
+
+// ownTurn starts a turn of the process's own at once where it holds no prompt and runs no turn,
+// and once the held prompt is answered where it holds one (answerOne).
+func (a *agent) ownTurn() error {
+	a.mu.Lock()
+	start := false
+	switch {
+	case a.turn != nil:
+		fmt.Fprintln(os.Stderr, "silent-worker-agent: an own turn was signalled while a turn runs; it starts none")
+	case a.held > 0:
+		a.ownWaiting = true
+	default:
+		a.turn = &turn{}
+		start = true
+	}
+	a.mu.Unlock()
+	if !start {
+		return nil
+	}
+	return a.runTurn()
+}
+
+// lateTurn starts the turn of the prompt the process last answered silent (agent.acked), as Oh My
+// Pi starts an admitted prompt's turn once its pre-turn work is over, however long after the
+// acknowledgement: that prompt's result follows the turn's end (runTurn).
+func (a *agent) lateTurn() error {
+	a.mu.Lock()
+	prompt := a.acked
+	start := prompt != "" && a.turn == nil
+	if start {
+		a.turn, a.acked = &turn{prompt: prompt}, ""
+	}
+	a.mu.Unlock()
+	if !start {
+		fmt.Fprintln(os.Stderr, "silent-worker-agent: a late turn was signalled with no prompt answered silent waiting, or while a turn runs; it starts none")
+		return nil
+	}
+	return a.runTurn()
+}
+
+// noTurnResult completes the prompt the process last answered silent (agent.acked) with its
+// prompt_result, agentInvoked false and status completed: Oh My Pi's word that the admitted prompt
+// finished locally, an extension's command that started no turn (omp://rpc.md, the prompt
+// payload). The shim ends its record of the delivery on that result (shimwire.Dedupe), so the
+// daemon's next send of the task reaches this process again.
+func (a *agent) noTurnResult() error {
+	a.mu.Lock()
+	prompt := a.acked
+	write := prompt != "" && a.turn == nil
+	if write {
+		a.acked = ""
+	}
+	a.mu.Unlock()
+	if !write {
+		fmt.Fprintln(os.Stderr, "silent-worker-agent: a result with no turn was signalled with no prompt answered silent waiting, or while a turn runs; it writes none")
+		return nil
+	}
+	return a.out.WriteFrame(shimwire.PromptResult{ID: prompt, AgentInvoked: false, Status: shimwire.PromptStatusCompleted})
 }
 
 // runTurn runs the scripted turn the caller set: agent_start, then, once the driver ends it,

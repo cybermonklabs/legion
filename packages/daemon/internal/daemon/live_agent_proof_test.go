@@ -1042,7 +1042,7 @@ func (r *adoptionProof) makeWorkspaces(work string, issues ...string) {
 	r.run(seed, "git", "push", "--quiet", origin, "main")
 	made := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		w := adoptionWorkspace{clone: filepath.Join(work, "clones", issue), dir: r.rt.workDir(issue), name: strings.ToLower(issue)}
+		w := adoptionWorkspace{clone: filepath.Join(work, "clones", issue), dir: r.rt.workDir(liveRepo, issue), name: strings.ToLower(issue)}
 		r.run(work, "git", "clone", "--quiet", origin, w.clone)
 		r.run(w.clone, fixturegit.JJInit("", true)...)
 		if err := os.MkdirAll(filepath.Dir(w.dir), 0o700); err != nil {

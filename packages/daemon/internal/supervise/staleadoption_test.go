@@ -28,11 +28,10 @@ const staleAdoptionLine = "supervise: the adoption brought a stale working copy 
 
 // Two of leftEdits' Warn lines, whole, as an operator reads them: leftEditsMovedOnLine where the
 // send that named the commit is no longer the pending task's (leftEditsUnchanged), and
-// leftEditsOwedLine where the write of the commit and the task's new id failed for a cause the rule
-// owes.
+// leftEditsOwedLine where the write of the commit with the task failed for a cause the rule owes.
 const (
 	leftEditsMovedOnLine = "supervise: the adoption left the edits no jj command had recorded in a commit, and the task it was made for is no longer this send's; the claim's next prompt names the commit"
-	leftEditsOwedLine    = "supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision"
+	leftEditsOwedLine    = "supervise: the claim that records the commits the adoption left the edits in, and its task, were not written; they are written again at the next decision"
 )
 
 // namesTheEdits is whether a prompt names the commit that holds the edits a stale working copy's
@@ -75,14 +74,14 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // The prompt of a phase task is fixed before its adoption runs, and an adoption that brought a
 // stale working copy up to date names the commit in which the update left the edits that no jj
 // command had recorded (runtime.Adoption). The send then prompts with no text it fixed before: the
-// machine records the commit on the claim (LeftEdits), moves the pending task to a new id so the
-// shim's dedupe by id forwards the new text, persists both, logs it, and sends the task at once
+// machine records the commit on the claim (LeftEdits), persists it with the task, which keeps its
+// one id, logs it, and sends the task at once
 // with the sentence that names the commit after its text. The sentence is composed from the
 // claim's record at every send until a turn takes a prompt that carried it, so every later send
 // carries it — after a refused prompt, after a daemon restart — though each later adoption, of a
 // working copy up to date by then, names no commit. A refusal that names a commit is recorded on
 // the claim the same way. An adoption that names none leaves the claim, the task and its id as
-// they were. A write of the commit and the new id that the store refuses ends the send
+// they were. A write of the commit and the task that the store refuses ends the send
 // (leftEdits): the agent is prompted nothing, no outcome is recorded, one Error line names the
 // commit, and the machine carries the commit across the rebuild, writes it once the window ends,
 // and names it in the next prompt — even if that carried write is refused once more. An adoption
@@ -107,14 +106,14 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
 	named := task.Task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
-	// wantNamed fails unless the pending task is the task as it was queued, under a new id, as the
-	// store holds it, and the claim records the commit untold, and answers the task.
+	// wantNamed fails unless the pending task is the task as it was queued, under its one id, as
+	// the store holds it, and the claim records the commit untold, and answers the task.
 	wantNamed := func(t *testing.T, h *harness) Delivery {
 		t.Helper()
 		p := h.pending()
 		stored, ok := h.store.delivery(testToken)
-		if p.ID == task.ID || p.Task != task.Task || !ok || stored.ID != p.ID || stored.Task != p.Task {
-			t.Fatalf("the pending task is %+v, stored %+v (%v); want the task as it was queued, persisted under a new id", p, stored, ok)
+		if p.ID != task.ID || p.Task != task.Task || !ok || stored.ID != p.ID || stored.Task != p.Task {
+			t.Fatalf("the pending task is %+v, stored %+v (%v); want the task as it was queued, persisted under its id %s", p, stored, ok, task.ID)
 		}
 		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the adoption that named it")
 		if lines := h.records.of(staleAdoptionLine); len(lines) != 1 {
@@ -123,14 +122,14 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		return p
 	}
 
-	t.Run("an adoption that names a commit sends the task naming it, under a new id", func(t *testing.T) {
+	t.Run("an adoption that names a commit sends the task naming it, under its one id", func(t *testing.T) {
 		h := adoptingHarness(t)
 		h.rt.AnswerAdoptWorkingCopy(names)
 		h.must(task)
 		sent := h.wantPrompts(1)[0]
 		p := wantNamed(t, h)
 		if sent.DeliveryID != p.ID || sent.Message != named {
-			t.Fatalf("the agent was sent %+v, want %q under the task's new id %s", sent, named, p.ID)
+			t.Fatalf("the agent was sent %+v, want %q under the task's id %s", sent, named, p.ID)
 		}
 		h.wantBudgets(Budgets{})
 	})
@@ -226,7 +225,7 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		}
 	})
 
-	t.Run("a refused write of the commit and the new id carries the commit across the rebuild and names it in the next prompt", func(t *testing.T) {
+	t.Run("a refused write of the commit and the task carries the commit across the rebuild and names it in the next prompt", func(t *testing.T) {
 		h := adoptingHarness(t)
 		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
 		h.m.deps.Store = s
@@ -536,14 +535,11 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 }
 
 // A task sent again to a process a read found running (EndedWork.SentAgain) keeps that mark when
-// the adoption of that send brings a stale working copy up to date: leftEdits gives the task a
-// new id, and the mark moves to that id with it, in memory and in the store, so the prompt says
-// both that the task is sent again and where the edits went. The send follows a death judged of
-// the process whose take-back landed and whose relaunch was refused, as in
+// the adoption of that send brings a stale working copy up to date: the task keeps its one id, so
+// the mark still names it, in memory and in the store, and the prompt says both that the task is
+// sent again and where the edits went. The send follows a death judged of the process whose
+// take-back landed and whose relaunch was refused, as in
 // TestARunningReadTellsNothingOfTheDeathItEnded, over a task of a phase, which adopts.
-//
-// The negative control is leftEdits rotating the task's id without moving the mark: the prompt
-// then goes without the sentence of a task sent again, and the mark names an id no task holds.
 func TestATaskSentAgainKeepsItsMarkWhenItsAdoptionNamesAStaleCommit(t *testing.T) {
 	const task = "implement the plan"
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
@@ -567,13 +563,13 @@ func TestATaskSentAgainKeepsItsMarkWhenItsAdoptionNamesAStaleCommit(t *testing.T
 	h.must(StreamTurnEnd{Claim: h.token})
 	got, p := h.wantPrompts(sent + 1)[sent], h.pending()
 	want := sentAgainTask + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
-	if p.ID == before || got.DeliveryID != p.ID || got.Message != want {
-		t.Fatalf("the running process was sent %q under %s, the task pending under %s (was %s); want\n%q\nunder the task's new id",
+	if p.ID != before || got.DeliveryID != p.ID || got.Message != want {
+		t.Fatalf("the running process was sent %q under %s, the task pending under %s (was %s); want\n%q\nunder the task's one id",
 			got.Message, got.DeliveryID, p.ID, before, want)
 	}
 	for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
 		if c.EndedWork.SentAgain != p.ID {
-			t.Fatalf("%s marks %q sent again, want the task's new id %s", whose, c.EndedWork.SentAgain, p.ID)
+			t.Fatalf("%s marks %q sent again, want the task's id %s", whose, c.EndedWork.SentAgain, p.ID)
 		}
 	}
 }
@@ -642,12 +638,14 @@ func TestAStaleAdoptionsCommitIsNamedInTheNextTaskWhenItsOwnNeverReachesTheAgent
 }
 
 // The commits a stale working copy's update left the edits in are the claim's record
-// (Claim.LeftEdits), told at the confirmation of a prompt that carried their sentence and by
-// nothing else (confirmCarrying). The record outlives the task whose adoption left them across a
-// daemon restart, whose machine reads it back from the store, and the turn of the next task tells
-// it. A later adoption that leaves more before it is told adds its commit after the first, and
-// the next prompt names both. A confirmation taken back takes the telling back with it
-// (moveTelling), so the next prompt names the commit again, and the turn that takes that prompt
+// (Claim.LeftEdits), told at the confirmation of a turn whose every prompt of its id carried
+// their sentence and by nothing else (confirmCarrying, creditSentences). The record outlives the
+// task whose adoption left them across a daemon restart, whose machine reads it back from the
+// store, and the turn of the next task tells it. A later adoption that leaves more before it is
+// told adds its commit after the first, and the next prompt names both; a turn of the same id,
+// whose earlier prompt to that process named the first commit alone, tells neither, so the next
+// prompt the claim sends names both again. A confirmation taken back takes the telling back with
+// it (untellBy), so the next prompt names the commit again, and the turn that takes that prompt
 // tells it.
 func TestAStaleAdoptionsCommitsAreTheClaimsUntilATurnTakesAPromptThatNamesThem(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
@@ -681,7 +679,7 @@ func TestAStaleAdoptionsCommitsAreTheClaimsUntilATurnTakesAPromptThatNamesThem(t
 		h.wantLeftEdits([]string{staleEditsCommit}, sent.DeliveryID, "once the task's turn began")
 	})
 
-	t.Run("a later adoption before the record is told adds its commit after the first", func(t *testing.T) {
+	t.Run("a later adoption before the record is told adds its commit after the first, which a turn of the same id does not tell", func(t *testing.T) {
 		h := adoptingHarness(t)
 		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
 		h.conn.RefusePrompt("the model provider refused the request")
@@ -696,8 +694,19 @@ func TestAStaleAdoptionsCommitsAreTheClaimsUntilATurnTakesAPromptThatNamesThem(t
 			t.Fatalf("the re-send was %+v, want %q under the task's id", again, want)
 		}
 		h.wantLeftEdits(both, "", "after the second adoption")
+		// The first prompt of the id the process was sent named the first commit alone, and no
+		// answer says which of the two the agent read, so the turn tells neither.
 		h.must(StreamTurnStart{Claim: testToken})
-		h.wantLeftEdits(both, again.DeliveryID, "once the task's turn began")
+		h.wantLeftEdits(both, "", "once the task's turn began")
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		after := RequestDeliver{Claim: testToken, ID: "outbox:42", Task: "address the review", Phase: phase.Implementing, Generation: 1}
+		h.must(after)
+		if sent := h.wantPrompts(3)[2]; sent.DeliveryID != after.ID || sent.Message != after.Task+"\n\n"+staleEditsSentence(both) {
+			t.Fatalf("the next task was sent as %+v, want it naming both commits under %s", sent, after.ID)
+		}
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantLeftEdits(both, after.ID, "once the next task's turn began")
 	})
 
 	t.Run("a confirmation taken back tells the record again", func(t *testing.T) {

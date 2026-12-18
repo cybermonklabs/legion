@@ -187,6 +187,8 @@ var settingRoles = map[string]settingRole{
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),
 	"BROKER_POD_OPERATORS":             givesNone("the mapping itself"),
+	"BROKER_PERSON_CONTAINERS":         givesNone("the kinds of a person's container"),
+	"BROKER_PERSON_DOMAIN":             givesNone("a domain name"),
 
 	// Load's ints.
 	"BROKER_LEASE_SECONDS":               givesNone("a number of seconds"),

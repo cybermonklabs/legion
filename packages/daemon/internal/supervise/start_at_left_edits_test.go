@@ -89,13 +89,13 @@ func (h *harness) wantStartKept(id, when string) {
 	}
 }
 
-// A send whose adoption names the commits a stale working copy's update left the edits in moves
-// its task to a new id (leftEdits) after the start at the branch ran. The start's answer goes with
-// the task to that id: the prompt composed again under it still begins with what the start moved
-// and then names the commit, and the task keeps the answer under the new id, in memory and in the
+// A send whose adoption names the commits a stale working copy's update left the edits in composes
+// its task's prompt again (leftEdits) after the start at the branch ran, and the task keeps its one
+// id. The start's answer stays with the task: the prompt composed again still begins with what the
+// start moved and then names the commit, and the task keeps the answer, in memory and in the
 // store. So the next send of the task, after a refused prompt, starts nothing again and still says
 // what moved.
-func TestAStartGoesWithItsTaskToTheIDTheAdoptionGivesIt(t *testing.T) {
+func TestAStartStaysWithItsTaskWhenItsAdoptionNamesCommits(t *testing.T) {
 	h := identityHarness(t, nil)
 	h.rt.ScriptStartAtBranch(movedTo)
 	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
@@ -105,14 +105,14 @@ func TestAStartGoesWithItsTaskToTheIDTheAdoptionGivesIt(t *testing.T) {
 
 	h.wantCalls("StartAtBranch", 1)
 	p := h.pending()
-	if p.ID == "outbox:61" {
-		t.Fatalf("control: the pending task kept its id %s, want the adoption's new one, or this row proves nothing", p.ID)
+	if p.ID != "outbox:61" {
+		t.Fatalf("the adoption moved the pending task to %s, want its one id outbox:61", p.ID)
 	}
 	first := h.wantPrompts(1)[0]
 	if first.DeliveryID != p.ID || first.Message != startedAndNamed() {
 		t.Fatalf("the send went as %s with %q, want %s with what the start moved, the task and the commit:\n%q", first.DeliveryID, first.Message, p.ID, startedAndNamed())
 	}
-	h.wantStartKept(p.ID, "after the send that moved the task")
+	h.wantStartKept(p.ID, "after the send whose adoption named the commit")
 
 	h.conn.FailPrompt(nil)
 	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
@@ -124,8 +124,9 @@ func TestAStartGoesWithItsTaskToTheIDTheAdoptionGivesIt(t *testing.T) {
 }
 
 // The stream can decide a prompt's no-turn result before the send's goroutine posts its
-// acknowledgement. That result rotates the same task, keeping the answer that startRan kept
-// when the start ran. The late acknowledgement adds no outstanding prompt for the answered id.
+// acknowledgement. That result takes the task back under its one id, keeping the answer that
+// startRan kept when the start ran. The late acknowledgement adds no outstanding prompt: the
+// result answered that send (sending.resulted), so its outcome is fenced off.
 func TestAStartSurvivesANoTurnResultBeforeItsAcknowledgement(t *testing.T) {
 	for _, edits := range []bool{false, true} {
 		name := "without left edits"
@@ -148,8 +149,8 @@ func TestAStartSurvivesANoTurnResultBeforeItsAcknowledgement(t *testing.T) {
 			}
 			sent := waitFor(t, "the prompt whose acknowledgement is held", gated.entered)
 			before := h.pending()
-			if sent != before.ID || edits && sent == "outbox:66" {
-				t.Fatalf("the send is %s and pending task %+v, want the adoption's pending id", sent, before)
+			if sent != before.ID || sent != "outbox:66" {
+				t.Fatalf("the send is %s and pending task %+v, want the task's one id outbox:66", sent, before)
 			}
 			h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
 			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent,
@@ -157,9 +158,9 @@ func TestAStartSurvivesANoTurnResultBeforeItsAcknowledgement(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := h.pending()
-			if next.ID == sent || next.Task != before.Task || next.Generation != before.Generation ||
+			if next.ID != sent || next.Task != before.Task || next.Generation != before.Generation ||
 				next.Phase != before.Phase || !next.QueuedAt.Equal(before.QueuedAt) || !next.ConfirmedAt.IsZero() {
-				t.Fatalf("the early no-turn result left %+v, want the same unconfirmed task under a new id", next)
+				t.Fatalf("the early no-turn result left %+v, want the same unconfirmed task under its one id %s", next, sent)
 			}
 
 			h.conns.Register(h.token, h.conn)
@@ -174,14 +175,14 @@ func TestAStartSurvivesANoTurnResultBeforeItsAcknowledgement(t *testing.T) {
 			}
 			h.wantStartKept(next.ID, "after the acknowledgement that followed its no-turn result")
 			if outstanding := h.outstanding(); len(outstanding) != 1 || outstanding[0] != next.ID {
-				t.Fatalf("outstanding prompts are %v, want only the retry %s, not its answered predecessor %s", outstanding, next.ID, sent)
+				t.Fatalf("outstanding prompts are %v, want only the retry's %s", outstanding, next.ID)
 			}
 		})
 	}
 }
 
 // A claim write refused during a send forgets the send and rebuilds the pending task from its
-// row. A no-turn result then rotates that task before the acknowledgement arrives. The start's
+// row. A no-turn result then takes that task back before the acknowledgement arrives. The start's
 // answer stays on its task even though neither late outcome can keep it: startRan keeps it when
 // the start runs and carries it across the rebuild. A refusal before the start answers also
 // replaces the pending task's pointer, so startRan must match the rebuilt task by its id and start.
@@ -214,16 +215,19 @@ func TestAStartIsKeptWhereARefusedClaimWriteRebuildsTheClaimDuringTheSend(t *tes
 				t.Fatal("control: the turn's write was not refused")
 			}
 			// The reread already landed. Its probe-length window withholds every claim write,
-			// including the take-back below, so it must end for the no-turn result to rotate
-			// the task's id before the acknowledgement. advance would wait for the gated send.
+			// including the take-back below, so it must end for the no-turn result's take-back to
+			// land before the acknowledgement. advance would wait for the gated send.
 			h.clock.Advance(testProbe)
 			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent,
 				Outcome: runtime.OutcomeNoTurnRun, Error: "the command ran locally"}); err != nil {
 				t.Fatal(err)
 			}
 			next := h.pending()
-			if next.ID == sent {
-				t.Fatalf("control: the no-turn result kept task id %s, want a new id before the acknowledgement", sent)
+			h.m.mu.Lock()
+			unsaved := h.m.unsaved
+			h.m.mu.Unlock()
+			if next.ID != sent || unsaved {
+				t.Fatalf("control: the no-turn result left the task at %s with its write unsaved = %t, want its one id %s written back before the acknowledgement", next.ID, unsaved, sent)
 			}
 			h.conns.Register(h.token, h.conn)
 			gated.release <- struct{}{}
@@ -476,11 +480,11 @@ func TestAStartIsKeptWhereAReadOfTheRowOwedEndsTheSend(t *testing.T) {
 }
 
 // A send whose adoption names commits ends where the store refuses the write of the claim with the
-// commits and the task under its new id (leftEdits): the machine is built again over the claim's
-// row, which holds neither, and no outcome is posted. The machine carries the start's answer as it
-// carries the commits, and once the window after the read ends, the task the row holds, under the
-// id it was queued with, keeps the answer in memory and in the store. Its next send starts nothing
-// again and its prompt begins with what the one start moved.
+// commits and its task (leftEdits): the machine is built again over the claim's row, which holds
+// neither the commits nor the start's answer, and no outcome is posted. The machine carries the
+// start's answer as it carries the commits, and once the window after the read ends, the task the
+// row holds keeps the answer in memory and in the store. Its next send starts nothing again and
+// its prompt begins with what the one start moved.
 func TestAStartIsKeptWhereTheStoreRefusesTheWriteOfTheAdoptionsCommits(t *testing.T) {
 	mark := &branchMark{}
 	h := identityHarness(t, mark.wire)
@@ -888,14 +892,14 @@ func TestAStartIsCarriedWhereAReadOfTheRowIsOwedBeforeItAnswers(t *testing.T) {
 	}
 }
 
-// A send whose adoption names commits moves its task to a new id and writes the claim and that
-// task together (leftEdits). Where the store does not take that write for a cause the rule owes,
-// the send goes on under the new id — one Warn line says the write is made again at the next
+// A send whose adoption names commits keeps its task's id, composes its prompt again and writes
+// the claim and that task together (leftEdits). Where the store does not take that write for a
+// cause the rule owes, the send goes on — one Warn line says the write is made again at the next
 // decision — and the prompt it carries holds both what the start moved and the commit. The row
-// still holds the task under the id it was queued with, with neither the commit nor the start's
-// answer, so a later refused claim write, which builds the machine again over that row, leaves
-// both to the carries alone (Machine.carriedStart, Machine.carriedEdits): once the windows end,
-// the task the row holds keeps the answer and the record, and its next prompt says both again.
+// still holds the task as it was queued, with neither the commit nor the start's answer, so a
+// later refused claim write, which builds the machine again over that row, leaves both to the
+// carries alone (Machine.carriedStart, Machine.carriedEdits): once the windows end, the task the
+// row holds keeps the answer and the record, and its next prompt says both again.
 //
 // The negative control owed-rewrite-loses-start clears carriedStart after the rewritten write
 // becomes owed. The commit survives the later rebuild, but the moved sentence does not.
@@ -904,8 +908,8 @@ func TestAStartSurvivesARewrittenTasksOwedWriteAndALaterRefusal(t *testing.T) {
 	h := identityHarness(t, mark.wire)
 	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
 	h.m.deps.Store = s
-	// The write of the claim with the commit and the task's new id fails for a cause the rule
-	// owes: the mark is written after the start and before the adoption.
+	// The write of the claim with the commit and the task fails for a cause the rule owes: the
+	// mark is written after the start and before the adoption.
 	mark.owe = func() { h.store.fail("PutDelivery", brokenConnection()) }
 	h.rt.ScriptStartAtBranch(movedTo)
 	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
@@ -916,8 +920,8 @@ func TestAStartSurvivesARewrittenTasksOwedWriteAndALaterRefusal(t *testing.T) {
 		t.Fatalf("control: the owed write was logged as %v, want one Warn line, or this row proves nothing", lines)
 	}
 	rewritten := h.pending()
-	if rewritten.ID == "outbox:104" {
-		t.Fatalf("control: the adoption left the task at %s, want it moved to a new id", rewritten.ID)
+	if rewritten.ID != "outbox:104" {
+		t.Fatalf("the adoption moved the task to %s, want its one id outbox:104", rewritten.ID)
 	}
 	h.wantCalls("StartAtBranch", 1)
 	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != rewritten.ID || sent.Message != startedAndNamed() {
@@ -1114,8 +1118,8 @@ func TestAStartIsKeptByItsOutcomeWhereAnOwedRetirementDroppedItsTask(t *testing.
 		t.Fatal(err)
 	}
 	next := h.pending()
-	if next.ID == sent {
-		t.Fatalf("control: the no-turn result kept task id %s, want a new id", sent)
+	if next.ID != sent || !next.ConfirmedAt.IsZero() {
+		t.Fatalf("control: the no-turn result left %+v, want %s under its one id with its confirmation taken back", next, sent)
 	}
 	h.wantStartKept(next.ID, "after the late acknowledgement kept the answer")
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})

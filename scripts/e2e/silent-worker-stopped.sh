@@ -12,27 +12,31 @@
 # (packages/daemon/internal/daemon/silent_worker_stopped_live_test.go, which this script builds with
 # `-tags e2e`). Only the agent's inputs to the protocol are scripted: nothing hooks the daemon's
 # budgets, timers or launches. The driver sets worker_rpc_timeout_seconds, probe_interval_seconds
-# and worker_wakes_per_minute for the run and prints each value it sets. Four rows, each on a claim
-# of its own issue, each printing `== <row>`, what it read and `ok <row>`, or
-# `FAIL <row> at <checkpoints>`; each runs on its own, so one that fails does not keep the next from
-# running, and the run fails when any row failed:
+# and worker_wakes_per_minute for the run and prints each value it sets. A task keeps one delivery
+# id, and the shim answers every send of a task after the one the agent acknowledged from its
+# record, so the driver reads the first send to each process at its arrival and every later charge
+# from the daemon. Four rows, each on a claim of its own issue, each printing `== <row>`, what it
+# read and `ok <row>`, or `FAIL <row> at <checkpoints>`; each runs on its own, so one that fails
+# does not keep the next from running, and the run fails when any row failed:
 #
-#   silent-retire     three silent prompts retire the process and relaunch its session (0/0, 1/0,
-#                     2/0, then 0/1 failures/retirements); three more fail the claim at the
-#                     retirement bound, and nothing is relaunched after it
-#   answer-between    a refusal at 2 failures reads 0/0 on the same process, and only the third
-#                     silent prompt after it retires; a refusal at 1/1 reads 0/1 on the same
-#                     process, and only the third silent prompt after it fails the claim; no turn
-#                     starts in the row
-#   task-turn-resets  a turn that takes the task, its charged prompt outstanding, reads 0/0 from
-#                     1/1 while it runs; the next task retires its process only at its third
-#                     silent prompt
+#   silent-retire     three silent charges retire the process and relaunch its session (0/0 at
+#                     the send, 1/0 and 2/0 at the charges, then 0/1 failures/retirements); three
+#                     more fail the claim at the retirement bound, and nothing is relaunched after it
+#   answer-between    the prompt's result with no turn run, at 2 failures, reads 0/0 at the next
+#                     send on the same process, and only the third silent charge after it retires;
+#                     the same answer at 1/1 reads 0/1 at the next send on the same process, and
+#                     only the third silent charge after it fails the claim; no turn starts in the
+#                     row
+#   task-turn-resets  the late turn of the acknowledged prompt, its charge read at 1/1, reads 0/0
+#                     while it runs; the next task retires its process only at its third silent
+#                     charge
 #   own-turn-resets   a turn of the agent's own, with no prompt outstanding, reads 0/0 from 0/1
 #                     while it runs and leaves the task unconfirmed; the task, sent again, retires
-#                     its process only at its third silent prompt, and the claim does not fail
+#                     its process only at its third silent charge, and the claim does not fail
 #
-# The whole job took 11 min 29 s measured on a GitHub-hosted runner, the proof 405 s of it; its row
-# in .github/e2e-scripts.json gives it 30 minutes.
+# The whole job took 11 min 29 s measured on a GitHub-hosted runner, the proof 405 s of it, before
+# the rows read one delivery id per task, each row waiting out as many charges as it does now; its
+# row in .github/e2e-scripts.json gives it 30 minutes.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk, bash, node and
 # python3; a role's PATH is the adapter's directory and then the image's, so where node or jj is in
