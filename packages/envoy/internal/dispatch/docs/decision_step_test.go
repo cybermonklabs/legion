@@ -114,11 +114,14 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	step := NewDecisionStep(database, catchUpCommit, nil)
-	step.interval = 20 * time.Millisecond
+	const interval = 20 * time.Millisecond
+	if BlockIndexReconcileInterval != 30*time.Second {
+		t.Fatalf("the production interval is %v, want 30s", BlockIndexReconcileInterval)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		step.Run(ctx)
+		step.Run(ctx, interval)
 		close(stopped)
 	}()
 	testcleanup.Add(t, func() {
@@ -135,7 +138,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	select {
 	case <-stopped:
 		t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
-	case <-time.After(50 * step.interval):
+	case <-time.After(50 * interval):
 	}
 	storeGatedProject(t, database, "GATE")
 	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -146,6 +149,20 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 			t.Fatalf("the step's ticks count %+v 10s after a list of gated steps holding decisions was stored, want gated_steps_lists 1 and total 1",
 				*step.Owed())
 		}
+	}
+}
+
+func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
+	t.Parallel()
+	for _, interval := range []time.Duration{0, -time.Nanosecond} {
+		t.Run(interval.String(), func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != "decisions step interval must be positive" {
+					t.Errorf("Run(%s) panicked with %v, want the interval refusal", interval, got)
+				}
+			}()
+			new(DecisionStep).Run(context.Background(), interval)
+		})
 	}
 }
 

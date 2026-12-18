@@ -204,8 +204,10 @@ func (e *historyEntity) keyOf(row map[string]any) string {
 func (w world) on(t *testing.T) world { return world{t: t, database: w.database} }
 
 // historyVersions are the versions TestAVersionBeforeTheHistoryAnswersAtItsCut migrates through:
-// the newest embedded migration before the history tables, and the newest before the fills.
-type historyVersions struct{ before, throughTriggers int }
+// the newest embedded migration before the history tables, the newest before the fills, and the
+// newest through the last fill. A migration above the fills block is no part of what the test
+// compares, and the set holds later ones, so applyFill stops at throughFills.
+type historyVersions struct{ before, throughTriggers, throughFills int }
 
 var embeddedHistoryVersions = sync.OnceValues(func() (historyVersions, error) {
 	entries, err := fs.ReadDir(store.Migrations(), "migrations")
@@ -228,6 +230,9 @@ var embeddedHistoryVersions = sync.OnceValues(func() (historyVersions, error) {
 		}
 		if version <= historyFillsBlock {
 			versions.throughTriggers = max(versions.throughTriggers, version)
+		}
+		if version <= historyFillsBlock+len(pickedEntities) {
+			versions.throughFills = max(versions.throughFills, version)
 		}
 	}
 	return versions, nil
@@ -303,16 +308,16 @@ func (r *historyRun) applyTriggers() {
 	}
 }
 
-// applyFill holds the trigger to each event written since applyTriggers, then applies the fills
-// and every later migration.
+// applyFill holds the trigger to each event written since applyTriggers, then applies the fills,
+// and no migration above them.
 func (r *historyRun) applyFill() {
 	r.t.Helper()
 	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
 		r.t.Errorf("%s: the trigger in force did not write exactly one history row of each of the events %v, written after it and before the fill",
 			r.entity.table, wrong)
 	}
-	if err := r.w.database.Migrate(context.Background()); err != nil {
-		r.t.Fatalf("migrate the fills: %v", err)
+	if err := r.w.database.MigrateThrough(context.Background(), r.versions.throughFills); err != nil {
+		r.t.Fatalf("migrate through the fills (%d): %v", r.versions.throughFills, err)
 	}
 }
 

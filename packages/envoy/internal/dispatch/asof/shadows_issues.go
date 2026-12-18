@@ -8,8 +8,10 @@ import "slices"
 // seq, as its own typed history holds that event (public.<table>_history): the trigger on events
 // and its fill write one row for each such event (migrations 20261214100001 to 20261214100204),
 // from its payload, which holds the issue row as that write left it (model.IssueEventPayload,
-// built from the issue the write read back). No issue shadow reads public.events. An issue whose
-// first such event is later than the cut did not exist at the cut and is in no shadow.
+// built from the issue the write read back). None of those four shadows reads public.events. An
+// issue whose first such event is later than the cut did not exist at the cut and is in no
+// shadow. The delivery-rank revisions of issues are no picked entity and have no history: their
+// shadow reads the issue's newest whole-issue payload from public.events (issueEventStateAt).
 
 // issueStateTypes are the events whose payload is the whole issue. The predicates of the partial
 // indexes events_issue_state, events_issue_parent and events_issue_blocked_by (migrations
@@ -178,6 +180,47 @@ func issuesShadow(cut string) string {
 		s.due_date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("issues_history", "i", cut) + `) s`
+}
+
+// deliveryRankIssueRevisionsShadow is delivery_rank_issue_revisions at the cut: each issue at the
+// cut whose newest whole-issue payload carries a revision above 0 (issueEventStateAt), with that
+// revision, since the table holds a row only for an issue whose revision has advanced. The
+// append stores the revision the issue holds at the write into each of the issue's payloads
+// (events.Broker.QueueAppend, model.IssueEventPayload.WithRankRevision), and Dispatch's writes of
+// a rank input (rank, priority, a status into or out of done, parent and the issue's blocked_by
+// set, the triggers of migrations 20261212070505 and 20261212070521) append the issue's
+// whole-issue event in the same transaction. Two writes leave the shadow behind the table, and
+// only reads at a cut (?as_of=) see it; no daemon reads a revision at a cut:
+//   - During the rollout the migrations apply before the new pods start, so an older Dispatch
+//     pod's write of a rank input advances the revision through the trigger and appends a payload
+//     with no rank_revision. A cut after it reads 0 (no row, store.IssueRankRevisionOf) while the
+//     table holds the advanced revision, until the issue's next whole-issue event.
+//   - A link removed by the cascade of its target issue's delete advances the revision of the
+//     issue it blocked with no event of that issue, which then reads at a later cut with the
+//     revision of its last event.
+func deliveryRankIssueRevisionsShadow(cut string) string {
+	return `select i.key as issue_key,
+		(s.payload->>'rank_revision')::bigint as revision
+	from public.issues i
+	cross join lateral (` + issueEventStateAt("i", cut) + `) s
+	where (s.payload->>'rank_revision')::bigint > 0`
+}
+
+// issueEventStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq,
+// read from public.events: its seq, its created_at and its payload. One owner's seq is its events'
+// commit order, which created_at, each transaction's start, is not. The seq is found first from
+// events_issue_state alone, which includes created_at, and only the one event that holds it is
+// read from the table (an issue's seq is unique, events_issue_key_seq_key), as issueStateAt finds
+// it in a history; the outer LIMIT keeps the read a subquery of one row.
+func issueEventStateAt(issue, cut string) string {
+	return `select e.seq, e.created_at, e.payload from public.events e
+			where e.issue_key = ` + issue + `.key and e.type in ` + issueStateList + `
+				and e.seq = (
+					select sx.seq from public.events sx
+					where sx.issue_key = ` + issue + `.key and sx.type in ` + issueStateList + `
+						and sx.created_at <= ` + cut + `
+					order by sx.seq desc limit 1)
+			limit 1`
 }
 
 // IssueUnchangedAfter is the SQL test that no event of the issue whose present row the alias

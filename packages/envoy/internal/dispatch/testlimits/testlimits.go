@@ -7,13 +7,14 @@ import "fmt"
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: the shared pool's size, every purpose
-// pool's as the package that uses it declares it, the registry's own pool and one connection per
-// listener the process may hold at once. envoy-dispatch sums them where it declares its pools
-// (cmd/dispatch's connectionsPerProcess), and this package may be imported by no package of the
-// server, so this is that sum written out: TestDeclaredPurposePoolsSumToConnectionsPerProcess
-// (cmd/dispatch) holds the two equal, so a pool raised there fails until this is raised with it. A
-// test process given a connection budget opens at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 124
+// pool's as the package that uses it declares it, the registry's own pool, the HNSW freeze's direct
+// connection and one connection per listener the process may hold at once. envoy-dispatch sums
+// them where it declares its pools (cmd/dispatch's connectionsPerProcess), and this package may be
+// imported by no package of the server, so this is that sum written out:
+// TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
+// raised there fails until this is raised with it. A test process given a connection budget opens
+// at most that budget instead (store.NewBudget).
+const ConnectionsPerProcess = 128
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -21,25 +22,25 @@ const ConnectionsPerProcess = 124
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 125
+const ConnectionsPerTestProcess = 129
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
 // budget scales, the test hooks' listener included. cmd/dispatch's minBudget computes it from the
 // pools' declarations, and TestDeclaredPurposePoolsSumToConnectionsPerProcess holds the two equal.
-const MinBudget = 20
+const MinBudget = 21
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
-// once (envoy-go's unit step runs cmd/dispatch's untagged tests beside the module's other
-// packages), and their connections take none of these slots. A process counts from its start
-// until it exits, which is what it holds connections for. Every start takes one of this many slots
-// first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
-// more at once is refused by name.
+// once (a CI test leg runs //packages/envoy/cmd/dispatch:dispatch_multiprocess_test beside the
+// other targets that read the job's Postgres), and their connections take none of these slots. A
+// process counts from its start until it exits, which is what it holds connections for. Every
+// start takes one of this many slots first (dispatchSlots, cmd/dispatch/process_slots_test.go,
+// says how), and a test that asks for more at once is refused by name.
 //
 // The server cost is connections: 8 x ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1023 (FullSizeServerConnections plus the reserve), under the 1030 every CI Postgres
+// reserved = 1055 (FullSizeServerConnections plus the reserve), the 1055 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
 //
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,

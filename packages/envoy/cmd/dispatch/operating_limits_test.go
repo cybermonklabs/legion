@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,6 +66,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		{"internal/dispatch/texttreefill", false, []string{"PoolSize"}},
 		{"internal/dispatch/events", false, []string{"HorizonPoolSize"}},
 		{"internal/dispatch/processes", false, []string{"HealthPoolSize", "RegistryPoolSize"}},
+		{"internal/dispatch/hnswfreeze", false, []string{"Connections"}},
 		{"internal/pglisten", false, []string{"ListenerConnections", "ListenerConnections - 1"}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
 		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
@@ -120,6 +122,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 		{"internal/dispatch/events", "HorizonPoolSize", events.HorizonPoolSize},
 		{"internal/dispatch/processes", "HealthPoolSize", processes.HealthPoolSize},
 		{"internal/dispatch/processes", "RegistryPoolSize", processes.RegistryPoolSize},
+		{"internal/dispatch/hnswfreeze", "Connections", hnswfreeze.Connections},
 		{"internal/pglisten", "ListenerConnections", pglisten.ListenerConnections},
 	}
 	sum := 0

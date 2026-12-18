@@ -29,7 +29,7 @@ type Leases interface {
 // lease is a session-level advisory lock, so it lives on one connection for the length of the pass
 // and dies with it; a connection of the shared pool held that long would be one fewer for every
 // request, and a pass that then read through the shared pool - which is what a pass does - would
-// be a caller holding two of its connections (store.ErrNestedAcquire). The intakes - the delivery
+// be a caller holding two of its connections (poolguard.ErrNestedAcquire). The intakes - the delivery
 // intakes and the Legion state intake - and the keyword fill take and renew their holds here too
 // (Hold), so a renewal never waits behind a request for a shared connection, and the keyword fill
 // writes its batches here beside its hold. cmd/dispatch declares the pool as a store.Purpose of
@@ -44,7 +44,7 @@ const LeasePoolName = "loop leases"
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-seven names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -64,8 +64,9 @@ const LeasePoolName = "loop leases"
 //     (docs.Service.RunSettlementResumption).
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
+//   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to sixteen:
+// The three leased woken loops bring those loops' names to seventeen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -81,6 +82,7 @@ const LeasePoolName = "loop leases"
 //     legion-state-events.
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
+//   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
 //   - parent-status-fix: the boot's one-time fix of parents' statuses
 //     (api.RunParentStatusFixAtBoot).
@@ -89,16 +91,23 @@ const LeasePoolName = "loop leases"
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
-// The two fills are the ones that are no loop of a cadence: the embeddings fill labels
-// in a single pass of one to two hours and the search items fill writes the row of every
-// searchable item in a single pass, each holds its connection for the whole of its pass, tries
-// for its lease again every five minutes while another process makes that pass, and gives the
-// connection back for good once its record reads done, so each is counted here like any other
-// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
+// The embeddings, meaning vector and search items fills are not loops of a cadence: each runs
+// until its progress row reads done. Each holds a connection for its pass and retries after a
+// failed or skipped pass; the meaning fill can pause while an operator takes a backup. Each
+// connection goes back once its pass is done, so each fill is counted like any other caller.
+// The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
 // lease, since the transaction lock each of its batches and each of the fill's batches takes
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
+//
+// The check states settler (api's runCheckStates) is one caller too, with leases of a name per
+// issue rather than one name: each settle of an issue holds that issue's lease
+// (check-states:<issue>) on a connection of this pool while its computation reads through the
+// shared pool, which a connection of the shared pool held that long could not do
+// (poolguard.ErrNestedAcquire). Its passes run one at a time on its one goroutine, the pass after
+// each LISTEN of the process's hub that settles a mark whose notification no process received
+// among them, so one connection serves it.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:
@@ -126,13 +135,15 @@ const LeasePoolName = "loop leases"
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (testlimits.ConnectionsPerProcess), where it
-// opened 112 without them, and the default tier's 500 connections less PostgreSQL's 3 reserved
-// slots still admit four app pods holding connections at once (496 of 497) and still refuse five
-// (620), exactly as they did at 112 (448 and 560), so none of them moves a replica boundary. A
-// deployment on another tier reads SHOW max_connections against its own roll, as
-// store.SharedPoolSize's note says.
+// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
+// the check states settler one more and the HNSW freeze one more. The HNSW freeze also opens one
+// direct work connection (hnswfreeze.Connections), so a serving process opens at most 128
+// connections (testlimits.ConnectionsPerProcess). Three such processes need 384 connections
+// against the Dispatch deployment's configured 800. A tier with max_connections=500 and three
+// reserved slots admits three processes at that ceiling, not four: 4*128=512 exceeds 497. A tier
+// with 800 admits six (768 of 797), not seven. Count serving, surge and terminating pods and other
+// clients together, and read SHOW max_connections before changing a deployment's replica or roll
+// limits, as store.SharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -146,7 +157,7 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 33
+const LeasePoolSize = 36
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over
@@ -175,9 +186,10 @@ type trackedLeases interface {
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), each a first key of its own, so a lease's second key,
-// its name's hashtext, separates the leases from each other and from nothing else.
+// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
+// lockDeploymentIssueDependencies) and the HNSW freeze backend's work guard
+// (hnswfreeze.WorkNamespace, "FRZE", key zero), each a first key of its own, so a lease's
+// second key, its name's hashtext, separates the leases from each other and from nothing else.
 const leaseNamespace int32 = 0x4C4F4F50
 
 // takeLease tries for a lease without queueing behind its holder, and freeLease gives it back. Both

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // leasePurpose is the lease pool (duty.LeasePoolName), which the server hands out only as
@@ -49,9 +51,10 @@ var budgetedPools = []store.Purpose{
 }
 
 // budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its
-// budget: the health probe's pool, the registry's, and one connection per listener it may hold at
-// once, the test hooks' included.
-const budgetFixed = processes.HealthPoolSize + processes.RegistryPoolSize +
+// budget: the health probe's pool, the registry's, the HNSW freeze's direct connection
+// (hnswfreeze.Connections) and one connection per listener it may hold at once, the test hooks'
+// included.
+const budgetFixed = processes.HealthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections +
 	pglisten.ListenerConnections + pglisten.TestHooksListenerConnections
 
 // minBudget is the fewest connections DISPATCH_TEST_POOL_BUDGET may give a test process: every
@@ -60,15 +63,15 @@ func minBudget() int { return store.MinBudget(budgetFixed, budgetedPools...) }
 
 // connectionsPerProcess is the most connections one serving process opens to Postgres at
 // production's sizes, which every deployment runs: every budgeted pool's size, the health probe's
-// and the registry's pools, and one connection per listener the process may hold at once in
-// production (pglisten.ListenerConnections), which the listener pool dials and hands off rather
-// than holds. It is the one sum of the server's pools: testlimits.ConnectionsPerProcess, which the
-// test suites and envoy-infra read and which this binary may not import, states it, and
-// TestDeclaredPurposePoolsSumToConnectionsPerProcess holds the two equal. During a roll, every pod
-// that holds connections times this must fit in the database's max_connections less its reserve
-// (store.SharedPoolSize says how to check it).
+// and the registry's pools, the HNSW freeze's direct connection, and one connection per listener
+// the process may hold at once in production (pglisten.ListenerConnections), which the listener
+// pool dials and hands off rather than holds. It is the one sum of the server's pools:
+// testlimits.ConnectionsPerProcess, which the test suites and envoy-infra read and which this
+// binary may not import, states it, and TestDeclaredPurposePoolsSumToConnectionsPerProcess holds
+// the two equal. During a roll, every pod that holds connections times this must fit in the
+// database's max_connections less its reserve (store.SharedPoolSize says how to check it).
 func connectionsPerProcess() int {
-	total := processes.HealthPoolSize + processes.RegistryPoolSize + pglisten.ListenerConnections
+	total := processes.HealthPoolSize + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
 	for _, pool := range budgetedPools {
 		total += int(pool.Size)
 	}
@@ -141,6 +144,12 @@ func (startup *startupState) openDatabase() {
 	startup.listenDial = func(ctx context.Context) (*pgx.Conn, error) {
 		return store.Hijack(ctx, database.Pool, listen)
 	}
+	// Every process reads display trees, even when its fill is disabled. Record its build before
+	// it serves or starts retention; otherwise a peer could delete trees it still reads.
+	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: record the display tree build", "error", err)
+		os.Exit(1)
+	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
@@ -161,8 +170,8 @@ func (startup *startupState) openDatabase() {
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
-	// (store.WithTransactionTracking).
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	// (poolguard.WithTransactionTracking).
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -296,7 +305,7 @@ func (startup *startupState) openDatabase() {
 	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
 	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
 	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
+	dashboardBuild, err := publishDashboard(poolguard.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)
 		os.Exit(1)

@@ -18,13 +18,14 @@ import (
 
 // The pools a serving process's budget scales, as the server declares them (cmd/dispatch's
 // budgetedPools), and the connections it opens outside them whatever its budget: the health
-// probe's and the registry's pools, the five production listeners and the test hooks' listener.
+// probe's and the registry's pools, the HNSW freeze's direct connection, the five production
+// listeners and the test hooks' listener.
 var (
 	testBudgetedPools = []Purpose{
 		SharedPurpose, testRoomsPurpose, testRoomAppendsPurpose, testLeasePurpose, testOutboxPurpose,
 		testCompactionPurpose, testTextTreesPurpose, testHorizonPurpose,
 	}
-	testBudgetFixed = 1 + 1 + 5 + 1
+	testBudgetFixed = 1 + 1 + 1 + 5 + 1
 )
 
 // testBudgetSizes is the size b gives each of testBudgetedPools, in their order.
@@ -92,7 +93,7 @@ func TestNewBudgetUsesTheBudgetAndKeepsEveryMinimum(t *testing.T) {
 // left them.
 func TestOpenWithBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
 	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)
 	if err != nil {
 		t.Fatal(err)
@@ -244,10 +245,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 
 	// Coexistence with WithBudget and observable idle retirement plus subsequent reuse across
 	// the shared pool and copied purpose pools, with HealthCheckPeriod floored at 1s.
-	const (
-		budget    = 20
-		shortIdle = 100 * time.Millisecond
-	)
+	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
+	const shortIdle = 100 * time.Millisecond
 	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)
 	if err != nil {
 		t.Fatal(err)

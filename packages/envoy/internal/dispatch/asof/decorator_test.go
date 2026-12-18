@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // countEvents is the read most rows send: one event stands at their cut and two at the present
@@ -211,18 +212,18 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				tracked := store.WithTransactionTracking(atCut)
+				tracked := poolguard.WithTransactionTracking(atCut)
 				trace.take()
 				rows, err := traced.Query(tracked, countEvents)
 				if err != nil {
 					t.Fatalf("open a cursor at the cut: %v", err)
 				}
 				defer rows.Close()
-				if !store.HoldsPooledConnection(tracked) {
+				if !poolguard.HoldsPooledConnection(tracked) {
 					t.Error("an open cursor at the cut leaves its caller unmarked, want it marked as holding its connection")
 				}
 				row.end(rows)
-				if store.HoldsPooledConnection(tracked) {
+				if poolguard.HoldsPooledConnection(tracked) {
 					t.Errorf("the cursor's caller is still marked once %s ended it", row.name)
 				}
 				rows.Close()
@@ -241,7 +242,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 	// base, where the pool bound each statement itself, and passed there.
 	t.Run("an implicit read on a tracked context holds the connection as a read with no cut does", func(t *testing.T) {
 		var steps atomic.Int32
-		tracked := store.WithBeforeCommit(store.WithTransactionTracking(atCut), func(context.Context, pgx.Tx) error {
+		tracked := store.WithBeforeCommit(poolguard.WithTransactionTracking(atCut), func(context.Context, pgx.Tx) error {
 			steps.Add(1)
 			return nil
 		})
@@ -283,7 +284,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open a cursor at the cut: %v", err)
 		}
-		if err := second(); !errors.Is(err, store.ErrNestedAcquire) {
+		if err := second(); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a second pool call while a cursor at the cut is open: %v, want ErrNestedAcquire", err)
 		}
 		rows.Close()
@@ -426,7 +427,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			var steps int
 			var stepConn *pgx.Conn
 			var stepPanic any
-			hooked := store.WithBeforeCommit(store.WithTransactionTracking(atCut), func(_ context.Context, tx pgx.Tx) error {
+			hooked := store.WithBeforeCommit(poolguard.WithTransactionTracking(atCut), func(_ context.Context, tx pgx.Tx) error {
 				steps++
 				stepPanic = panicOf(func() { stepConn = tx.Conn() })
 				return nil
@@ -442,7 +443,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if recovered := panicOf(func() { _ = tx.Conn() }); !refusedAs(recovered, "Tx.Conn") {
 				t.Errorf("the caller's Conn of the transaction: panic %v, want it to panic with the refusal of Tx.Conn", recovered)
 			}
-			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); !errors.Is(err, store.ErrNestedAcquire) {
+			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
 			}
 			var committed error
@@ -485,7 +486,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		}
 		// Hijack and Dedicated are outside the nested-acquire guard, so a caller holding a
 		// connection is refused them at the cut all the same.
-		held, release := store.HoldsConnection(cancelled)
+		held, release := poolguard.HoldsConnection(cancelled)
 		defer release()
 		listen, dedicate := storetest.Listener(t, traced), storetest.Dedicated(t, traced)
 		for _, asked := range []context.Context{cancelled, held} {
@@ -528,7 +529,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 	t.Run("the nested-acquire guard runs before the decorator and names the caller", func(t *testing.T) {
 		recorder := &logtest.Recorder{}
 		logtest.SetDefault(t, recorder)
-		held, release := store.HoldsConnection(atCut)
+		held, release := poolguard.HoldsConnection(atCut)
 		defer release()
 		const write = "delete from events"
 		calls := []struct {
@@ -555,7 +556,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		methods := []string{"AcquireAllIdle"}
 		for _, call := range calls {
 			methods = append(methods, call.method)
-			if err := call.call(); !errors.Is(err, store.ErrNestedAcquire) {
+			if err := call.call(); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("%s at the cut while its caller holds a connection: %v, want ErrNestedAcquire, the guard's refusal before the decorator's", call.method, err)
 			}
 		}
@@ -774,7 +775,7 @@ func (c *cutTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	defer c.mu.Unlock()
 	c.seen.sent = append(c.seen.sent, data.SQL)
 	if data.SQL == "rollback" {
-		c.seen.heldAtRollback = append(c.seen.heldAtRollback, store.HoldsPooledConnection(ctx))
+		c.seen.heldAtRollback = append(c.seen.heldAtRollback, poolguard.HoldsPooledConnection(ctx))
 	}
 	return ctx
 }

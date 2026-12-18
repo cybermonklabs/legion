@@ -51,10 +51,10 @@ import (
 // with 8 (33 and 58 leaves over 1 s), 53.6 and 61.1 s with 6 (25 and 27), and 53.0 and 54.4 s with 4
 // (15 and 18); with 16 the package alone took longer than with 8
 // (dispatch://INFRA-6347/comment/3d82073d-b38b-40d7-91f7-c0f2aec02cac).
-// The tests share the runner's cores with the leg's other packages, so above about one test a core
-// each test only takes longer. A fixed number rather than go test's default, GOMAXPROCS: that is
-// hundreds on a dev box, where every test's database and pools at once would open more connections
-// than the test server allows.
+// In CI the tests share the runner's cores with the other targets of their test leg, so above
+// about one test a core each test only takes longer. A fixed number rather than go test's default,
+// GOMAXPROCS: that is hundreds on a dev box, where every test's database and pools at once would
+// open more connections than the test server allows.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const deliveryTestParallelism = 4
@@ -125,6 +125,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.stopArmed.Store(from.stopArmed.Load())
 	to.beforeRelease.Store(from.beforeRelease.Load())
 	to.attempted.Store(from.attempted.Load())
+	to.recordWatchAttached.Store(from.recordWatchAttached.Load())
 	to.retrying.Store(from.retrying.Load())
 	to.checked.Store(from.checked.Load())
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
