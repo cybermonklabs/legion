@@ -417,25 +417,38 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	if err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
-	waited := make(chan struct{})
+	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
+	// its pid, which names nothing else until the process is reaped. So the group is killed only
+	// under mu while the leader is not released, and the waiter releases it under mu before its
+	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and,
+	// where the test's end came first, kills the group then too, which ends what the leader started
+	// after the first kill. Where a wait cannot hold the leader, the waiter releases it at once.
+	leads, pid := procgroup.Leads(cmd), cmd.Process.Pid
+	var mu sync.Mutex
+	stopping, released := false, !leads
 	go func() {
+		if leads {
+			held := procgroup.HoldExit(pid)
+			mu.Lock()
+			released = true
+			if held && stopping {
+				procgroup.Kill(pid)
+			}
+			mu.Unlock()
+		}
 		_ = cmd.Wait()
-		close(waited)
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		// The group is killed only while its leader has not been waited for: until then its pid,
-		// the group's id, names no other process or group.
-		select {
-		case <-waited:
-		default:
-			if procgroup.Leads(cmd) {
-				procgroup.Kill(cmd.Process.Pid)
-			}
+		mu.Lock()
+		stopping = true
+		if !released {
+			procgroup.Kill(pid)
 		}
+		mu.Unlock()
 		_ = cmd.Process.Kill()
 		<-exited
 	})
