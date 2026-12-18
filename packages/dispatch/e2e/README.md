@@ -807,6 +807,10 @@ find "$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption" -name '*.json' -exec \
 It checks both issues' payloads through the real events API, then reads each issue's Activity rows and pins both events through their Pin buttons.
 The margin's Pinned tab exercises `PinnedTab` → `EventBody` → `eventDescription`; Activity uses `activityDescription`, so the row reaches both existing renderers without a new page.
 It checks the PR, both issue keys and source on old and new events, and the full trailer on new events, and saves `departed-activity.png`, `reached-activity.png`, `departed-pinned.png` and `reached-pinned.png` under `testInfo.outputPath()`.
+
+An attribution reason quotes the deciding input, so Markdown punctuation and reference-looking text remain literal characters.
+The recording contract follows `attribution-move-reason` in `packages/contracts/src/dispatch-reading-surfaces.ts` and exempts only that event's top-level `payload.reason`, not its other Markdown fields or nested reasons.
+
 The row has no `@pr` tag; select it explicitly:
 
 ```bash

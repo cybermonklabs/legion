@@ -3,7 +3,6 @@
 package consumernames
 
 import (
-	"context"
 	"os"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ func TestForcedOrderFetchHelpersReportBatchErrors(t *testing.T) {
 		r := newProtocolRig(t, forcedorder.Topologies[0])
 		seqs := r.publish(t, "names.fetch-error")
 		const name = "batch-error"
-		if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+		if _, err := r.live.js.CreateConsumer(testwait.Context(t), testStream, jetstream.ConsumerConfig{
 			Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.fetch-error", MaxRequestBatch: 1,
 		}); err != nil {
 			t.Fatal(err)
