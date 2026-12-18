@@ -100,6 +100,7 @@ go_test(
         "derived_test.go",
         "document_windows_owed_test.go",
         "edges_block_ref_probe_test.go",
+        "edges_six_readers_test.go",
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
