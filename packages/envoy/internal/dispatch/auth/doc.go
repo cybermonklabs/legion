@@ -2,8 +2,8 @@
 // (session.go), the parsing of the sign-in callback (callback.go) and the interface of the people
 // store (people.go). It also holds the shared agent tokens and the address of a caller
 // (agent_token.go), and the credentials of the GitHub App (app.go). Beside them are the account
-// that a verified sign-in names (principal.go) and the limit on a warning that a caller's requests
-// can repeat (caller_log.go).
+// that a verified sign-in names, with the interface of its store and its browser cookie
+// (principal.go), and the limit on a warning that a caller's requests can repeat (caller_log.go).
 //
 // A deployment reads the credentials of the GitHub App from the DISPATCH_APP_* variables of its
 // environment (LoadAppFromEnv). On a developer's machine they come from
