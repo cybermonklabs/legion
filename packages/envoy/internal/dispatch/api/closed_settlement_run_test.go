@@ -116,7 +116,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	// An hour, so the only settlement of the browser's update is the one the close runs.
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documentService := deps.Docs.(*docs.Service)
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	issue := createInteractionIssue(t, handler, "RCL", "A close made for a run", runCloseSpec)
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	settleIssue(t, documentService, issue.Key)

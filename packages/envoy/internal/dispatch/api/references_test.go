@@ -424,10 +424,10 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 // and the read ends on Postgres's statement timeout (57014), which that budget set. A read that
 // read the bound on another clock gives nearly the whole bound; one given more than one budget, or
 // ended by its context, fails. The read gives its connection back, and Postgres frees its
-// backend: the pool then holds no more than the connections it held before the request, and no
-// backend of the test's database waits on a lock. The control is the first read, before the lock:
-// the same request answers 200. No document settles during the test (pastTheRun), so no write of
-// the server's own waits on refs beside the read.
+// backend: the request pool, which the read runs on, then holds no more than the connections it
+// held before the request, and no backend of the test's database waits on a lock. The control is
+// the first read, before the lock: the same request answers 200. No document settles during the
+// test (pastTheRun), so no write of the server's own waits on refs beside the read.
 //
 // The lock on refs, not the bound's length, ends the statement: it holds the statement until the
 // statement_timeout the read set, which Postgres keeps on its own clock in another process, so how
@@ -438,14 +438,14 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	holdLock(t, database, "lock table refs in access exclusive mode")
-	acquired := database.Pool.Stat().AcquiredConns()
+	acquired := deps.Store.Pool.Stat().AcquiredConns()
 	held, release := trace.holdBegin(t)
 	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
@@ -466,8 +466,8 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 		AcquiredConns int32
 		LockWaiters   int
 	}
-	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
-		reading := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), LockWaiters: lockWaiters(t, database)}
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the request pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
+		reading := freed{AcquiredConns: deps.Store.Pool.Stat().AcquiredConns(), LockWaiters: lockWaiters(t, database)}
 		return reading, reading.AcquiredConns <= acquired && reading.LockWaiters == 0
 	})
 }
@@ -684,10 +684,10 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 // database rather than by a lock there: Postgres counts a statement_timeout on its own clock from
 // the statement's start, so a statement a lock held in the database while the test moved the
 // clock would be cut at its 2 s budget by a test slow to let it go, and the read would end on the
-// out statement. The read gives its connection back: the pool then holds exactly the connections
-// it held with events locked, the lock's own among them. That count is taken after CORE's
-// term-statistics refresh ends, so it cannot return a connection during the read. The control is
-// the first read, before the lock: the same request answers 200.
+// out statement. The read gives its connection back: the request pool, which the read runs on,
+// then holds exactly the connections it held with events locked. That count is taken after CORE's
+// term-statistics refresh ends, so no work the creates started runs beside the read. The control
+// is the first read, before the lock: the same request answers 200.
 //
 // The lock on events, not the bound's length, ends the loader's statement: it holds the statement
 // until the statement_timeout the read set, which Postgres keeps on its own clock in another
@@ -700,7 +700,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	// No document settles during the test (pastTheRun), so no write of the server's own waits on
 	// events with a connection of the pool.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -712,12 +712,12 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	// The creates' related-item checks start CORE's refresh on this registered server. It holds
-	// a pool connection until its transaction ends; wait before recording the pool's count.
+	// a connection until its transaction ends; wait for it before recording the count.
 	awaitTermStatsRefresh(t, served, "CORE")
 
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
-	acquired := database.Pool.Stat().AcquiredConns()
+	acquired := deps.Store.Pool.Stat().AcquiredConns()
 	held, release := trace.holdRead(t)
 	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
@@ -737,8 +737,8 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 		t.Errorf("references with events locked gave its statements the budgets %v, want %s for the out statement and %s for every statement after it: one budget of %s, all but %s of it spent on the server's clock before the out statement ran",
 			budgets, whole, left, referencesClosureBound, readBoundLeft)
 	}
-	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
-		conns := database.Pool.Stat().AcquiredConns()
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the request pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
+		conns := deps.Store.Pool.Stat().AcquiredConns()
 		return conns, conns == acquired
 	})
 }

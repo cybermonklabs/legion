@@ -659,7 +659,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
+	tx, err := server.beginKeywordRead(store.WithViewer(ctx, *model.ServerViewer), searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}

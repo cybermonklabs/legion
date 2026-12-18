@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A held send whose whole delivery cannot read the copy rule waits as a send behind an earlier
@@ -80,7 +82,7 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 		t.Fatalf("the sender records the first's claim as %v (unsure %t) while its row carries %v, want the claim its try took, held",
 			recorded, unsure, row)
 	}
-	sender.refreshHeldClaims(context.Background())
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	again := attemptClaimedAt(t, database, first, "session:s1")
 	if refreshed, _ := recordedClaim(sender, key); !again.After(row) || !refreshed.Equal(again) {
 		t.Fatalf("after a refresh the first's row carries %v (was %v) and the sender records %v, want the claim written again and recorded",

@@ -555,13 +555,13 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	start := make(chan struct{})
 	var booted sync.WaitGroup
 	for _, process := range boots {
-		pool := storetest.Leases(t, process.deps.Store.Pool)
+		pool := storetest.Leases(t, process.deps.System.Pool)
 		booted.Go(func() {
 			<-start
 			rule, err := RunParentStatusFixAtBoot(t.Context(), process.deps, pool, true)
 			process.on, process.err = rule.On(), err
 			// What the process reads the moment it answers: the record is there.
-			process.recorded, process.err = readRecorded(process.deps.Store, process.err)
+			process.recorded, process.err = readRecorded(process.deps.System, process.err)
 		})
 	}
 	close(start)

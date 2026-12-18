@@ -366,12 +366,24 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	`, arguments...)
 }
 
-// readEventsAfterID reads one page of the global event log in id order: at most limit of the
-// events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
-// cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
-// where every event is final: no lower id the page skipped can commit later.
+// readEventsAfterID reads one page of the global event log in id order (readEventLog), with each
+// ask event's read-time fields and each post's marks read on the request store, under the viewer
+// ctx carries.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
+	events, err := readEventLog(ctx, s.deps.Store.Pool, after, through, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.attachEventFields(ctx, s.deps.Store.Pool, who, events)
+}
+
+// readEventLog reads one page of the global event log on q in id order: at most limit of the
+// events whose ids are in (after, through], as their rows hold them, under the viewer ctx carries.
+// Ids are not commit order, so a reader that moves its cursor to a page's last row passes a through
+// at or below the safe horizon (events.Horizon), where every event is final: no lower id the page
+// skipped can commit later.
+func readEventLog(ctx context.Context, q store.Queryer, after, through int64, limit int) ([]model.Event, error) {
+	return scanEventRows(ctx, q, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		order by e.id asc limit $3
 	`, after, through, limit)
@@ -475,7 +487,28 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 // and each post's marks read on the same pool: the request store's for a request's read, the
 // system store's for the relay's page of the whole log.
 func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := pool.Query(ctx, query, arguments...)
+	events, err := scanEventRows(ctx, pool, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	return s.attachEventFields(ctx, pool, who, events)
+}
+
+// attachEventFields adds to events each ask event's read-time fields and each post's marks, read
+// on pool.
+func (s *server) attachEventFields(ctx context.Context, pool *store.Pool, who model.Actor, events []model.Event) ([]model.Event, error) {
+	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
+		return nil, err
+	}
+	if err := s.attachPostMarks(ctx, pool, events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanEventRows reads the events query selects on q, as their rows hold them.
+func scanEventRows(ctx context.Context, q store.Queryer, query string, arguments ...any) ([]model.Event, error) {
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -514,12 +547,6 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
-	}
-	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
-		return nil, err
-	}
-	if err := s.attachPostMarks(ctx, pool, events); err != nil {
-		return nil, err
 	}
 	return events, nil
 }

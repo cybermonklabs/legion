@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,8 +36,11 @@ type sentStatement struct {
 
 // statementCounter records every statement the connections of one store send, a pipeline's one
 // by one (pgx.QueryTracer and pgx.BatchTracer), so a test counts the statements of some text a
-// request sent. It is installed on the store's connection configuration, and every pool the store
-// opens later is opened from a copy of it, so it sees the shared pool and the rooms pool alike.
+// request sent. Of a request pool's pipeline it records the caller's statements alone
+// (store.RequestPipeline), as a pool with no viewer would have sent them, and not the begin, the
+// viewer's settings and the commit the pool sends around them. It is installed on the store's
+// connection configuration, and every pool the store opens later is opened from a copy of it, so it
+// sees the shared pool, the rooms pool and the request pool alike.
 type statementCounter struct {
 	mu   sync.Mutex
 	sent []sentStatement
@@ -56,8 +60,9 @@ func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (c *statementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, queued := range data.Batch.QueuedQueries {
-		c.record(sentStatement{sql: queued.SQL, args: queued.Arguments})
+	queued, _ := store.RequestPipeline(data.Batch)
+	for _, query := range queued {
+		c.record(sentStatement{sql: query.SQL, args: query.Arguments})
 	}
 	return ctx
 }

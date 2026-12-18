@@ -8,19 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// asStatements is a tracer that is no pgx.BatchTracer, shown the statement a request pool's
-// pipeline carries alone (store.RequestPipeline) as a pool with no viewer would have sent it: the
-// statement's start when the pipeline starts, so the tracer holds or fails it before it is sent,
-// and its end when its result is read, or at the pipeline's end when it is never read. A pipeline
-// carrying a caller's batch of several statements, and every other batch, it is not shown, as pgx
-// shows no batch to such a tracer. A caller's batch of one statement is shown as that statement
-// sent alone: the round trip is the same one.
+// asStatements shows a tracer that is no pgx.BatchTracer the statement a request pool's pipeline
+// carries alone (store.RequestPipeline), as a pool with no viewer would have sent it: its start as
+// the pipeline starts, so the tracer can hold or fail it before it is sent, and its end when its
+// result is read or the pipeline ends. A caller's batch of one statement shows as that statement,
+// the same round trip; any other batch shows nothing, as pgx shows none to such a tracer.
 type asStatements struct {
 	pgx.QueryTracer
 }
 
-// pipelinedStatement is the statement of a pipeline an asStatements tracer has been shown the start
-// of, until it is shown its end.
+// pipelinedStatement is the statement an asStatements tracer was shown the start of.
 type pipelinedStatement struct {
 	sql   string
 	ended bool
@@ -56,9 +53,8 @@ func (s asStatements) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pg
 }
 
 // statementsOfPipelines is tracer as a test's pool installs it (reopenedPool): itself where it is a
-// pgx.BatchTracer, which sees each pipeline as the batch it is, else shown each statement a request
-// pool pipelines alone (asStatements). A tracer that is no BatchTracer implements no other pgx
-// tracer interface in these tests, so the wrapper hides none.
+// pgx.BatchTracer, else wrapped in asStatements. No tracer of these tests that is no BatchTracer
+// implements another pgx tracer interface, so the wrapper hides none.
 func statementsOfPipelines(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if tracer == nil {
 		return nil

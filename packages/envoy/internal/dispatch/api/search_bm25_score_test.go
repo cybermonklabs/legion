@@ -492,7 +492,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		return values
 	}
 	defaults := settingsOf(w.database.Pool)
-	tx, err := w.served.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
+	tx, err := w.served.beginKeywordRead(store.WithViewer(ctx, *model.ServerViewer), searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, searchStatementBound)
 	if err != nil {
 		t.Fatal(err)
 	}

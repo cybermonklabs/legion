@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Every request's SQL runs as the role `dispatch_app` under its caller's viewer, on a request pool
+  of 48 connections that `envoy-dispatch` opens beside a system pool of 16 (64 in all, as before).
+  The boot stops unless `dispatch_app` is no superuser, has no `BYPASSRLS` and owns no table, and
+  `/healthz` reports what it read of the role as `request_role`. The server's own work stays on the
+  system pool as the owner. Each statement under a viewer sets the role and six transaction-local
+  `dispatch.viewer_*` settings in the round trip of its own transaction. Row security still admits
+  every row, so no answer changes. A route names the owner operations its handler may make
+  (`OwnerRules`), and any other one fails. A row a policy refuses answers `404 NOT_FOUND` as a
+  missing row does, and a privilege `dispatch_app` lacks answers `500 INTERNAL` and logs the
+  table. A change of a person's member kind or a token's projects notifies
+  `dispatch_access_changed` (migrations `20261218185814` and `20261218185815`). Rollback: an image
+  rollback to the release before, which runs every statement as the owner.
+time: 2026-12-18T20:04:33Z
+custom:
+  Issue: INFRA-6168

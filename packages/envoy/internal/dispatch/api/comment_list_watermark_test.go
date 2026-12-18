@@ -75,7 +75,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target)
 	lastSeq := issueLastSeq(t, database, issue.Key)
 
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -109,7 +109,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment whose delivery is about to be resolved.")
 	target := commentListOf(issue.Key)
 
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -383,7 +383,7 @@ func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
 	target := commentListOf(issue.Key)
 	before := commentListValidator(t, handler, target, "GET "+target)
 	start := commentWatermark(t, database, issue.Key)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 
 	writer, err := database.Pool.Begin(ctx)
 	if err != nil {

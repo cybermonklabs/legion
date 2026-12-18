@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -460,7 +461,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 // allocates nothing more is not in it.
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := corpus.server.readPriorities(ctx, []string{}, summary); err != nil {
@@ -505,7 +506,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 // then what is between the two readings is not the relations alone.
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {
@@ -749,7 +750,9 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 
 // speedTrace is roundTrips (issue_read_batch_test.go), which counts the round trips a counted
 // request sends, keeping as well every statement of that request, a batch's one by one, with the
-// arguments it was sent with, so countSpeedRequest can count the work of each.
+// arguments it was sent with, so countSpeedRequest can count the work of each. Of a request
+// pool's pipeline (store.RequestPipeline) it keeps the caller's statements alone, as a pool with
+// no viewer sends them, and not the begin, the viewer's settings and the commit around them.
 type speedTrace struct {
 	roundTrips
 	sent []speedStatement
@@ -785,8 +788,26 @@ func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, 
 	return s.roundTrips.TraceQueryStart(ctx, connection, data)
 }
 
+// TraceBatchStart keeps the caller's statements of a request pool's pipeline and marks the
+// batch's context, which pgx hands TraceBatchQuery, so none of the pipeline's statements is kept
+// again there.
+func (s *speedTrace) TraceBatchStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if queued, pipelined := store.RequestPipeline(data.Batch); pipelined {
+		for _, statement := range queued {
+			s.keep(ctx, statement.SQL, statement.Arguments)
+		}
+		ctx = context.WithValue(ctx, keptPipeline{}, true)
+	}
+	return s.roundTrips.TraceBatchStart(ctx, connection, data)
+}
+
+// keptPipeline marks the context of a batch whose statements TraceBatchStart kept.
+type keptPipeline struct{}
+
 func (s *speedTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	s.keep(ctx, data.SQL, data.Args)
+	if ctx.Value(keptPipeline{}) == nil {
+		s.keep(ctx, data.SQL, data.Args)
+	}
 }
 
 // speedScan is the Go side of one page's read by one statement text: the objects one read
@@ -805,7 +826,7 @@ type speedScan struct {
 // allocates nothing more is not in it.
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
@@ -900,7 +921,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 // them. The issue below it inherits all twenty, which is the walk the measurement is of.
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(store.WithViewer(context.Background(), *model.ServerViewer), query, arguments)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}

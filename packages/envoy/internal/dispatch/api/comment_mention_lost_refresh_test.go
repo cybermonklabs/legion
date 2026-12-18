@@ -131,7 +131,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 		{name: "two leases with no refresh, then the refresh's answer is lost after it commits", age: 2 * model.DeliveryClaimLapse, lose: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := store.WithSystemWork(context.Background())
 			database := storetest.Open(t)
 			lossy := &lossyConns{}
 			config := database.Pool.Config()

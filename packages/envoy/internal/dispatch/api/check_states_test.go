@@ -217,7 +217,11 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, r.stored.hooks())
+	// The settler is the server's own work, whose statements run on the system pool
+	// (Background.RunCheckStates marks its context); a test drives it on contexts of its own.
+	deps := r.served.deps
+	deps.Store = deps.System
+	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, r.stored.hooks())
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.

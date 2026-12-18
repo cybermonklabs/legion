@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -72,25 +73,28 @@ var prioritiesReadPlans = []prioritiesReadPlan{
 // warm the caches and choose nothing.
 const prioritiesReadWarmReads = 10
 
-// prioritiesReadServer is a server over the corpus whose pool holds one connection, which runs
-// every statement under plan: store is that pool, which every read of handler runs on, and trace
-// sees what a counted request sends. The connection also runs with
-// pg_stat_statements.track_planning on, so the database's time of a read counts the planning a
-// plan made for its values pays on every run.
+// prioritiesReadServer is a server over the corpus whose pools hold one connection each, which
+// runs every statement under plan: store is the server's request store, whose one connection
+// every read of handler runs on as dispatch_app, system is its system store, whose one connection
+// the sight gate's resolve runs on as the owner (access.Resolve), and trace sees what a counted
+// request sends. The connections also run with pg_stat_statements.track_planning on, so the
+// database's time of a read counts the planning a plan made for its values pays on every run.
 type prioritiesReadServer struct {
 	plan    prioritiesReadPlan
 	handler http.Handler
 	store   *store.Store
+	system  *store.Store
 	trace   *speedTrace
 }
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
-// (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
-// the fill of priority_members (buildPrioritiesReadCorpus), so the server reads the stored
-// membership: it reads the fill's record once and keeps the answer (priorityMembersFilled), which
-// a deployment's first read after it starts pays, and this reads it here, before the first counted
-// read, so every read counted and timed is the steady state's. It stops the test unless the server
-// reads the fill done.
+// (withJITOff), and stops the test unless its request store's connection does and runs plan's
+// mode: the request store is opened beside held, from its configuration, so it holds one
+// connection under the same settings. The corpus ran the fill of priority_members
+// (buildPrioritiesReadCorpus), so the server reads the stored membership: it reads the fill's
+// record once and keeps the answer (priorityMembersFilled), which a deployment's first read after
+// it starts pays, and this reads it here, before the first counted read, so every read counted
+// and timed is the steady state's. It stops the test unless the server reads the fill done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -102,17 +106,18 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
-	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
+	handler, served, deps, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	requests := deps.Store
+	requireReadCorpusJITOff(t, requests, "the one connection the reads under "+plan.called+" run on")
 	var mode string
-	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
+	if err := requests.Pool.QueryRow(store.WithViewer(context.Background(), *model.ServerViewer), "show plan_cache_mode").Scan(&mode); err != nil {
 		t.Fatalf("show plan_cache_mode on the connection of %s: %v", plan.called, err)
 	}
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
 	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{plan: plan, handler: handler, store: requests, system: served, trace: trace}
 }
 
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
@@ -239,13 +244,13 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 	return named
 }
 
-// requirePlansRun stops the test unless the connection ran each statement at least runs times,
-// every time under the plan it forces: a reading of a run under another plan is no reading of
-// this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
-// its plans.
+// requirePlansRun stops the test unless the request store's connection ran each statement at
+// least runs times, every time under the plan it forces: a reading of a run under another plan is
+// no reading of this one. Every statement of the read takes a parameter, so plan_cache_mode
+// decides each of its plans.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
@@ -338,17 +343,23 @@ func percentOf(part, whole float64) float64 {
 	return 100 * part / whole
 }
 
-// explain runs statement on the forced plan's connection under EXPLAIN (ANALYZE, BUFFERS), with
-// the arguments it was sent with, prepared so the plan is the one the connection's mode forces,
-// and reads its plan. A plan that reads no shared buffer was not read, and stops the test.
+// explain runs statement under EXPLAIN (ANALYZE, BUFFERS), with the arguments it was sent with,
+// prepared so the plan is the one the connection's mode forces, and reads its plan. It runs on the
+// connection, and as the role, that ran the statement for a request: the sight gate's resolve on
+// the system store's as the owner, the read's own on the request store's in a transaction under a
+// viewer, as dispatch_app. A plan that reads no shared buffer was not read, and stops the test.
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := s.store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection of %s: %v", s.plan.called, err)
+	ran := s.store
+	if isViewerResolve(statement.sql) {
+		ran = s.system
 	}
-	defer connection.Release()
+	connection, err := ran.Pool.Begin(store.WithViewer(ctx, *model.ServerViewer))
+	if err != nil {
+		t.Fatalf("begin on the connection of %s: %v", s.plan.called, err)
+	}
+	defer connection.Rollback(ctx)
 	if _, err := connection.Exec(ctx, "prepare priorities_read_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare %s: %v", statement.name, err)
 	}

@@ -260,9 +260,9 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	counted, batched := counter.takeBatched()
 	var reads, writes int
-	for _, statement := range counted {
+	for _, statement := range append(counted, batched...) {
 		switch {
 		case strings.Contains(statement, "from text_trees"):
 			reads++
@@ -310,7 +310,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("roll the read-only transaction back: %v", err)
 	}
 
-	served.storeBodyDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.storeBodyDisplayTrees(store.WithViewer(context.Background(), *model.ServerViewer), "the same texts outside it", body)
 	served.detached.Wait()
 	if _, stored := storedBodyTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)

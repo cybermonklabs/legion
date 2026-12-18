@@ -91,7 +91,7 @@ func (startup *startupState) configureRuntime() {
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
 	requestIdentity, signIn := startup.requestIdentity, startup.signIn
-	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
+	database, requests, serverURL, documentService := startup.database, startup.requests, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
@@ -164,7 +164,7 @@ func (startup *startupState) configureRuntime() {
 		Sessions:       sessions,
 		Identity:       requestIdentity,
 		SignIn:         signIn,
-		Store:          database,
+		Store:          requests,
 		System:         database,
 		ServerURL:      serverURL,
 		Docs:           documentService,

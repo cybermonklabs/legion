@@ -908,15 +908,21 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 // background is the Background of s, which Register answers.
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		ArmExit:                   s.natsExit.arm,
-		ResumeDeliveries:          s.resumeOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		EventHorizon:              s.horizon,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		Wait:             s.waitBackground,
+		ArmExit:          s.natsExit.arm,
+		ResumeDeliveries: func(ctx context.Context) error { return s.resumeOwedDeliveries(store.WithSystemWork(ctx)) },
+		EventHead:        s.eventFeedHead,
+		EventHorizon:     s.horizon,
+		RunCheckStates: func(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+			s.runCheckStates(store.WithSystemWork(ctx), leases, wake)
+		},
+		PostSystemMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
+		},
+		RunGitHubSnippetEvictions: func(ctx context.Context, wake <-chan struct{}) {
+			s.runGitHubSnippetEvictions(store.WithSystemWork(ctx), wake)
+		},
+		PrepareOpenAPI: s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1180,6 +1186,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.Store != nil && deps.System == nil {
 		panic("api.Register: Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)")
 	}
+	// Every context taken from lifetime - the hub's, the relay's, the mention sender's, each run
+	// detached onto it (postContext) - is the server's own work, whose statements on the request
+	// store run on the system pool; a request clears the mark (routeContext, trackTransactions).
+	lifetime = store.WithSystemWork(lifetime)
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
@@ -1556,20 +1566,23 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
-// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
+// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets. It clears
+// the system-work mark (store.WithoutSystemWork), as routeContext does: a request is never the
+// server's own work, so a statement it sends with no viewer is refused.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(poolguard.WithTransactionTracking(store.WithoutSystemWork(r.Context()))))
 	}
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (resultsCaller, deriveCIResults).
+// request: transaction tracking, as trackTransactions marks it, the system-work mark cleared, as
+// there, and every call to GitHub the row makes tagged as the API's (GitHubCaller), as
+// TagGitHubCalls tags it. The results read tags its own calls narrower (resultsCaller,
+// deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(store.WithoutSystemWork(r.Context())), GitHubCaller)))
 	}
 }
 

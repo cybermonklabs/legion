@@ -890,13 +890,15 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App. The App reads
 // every repository it is installed on for whoever asks, and no project's access list governs a
 // repository, so a restricted member, who sees only the projects whose lists name them, is refused
-// 403 RESTRICTED_MEMBER, and every other person is served as before.
+// 403 RESTRICTED_MEMBER, and every other person is served as before. The member kind is read on
+// the system store, as the API reads a caller's access: it is read before any viewer exists, and
+// this route is no row of the API's route table, so its request carries none.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	login, ok := r.login(w, req)
 	if !ok {
 		return
 	}
-	if database := r.ctx.apiDeps.Store; database != nil {
+	if database := r.ctx.apiDeps.System; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)

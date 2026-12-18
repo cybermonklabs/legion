@@ -182,16 +182,31 @@ func countedRequest[T any](t *testing.T, handler http.Handler, subject, path str
 // pipelined batch included: roundTrips counts a batch as one round trip and never names what it
 // holds (issue_read_batch_test.go), and a write hidden in one would be a write this test must
 // see. It is that counter with its two batch calls answered otherwise: the batch itself is no
-// statement, and each statement inside it is one. take, record and what a request runs outside
-// a batch are the counter's own.
+// statement, and each statement inside it is one. Of a request pool's pipeline
+// (store.RequestPipeline) it records the caller's statements alone, as a pool with no viewer sends
+// them, and not the begin, the viewer's settings and the commit around them. take, record and what
+// a request runs outside a batch are the counter's own.
 type sentStatements struct{ roundTrips }
 
-func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
+// pipelinedBatch marks the context of a request pool's pipeline, whose caller's statements
+// sentStatements recorded as the pipeline started.
+type pipelinedBatch struct{}
+
+func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	if !pipelined {
+		return ctx
+	}
+	for _, statement := range queued {
+		s.record(ctx, statement.SQL)
+	}
+	return context.WithValue(ctx, pipelinedBatch{}, true)
 }
 
 func (s *sentStatements) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	s.record(ctx, data.SQL)
+	if ctx.Value(pipelinedBatch{}) == nil {
+		s.record(ctx, data.SQL)
+	}
 }
 
 // itemWindowIDs is the id suffix of each embedding window the item holds, in id order.

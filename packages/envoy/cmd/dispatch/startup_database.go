@@ -63,6 +63,16 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// The request pool opens after the migrations, which make its role, and refuses the boot
+	// unless that role is dispatch_app, no superuser, without BYPASSRLS and owning no relation of
+	// schema public (store.OpenRequestPool). database's Close closes it.
+	requestPool, err := store.OpenRequestPool(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: open the request pool", "error", err)
+		os.Exit(1)
+	}
+	requests := *database
+	requests.Pool = requestPool
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
@@ -240,6 +250,7 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
+	startup.requests = &requests
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince

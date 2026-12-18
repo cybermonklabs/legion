@@ -119,7 +119,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	server := directServer(deps)
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	issue := createInteractionIssue(t, handler, "PAGE", "A person's page", "# Spec\n\nA passage.\n")
 	public := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark alice wrote for everyone."}, "alice")
 	alicesPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A remark alice keeps.")

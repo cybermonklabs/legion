@@ -118,32 +118,21 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 **A request runs as `dispatch_app` under the viewer its context carries.**
 `Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
-`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses, closing it, unless the role one of its connections runs as is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`; `Pool.RequestRole` answers what that read found.
-Each of its connections runs `set role dispatch_app` when it connects.
-Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement (`ViewerSettingsSQL`): `set_config('role', 'dispatch_app', true)` and the six viewer settings `dispatch.viewer_sees`, `dispatch.viewer_person`, `dispatch.viewer_open`, `dispatch.viewer_session`, `dispatch.viewer_hidden` and `dispatch.viewer_every_project`, each local to the transaction.
-A viewer whose project keys hold a comma, or whose settings hold a NUL byte, is refused before any SQL.
-A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection, and the pool reads the commit's answer once the rows close, the row is scanned, the statement returns or the batch closes.
-A statement that fails leaves its transaction failed, and the pool rolls it back on the same connection before it gives the connection back.
-A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings in the round trip of its begin, two round trips more than on the system pool.
-`Begin` and `BeginTx` send the settings in the round trip of the begin, and so does the read-only transaction of each statement at a cut.
-`BeginViewed` opens such a transaction under the viewer it is given, on the system pool or a request pool, whatever viewer or mark the context carries.
-Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool it was opened beside; a viewer wins over the mark.
-`WithoutSystemWork` clears the mark, and `RequireViewer` refuses a context with no viewer whatever its mark.
-The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings, so `Migrate`, which takes a connection of its own, runs on the system pool alone.
+`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses unless that role is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Under a viewer (`WithViewer`), the request pool begins each transaction with one settings statement (`ViewerSettingsSQL`), which sets the role and the six `dispatch.viewer_*` settings, each local to the transaction.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection.
+A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings, two round trips more than on the system pool, as each statement at a cut does.
+Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool; a viewer wins over the mark.
+The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
 The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
-The system pool closes the request pools opened beside it and counts their connections in `Use`.
 Each table's policy calls a class wrapper of `20261216193502_viewer_functions` whose body is `select true`, so the request role reads and writes every row the owner does.
 
-`AsOwner` runs a rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of a viewer that reads every row (`model.Viewer.ReadsEveryRow`), it switches nothing.
-`AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own, whose settings statement sets the role to `none` where it would set `dispatch_app`.
-`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
-Each of the three takes the rule it runs (`OwnerRule`).
+`AsOwner`, `AsOwnerIn` and `QueueAsOwner` run a rule (`OwnerRule`) as the owner inside a request's work and put `dispatch_app` back after it, also when it fails; on another role, or for a viewer that reads every row (`model.Viewer.ReadsEveryRow`), they switch nothing.
+A failure between a switch to the owner and the switch back rolls the transaction back.
 Under a context that carries owner rules (`WithOwnerRules`), which a route's declaration in the API's route table names, a rule they do not name fails with `ErrOwnerRuleNotNamed` before any statement is sent; a context with no rules, the server's own work, checks nothing.
 
 `PoolSizes.Request` and `PoolSizes.System` size the two pools: 48 and 16 in production, both counted in `ConnectionsPerProcess`.
 The request pool keeps two connections open while it is idle (`requestPoolMinConns`), for the two reads of a hedged search.
-`Open` with `WithPoolBudget` scales both to the test process's budget (`ScaledPoolSizes`), each to no fewer than two, and `OpenRequestPool` takes the request pool's size from the system pool's `Sizes`.
-`storetest.Request` is a test's request store beside its database, of no more connections than the database's own pool, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.

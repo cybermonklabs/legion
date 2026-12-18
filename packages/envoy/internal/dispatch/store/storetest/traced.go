@@ -21,12 +21,9 @@ import (
 // with and whatever change configure makes to a copy of it, and closes it after t ends
 // (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
 // may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess. It copies the system pool's configuration alone and fails t
-// on a request pool (store.OpenRequestPool), whose copy would run as dispatch_app with none of its
-// wrapper: a test that needs a request pool of its own shape opens one beside the reopened system
-// pool (Request). A tracer configure installs that is no pgx.BatchTracer is shown each statement a
-// request pool sends alone under a viewer, which goes as a pipeline, as a pool with no viewer
-// would have sent it (statementsOfPipelines).
+// SingleConnection and SecondProcess. It refuses a request pool, whose copy would run as
+// dispatch_app with none of its wrapper, and wraps a tracer that is no pgx.BatchTracer
+// (statementsOfPipelines).
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	if pool.IsRequest() {
@@ -66,12 +63,12 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
 // each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too, and so is a request pool
-// opened beside it (Request). Only the code under test is given it, so everything tracer sees is
-// that code's. pgx reports one query start per statement sent on its own and one batch start per
-// batch, whatever that batch holds, so a tracer that also implements pgx.BatchTracer counts a
-// read's round trips; a request pool's pipeline under a viewer is one batch, whose caller's
-// statements store.RequestPipeline reads.
+// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
+// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
+// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
+// implements pgx.BatchTracer counts a read's round trips.
+// A request pool opened beside it (Request) is traced too, its pipeline under a viewer one batch
+// whose caller's statements store.RequestPipeline reads.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -157,10 +154,8 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 	}
 }
 
-// StatementRecorder records the SQL of every statement run on the pool it traces (Traced): each
-// statement sent on its own, and of a request pool's pipeline (store.RequestPipeline) the caller's
-// statements, without the begin, the viewer's settings and the commit the pool sends around them.
-// A batch of any other sender it records nothing of.
+// StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
+// Of a request pool's pipeline it records the caller's statements alone (store.RequestPipeline).
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string

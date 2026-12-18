@@ -347,7 +347,7 @@ func (v Viewer) ReadsEveryRow() bool {
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
-var ServerViewer = &Viewer{Open: true, All: true}
+var ServerViewer = &Viewer{Open: true, All: true, EveryProject: true}
 
 // ServerReader is the server's own reader: an actor that proves no author and carries
 // ServerViewer, for a read the server makes for itself rather than for a caller.

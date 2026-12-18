@@ -28,7 +28,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		t.Fatalf("searchCountWorkMem = %q, want a `set local`, which ends with its transaction", searchCountWorkMem)
 	}
 	_, database, deps := newTestServer(t, testServerOptions{})
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	served := directServer(deps)
 	showWorkMem := func(t *testing.T, q queryer, where string) string {
 		t.Helper()
@@ -38,7 +38,7 @@ func TestOnlyAProjectScopedSearchOfThePresentGivesItsCountSixteenMegabytesOfWork
 		}
 		return memory
 	}
-	pooled := showWorkMem(t, database.Pool, "before any scan")
+	pooled := showWorkMem(t, deps.Store.Pool, "before any scan")
 	if pooled == searchCountWorkMemSize {
 		t.Fatalf("work_mem = %q on the pool before any scan, want a default other than a scoped search's, or this test reads nothing", pooled)
 	}

@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // successorLinkOf is a Link value naming target as the successor-version.
@@ -207,7 +209,7 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	ctx := context.Background()
-	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who flushes this?")
+	run, err := rig.server.recordGoingRequest(store.WithViewer(ctx, *model.ServerViewer), goingAsker, "", "who flushes this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}

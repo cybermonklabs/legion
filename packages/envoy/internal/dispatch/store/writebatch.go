@@ -27,56 +27,38 @@ import (
 // A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
 // the command bar that context names (Run), so a writer that queues on it reads the run off the
 // batch rather than off a context of its own: every statement of one write phase is made for one
-// run, or for none. It carries too whether the viewer of that context reads every row
-// (ReadsEveryRow), which a writer reads off the batch in the same way. The zero WriteBatch is made
-// for no run and for no viewer that reads every row.
+// run, or for none. The zero WriteBatch is made for no run.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
-	// sections is where each owner section (QueueAsOwner) starts and ends: the index of its switch
-	// to the owner and of its switch back, in the order queued.
+	// sections is each owner section's switch indexes (QueueAsOwner), in the order queued.
 	sections []ownerSection
-	// rules is the rule of each owner section queued since the last Send, in the order queued: a
-	// section queued inside another, and one that queued no statement, each among them. Send checks
-	// every one against the request's owner rules before it sends anything.
+	// rules is the rule of each owner section queued since the last Send, nested and empty ones
+	// included, which Send checks before it sends anything.
 	rules []OwnerRule
-	// owning is true while QueueAsOwner queues a section, so a section queued inside it is part of
-	// it.
+	// owning is true while QueueAsOwner queues a section, so a nested one is part of it.
 	owning   bool
 	run      string
 	everyRow bool
 }
 
-// ownerSection is one owner section of a write phase (QueueAsOwner): the indexes of its two
-// switches among the batch's statements.
+// ownerSection is the indexes of an owner section's two switches among the batch's statements.
 type ownerSection struct{ to, back int }
 
-// QueueAsOwner queues the statements queue puts on b to run as the table owner, inside the write
-// phase's own transaction and in its order: a switch to the owner before them,
-// `set_config('role', 'none', true)`, and the switch back to RequestRole after them, which reads
-// current_user again, both in the same pipelined batch. Send decides, as AsOwner does, whether the
-// transaction it is given needs the switch (switchesToOwner): only one of RequestRole whose viewer
-// does not read every row does, and on any other - the system pool's, one whose viewer reads every
-// row, one inside AsOwner's rule - Send sends neither switch, and the statements run as the
-// transaction runs. A section queued inside another is part of it.
-//
-// rule is the owner operation the section makes (OwnerRule). b keeps it, a nested section's
-// included, and Send checks each against the owner rules of the context it is given, as AsOwner
-// checks its own: where they do not name one, Send sends nothing and answers ErrOwnerRuleNotNamed,
-// before it decides on the switch.
+// QueueAsOwner queues the statements queue puts on b to run as the table owner, in the write
+// phase's own transaction and order, between a switch to the owner and a switch back to
+// RequestRole that reads current_user again. Send decides as AsOwner does whether the transaction
+// needs the switches (switchesToOwner), and sends neither where it does not. A nested section is
+// part of the one around it. Send checks rule, and each nested section's, against ctx's owner rules
+// before it sends anything (ErrOwnerRuleNotNamed).
 //
 // It is for the rows a request's own write derives from what the caller wrote, whose far end the
-// request role may not see or no row holds. No statement of a section returns a row the request
-// reads: what it writes is the hidden end's record of the caller's own write, and nothing of that
-// end comes back.
-//
-// A statement that fails aborts the transaction, so nothing after it runs, as the owner or
-// otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so
-// does any failure Send meets between a switch to the owner it sent and the switch back it has
-// read: Send then rolls the transaction back (rollbackBounded), as AsOwner does, so no later
-// statement of the caller's runs as the owner.
+// request role may not see or no row holds; no statement of a section returns a row the request
+// reads. A failure between a switch to the owner Send sent and the switch back it read, or a
+// switch back that leaves another role, rolls the transaction back, so no later statement runs as
+// the owner.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.rules = append(b.rules, rule)
 	if b.owning {
@@ -89,7 +71,6 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	queue(b)
 	b.owning = false
 	if b.batch.Len() == section.to+1 {
-		// The section holds no statement: neither switch is queued.
 		b.batch.QueuedQueries, b.builds = b.batch.QueuedQueries[:section.to], b.builds[:section.to]
 		return
 	}
@@ -127,13 +108,11 @@ func RunOf(ctx context.Context) string {
 }
 
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
-// carries (RunOf), which the batch keeps for every statement queued on it (Run), and it keeps
-// whether the viewer ctx carries reads every row (ReadsEveryRow).
+// carries (RunOf), which the batch keeps for every statement queued on it (Run).
 func NewWriteBatch(ctx context.Context) WriteBatch {
 	batch := WriteBatch{run: RunOf(ctx)}
 	if viewed, ok := ctx.Value(viewerKey{}).(*viewerContext); ok {
-		// Every form of a viewer's settings carries the same answer (newViewerContext), and a
-		// viewer whose settings cannot be sent carries none, so it answers false.
+		// Every form carries the same answer; a viewer whose settings cannot be sent answers false.
 		batch.everyRow = viewed.settings[asRequestRole].readsEveryRow()
 	}
 	return batch
@@ -142,16 +121,10 @@ func NewWriteBatch(ctx context.Context) WriteBatch {
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
 
-// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row
-// (model.Viewer.ReadsEveryRow), to whom every policy passes every row. It is what
-// viewerSettings.readsEveryRow answers for that viewer, which is also what switchesToOwner reads
-// off a transaction the request pool began under that context. Where it is true, Send sends no
-// switch of an owner section (QueueAsOwner) on such a transaction, or on one the system pool began,
-// which runs as the owner: each section runs as the statements around it run. So a writer that
-// puts rows in an owner section only so that no policy filters them can queue those rows in its
-// other statements on such a batch. The zero WriteBatch answers false, and so does a batch built
-// for a context with no viewer or with a viewer whose settings cannot be sent: on such a batch a
-// writer keeps those rows in their owner sections.
+// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row, to whom
+// every policy passes every row. Send then switches no owner section, so a writer that puts rows in
+// an owner section only so that no policy filters them can queue them with its other statements.
+// The zero WriteBatch, and a batch built with no viewer, answers false.
 func (b *WriteBatch) ReadsEveryRow() bool { return b.everyRow }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
@@ -292,12 +265,8 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 //
-// A batch that holds an owner section (QueueAsOwner) checks the rule of each section first, nested
-// sections and sections that queued no statement among them, against the owner rules ctx carries
-// (WithOwnerRules): a rule they do not name fails Send with ErrOwnerRuleNotNamed, the batch sent
-// nothing and empty again. Then it asks whether tx needs the switch (switchesToOwner): where it
-// does not, the switches are dropped and nothing extra is sent; where it does, a failure between a
-// switch to the owner it sent and the switch back it read rolls tx back before Send returns it.
+// A batch with owner sections (QueueAsOwner) checks every section's rule first, so a refused one
+// sends nothing; where tx needs no switch (switchesToOwner) the switches are dropped.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	queued, builds, sections, rules := b.batch.QueuedQueries, b.builds, b.sections, b.rules
 	b.batch, b.builds, b.sections, b.rules = pgx.Batch{}, nil, nil, nil
@@ -366,15 +335,13 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// ownedSections is the owner sections of a batch Send switches, and which of them Send has read
-// back as RequestRole.
+// ownedSections is the owner sections Send switches, and which it has read back as RequestRole.
 type ownedSections struct {
 	sections []ownerSection
 	back     []bool
 }
 
-// watchSections has each section's switch back record, once Send has read it as RequestRole, that
-// the section is closed.
+// watchSections marks each section closed once Send has read its switch back as RequestRole.
 func watchSections(queued []*pgx.QueuedQuery, sections []ownerSection) *ownedSections {
 	owned := &ownedSections{sections: sections, back: make([]bool, len(sections))}
 	for index, section := range sections {
@@ -390,9 +357,8 @@ func watchSections(queued []*pgx.QueuedQuery, sections []ownerSection) *ownedSec
 	return owned
 }
 
-// abandon rolls tx back where Send fails, having sent the first sent statements of its batch, with
-// a switch to the owner among them whose switch back it has not read: tx may run as the owner, and
-// no later statement of the caller's may.
+// abandon rolls tx back where Send fails having sent a switch to the owner whose switch back it
+// has not read, since tx may still run as the owner.
 func (o *ownedSections) abandon(ctx context.Context, tx pgx.Tx, sent int) {
 	if o == nil {
 		return

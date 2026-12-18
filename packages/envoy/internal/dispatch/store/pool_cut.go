@@ -20,9 +20,7 @@ import (
 // transaction that Begin or BeginTx opens under a cut is read-only (Pool.begin). A statement of
 // Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on one pooled
 // connection, and so does a batch. The pool ends that transaction with a rollback when the
-// statement or the batch is done (rollbackBounded). On a request pool under a viewer, each of
-// these transactions begins with the viewer's settings in the round trip of its begin (beginOwn),
-// so a read at a past time runs as the request role under the viewer.
+// statement or the batch is done (rollbackBounded).
 //
 // A statement that Bind changes holds its cut in its text, so each new cut makes each of its
 // statements a new text. The pool sends such a statement with pgx.QueryExecModeCacheDescribe
@@ -32,14 +30,11 @@ import (
 // time, each with its own mode (cutBatchResults).
 //
 // This costs round trips. A statement of Query, QueryRow or Exec under a cut takes two more than
-// at the present: the begin and the rollback of its transaction. Under a viewer at the present the
-// begin and the commit go with the statement as one pipeline (viewer.go), but a bound statement
-// takes a mode of its own (boundArgs), which pgx reads for no statement of a batch, so at a cut
-// they take round trips of their own. A batch under a cut takes one round trip for each of its
-// statements, where pgx sends a whole batch in one. A batch that the pool sends takes two more for
-// its own transaction; a batch of a transaction runs in that transaction. A described statement
-// that the connection has not seen takes one more round trip for its description, at a cut as at
-// the present.
+// at the present: the begin and the rollback of its transaction. A batch under a cut takes one
+// round trip for each of its statements, where pgx sends a whole batch in one. A batch that the
+// pool sends takes two more for its own transaction; a batch of a transaction runs in that
+// transaction. A described statement that the connection has not seen takes one more round trip
+// for its description, at a cut as at the present.
 
 // readAtCut is the options of each transaction that the pool opens of its own under a cut.
 var readAtCut = pgx.TxOptions{AccessMode: pgx.ReadOnly}
@@ -67,10 +62,9 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own that
-// sends settings first where there are any. The rows hold the transaction's connection, and the
-// caller counts as holding it, until they close, as at the present (trackedRows). Their close
-// ends the transaction.
+// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own. The
+// rows hold the transaction's connection, and the caller counts as holding it, until they close,
+// as at the present (trackedRows). Their close ends the transaction.
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
@@ -92,8 +86,8 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, settings *viewerSet
 	}}, nil
 }
 
-// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own
-// that sends settings first where there are any, which the row's Scan ends (cutRow).
+// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own,
+// which the row's Scan ends (cutRow).
 func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) pgx.Row {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
@@ -106,8 +100,7 @@ func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, settings *viewer
 	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
 }
 
-// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own that sends
-// settings first where there are any.
+// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own.
 func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, sql string, args []any) (pgconn.CommandTag, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
@@ -122,9 +115,8 @@ func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, settings *viewerSett
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
-// in a read-only transaction of its own that sends settings first where there are any, which
-// Close ends (cutBatchResults). An empty batch sends nothing, so it goes to pgx as it is and opens
-// no transaction.
+// in a read-only transaction of its own, which Close ends (cutBatchResults). An empty batch sends
+// nothing, so it goes to pgx as it is and opens no transaction.
 func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
@@ -140,22 +132,20 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, settings *viewe
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
-// rollbackTimeout bounds every rollback the pool sends on a context the end of its caller's does
-// not end: the rollback of a read-only transaction the pool opened of its own under a cut, of the
-// transaction of a statement under a viewer that failed (endStatement), of a failed pipeline's
-// (statementPipeline.rollback) and of a transaction AsOwner fails (rollbackBounded). The rollback
-// is one round trip; a connection that has not answered it in a second is closed instead.
+// rollbackTimeout bounds each rollback the pool sends past its caller's end (rollbackBounded,
+// statementPipeline.rollback). The rollback is one round trip; a connection that has not
+// answered it in a second is closed instead.
 const rollbackTimeout = time.Second
 
-// rollbackBounded ends tx with a rollback and gives its connection back to the pool: a read-only
-// transaction that the pool opened of its own under a cut, which has nothing to commit; the
-// transaction of a statement under a viewer that failed (endStatement); and one that AsOwner or a
-// write phase's owner section fails. The rollback runs on a context that the end of ctx does not
-// end, bounded by rollbackTimeout: pgx closes the connection of a rollback whose context is
-// cancelled, so a request that ended while its statement ran would otherwise cost the pool that
-// connection. The rollback's error is not returned: what the statement read stands, and a rollback
-// that fails closes its connection (pgx), so no connection stays inside the transaction. A second
-// end finds the transaction closed and sends nothing.
+// rollbackBounded ends tx, a read-only transaction the pool opened of its own under a cut, and gives
+// its connection back to the pool. The transaction has nothing to commit, so it rolls back. The
+// rollback runs on a context that the end of ctx does not end, bounded by rollbackTimeout:
+// pgx closes the connection of a rollback whose context is cancelled, so a request that ended
+// while its statement ran would otherwise cost the pool that connection. The rollback's error is
+// not returned: what the statement read stands, and a rollback that fails closes its connection
+// (pgx), so no connection stays inside the transaction. A second end finds the transaction closed
+// and sends nothing.
+// It ends a transaction a failure left open the same way (endStatement, AsOwner, WriteBatch.Send).
 func rollbackBounded(ctx context.Context, tx pgx.Tx) {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
@@ -361,7 +351,7 @@ func (b *cutBatchResults) Close() error {
 	}
 	b.closed = true
 	if b.own {
-		endRead(b.ctx, b.tx)
+		rollbackBounded(b.ctx, b.tx)
 	}
 	return b.err
 }

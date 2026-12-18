@@ -175,7 +175,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 	}
 	sent = nil
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
+		store.WithSystemWork(context.Background()),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -247,7 +247,7 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 		t.Fatalf("load comment-created event: %v", err)
 	}
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
+		store.WithSystemWork(context.Background()),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -379,7 +379,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	session := "s1"
 	envelope := "stalled-envelope"
 	settled, err := stalled.completeCommentDelivery(
-		ctx, stored, model.CommentDelivery{
+		store.WithSystemWork(ctx), stored, model.CommentDelivery{
 			CommentID: stored.ID, Target: "session:s1", Attempt: 1, Delivery: "steer", SessionID: &session,
 		},
 		model.Actor{Kind: "user", ID: "alice"}, attemptClaim{attempt: 1, claimedAt: lapsed},

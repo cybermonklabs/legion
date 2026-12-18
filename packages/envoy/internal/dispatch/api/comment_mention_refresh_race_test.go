@@ -82,7 +82,7 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 		sender.mu.Unlock()
 		return refreshed, err
 	}
-	sender.refreshHeldClaims(context.Background())
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	sender.refresh = realRefresh
 
 	row := attemptClaimedAt(t, database, queued, "session:s1")
@@ -99,7 +99,7 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 			"own result over the repeat's claim", held, row)
 	}
 	since := databaseNow(t, database.Pool)
-	sender.refreshHeldClaims(context.Background())
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	if again := attemptClaimedAt(t, database, queued, "session:s1"); again.Equal(row) || again.Before(since) {
 		t.Fatalf("the claim on the queued attempt is %v after the next refresh, want it written again, at or after %v: "+
 			"left alone it lapses a lease later and the sweep may send it out of order", again, since)
@@ -183,7 +183,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				gated.Store(true)
 				refreshed := make(chan struct{})
 				go func() {
-					sender.refreshHeldClaims(context.Background())
+					sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 					close(refreshed)
 				}()
 				// The refresh holds its snapshot, the parked send in it.
@@ -195,7 +195,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				gated.Store(false)
 				letTryGo() // the try reads the rule alone and parks again
 			} else {
-				sender.refreshHeldClaims(context.Background())
+				sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 				go unpark()
 			}
 			testwait.Receive(t, "the send's park timer once its try read the rule alone", timers)
@@ -214,7 +214,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			// The next refresh judges the claim the row carries, written in the past, on the row's
 			// own lease, so it finds it live however long the row took since it was written.
 			since := databaseNow(t, database.Pool)
-			sender.refreshHeldClaims(context.Background())
+			sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 			if again := attemptClaimedAt(t, database, comment, "session:s1"); again.Equal(row) || again.Before(since) {
 				t.Fatalf("the parked send's claim is %v after the next refresh, want it written again, at or after %v", again, since)
 			}
@@ -336,7 +336,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 		{name: "a refresh whose answer is lost lands during the try, another as park waits for the lock, then one after the park", between: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := store.WithSystemWork(context.Background())
 			clock := clocktest.Held()
 			listener, state := newMentionListenerOn(t, clock.Now)
 			lapsed, lapse := lapsedStore(t)
@@ -480,7 +480,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 		{name: "the delivery sweep hands the send over while its try is in flight", handOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := store.WithSystemWork(context.Background())
 			clock := clocktest.Held()
 			listener, state := newMentionListenerOn(t, clock.Now)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the

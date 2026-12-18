@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The real-caller rule (realCallerSQL): GET /api/v1/search-records?real_callers=true keeps the
@@ -94,7 +95,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
+	if _, err := served.runSearch(store.WithViewer(context.Background(), *model.ServerViewer), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
 		viewer: everyProjectViewer,
 	}); err != nil {

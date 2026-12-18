@@ -609,6 +609,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
+	// Every request runs on a request pool beside database, as dispatch_app under its caller's
+	// viewer, as cmd/dispatch serves it, and database stays the system store, which the test's own
+	// statements and the server's own work run on. The pool closes in the last step atEnd runs,
+	// after the server's background work, so a stoppable server's leaves its database at stop.
+	requests := storetest.RequestClosedBy(t, database, atEnd)
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
@@ -656,7 +661,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
+		Store:            requests,
 		System:           database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
@@ -792,10 +797,13 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // directServer is a server a test calls a handler or a delivery step on directly, without the
 // mux: it runs on the dependencies of the server under test - the same store, listener, broker
 // and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
+// lifetime is context.Background() marked as the server's own work, as register marks its
+// lifetime: a related-item check it runs starts a statistics refresh and may retry its record on
+// that lifetime, which nothing here cancels, and on a request store those statements run on the
+// system pool. A handler the test calls on it directly runs under no viewer unless the test gives
+// its request one (store.WithViewer), as routeHandler does.
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	return &server{deps: deps, lifetime: store.WithSystemWork(context.Background())}
 }
 
 // oneStore is deps for a test's server of one database, whose Store the test made in the
@@ -1005,7 +1013,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 // bound is the test binary's deadline less testwait's margin.
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
+	rows, err := srv.deps.Store.Pool.Query(store.WithSystemWork(context.Background()), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
 	}

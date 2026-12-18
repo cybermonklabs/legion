@@ -405,13 +405,18 @@ type askRepairHookAnswer struct {
 // run it for every candidate issue, and answers the asks it opened again. Test-only: mounted by
 // routes() only when Deps.TestHooksEnabled is set, so a driver can hold the repair to its rules
 // for an issue it set up, which no route starts otherwise (RunIssueAskRepair). It runs in this
-// process alone: the repair reads and writes only the database, under the issue's owner lock.
+// process alone: the repair reads and writes only the database, under the issue's owner lock. The
+// repair is the server's own work, as the passes it stands for are, so it runs on the server's
+// lifetime (postContext) and ends when the request does.
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
+	ctx, cancel := context.WithCancel(s.postContext())
+	defer cancel()
+	defer context.AfterFunc(r.Context(), cancel)()
+	if _, err := s.repairIssueAsksOf(ctx, r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

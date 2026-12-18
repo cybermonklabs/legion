@@ -744,7 +744,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if got := opened.Pool.Sizes(); got != want {
 				t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q: the server opened its pools at %+v, want %+v", value, got, want)
 			}
-			for name, cfg := range map[string]*pgxpool.Config{"shared": opened.Pool.Config(), "rooms": rooms.Config()} {
+			for name, cfg := range map[string]*pgxpool.Config{"system": opened.Pool.Config(), "rooms": rooms.Config()} {
 				if cfg.MaxConnIdleTime != 7*time.Minute || cfg.HealthCheckPeriod != 13*time.Second {
 					t.Errorf("DISPATCH_TEST_POOL_BUDGET=%q with idle unset on %s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want the URL's 7m and 13s",
 						value, name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod)

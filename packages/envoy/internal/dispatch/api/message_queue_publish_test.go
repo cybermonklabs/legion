@@ -296,7 +296,7 @@ func TestDispatchDeliverySweepResumesAMessageLeftPendingAtExit(t *testing.T) {
 	}
 	successor := register(http.NewServeMux(), ctx, deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, successor) })
-	if err := successor.resumeOwedDeliveries(ctx); err != nil {
+	if err := successor.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
 		t.Fatalf("sweep the attempt the exiting sender left: %v", err)
 	}
 

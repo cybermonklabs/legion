@@ -298,8 +298,8 @@ func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
 // The settings are local to the transaction, so the connection goes back to the pool without them.
 func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	ctx := context.Background()
+	_, _, deps := newTestServer(t, testServerOptions{})
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name  string
@@ -339,7 +339,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 				t.Fatalf("roll the meaning transaction back: %v", err)
 			}
 			var pooled, pooledCheck string
-			if err := database.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
+			if err := deps.Store.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
 				current_setting('client_connection_check_interval')`).Scan(&pooled, &pooledCheck); err != nil {
 				t.Fatalf("read statement_timeout and client_connection_check_interval outside a meaning transaction: %v", err)
 			}
@@ -357,9 +357,9 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 // connection goes back to the pool without them.
 func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	ctx := context.Background()
-	defaultTimeout, defaultCheck := showSearchScanSettings(t, database.Pool, "before the keyword scan")
+	_, _, deps := newTestServer(t, testServerOptions{})
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
+	defaultTimeout, defaultCheck := showSearchScanSettings(t, ctx, deps.Store.Pool, "before the keyword scan")
 	if defaultTimeout == "15s" || defaultCheck == "1s" {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
@@ -370,7 +370,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if timeout, check := showSearchScanSettings(t, tx, "inside the keyword scan"); timeout != "15s" || check != "1s" {
+	if timeout, check := showSearchScanSettings(t, ctx, tx, "inside the keyword scan"); timeout != "15s" || check != "1s" {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q in the keyword statement's "+
 			"transaction, want 15s and 1s", timeout, check)
 	}
@@ -378,7 +378,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll the keyword transaction back: %v", err)
 	}
-	if timeout, check := showSearchScanSettings(t, database.Pool, "after the keyword scan"); timeout != defaultTimeout || check != defaultCheck {
+	if timeout, check := showSearchScanSettings(t, ctx, deps.Store.Pool, "after the keyword scan"); timeout != defaultTimeout || check != defaultCheck {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q outside the keyword transaction, "+
 			"want the defaults %q and %q: `set local` must not follow a pooled connection to the next request",
 			timeout, check, defaultTimeout, defaultCheck)
@@ -386,10 +386,9 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 }
 
 // showSearchScanSettings reads statement_timeout and client_connection_check_interval with
-// `show` on q, where says where for a failure.
-func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, check string) {
+// `show` on q under ctx, where says where for a failure.
+func showSearchScanSettings(t *testing.T, ctx context.Context, q queryer, where string) (timeout, check string) {
 	t.Helper()
-	ctx := context.Background()
 	if err := q.QueryRow(ctx, `show statement_timeout`).Scan(&timeout); err != nil {
 		t.Fatalf("show statement_timeout %s: %v", where, err)
 	}
@@ -413,13 +412,13 @@ func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, che
 // is one Exec to name; Postgres's own message still does, and that is what the server logs.
 func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	// Not parallel: it writes the package variable searchMeaningScan.
-	_, database, deps := newTestServer(t, testServerOptions{})
-	ctx := context.Background()
+	_, _, deps := newTestServer(t, testServerOptions{})
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	healthy := searchMeaningScan
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
-	before := database.Pool.Stat().AcquiredConns()
+	before := deps.Store.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(ctx)
 	if err == nil {
 		_ = tx.Rollback(ctx)
@@ -428,7 +427,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	if tx != nil {
 		t.Fatalf("begin the meaning scan answered a transaction beside its error (%v), want none", err)
 	}
-	if got := database.Pool.Stat().AcquiredConns(); got != before {
+	if got := deps.Store.Pool.Stat().AcquiredConns(); got != before {
 		t.Fatalf("the pool holds %d acquired connections after a failed meaning scan, want %d: the transaction a "+
 			"setting failed on is rolled back here, never left holding its connection", got, before)
 	}
@@ -700,7 +699,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	// shortened.
 	var healthy *model.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		healthy = srv.relatedCheck(store.WithViewer(context.Background(), *model.ServerViewer), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -710,7 +709,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := holdMeaningStatements(t, database)
 	var suggestions *model.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		suggestions = srv.relatedCheck(store.WithViewer(context.Background(), *model.ServerViewer), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -971,7 +970,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
-			response, err := served.runSearch(context.Background(), directSearchOrigin(), parameters)
+			response, err := served.runSearch(store.WithViewer(context.Background(), *model.ServerViewer), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()
@@ -1179,13 +1178,14 @@ func TestReadBoundBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
-	defaultTimeout, defaultCheck := showSearchScanSettings(t, database.Pool, "before the scans at a cut")
+	viewed := store.WithViewer(context.Background(), *model.ServerViewer)
+	defaultTimeout, defaultCheck := showSearchScanSettings(t, viewed, deps.Store.Pool, "before the scans at a cut")
 	if defaultTimeout == "15s" || defaultCheck == "1s" {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 	cut := databaseCut(t, database)
-	atCut := asof.WithCut(context.Background(), cut)
+	atCut := asof.WithCut(viewed, cut)
 	cutSearch := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
 		versions: &store.TextVersions{Cut: cut.Time()}}
 	served := directServer(deps)
@@ -1209,7 +1209,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 				t.Fatalf("begin the %s scan at a cut: %v", scan.name, err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			if timeout, check := showSearchScanSettings(t, tx, "inside the "+scan.name+" scan at a cut"); timeout != scan.bound || check != "1s" {
+			if timeout, check := showSearchScanSettings(t, context.Background(), tx, "inside the "+scan.name+" scan at a cut"); timeout != scan.bound || check != "1s" {
 				t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q in the %s statement's "+
 					"transaction at a cut, want %s and 1s", timeout, check, scan.name, scan.bound)
 			}
@@ -1226,7 +1226,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 			if err := tx.Rollback(context.Background()); err != nil {
 				t.Fatalf("roll the %s transaction at a cut back: %v", scan.name, err)
 			}
-			if timeout, check := showSearchScanSettings(t, database.Pool, "after the "+scan.name+" scan at a cut"); timeout != defaultTimeout || check != defaultCheck {
+			if timeout, check := showSearchScanSettings(t, viewed, deps.Store.Pool, "after the "+scan.name+" scan at a cut"); timeout != defaultTimeout || check != defaultCheck {
 				t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q outside the %s transaction at a cut, "+
 					"want the defaults %q and %q: `set local` must not follow a pooled connection to the next request",
 					timeout, check, scan.name, defaultTimeout, defaultCheck)
@@ -1634,7 +1634,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			t.Helper()
 			parameters.versions = &versions
 			served := directServer(deps)
-			response, err := served.runSearch(asof.WithCut(context.Background(), cut), directSearchOrigin(), parameters)
+			response, err := served.runSearch(asof.WithCut(store.WithViewer(context.Background(), *model.ServerViewer), cut), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()

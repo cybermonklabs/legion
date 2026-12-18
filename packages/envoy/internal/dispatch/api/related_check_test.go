@@ -485,7 +485,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *model.Suggestions, 1)
 	go func() {
-		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
+		answer, _ := srv.runRelatedCheck(store.WithViewer(request, *model.ServerViewer), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -536,9 +536,11 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
+// checkOnTheSide runs srv's related-item check under ctx on a goroutine of its own, with a viewer
+// on ctx, as the request that runs the check carries one.
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *model.Suggestions {
 	answered := make(chan *model.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(ctx, input) }()
+	go func() { answered <- srv.relatedCheck(store.WithViewer(ctx, *model.ServerViewer), input) }()
 	return answered
 }
 
@@ -585,7 +587,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	seedRelatedVectors(t, database, embedder, mine, [][]float32{relatedArcVector(0.8)})
 	own := mine[0]
 
-	indexStore := storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+	indexStore := storetest.Reopened(t, deps.System, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
 		config.ConnConfig.RuntimeParams["enable_sort"] = "off"
 	})
@@ -761,7 +763,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+		answered <- srv.decisionBlockChecks(store.WithViewer(t.Context(), *model.ServerViewer), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
 			func(ctx context.Context) (model.Viewer, error) {
 				calls.Add(1)
 				close(entered)
@@ -833,7 +835,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+		answered <- srv.decisionBlockChecks(store.WithViewer(t.Context(), *model.ServerViewer), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 			return srv.viewerOf(ctx, model.BrowserActor("alice"))
 		})
 	}()
@@ -929,7 +931,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
 	t.Helper()
-	database := srv.deps.Store
+	database := srv.deps.System
 	answered := checkOnTheSide(srv, t.Context(), input)
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -1270,7 +1272,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	ctx := testwait.Context(t)
+	ctx := store.WithViewer(testwait.Context(t), *model.ServerViewer)
 	suggestions := model.Suggestions{}
 	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
 	states := make(map[string]string, 2)
@@ -1726,7 +1728,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions model.Suggestions
-			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
+			srv.fillRelatedItems(store.WithViewer(context.Background(), *model.ServerViewer), relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)
