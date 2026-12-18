@@ -108,13 +108,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-<<<<<<< ours
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
-||||||| base
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
-=======
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told)
->>>>>>> theirs
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, fact.StatusesUnread)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it. A list of commit
@@ -773,13 +767,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // the next settlement of the head asks again.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
-<<<<<<< ours
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
-||||||| base
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
-=======
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView) error {
->>>>>>> theirs
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
