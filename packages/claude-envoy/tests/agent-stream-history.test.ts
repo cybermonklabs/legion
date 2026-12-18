@@ -148,13 +148,16 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       ]
       await appendFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
       parent = `${body}-text`
-      await waitFor(
-        async () =>
-          conversationFrames(live.frames(SESSION)).some(
-            ({ message }) => message.id === `u:${user}`,
-          ),
-        "the follower to place the prompt's row",
-      )
+      // The prompt goes out once the follower places its row, and the step's snapshots once the
+      // follower's read through the journal head ends (`readThrough`), which can be a read later:
+      // the turn is out when both are.
+      await waitFor(async () => {
+        const messages = conversationFrames(live.frames(SESSION)).map(({ message }) => message)
+        return (
+          messages.some(({ id }) => id === `u:${user}`) &&
+          messages.some(({ id, streaming }) => id === `a:${turnId}:0` && streaming !== true)
+        )
+      }, "the follower to place the prompt's row and to release the step")
       now += 200
       liveIds.push(`u:${user}`, `a:${turnId}:0`)
     }

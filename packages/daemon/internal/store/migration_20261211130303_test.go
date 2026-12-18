@@ -359,6 +359,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	migrateThrough(t, st, 20261211130303)
 	applyVersion(t, st, 20261212070919)
 	applyVersion(t, st, claimPodReplacementHoldVersion)
+	applyVersion(t, st, deliveryShimRecordVersion)
 	applyVersion(t, st, 20261217120732)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
