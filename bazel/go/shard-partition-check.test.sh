@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Harness for bazel/go/shard-partition-check.sh, over a stand-in test binary that lists its seven
 # tests as rules_go's test main deals them (position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX),
-# unless FAKE_MODE plants a fault:
-#   good     the deal holds: it passes, printing each shard's count and the total;
+# and BenchmarkListing in every shard, as rules_go deals no benchmark, each name only where it
+# matches the -test.list pattern, as Go lists them, unless FAKE_MODE plants a fault:
+#   good     the deal holds: it passes, printing each shard's count and the total of the tests
+#            alone, since the check lists no benchmark (CI's first run of the API's binary listed
+#            its fifteen benchmarks in all eight shards before it did);
 #   drop     shard 1 leaves TestE out (the control the deal's test must fail on): it fails, naming it;
 #   example  an example lists in every shard, as rules_go deals no example: it fails, naming it;
+#   fuzz     a fuzz target lists in every shard, and its seed corpus runs in each: it fails;
 #   ignore   every shard lists every test (a binary that reads no shard): it fails;
 #   unknown  a shard lists a name the binary does not declare: it fails, naming it;
 #   empty    the binary lists nothing: it fails as UNKNOWN, never as a pass;
@@ -36,19 +40,26 @@ trap 'rm -rf "$work"' EXIT
 cat > "$work/binary" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = -test.list ] || exit 3
+pattern=${2:?-test.list takes a pattern}
 mode=${FAKE_MODE:-good}
 [ "$mode" != empty ] || exit 0
 tests=(TestA TestB TestC TestD TestE TestF TestG)
 total=${TEST_TOTAL_SHARDS:-0}
 if [ "$total" -gt 1 ] && [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then : > "$TEST_SHARD_STATUS_FILE"; fi
+names=()
 for i in "${!tests[@]}"; do
   if [ "$total" -le 1 ] || [ "$mode" = ignore ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then
     if [ "$mode" = drop ] && [ "$total" -gt 1 ] && [ "${tests[$i]}" = TestE ]; then continue; fi
-    echo "${tests[$i]}"
+    names+=("${tests[$i]}")
   fi
 done
-if [ "$mode" = example ]; then echo ExampleListing; fi
-if [ "$mode" = unknown ] && [ "${TEST_SHARD_INDEX:-}" = 0 ] && [ "$total" -gt 1 ]; then echo TestGhost; fi
+names+=(BenchmarkListing)
+if [ "$mode" = example ]; then names+=(ExampleListing); fi
+if [ "$mode" = fuzz ]; then names+=(FuzzListing); fi
+if [ "$mode" = unknown ] && [ "${TEST_SHARD_INDEX:-}" = 0 ] && [ "$total" -gt 1 ]; then names+=(TestGhost); fi
+for name in "${names[@]}"; do
+  if [[ $name =~ $pattern ]]; then echo "$name"; fi
+done
 exit 0
 SH
 chmod +x "$work/binary"
@@ -73,6 +84,11 @@ echo "drop"
 run drop drop 3
 check "it fails" "$(is "$(status drop)" 1)"
 check "it names the test no shard runs" "$(contains "$(out drop)" 'no shard runs these declared tests: TestE')"
+
+echo "fuzz"
+run fuzz fuzz 3
+check "it fails" "$(is "$(status fuzz)" 1)"
+check "it names the fuzz target every shard lists" "$(contains "$(out fuzz)" 'run in more than one shard (or twice in one): FuzzListing')"
 
 echo "example"
 run example example 3

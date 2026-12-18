@@ -15,8 +15,9 @@
 #       binary's tests, in the order the binary lists them, it runs those whose position modulo
 #       <count> is <index>. Each shard of a go_test with `shards` is a test target of its own, so
 #       CI places its shards in different legs, where Bazel's shard_count would put every shard of
-#       the target in one leg. Before the inner runs it lists, with the inner's own -test.list, the
-#       tests of this shard and every test the binary declares, one a line, into shard-tests.txt and
+#       the target in one leg. Before the inner runs it lists, with the inner's own
+#       -test.list '^(Test|Fuzz|Example)' (what a run without -test.bench runs), the tests of this
+#       shard and every test the binary declares, one a line, into shard-tests.txt and
 #       declared-tests.txt of the undeclared outputs (or TEST_TMPDIR), and exports their paths as
 #       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS for the check. A target Bazel also shards
 #       (TEST_TOTAL_SHARDS above 0 already) is refused.
@@ -94,12 +95,12 @@ if [ -n "$shards" ]; then
   export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
   # GO_TEST_WRAP=0: rules_go's test main lists the names itself, with no -test.v and no XML report
   # of its own over XML_OUTPUT_FILE, which is the test's.
-  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '.*' > "$GO_TEST_DECLARED_TESTS"; then
+  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
   export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
-  if ! GO_TEST_WRAP=0 "$inner" -test.list '.*' > "$GO_TEST_SHARD_TESTS"; then
+  if ! GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
   fi

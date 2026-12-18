@@ -1060,13 +1060,16 @@ go_test(
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
     # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
-    # test-arm64 leg, so Bazel reserves that much of the runner's memory while each shard runs.
+    # is reused until an input changes.
     services = ["postgres"],  # keep
-    # Eight shards of 2,017 s of race tests on one runner each (api_test 871 s, api_group1_test
-    # 705 s and api_group2_test 441 s in merge group 49939336580), each under 600 s, so none is slow.
+    # Eight shards, each a target CI places in a leg of its own: in #10241's CI run 50191670816
+    # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 8,000 MB, the whole
+    # of CI's --local_resources=memory=8000, so a leg runs nothing else with a memory reservation
+    # beside a shard: one shard's race binary reached 7,756 MB and its Postgres 476 MB (ci-leg's
+    # machine lines), and which shard holds the test that needs it moves as tests are added, since
+    # a test's shard is its place in the binary's list.
     shards = 8,  # keep
-    tags = ["resources:memory:7500"],  # keep
+    tags = ["resources:memory:8000"],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
     # packages/contracts' schema in the tree of the declared files (source_tree); and the
     # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
@@ -1244,8 +1247,11 @@ go_test(
     ],
 )
 
-# The tags of the parts that take api_test's Postgres or start their own: api_test's.
-_API_PART_TAGS = ["resources:memory:7500"]
+# The memory the parts that take a Postgres reserve: the largest resident binary of
+# api_access_plan_test, api_dispatch_cli_test, api_norace_test and api_pg_stat_test in #10241's CI
+# run 50191670816 was 1,282 MB and the largest Postgres beside one 382 MB, read every 15 s by
+# ci-leg's machine lines, so this keeps half again over their sum for what the samples missed.
+_API_PART_TAGS = ["resources:memory:2500"]
 
 # The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
 # which a part inherits): no other test's DDL runs on its server while it reads its plans. It runs
@@ -1314,7 +1320,8 @@ go_test_part(
     ),
     services = [],
     shared = True,
-    tags = [],
+    # Its race binary reached 2,588 MB in run 50191670816; no external tag, so it stays cached.
+    tags = ["resources:memory:4000"],
 )
 
 # The package's plain binary, compiled and linked once: this part runs it with four of the six
@@ -1423,7 +1430,8 @@ go_test_part(
     data = ["//packages/envoy:tree"],
     deadline = 480,
     shared = True,
-    tags = _API_PART_TAGS,
+    # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
+    tags = ["resources:memory:7500"],
     tools = [
         "go",
         "source_tree",
@@ -1501,7 +1509,8 @@ go_test_part(
     deadline = 900,
     services = [],
     shared = True,
-    tags = ["resources:memory:7500"],
+    # Its `go list` and type-check compiles reached 2,610 MB beside its own 749 MB in run 50191670816.
+    tags = ["resources:memory:5000"],
     tools = [
         "go",
         "source_tree",

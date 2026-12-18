@@ -63,9 +63,9 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# shard-partition-check.sh over a stand-in binary: a deal that holds passes; a dropped test (the
-# control), an example every shard lists, a binary that ignores its shard, an undeclared name and
-# an empty listing each fail.
+# shard-partition-check.sh over a stand-in binary: a deal that holds passes, and so does one whose
+# benchmarks every shard lists; a dropped test (the control), an example or a fuzz target every
+# shard lists, a binary that ignores its shard, an undeclared name and an empty listing each fail.
 harness_test(
     name = "shard_partition_check_test",
     src = "shard-partition-check.test.sh",
