@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -362,6 +363,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
+	// The worker leads a process group of its own, so the test's end kills with it the git
+	// receive-pack of a push whose cancelled request killed the push alone, which otherwise keeps
+	// writing into the origin while t.TempDir removes it (cmdtest.Start, procgroup.Leads).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.worker = cmdtest.Start(t, "real conflict worker", cmd)
 	var address string
 	testwait.Until(t, "worker to report its bound port", func() (string, bool) {
