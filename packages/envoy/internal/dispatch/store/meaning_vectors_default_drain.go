@@ -124,6 +124,9 @@ func (s *Store) drainMeaningVectorsDefault(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, meaningVectorsDefaultDrainStopped(ctx, "mark of its walk", err)
 	}
+	if _, err := s.truncateMeaningVectorsDefault(ctx, mark); err != nil {
+		return false, meaningVectorsDefaultDrainStopped(ctx, "truncate", err)
+	}
 	var walked, batches int64
 	var at meaningVectorsDefaultKey
 	for {
