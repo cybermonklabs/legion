@@ -125,11 +125,13 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 }
 
 // refuseGuardedLater runs on the landing's goroutine outside the document lock. The durable
-// rewrite is moved off that goroutine and closes no peer: the parked part's page was already
-// answered when its predecessor was absent. If shutdown is closing, a later judged load refuses
-// the still-marked part again. items holds every struct the landing dropped, across both of its
-// attempts. Each client's suffix from its first dropped clock can never integrate again, because a
-// Yjs client's later clocks wait for that one.
+// rewrite is moved off that goroutine and closes no peer: the parked part's page was answered 0
+// when its predecessor was absent, so it kept its row, and the room's record of the refusal
+// (refuseSuffix) asks the page for its state, which the room then refuses at once with the refusal
+// message. If shutdown is closing, a later judged load refuses the still-marked part again. items
+// holds every struct the landing dropped, across both of its attempts. Each client's suffix from
+// its first dropped clock can never integrate again, because a Yjs client's later clocks wait for
+// that one.
 //
 // The room's instance learns the refusal doc_refused_clients holds for every client of items,
 // whether this call or another process's landing won it (RefuseGuarded): a process that lost the
@@ -195,16 +197,20 @@ func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map
 	return refused, nil
 }
 
-// refuseSuffix records that the document refused client's suffix from clock from on.
+// refuseSuffix records that the document refused client's suffix from clock from on, and then
+// resyncs each sender answered 0 for a frame that carries part of it (refusedSuffix), whose state
+// the room then refuses at once with the refusal message.
 func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
 	instance.refusedMu.Lock()
-	defer instance.refusedMu.Unlock()
 	if instance.refused == nil {
 		instance.refused = make(map[crdt.ClientID]uint64)
 	}
 	if known, ok := instance.refused[client]; !ok || from < known {
 		instance.refused[client] = from
 	}
+	from = instance.refused[client]
+	instance.refusedMu.Unlock()
+	instance.refusedSuffix(client, from)
 }
 
 // refusedSuffixesOf is, of the suffixes the instance knows refused, those ranges holds a struct

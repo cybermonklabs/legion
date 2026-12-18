@@ -1015,6 +1015,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
+// The frame is listed while its apply runs (roomInstance.beginFrame, endFrame), so a frame ygo
+// answers 0 because part of it waits outside the store leaves its sender owed a resync once that
+// part lands (parked_resync.go).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1035,12 +1038,21 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	// The socket is named by the origin its updates apply with before the apply, so a guarded
 	// entry the apply queues names it whichever drain classifies the commit (classifyDrained).
 	// Only a direct call from outside ygo passes no context.
+	instance := s.instanceOf(info.Doc)
+	var admission *schemaAdmission
 	if info.Context != nil {
 		if connection, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && connection != nil {
-			s.instanceOf(info.Doc).notePeer(info.Origin, connection.admission)
+			admission = connection.admission
+			instance.notePeer(info.Origin, admission)
 		}
 	}
+	// The listing ends however the apply ends, a panic of its apply check included, which ygo
+	// raises again once the commit is done.
+	instance.beginFrame(info.Origin, admission, info.Update)
+	stood := false
+	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
 	err := apply()
+	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }

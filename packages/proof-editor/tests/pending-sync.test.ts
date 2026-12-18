@@ -2185,6 +2185,8 @@ test("an update answered 0 with no close keeps its row, and a reload sends its v
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
+// A server of a build before INFRA-9179 answers 1 an Update that parks on the room; this build's
+// answers it 0, which the next test plays.
 test("an early Update that parks on the room is retired by its answer 1 without dropping the predecessor the reconnect will send", async () => {
   const { artifact, doc, sync, type } = await scripted();
   await admit(sync, false);
@@ -2198,6 +2200,24 @@ test("an early Update that parks on the room is retired by its answer 1 without 
   sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+// INFRA-9179 R1, R2: Dispatch answers 0 a frame part of which waits outside its store - a guarded
+// part not yet judged, or a parked deletion - so the page keeps the frame's row. Once that part
+// lands, the room asks the page for its state again (Server.ResyncPeer), the provider answers
+// with a SyncStep2 on the same socket, and that SyncStep2's 1 retires the row (envoy's
+// docs/parked_resync_test.go plays the server's side).
+test("an Update answered 0 keeps its row until the SyncStep2 that answers the room's resync is answered 1, with no reconnect", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await admit(sync, false);
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(type("waits on the room")));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([]);
 });

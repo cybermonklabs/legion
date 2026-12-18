@@ -285,18 +285,24 @@ func TestAnInflightGuardedAppendThatARefusalCutsInPartGetsNoOne(t *testing.T) {
 	requireGuardedClient(t, stored, 74, 0, true)
 }
 
+// INFRA-9179 R1, R2 (LINUX-3245's parking kept): U's frame is answered 0 while U waits for P
+// unjudged, so the page keeps U's row; #8370 answered it 1, and the page deleted the row of a part
+// a landing could still refuse. Once P lands U on a room the page is still connected to, the room
+// asks the page for its state again, and that SyncStep2's 1 is the receipt that deletes the row,
+// with no reconnect. A restart's load lands U in a room the page is not connected to, so that row
+// has no resync to read.
 func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"page", "catch-up", "restart load"} {
 		t.Run(source, func(t *testing.T) {
 			s, room, a, b, f, _ := openGuardedPageRoom(t, false)
-			a.sendSync(ygsync.EncodeUpdate(f.update))
-			a.readUntil("parked update's acknowledgement", func() bool { return len(a.statuses) == 2 })
-			if a.statuses[1] != 1 || s.srv.GetDoc(room).PendingStats().Guarded == 0 {
-				t.Fatal("valid missing-predecessor update was not acknowledged and guarded")
+			a.sendOwnEdit(f.update)
+			a.readUntil("parked update's answer", func() bool { return len(a.statuses) == 2 })
+			if a.statuses[1] != 0 || s.srv.GetDoc(room).PendingStats().Guarded == 0 {
+				t.Fatal("valid missing-predecessor update was not answered 0 and guarded")
 			}
 			if guardedMarkerCount(t, s.store, room) == 0 {
-				t.Fatal("acknowledged parked bytes have no durable marker")
+				t.Fatal("answered parked bytes have no durable marker")
 			}
 			switch source {
 			case "page":
@@ -321,6 +327,9 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
+			if source != "restart load" {
+				a.requireResyncedTo1(1, "P's landing of U")
+			}
 			waitForLandedAppends(t, s, room)
 			requireGuardedRead(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), true)
 			loaded, e := s.persistence.Load(context.Background(), room)
@@ -335,6 +344,10 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	}
 }
 
+// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the mixed frame's valid part integrates at once,
+// and the frame is answered 0 while U waits for P unjudged, so the page keeps the frame's row; #8370
+// answered it 1. P's landing refuses U, and a sender still connected gets the refusal: the room asks
+// it for its state, which carries U again, and refuses that at once with the refusal message.
 func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-between-park-and-P"} {
@@ -346,10 +359,10 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			if e != nil {
 				t.Fatal(e)
 			}
-			a.sendSync(ygsync.EncodeUpdate(mixed))
+			a.sendOwnEdit(mixed)
 			a.readUntil("mixed frame's answer", func() bool { return len(a.statuses) == 2 })
-			if a.statuses[1] != 1 {
-				t.Fatal("mixed frame was refused before its parked part could land")
+			if a.statuses[1] != 0 {
+				t.Fatalf("mixed frame was answered %d while its guarded part waits unjudged, want 0", a.statuses[1])
 			}
 			if got := currentLiveMarkdown(t, s, room); !strings.Contains(got, "independent valid part") {
 				t.Fatalf("valid part did not integrate at once: %q", got)
@@ -380,6 +393,13 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 				t.Fatal(e)
 			}
 			requirePageStillOpen(t, b)
+			if mode == "sender-connected" {
+				if !a.readUntilEndWithin(resyncWait) {
+					t.Fatalf("the mixed frame's sender was still open %s after U's refusal (statuses %v)", resyncWait, a.statuses)
+				}
+				requireRefusedUpdateClose(t, a, 1)
+				requireRefusalMessage(t, a, f.client, f.clock)
+			}
 			waitForLandedAppends(t, s, room)
 			for _, row := range storedRows(t, s.store, room) {
 				requireGuardedClient(t, row.update, f.client, f.clock, false)

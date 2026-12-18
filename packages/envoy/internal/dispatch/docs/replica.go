@@ -443,11 +443,13 @@ type commitHooks struct {
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
 // lock for each commit it notes, before it logs the commit and before any observer runs, with
-// view, a read of the state the commit left. It moves the commit position and, where the commit
-// changed anything under the fragment, the fragment generation of the resident read, clearing its
-// entry, rendering and flight; classifies the commit (roomRendering) through view's reads
-// alone; brings the rendering state to the state the commit left; offers the resident read this
-// commit's rendering at the generation it moved to; and answers the commit's commitNote.
+// view, a read of the state the commit left. It moves the commit position, decides the frame
+// whose apply made the commit and resyncs each sender owed one whose parts the commit landed
+// (roomInstance.noteCommit), and, where the commit changed anything under the fragment, moves
+// the fragment generation of the resident read, clearing its entry, rendering and flight;
+// classifies the commit (roomRendering) through view's reads alone; brings the rendering state to
+// the state the commit left; offers the resident read this commit's rendering at the generation it
+// moved to; and answers the commit's commitNote.
 //
 // A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
 // released): the commit counts as a content change with no ask blocks known and an unknown
@@ -457,6 +459,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	r.seq++
 	if r.instance != nil {
 		r.instance.delivery.committed.Store(r.seq)
+		r.instance.noteCommit(txn, view)
 	}
 	note := &commitNote{seq: r.seq}
 	moved := false

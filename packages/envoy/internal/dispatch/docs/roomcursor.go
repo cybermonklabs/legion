@@ -94,6 +94,9 @@ type roomInstance struct {
 	// document messages that wait for the store, its failure and its sockets (send_hold.go).
 	// unstoredMu guards it, but for its commit position.
 	delivery roomDelivery
+	// resyncs is the page frames whose apply runs and the senders owed a resync for a frame ygo
+	// answered 0 because part of it waits outside the store (parked_resync.go).
+	resyncs parkedResyncs
 }
 
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from
@@ -262,6 +265,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	load := value.(*roomLoad)
 	instance := load.start(deletes)
 	instance.resident, instance.retired, instance.refused = counted, retired, refused
+	instance.resyncs.resync = s.srv.ResyncPeer
 	listResident(&s.instances, live, instance)
 	// The cleanup holds the service weakly because runtime.AddCleanup keeps a cleanup's closure
 	// alive for as long as the object it is attached to, and the service reaches every resident

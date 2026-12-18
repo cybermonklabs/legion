@@ -1346,11 +1346,17 @@ func New(deps Deps) *Service {
 	// Once one commit of a room instance is reported not stored, each later answer of that
 	// instance is 0. The bytes a frame parks are outside the report, and so is a commit ygo had
 	// not numbered when it decided: the store hold keeps each SyncStatus back until those are
-	// stored too (send_hold.go, "The receipt"), and ygo's AnswerParkedNotApplied stays off.
+	// stored too (send_hold.go, "The receipt").
 	srv.AnswerOnceStored = true
+	// A frame whose apply leaves part of it past the store - a guarded insert not yet judged, or
+	// a deletion parked in the ordinary pending queue - is answered 0, so the page keeps its rows:
+	// a landing can still refuse a guarded part, and a 1 would delete a row whose edit the room
+	// has not applied (INFRA-9179 R1, R2). Once the part lands the room asks the frame's sender
+	// for its state again, and that state's 1 deletes the rows; a refused part gets the refusal
+	// (parked_resync.go).
+	srv.AnswerParkedNotApplied = true
 	// A page frame's relay carries what its own apply integrated. A part it guards waits for
 	// its predecessor and reaches other pages only in the separate judged landing commit.
-	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),

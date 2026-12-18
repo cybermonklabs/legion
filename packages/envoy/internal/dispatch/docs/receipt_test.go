@@ -28,7 +28,9 @@ import (
 // A receipt - the SyncStatus of 1 that tells a page the server took a frame it sent - comes only
 // once Postgres holds the frame's edits, the bytes it parked included, and every edit the room
 // held unstored when the SyncStatus was offered (send_hold.go, holdAnswerLocked). The page deletes
-// a saved row on that receipt alone, so a receipt that comes early loses the row's edit.
+// a saved row on that receipt alone, so a receipt that comes early loses the row's edit. A frame
+// whose bytes park waits for a part the room has not applied, so it gets no receipt at all: it is
+// answered 0 (INFRA-9179 R1, R2), once its parked bytes are stored too.
 //
 // Each row watches its sockets' SyncStatus messages and Pongs in the order they arrive
 // (answerWatch) and asks of each SyncStatus of 1 whether doc_updates held what it answers for
@@ -229,6 +231,15 @@ func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 	return crdt.EncodeStateAsUpdateV1(other, atBase)
 }
 
+// parkedEditBase is the insert parkedOnlyEdit of client leaves out, the client's first: its apply
+// lands what the parked edit guarded.
+func parkedEditBase(client crdt.ClientID) []byte {
+	other := crdt.New(crdt.WithClientID(client))
+	otherText := other.GetText("t")
+	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
+	return crdt.EncodeStateAsUpdateV1(other, nil)
+}
+
 // parkedDeletion is a deletion of client's first insert into the text "t", which the room never
 // received: the room's apply parks the deletion as ordinary parked bytes, since a judged apply
 // guards inserts and never a deletion (ygo crdt/guarded.go), and integrates nothing.
@@ -239,6 +250,15 @@ func parkedDeletion(client crdt.ClientID) []byte {
 	inserted := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 4) })
 	return crdt.EncodeStateAsUpdateV1(other, inserted)
+}
+
+// parkedDeletionTarget is the insert parkedDeletion of client deletes: its apply drains the parked
+// deletion.
+func parkedDeletionTarget(client crdt.ClientID) []byte {
+	other := crdt.New(crdt.WithClientID(client))
+	otherText := other.GetText("t")
+	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
+	return crdt.EncodeStateAsUpdateV1(other, nil)
 }
 
 // storeHoldsDeletionOf reports whether a doc_updates row of the rig's document deletes a struct
@@ -446,11 +466,14 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireStored(t, heldEdit, "the writer's edit was answered 1")
 	})
 
-	// A frame whose bytes park, with the room's appender held after it took them: the read loop
-	// that applied the frame has handed the append off, so it reads the Ping while the append is
-	// held, and the frame's receipt comes only once doc_updates holds the parked bytes.
+	// A frame whose bytes park, with the room's appender held after it took them. INFRA-9179 R1,
+	// R2 (LINUX-3245's parking kept): the bytes wait unjudged, so the frame is answered 0 and the
+	// page keeps its row; #8370 answered it 1. The answer still waits for the store of the parked
+	// bytes, as every SyncStatus does: the read loop that applied the frame has handed the append
+	// off, so it reads the Ping while the append is held. The frame that lands the parked bytes, the
+	// client's first insert, is answered 1, once doc_updates holds them landed.
 	for _, mode := range parkedOnlyModes {
-		t.Run("a frame whose bytes park gets 1 only once they are in doc_updates, and its writer's Ping is answered meanwhile, "+mode.name, func(t *testing.T) {
+		t.Run("a frame whose bytes park is answered 0 only once they are in doc_updates, the frame that lands them 1, and its writer's Ping is answered meanwhile, "+mode.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(*Deps) {}, mode.serve)
 			writer := rig.writerSocket(t)
@@ -464,18 +487,27 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			rig.requireNotStored(t, receiptParked, "while their append is held")
 
 			rig.switches.Set(safedeletehooks.Settings{})
-			if status := answers.awaitStatus(t, 1, "the receipt of the frame whose bytes park"); status != 1 {
-				t.Fatalf("the frame whose bytes park was answered %d once they were stored, want 1", status)
+			if status := answers.awaitStatus(t, 1, "the answer of the frame whose bytes park"); status != 0 {
+				t.Fatalf("the frame whose bytes park was answered %d, want 0: they wait unjudged, and the page deletes its row on a 1", status)
 			}
-			rig.requireStored(t, receiptParked, "no 1 before the parked bytes are in doc_updates: the frame whose bytes park was answered 1")
+			rig.requireStored(t, receiptParked, "the frame whose bytes park was answered before they were in doc_updates")
+			sendUpdate(t, writer, rig.artifactID, parkedEditBase(8))
+			if status := answers.awaitStatus(t, 2, "the receipt of the frame that lands the parked bytes"); status != 1 {
+				t.Fatalf("the frame that lands the parked bytes was answered %d, want 1", status)
+			}
+			if markers := guardedMarkerCount(t, rig.database, rig.artifactID); markers != 0 {
+				t.Fatalf("the frame that lands the parked bytes was answered 1 while doc_updates still marks %d guarded ranges: their landing was not stored", markers)
+			}
 		})
 	}
 
 	// A frame that deletes an item the room has not received parks its deletion as ordinary
-	// parked bytes, which no judged apply guards, so its receipt waits for the ordinary parked
-	// entry (classifyDrained), not a guarded one.
+	// parked bytes, which no judged apply guards, so its answer waits for the ordinary parked
+	// entry (classifyDrained), not a guarded one. INFRA-9179 R1, R2: the deletion waits outside the
+	// store, so the frame is answered 0; the frame of the item it deletes drains it, and is answered
+	// 1.
 	for _, mode := range parkedOnlyModes {
-		t.Run("a frame whose deletion parks gets 1 only once the deletion is in doc_updates, "+mode.name, func(t *testing.T) {
+		t.Run("a frame whose deletion parks is answered 0 only once the deletion is in doc_updates, and the frame of the item it deletes 1, "+mode.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(*Deps) {}, mode.serve)
 			writer := rig.writerSocket(t)
@@ -492,11 +524,18 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 				t.Fatalf("doc_updates holds the deletion (%v) while its append is held, so the row tests nothing", err)
 			}
 			rig.switches.Set(safedeletehooks.Settings{})
-			if status := answers.awaitStatus(t, 1, "the receipt of the frame whose deletion parks"); status != 1 {
-				t.Fatalf("the frame whose deletion parks was answered %d once it was stored, want 1", status)
+			if status := answers.awaitStatus(t, 1, "the answer of the frame whose deletion parks"); status != 0 {
+				t.Fatalf("the frame whose deletion parks was answered %d, want 0: the deletion waits outside the store, and the page deletes its row on a 1", status)
 			}
 			if held, err := rig.storeHoldsDeletionOf(9); err != nil || !held {
-				t.Fatalf("no 1 before the parked deletion is in doc_updates: the frame whose deletion parks was answered 1, and doc_updates holds no deletion of client 9 (%v)", err)
+				t.Fatalf("the frame whose deletion parks was answered, and doc_updates holds no deletion of client 9 (%v)", err)
+			}
+			sendUpdate(t, writer, rig.artifactID, parkedDeletionTarget(9))
+			if status := answers.awaitStatus(t, 2, "the receipt of the frame of the deleted item"); status != 1 {
+				t.Fatalf("the frame of the item the parked deletion deletes was answered %d, want 1", status)
+			}
+			if pending := rig.service.srv.GetDoc(rig.artifactID).PendingStats(); pending.DeleteRanges != 0 {
+				t.Fatalf("the room still parks %+v once the deleted item arrived", pending)
 			}
 		})
 	}
@@ -504,7 +543,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// The room keeps one queue of parked bytes for all its sockets. Page A's apply queues its
 	// bytes, and A's read loop is held before it hands them off, while page B's frame parks too and
 	// B's hand-off starts the appender, which takes A's entry with B's. A's own hand-off then
-	// starts nothing, and A's receipt must still wait for A's bytes.
+	// starts nothing, and A's answer must still wait for A's bytes. INFRA-9179 R1, R2 (LINUX-3245's
+	// parking kept): A's bytes wait unjudged, so that answer is 0, where #8370 answered 1.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame whose bytes another socket's hand-off took gets no 1 before they are in doc_updates, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -545,10 +585,10 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 				"A gets no 1 before its parked bytes are stored: page A was answered 1 while the appender held its bytes")
 			rig.requireNotStored(t, receiptParked, "while the appender holds them")
 			rig.switches.Set(safedeletehooks.Settings{})
-			if status := answersA.awaitStatus(t, 1, "page A's receipt"); status != 1 {
-				t.Fatalf("page A was answered %d once its parked bytes were stored, want 1", status)
+			if status := answersA.awaitStatus(t, 1, "page A's answer"); status != 0 {
+				t.Fatalf("page A was answered %d once its parked bytes were stored, want 0: they wait unjudged, and the page deletes its row on a 1", status)
 			}
-			rig.requireStored(t, receiptParked, "A gets no 1 before its parked bytes are stored: page A was answered 1")
+			rig.requireStored(t, receiptParked, "page A was answered before its parked bytes were stored")
 		})
 	}
 
@@ -556,9 +596,11 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// can take a frame's commit off the log between the frame's unlock and the room's observers.
 	// The frame's own drain then finds the log empty and its hand-off finds nothing queued, so ygo
 	// offers the frame's SyncStatus before the frame's parked entry is numbered. That SyncStatus
-	// still waits until doc_updates holds the parked bytes, and an appender stores them.
+	// still waits until doc_updates holds the parked bytes, and an appender stores them. INFRA-9179
+	// R1, R2 (LINUX-3245's parking kept): the bytes wait unjudged, so the SyncStatus is 0, where #8370
+	// answered 1.
 	for _, mode := range receiptAnswerModes {
-		t.Run("a frame whose commit another drain classifies gets 1 only once its parked bytes are in doc_updates, "+mode.name, func(t *testing.T) {
+		t.Run("a frame whose commit another drain classifies is answered 0 only once its parked bytes are in doc_updates, "+mode.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true }, mode.serve)
 			writer := rig.writerSocket(t)
@@ -622,10 +664,10 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			rig.awaitHeldVerdict(t)
 			letDrainGo()
 			receiveWithin(t, "readPoint to return", read)
-			if status := answers.awaitStatus(t, 1, "the frame's receipt"); status != 1 {
-				t.Fatalf("the frame was answered %d once its parked bytes were stored, want 1", status)
+			if status := answers.awaitStatus(t, 1, "the frame's answer"); status != 0 {
+				t.Fatalf("the frame was answered %d once its parked bytes were stored, want 0: they wait unjudged, and the page deletes its row on a 1", status)
 			}
-			rig.requireStored(t, receiptParked, "no 1 before the parked bytes are in doc_updates: the frame whose commit another drain classified was answered 1")
+			rig.requireStored(t, receiptParked, "the frame whose commit another drain classified was answered before its parked bytes were in doc_updates")
 			within(t, "the room's queue of parked bytes to empty", func() (int, bool) {
 				state := rig.service.lockExistingState(rig.artifactID)
 				if state == nil {
@@ -691,7 +733,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	}
 
 	// A frame that integrates a paragraph and parks other bytes: ygo waits for the paragraph's
-	// store, and the hold for the parked bytes'.
+	// store, and the hold for the parked bytes'. INFRA-9179 R1, R2 (LINUX-3245's parking kept): the
+	// parked bytes wait unjudged, so the frame is answered 0, where #8370 answered 1.
 	t.Run("a frame that integrates and parks gets no SyncStatus before both parts are stored", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
@@ -705,10 +748,10 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			"no SyncStatus before both parts are stored: the frame was answered 1 once its paragraph was stored and while its parked append was held")
 		rig.requireNotStored(t, receiptParked, "while their append is held")
 		rig.switches.Set(safedeletehooks.Settings{})
-		if status := answers.awaitStatus(t, 1, "the frame's receipt"); status != 1 {
-			t.Fatalf("the frame was answered %d once both parts were stored, want 1", status)
+		if status := answers.awaitStatus(t, 1, "the frame's answer"); status != 0 {
+			t.Fatalf("the frame was answered %d once both parts were stored, want 0: its parked bytes wait unjudged, and the page deletes its row on a 1", status)
 		}
-		rig.requireStored(t, receiptParked, "no SyncStatus before both parts are stored: the frame was answered 1")
+		rig.requireStored(t, receiptParked, "no SyncStatus before both parts are stored: the frame was answered")
 	})
 
 	t.Run("a frame that integrates and parks, whose parked append fails, gets no 1 and its socket is closed with 4412", func(t *testing.T) {
@@ -733,7 +776,9 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 
 	// A settlement holds the document's lock while settlement_commit_pause holds it between its
 	// repair and its commit, so both appends of the frame wait for that lock. Neither waits on the
-	// read loop, which reads the Ping, and the receipt follows once both are stored.
+	// read loop, which reads the Ping, and the answer follows once both are stored: 0, since the
+	// parked bytes wait unjudged (INFRA-9179 R1, R2; LINUX-3245's parking kept), where #8370
+	// answered 1.
 	t.Run("a frame that integrates and parks while a settlement holds the document's lock does not deadlock its room", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
@@ -763,11 +808,11 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireNotStored(t, receiptParked, "while the settlement holds the document's lock")
 		rig.switches.Set(safedeletehooks.Settings{})
 		receiveWithin(t, "the settlement to commit", settled)
-		if status := answers.awaitStatus(t, 1, "the frame's receipt once the settlement committed"); status != 1 {
-			t.Fatalf("the frame was answered %d once the settlement let both its appends go, want 1", status)
+		if status := answers.awaitStatus(t, 1, "the frame's answer once the settlement committed"); status != 0 {
+			t.Fatalf("the frame was answered %d once the settlement let both its appends go, want 0: its parked bytes wait unjudged", status)
 		}
-		rig.requireStored(t, receiptParagraph, "the SyncStatus follows the stores: the frame was answered 1")
-		rig.requireStored(t, receiptParked, "the SyncStatus follows the stores: the frame was answered 1")
+		rig.requireStored(t, receiptParagraph, "the SyncStatus follows the stores: the frame was answered")
+		rig.requireStored(t, receiptParked, "the SyncStatus follows the stores: the frame was answered")
 	})
 
 	// After the room's store fails, ygo answers each later frame of the room 0, and a resend of

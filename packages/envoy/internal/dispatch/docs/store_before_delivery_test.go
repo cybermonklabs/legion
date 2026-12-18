@@ -1224,14 +1224,19 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	// room's append, its batch's cut, a settlement's store write, a writer that found the instance
 	// outlived a delete - closes the room on a goroutine of its own, which ends every socket with no
 	// close frame. The refusal fails the refused instance first, on its caller's goroutine, so the
-	// close, once let go, closes its sockets with 4412 before it closes the room; the row holds the
-	// close back to see the failure come first.
+	// close, once let go, closes its sockets with a close frame before it closes the room; the row
+	// holds the close back to see the failure come first. The closed issue's refusal closes each
+	// socket with the store hold's 4412; the delete's with the delete's own code, 4410 for a page
+	// with the capability and 4412 for an earlier page (INFRA-9179 R6, R8;
+	// refuseDeletedDocumentAppend).
 	for _, refusal := range []struct {
 		name   string
 		refuse func(service *Service, room string, instance *roomInstance)
+		// capable is the close a socket with the document-delete capability is closed with.
+		capable int
 	}{
-		{"the closed issue's", (*Service).refuseClosedIssueAppend},
-		{"the delete's", (*Service).refuseDeletedDocumentAppend},
+		{"the closed issue's", (*Service).refuseClosedIssueAppend, contracts.DocumentAdmissionRevokedCloseCode},
+		{"the delete's", (*Service).refuseDeletedDocumentAppend, contracts.DocumentDeletedCloseCode},
 	} {
 		t.Run(refusal.name+" refusal fails its instance before it closes the room", func(t *testing.T) {
 			t.Parallel()
@@ -1257,7 +1262,11 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			}
 			close(release)
 			for who, frames := range readers {
-				requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
+				code := contracts.DocumentAdmissionRevokedCloseCode
+				if who == "the reading socket with the capability" {
+					code = refusal.capable
+				}
+				requireClosedWith(t, frames, who, code)
 			}
 			waitForRefusedAppendClose(t, rig.service)
 		})

@@ -62,7 +62,10 @@ import (
 // the commits it numbered, and never the bytes a frame parks, which no commit carries. ygo keeps a
 // SyncStatus behind the socket's held messages, so the answers stay in the order of the frames. A
 // SyncStatus of a failed instance is held for good and dropped unsent by the 4412 close, so the
-// page gets no 1 for an edit the store dropped and keeps its row.
+// page gets no 1 for an edit the store dropped and keeps its row. A frame whose apply leaves part
+// of it past the store - a guarded insert not yet judged, a parked deletion - is answered 0
+// (Server.AnswerParkedNotApplied), whose wait is the same, and its rows go only on the 1 that
+// answers the page's state once that part lands (parked_resync.go).
 
 // documentStoreDeliveryLimit is how long a document message may wait for the store to hold the
 // edits it carries: two of the 5 s bounds one server transaction may take, since a settlement can
@@ -244,7 +247,8 @@ func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 }
 
 // unbindSocket forgets admission's socket, which has ended, among the instance's sockets, its
-// senders (notePeer) and its refused senders (refuseSender).
+// senders (notePeer), its refused senders (refuseSender) and the senders owed a resync
+// (forgetSocket).
 func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
@@ -255,6 +259,7 @@ func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 			delete(instance.delivery.peers, origin)
 		}
 	}
+	instance.forgetSocket(admission)
 }
 
 // notePeer records admission's socket as the sender of the updates ygo applies with origin, the

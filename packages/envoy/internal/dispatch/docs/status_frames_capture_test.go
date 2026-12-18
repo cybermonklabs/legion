@@ -199,9 +199,11 @@ var statusFrameShapes = []statusFrameShape{
 		},
 	},
 	{
+		// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the parked part waits unjudged, so the
+		// edit is answered 0 and the page keeps its row; a build before INFRA-9179 answered 1.
 		name:   "edit-parks",
-		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
-		expect: []string{frameAcknowledged, frameAcknowledged},
+		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 0, since that part waits unjudged, with no refusal message and no close.",
+		expect: []string{frameAcknowledged, frameNotStored},
 		arrange: func(t *testing.T) *statusFramePage {
 			service, artifactID, serverURL := statusFrameRoom(t)
 			socket := dialWritableStatusFramePage(t, serverURL, artifactID)
@@ -209,7 +211,8 @@ var statusFrameShapes = []statusFrameShape{
 			// The history's update types into a requirement its predecessor creates, on a base this
 			// room never held.
 			socket.sendSync(ygsync.EncodeUpdate(makeGuardedHistory(t, false).update))
-			socket.readTheAnswers("the room's SyncStatus for the parked edit")
+			// A 0 with no refusal ends nothing: the capture stops at the answer, with the socket open.
+			socket.readUntil("the room's SyncStatus for the parked edit", func() bool { return len(socket.statuses) == socket.answered })
 			if service.srv.GetDoc(artifactID).PendingStats().Guarded == 0 {
 				t.Fatal("the room answered the edit and parks none of it")
 			}
@@ -355,6 +358,8 @@ func writableStatusFramePage() url.Values {
 type statusFramePage struct {
 	t          *testing.T
 	connection *gws.Conn
+	// serverURL is the server the page dialed, which a row's page of a later connection dials too.
+	serverURL  string
 	artifactID string
 	doc        *crdt.Doc
 	// lines are the trace's message lines: "sent <hex>" and "read <hex>", and after the read line
@@ -375,6 +380,10 @@ type statusFramePage struct {
 	// heldStep1 rather than answer it, until the row answers it (answerHeldStep1).
 	holdStep1 bool
 	heldStep1 []byte
+	// step1At holds, for each SyncStep1 of the room's the page read, how many SyncStatus messages
+	// it had read before it: a room that asks the page for its state again (Server.ResyncPeer) sends
+	// one after the page's handshake.
+	step1At []int
 	// refused is the client and clock a row whose room refuses a frame names, which the room's
 	// refusal message must name alone (refusing); nil for a row whose room refuses nothing.
 	refused *[2]uint64
@@ -389,6 +398,7 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 	return &statusFramePage{
 		t:          t,
 		connection: mustDialPage(t, serverURL, artifactID, query),
+		serverURL:  serverURL,
 		artifactID: artifactID,
 		doc:        crdt.New(),
 	}
@@ -558,6 +568,7 @@ func (s *statusFramePage) readOneBefore(deadline time.Time) bool {
 		}
 		switch syncKind {
 		case ygsync.MsgSyncStep1:
+			s.step1At = append(s.step1At, len(s.statuses))
 			if s.holdStep1 {
 				s.heldStep1 = payload
 			} else {
