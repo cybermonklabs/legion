@@ -2840,11 +2840,12 @@ func encodeAnswer(id AnswerID, body any, at placement) ([]byte, tookOff, error) 
 
 // writeEncodedAnswer writes encoded, the answer id as encodeAnswer encoded it, as JSON with status.
 //
-// It is the one writer of a response body in this package: writeAnswerFrom ends with it, and so
+// It is the one writer of an answer's body in this package: writeAnswerFrom ends with it, and so
 // does the state route's observed view, whose read encodes its body through the same encodeAnswer
-// so the daemon's snapshot answer can publish the bytes (stateReads.observed). No other function
-// of the package writes a body, so a body written around it is one a route writes by hand, which
-// is a body no contract shaped.
+// so the daemon's snapshot answer can publish the bytes (stateReads.observed). The only other body
+// the package writes is writeAnswerFrom's fixed 500 for an answer that could not be encoded, which
+// is no answer and has no contract to be shaped to. Any other body is one a route writes by hand,
+// which is a body no contract shaped.
 //
 // It is also where the pair a write makes — the route's own pattern and the answer id it writes
 // under — is told to answerWritten, so that the package's own census can hold each pair to the
@@ -2863,9 +2864,9 @@ func writeEncodedAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, sta
 
 // writeUnparsedAnswer writes a body no plugin parses: the operator's claim answers, the
 // controller's secret and credential, and the readiness probe's 200 and 503 (answerUnparsed). It
-// is written through the one writer like every other body, so a route cannot write it around
-// the shaping; what it says is that there is no contract to shape this body to. A refusal on the
-// operator's and the controller's routes is a refusal like any other, and is written as
+// is written through the one writer like every other answer's body, so a route cannot write it
+// around the shaping; what it says is that there is no contract to shape this body to. A refusal
+// on the operator's and the controller's routes is a refusal like any other, and is written as
 // AnswerRefusal.
 func (s *server) writeUnparsedAnswer(w http.ResponseWriter, r *http.Request, status int, body any) {
 	s.writeAnswer(w, r, answerUnparsed, status, body)

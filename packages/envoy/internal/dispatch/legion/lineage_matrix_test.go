@@ -16,16 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lineageUnplacedLine is the WARN line of the retained state messages a scan of a cursor with no
-// stream position can place neither before nor after the cursor's baseline, which the intake
-// passes unapplied: it names the project, why (reason), the stream sequences of the first and the
-// last of them (from, through) and their count (messages).
+// lineageUnplacedLine is the WARN line of the retained state messages a scan of a cursor whose
+// baseline the stream does not place can place neither before nor after that baseline, which the
+// intake passes unapplied: it names the project, why (reason), the stream sequences of the first
+// and the last of them (from, through) and their count (messages).
 const lineageUnplacedLine = "legion intake: retained state messages that nothing places before or after the cursor's baseline are passed"
 
-// lineagePositionLine is the INFO line of each whole read of a cursor with no stream position (scan
-// "read"), and of the fill that gives such a cursor its first one (scan "fill"), naming what placed
-// the cursor (by).
-const lineagePositionLine = "legion intake: a scan of a cursor with no stream position"
+// lineagePositionLine is the INFO line of each whole read of a cursor whose baseline the stream does
+// not place, with no stream position or a marked one (scan "read"), and of the fill that gives a
+// cursor with no stream position its first one (scan "fill"), naming what placed the cursor (by).
+const lineagePositionLine = "legion intake: a scan of a cursor whose baseline the stream does not place"
 
 // dRun is run D of the rig's store, r0Run run R0 of the other store (otherStateID), whose run
 // otherRun is R1, and uRun run U of a third store, uStore, which neither the cursor nor any
@@ -537,7 +537,7 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 		rig.start()
 		rig.awaitStartingRead("INFRA")
 		rig.publishIn("INFRA", rigRun, rigStateID, time.Now().UTC(), false, change(50, "INFRA-1", moved(FieldPhase, "a 50")))
-		baseline := rig.lastStreamSeq()
+		baseline := rig.storedSeq()
 		rig.waitFor(20*time.Second, func() bool { return lastSeqOf(t, rig, "INFRA") == 50 && rig.acknowledgedAll() }, func() string {
 			return fmt.Sprintf("control: the move to A 50 was not applied by its delivery: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 		})
@@ -568,7 +568,7 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 				event = booted(point.seq, stateSchema, 2)
 			}
 			rig.publishInOn(cmp.Or(of.lane, "infra"), "INFRA", of.run, of.store, time.Now().UTC(), false, event)
-			seqs = append(seqs, rig.lastStreamSeq())
+			seqs = append(seqs, rig.storedSeq())
 		}
 	}
 	publish(row.stream)
@@ -716,16 +716,27 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 		t.Fatal(err)
 	}
 	owed := readOf(source, path.reason())
-	makeIntake := func() *Intake {
+	makeIntake := func(prepare ...func(*Intake)) *Intake {
 		in := newIntake(rig.database.Pool, nil)
 		in.clock, in.log, in.stored = rig.clock, rig.logger, rig.publisher
 		failLineageFloor(in, rig, row.failedFloor)
+		for _, ready := range prepare {
+			ready(in)
+		}
 		return in
 	}
-	first := makeIntake()
+	readCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	// A restart stops the read inside its replay, so the intake that makes it carries the stop.
+	var restartAtReplay []func(*Intake)
+	if path.restarts() {
+		restartAtReplay = append(restartAtReplay, func(in *Intake) { in.replayed = stop })
+	}
 	if row.when == liveAfterFailedRead {
+		// The read this row fails first is made before the restart's stop is armed, so a restart
+		// stops the read the row is about, not this one.
 		var pending fetchedRead
-		read, _, err := first.readWhole(ctx, owed, nil, &pending)
+		read, _, err := makeIntake().readWhole(ctx, owed, nil, &pending)
 		if err != nil || read == nil || read.failure == nil {
 			t.Fatalf("the first read should fail: read=%+v error=%v", read, err)
 		}
@@ -733,6 +744,7 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 		publishLive()
 		rig.clock.advance(ReadRetryAfter + time.Second)
 	}
+	first := makeIntake(restartAtReplay...)
 	type answer struct {
 		read *wholeRead
 		err  error
@@ -749,11 +761,7 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 			t.Fatalf("owe INFRA's %s read: %v", path.reason(), err)
 		}
 	}
-	readCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	if path.restarts() {
-		first.replayed = stop
-	}
+
 	done := make(chan answer, 1)
 	go func() {
 		var pending fetchedRead

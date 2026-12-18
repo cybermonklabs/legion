@@ -1,11 +1,9 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { LegionAdmissionBlocksResponse } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the in-the-step row submits and checks in one synchronous step, which user-event has no form for
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { expect, jest, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
@@ -13,134 +11,20 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { legionDaemonQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import type { AuthenticatedUser, LegionSetting } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { LegionDaemonsSection } from "./LegionDaemonsSection";
+import {
+  coreSetting,
+  heldWrites,
+  installSectionRig,
+  type LegionServer,
+  legionServer,
+  renderSection,
+  setting,
+  shownUrls,
+  spies,
+} from "./legion-daemons-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
-beforeAll(async () => {
-  await warmMarkdownRenderer();
-});
-
-/** Every spy a test installed, put back when it ends, so one test's identity or answers are
- *  never the next one's. */
-const spies: { mockRestore(): void }[] = [];
-
-afterEach(() => {
-  cleanup();
-  for (const spy of spies.splice(0)) spy.mockRestore();
-});
-
-const setting: LegionSetting = {
-  created_by: { id: "alice", kind: "user" },
-  project: "ACME",
-  state_url: "http://127.0.0.1:9731",
-  updated_at: "2026-11-03T05:04:00Z",
-};
-
-/** CORE's daemon, at an address of its own. */
-const coreSetting: LegionSetting = {
-  ...setting,
-  project: "CORE",
-  state_url: "https://daemon.example",
-};
-
-/** The four calls the section makes, over rows a test holds. */
-interface LegionServer {
-  get(project: string): Promise<LegionSetting | null>;
-  blocks(): Promise<LegionAdmissionBlocksResponse>;
-  put(project: string, stateUrl: string): Promise<LegionSetting>;
-  remove(project: string): Promise<void>;
-}
-
-/** The Legion daemon routes' server state as the Settings page reaches it: at most one row per
- *  project, read one project at a time, `null` for a project that names none and for one whose
- *  address its daemon's first good snapshot answer retired (`retired`), as the route answers both;
- *  and every project Dispatch reads a daemon of, read across projects (`blocks`): each with a row,
- *  retired or not, and each recorded from its daemon's snapshot with none (`bus`). A save of a
- *  project moves its URL and types it again, and a removal forgets the project's daemon whichever
- *  it had, so the read a write settles into answers what the write did rather than the fixture it
- *  started from. */
-function legionServer(
-  initial: readonly LegionSetting[],
-  retired: readonly string[] = [],
-  bus: readonly string[] = []
-): LegionServer {
-  let rows = initial.map((row) => ({ ...row }));
-  const retiredProjects = new Set(retired);
-  const busProjects = new Set(bus);
-  return {
-    get: async (project: string): Promise<LegionSetting | null> => {
-      const row = rows.find((one) => one.project === project);
-      return row === undefined || retiredProjects.has(project) ? null : { ...row };
-    },
-    blocks: async (): Promise<LegionAdmissionBlocksResponse> => ({
-      projects: [...new Set([...rows.map((row) => row.project), ...busProjects])]
-        .sort()
-        .map((project) => ({ admission: null, observed_at: null, project })),
-    }),
-    put: async (project: string, stateUrl: string): Promise<LegionSetting> => {
-      const saved: LegionSetting = {
-        ...setting,
-        project,
-        state_url: stateUrl,
-        updated_at: "2026-11-04T06:00:00Z",
-      };
-      rows = [...rows.filter((row) => row.project !== project), saved];
-      retiredProjects.delete(project);
-      return { ...saved };
-    },
-    remove: async (project: string): Promise<void> => {
-      rows = rows.filter((row) => row.project !== project);
-      retiredProjects.delete(project);
-      busProjects.delete(project);
-    },
-  };
-}
-
-/** Renders the section against `server`, over a deployment of two projects, ACME and CORE, in
- *  `queryClient`, which a case that stops a late write reaches as the shell's indicator does.
- *  `human` is what `/auth/whoami` says: a person is offered the field and the Remove, a bearer is
- *  not. A bearer's answer names a kind the browser's own contract does not — the SPA types the
- *  route by the one answer it is meant to get — so this writes the answer a bearer really
- *  receives. */
-async function renderSection(
-  server: LegionServer,
-  human = true,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-) {
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(
-    human
-      ? { event_head: "0", kind: "user", login: "alice" }
-      : ({ event_head: "0", kind: "agent", login: "alice" } as unknown as AuthenticatedUser)
-  );
-  const getLegionDaemon = spyOn(api, "getLegionDaemon").mockImplementation(server.get);
-  const getLegionAdmissionBlocks = spyOn(api, "getLegionAdmissionBlocks").mockImplementation(
-    server.blocks
-  );
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue(
-    ["ACME", "CORE"].map((key) => ({
-      created_at: "2026-09-01T00:00:00Z",
-      gated_steps: [],
-      key,
-      name: key,
-      open_asks: 0,
-      proven_sessions: false,
-    }))
-  );
-  spies.push(whoAmI, getLegionDaemon, getLegionAdmissionBlocks, listProjects);
-  spies.push({ mockRestore: () => queryClient.clear() });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <LegionDaemonsSection />
-    </QueryClientProvider>
-  );
-  return within(await screen.findByRole("region", { name: "Legion" }));
-}
+installSectionRig();
 
 test("every project that names a daemon is a row of its own", async () => {
   const section = await renderSection(legionServer([setting, coreSetting]));
@@ -258,6 +142,29 @@ test("removing a project's daemon sends the DELETE, and its row says it is remov
       .getByRole("button", { name: "Remove the Legion daemon of ACME" })
       .getAttribute("aria-disabled")
   ).toBe("true");
+});
+
+// The row's word for its removal is a status, one region whose words change, so a screen reader
+// is told "Removing…" and then "Removed" as each is drawn, though the press moves no focus there.
+test("a removal's row tells its state as a status, Removing… and then Removed", async () => {
+  const user = userEvent.setup();
+  const held = heldWrites(legionServer([setting]));
+  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(
+    held.server.remove
+  );
+  spies.push(deleteLegionDaemon);
+  const section = await renderSection(held.server);
+
+  await user.click(
+    await section.findByRole("button", { name: "Remove the Legion daemon of ACME" })
+  );
+  const status = await section.findByRole("status");
+  expect(status.textContent).toBe("Removing…");
+  await act(async () => {
+    held.answer();
+  });
+  await waitFor(() => expect(status.textContent).toBe("Removed"));
+  expect(section.getByRole("status")).toBe(status);
 });
 
 /** The text of the state URL's cell in the row of `project`, the second cell of its row. */
@@ -483,10 +390,10 @@ test("a removal settles into a fresh read of the projects Dispatch reads a daemo
   expect(blocksRead).toBe(readBefore + 1);
 });
 
-// A removal Dispatch answers `404 NOT_FOUND`, nothing to forget, finds the project as the press
-// asked: another page removed its daemon first, or an earlier try of this removal did and its
-// answer was lost. Its row says it is removed, and no refusal offers a Retry that would get the
-// same answer.
+// A removal Dispatch answers `404 NOT_FOUND`, nothing to forget, while the projects Dispatch reads
+// a daemon of, read again, no longer name the project, finds the project as the press asked:
+// another page removed its daemon first, or an earlier try of this removal did and its answer was
+// lost. Its row says it is removed, and no refusal offers a Retry that would get the same answer.
 test("a removal answered that the project has no daemon to forget is made, with no refusal and no Retry", async () => {
   const user = userEvent.setup();
   const server = legionServer([setting], [], ["CORE"]);
@@ -510,6 +417,69 @@ test("a removal answered that the project has no daemon to forget is made, with 
   expect(section.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(stateCellText("ACME")).toBe("http://127.0.0.1:9731");
 });
+
+// An earlier build answers the removal of a project it holds no address of `404 NOT_FOUND`, as
+// this build answers one with nothing to forget, and forgets nothing: while a release rolls back,
+// a project this build reads over the bus can be removed through such a process. The section
+// reads again the projects Dispatch reads a daemon of, and a project still listed there is not
+// removed: its row never says so, it goes back, and the refusal offers Retry. An attempt that
+// ended with no verdict before that `404` - one the write takes a `404` after as the removal
+// landed, since that attempt may have made it - changes nothing: the list says it did not.
+test.each([
+  { answers: "a 404", first: [] },
+  {
+    answers: "a 503 and then a 404",
+    first: [new ApiError(503, { code: "UNAVAILABLE", error: "restarting" })],
+  },
+])(
+  "a removal answered $answers by a build that forgot nothing, its project still listed, is refused and never reads Removed",
+  async ({ first }) => {
+    const user = userEvent.setup();
+    const answers = [...first];
+    const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(
+      (project, bounds) => {
+        // As `api.deleteLegionDaemon` does, the request is told to `sent` as it goes out, so the
+        // write knows the `DELETE` it makes again after an attempt with no verdict.
+        bounds.sent?.({ method: "DELETE", path: `/api/v1/projects/${project}/legion/daemon` });
+        return Promise.reject(
+          answers.shift() ??
+            new ApiError(404, {
+              code: "NOT_FOUND",
+              error: "this project has no Legion daemon configured",
+            })
+        );
+      }
+    );
+    spies.push(deleteLegionDaemon);
+    const section = await renderSection(legionServer([setting], [], ["CORE"]));
+    const remove = await section.findByRole("button", { name: "Remove the Legion daemon of CORE" });
+    // Every text drawn in the section from the press on, kept as it is drawn, so a word drawn and
+    // then replaced is kept too.
+    const drawn: string[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "characterData") drawn.push(record.target.textContent ?? "");
+        for (const added of record.addedNodes) drawn.push(added.textContent ?? "");
+      }
+    });
+    watch.observe(document.body, { characterData: true, childList: true, subtree: true });
+    try {
+      await user.click(remove);
+      await waitFor(() =>
+        expect(section.getByRole("alert").textContent).toContain(
+          "Couldn't remove CORE's Legion daemon."
+        )
+      );
+    } finally {
+      watch.disconnect();
+    }
+
+    expect(deleteLegionDaemon).toHaveBeenCalledTimes(first.length + 1);
+    expect(drawn.filter((text) => text.includes("Removed"))).toEqual([]);
+    expect(stateCellText("CORE")).toBe(BUS_ROW);
+    expect(section.getByRole("button", { name: "Retry" })).toBeDefined();
+  }
+);
 
 // A removal Dispatch has not answered is not shown as made: its row says the removal is out,
 // with its Remove held, in its place. Stopped by the reader while Dispatch cannot be read at all,
@@ -763,246 +733,4 @@ test("the daemons' box takes no tabindex while no project names a daemon", async
   const section = await renderSection(legionServer([]));
   const empty = await section.findByText("No project names a Legion daemon yet.");
   expect(empty.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
-});
-
-/** `server` with every read it is asked recorded by project, in order, and every write held
- *  until the row answers it (`answer`): the write reaches the server's rows only then, or, with
- *  `savedFirst`, at once, its answer alone held. Once `holdReads` is called, each read answers
- *  what the server held when it was asked, but only as the row lets it go - the oldest first
- *  (`releaseRead`), or all (`releaseReads`, which also ends the holding) - as a read Dispatch took
- *  before a write and answers after it does. */
-function heldWrites(
-  server: LegionServer,
-  { savedFirst = false }: { readonly savedFirst?: boolean } = {}
-): {
-  answer: () => void;
-  holdReads: () => void;
-  reads: string[];
-  releaseRead: () => void;
-  releaseReads: () => void;
-  server: LegionServer;
-} {
-  const reads: string[] = [];
-  const answer = Promise.withResolvers<void>();
-  const heldReads: (() => void)[] = [];
-  let holding = false;
-  return {
-    answer: () => answer.resolve(),
-    holdReads: () => {
-      holding = true;
-    },
-    reads,
-    releaseRead: () => heldReads.shift()?.(),
-    releaseReads: () => {
-      holding = false;
-      for (const release of heldReads.splice(0)) release();
-    },
-    server: {
-      blocks: server.blocks,
-      get: async (project) => {
-        reads.push(project);
-        // The server's answer as the read reaches it, before the row lets it go.
-        const row = await server.get(project);
-        if (holding) {
-          const released = Promise.withResolvers<void>();
-          heldReads.push(released.resolve);
-          await released.promise;
-        }
-        return row;
-      },
-      put: async (project, stateUrl) => {
-        if (savedFirst) {
-          const saved = await server.put(project, stateUrl);
-          await answer.promise;
-          return saved;
-        }
-        await answer.promise;
-        return server.put(project, stateUrl);
-      },
-      remove: async (project) => {
-        if (savedFirst) {
-          await server.remove(project);
-          await answer.promise;
-          return;
-        }
-        await answer.promise;
-        return server.remove(project);
-      },
-    },
-  };
-}
-
-/** Each daemon state URL the section lists, top to bottom. */
-function shownUrls(): (string | null)[] {
-  return Array.from(
-    document.querySelectorAll("[data-legion-daemon-url]"),
-    (cell) => cell.textContent
-  );
-}
-
-/** Names `url` as ACME's daemon through the section's form, without pressing Save. */
-async function fillDaemonForm(url: string) {
-  const user = userEvent.setup();
-  await pickFromLabelled(user, "Legion project", "ACME · ACME");
-  await user.click(screen.getByLabelText("Legion daemon state URL"));
-  await user.paste(url);
-}
-
-// Dispatch takes this page's save at once, and another browser then names a daemon of its own for
-// the project, which this page hears (an event refreshes the project) while its save's answer is
-// still on the way. No live event names the daemon this page wrote, so a hold would keep that
-// read back until the answer, however late: the save holds nothing, and the read asked then goes
-// at once and shows the other browser's daemon. Once the late answer lands, the page reads the
-// project again rather than put its own URL back.
-test("another browser's daemon of the project shows while this page's save is out, and the save's late answer does not undo it", async () => {
-  const user = userEvent.setup();
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const server = legionServer([setting]);
-  const held = heldWrites(server, { savedFirst: true });
-  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(held.server.put);
-  spies.push(putLegionDaemon);
-  const section = await renderSection(held.server, true, queryClient);
-
-  await section.findByRole("cell", { name: "http://127.0.0.1:9731" });
-  await fillDaemonForm("https://daemon.example");
-  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
-  await waitFor(() =>
-    expect(putLegionDaemon).toHaveBeenCalledWith("ACME", "https://daemon.example", keyedAttempt)
-  );
-  expect(shownUrls()).toEqual(["https://daemon.example"]);
-
-  // The other browser's save, and the event's refresh of this page's project.
-  await server.put("ACME", "https://elsewhere.example");
-  const asked = held.reads.length;
-  await act(async () => {
-    void queryClient.invalidateQueries({ queryKey: legionDaemonQuery("ACME").queryKey });
-    await settle();
-  });
-  expect(held.reads.slice(asked)).toContain("ACME");
-  await waitFor(() => expect(shownUrls()).toEqual(["https://elsewhere.example"]));
-  expect(queryClient.isMutating()).toBe(1);
-
-  await act(async () => {
-    held.answer();
-  });
-  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  expect(shownUrls()).toEqual(["https://elsewhere.example"]);
-});
-
-// Dispatch takes this page's removal at once, and another browser then names a daemon for the
-// project again, which this page hears while the removal's answer is still on the way. The read
-// asked then goes at once and shows that daemon, and the removal's late answer leaves it there.
-test("another browser's daemon of the project shows while this page's removal is out, and the removal's late answer does not undo it", async () => {
-  const user = userEvent.setup();
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const server = legionServer([setting]);
-  const held = heldWrites(server, { savedFirst: true });
-  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockImplementation(
-    held.server.remove
-  );
-  spies.push(deleteLegionDaemon);
-  const section = await renderSection(held.server, true, queryClient);
-
-  await user.click(
-    await section.findByRole("button", { name: "Remove the Legion daemon of ACME" })
-  );
-  await waitFor(() => expect(deleteLegionDaemon).toHaveBeenCalledWith("ACME", keyedAttempt));
-  expect(shownUrls()).toEqual([]);
-
-  // The other browser's save, and the event's refresh of this page's project.
-  await server.put("ACME", "https://elsewhere.example");
-  const asked = held.reads.length;
-  await act(async () => {
-    void queryClient.invalidateQueries({ queryKey: legionDaemonQuery("ACME").queryKey });
-    await settle();
-  });
-  expect(held.reads.slice(asked)).toContain("ACME");
-  await waitFor(() => expect(shownUrls()).toEqual(["https://elsewhere.example"]));
-  expect(queryClient.isMutating()).toBe(1);
-
-  await act(async () => {
-    held.answer();
-  });
-  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  expect(shownUrls()).toEqual(["https://elsewhere.example"]);
-});
-
-// The save shows its row in the step of the press: whatever reads the project then - a second
-// press, an event's refresh - reads the URL just saved, not the one from before it.
-test("a daemon's save is in the project's query in the step of the press", async () => {
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const held = heldWrites(legionServer([setting]));
-  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(held.server.put);
-  spies.push(putLegionDaemon);
-  const section = await renderSection(held.server, true, queryClient);
-
-  await section.findByRole("cell", { name: "http://127.0.0.1:9731" });
-  await fillDaemonForm("https://daemon.example");
-  // The form's own submit, and the check in the same step: user-event has no form for it.
-  fireEvent.submit(
-    section.getByLabelText("Legion daemon state URL").closest("form") as HTMLFormElement
-  );
-  expect(queryClient.getQueryData(legionDaemonQuery("ACME").queryKey)).toMatchObject({
-    project: "ACME",
-    state_url: "https://daemon.example",
-  });
-
-  await act(async () => {
-    held.answer();
-  });
-  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  expect(shownUrls()).toEqual(["https://daemon.example"]);
-});
-
-// A read of the project out when a save's answer lands, asked while the save was out, would put
-// the URL from before the press back over the one the reader just saved, if Dispatch took it
-// before the save. Each read here answers what the server held when it reached it.
-test("a read of a project out when its daemon's save is answered does not put back the old URL", async () => {
-  const user = userEvent.setup();
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const held = heldWrites(legionServer([setting]));
-  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(held.server.put);
-  spies.push(putLegionDaemon);
-  const section = await renderSection(held.server, true, queryClient);
-
-  await section.findByRole("cell", { name: "http://127.0.0.1:9731" });
-  await pickFromLabelled(user, "Legion project", "ACME · ACME");
-  await user.click(section.getByLabelText("Legion daemon state URL"));
-  await user.paste("https://daemon.example");
-  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
-  await waitFor(() =>
-    expect(putLegionDaemon).toHaveBeenCalledWith("ACME", "https://daemon.example", keyedAttempt)
-  );
-
-  // Asked while the save is out, as an event's refresh would ask it.
-  held.holdReads();
-  await act(async () => {
-    void queryClient.invalidateQueries({ queryKey: legionDaemonQuery("ACME").queryKey });
-    await settle();
-  });
-  await act(async () => {
-    held.answer();
-  });
-  // The answer is in: the form is emptied for the next project.
-  await waitFor(() =>
-    expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "")
-  );
-  expect(shownUrls()).toEqual(["https://daemon.example"]);
-
-  // The oldest read still out answers.
-  await act(async () => {
-    held.releaseRead();
-    await settle();
-  });
-  expect(shownUrls()).toEqual(["https://daemon.example"]);
-
-  await act(async () => {
-    held.releaseReads();
-    await settle();
-  });
-  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  expect(shownUrls()).toEqual(["https://daemon.example"]);
 });

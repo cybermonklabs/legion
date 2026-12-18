@@ -109,9 +109,10 @@ const (
 
 // Why a whole read the daemon answered is a failed read all the same. Each leaves the read owed;
 // all but the first record the read's observations, since the state is the project's own, but for
-// a read whose replay met the cursor's baseline with no stream position, which places nothing
-// against the messages the stream retains past that baseline (recordWhole, replayResult.legacy). A
-// failed starting read of a new project records them.
+// a read whose replay met a cursor whose baseline the stream does not place, with no stream
+// position or a marked one, which places nothing against the messages the stream retains past that
+// baseline (recordWhole, replayResult.baselineUnplaced). A failed starting read of a new project
+// records them.
 var (
 	// ErrStateOfAnotherProject is a state whose daemon.project is not the setting's project.
 	ErrStateOfAnotherProject = errors.New("the daemon serves another project's state")
@@ -210,9 +211,12 @@ func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read ow
 }
 
 // fetchedRead is a whole read fetchWhole made that readWhole has not recorded yet, and what its
-// replay answered so far (Intake.replaySnapshot), which a replay of the same read made again goes on
-// from: an attempt made again after a refused record records that read, rather than reading the
-// daemon again, and names nothing its replay named. The zero value holds no read.
+// replay answered so far (Intake.replaySnapshot), which a replay of the same read made again goes
+// on from. A try made again after a refused record makes the read only once it is due again, a
+// minute after the read's start (cursor.readFor): a try inside that minute finds it owed and not
+// due, and the fetched read is dropped with the attempt; a try after it records the fetched read
+// rather than reading the daemon again, and names nothing its replay named. The zero value holds
+// no read.
 type fetchedRead struct {
 	read   *wholeRead
 	replay replayResult
@@ -414,8 +418,10 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // recorded as any read, and no other read is ever cut.
 //
 // It keeps the read it fetched in pending until it is recorded, beside what the read's replay
-// answered (fetchedRead), so an attempt made again after a refused record records that read rather
-// than reading the daemon again, and its replay goes on from where the last one ended. It answers
+// answered (fetchedRead): a try made again after a refused record or a failed replay that finds the
+// read due again, a minute after its start, records that read rather than reading the daemon again,
+// and its replay goes on from where the last one ended; a try inside that minute finds the read
+// owed and not due (cursor.readFor), and the read is dropped and fetched again once due. It answers
 // the read as it was recorded, failed or good, and what it came to on the cursor (readOutcome),
 // and nil where it was not recorded: when the project's source moved meanwhile (recordWhole), and
 // when the intake cut it short. It answers an error only for a write the database refused, the
@@ -463,9 +469,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, msg *natsgo.Msg,
 	}
 	// A replay that fails part way has recorded what it answers so far: the replay made again goes on
 	// from it, past the stream position its commits moved.
-	replay, err := in.replaySnapshot(ctx, owed, msg, read, pending.replay)
-	pending.replay = replay
-	if err != nil {
+	if err := in.replaySnapshot(ctx, owed, msg, read, &pending.replay); err != nil {
 		return nil, readFailed, err
 	}
 	if in.replayed != nil {
@@ -474,7 +478,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, msg *natsgo.Msg,
 			return nil, readFailed, err
 		}
 	}
-	recorded, came, err := in.finishWhole(ctx, owed, read, replay)
+	recorded, came, err := in.finishWhole(ctx, owed, read, pending.replay)
 	if err != nil {
 		return nil, readFailed, err
 	}
@@ -648,7 +652,7 @@ func (in *Intake) unanswered(ctx context.Context, owed owedRead, read *wholeRead
 	dropped := false
 	if _, done := in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
 		_, current, found, err := in.position(ctx, project)
-		if err != nil || !found || (current.lastReadStartedAt != nil && current.lastReadStartedAt.After(read.started)) {
+		if err != nil || !found || current.readBeganAfter(read.started) {
 			return outcomeDone, err
 		}
 		dropped, err = dropOwed(ctx, in.pool, project, read.source, []string{ReadReasonAddress})

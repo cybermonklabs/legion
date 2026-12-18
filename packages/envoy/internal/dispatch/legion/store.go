@@ -47,11 +47,10 @@ const retiredAtColumn = `case when updated_at = retired_updated_at then retired_
 // query that returns a setting selects exactly this.
 const settingsColumns = `project, state_url, created_by, updated_at, ` + retiredAtColumn
 
-// ErrNoSettings is "Dispatch reads no Legion daemon of this project" (ReadSourceOf): it has no
-// address, typed or retired, and no good snapshot read of its daemon has been recorded since it
-// was created or since a delete forgot its daemon (DeleteSettings). The board has nothing to show,
-// and an issue's own Legion read answers `configured` false rather than refusing
-// (api/legion_issue.go). GetSettings answers it for a project with no address.
+// ErrNoSettings is "Dispatch reads no Legion daemon of this project" (ReadsDaemonOf, as ReadSourceOf
+// reads it). The board has nothing to show, and an issue's own Legion read answers `configured`
+// false rather than refusing (api/legion_issue.go). GetSettings answers it for a project with no
+// address.
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // BusIdentity is the daemon the cursor of a project with no address follows once a good read has
@@ -61,14 +60,17 @@ var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 const BusIdentity = "bus"
 
 // ReadsDaemonOf is the SQL condition that Dispatch reads a Legion daemon of the project whose key
-// key evaluates to: the project has an address, typed or retired (its legion_settings row), or its
-// cursor follows BusIdentity with the store a good read gave it. Every reader of what the intake
-// records decides a project's membership by it, written into its own statement: ReadSourceOf for
-// one project, ListAdmissionBlocks for every project, and legionfacts' legionProjectsQuery for
-// the projects it computes. key is a parameter or a column qualified by the caller's own alias,
-// never by one of the condition's own (daemon_setting, daemon_cursor). Each table is keyed by
-// project alone, so each probe reads at most one row through its primary key, and the cursor is
-// read only for a project with no setting, since coalesce stops at its first answer.
+// key evaluates to, the one statement of that rule: the project has an address, typed or retired
+// (its legion_settings row), or, with none, its cursor follows BusIdentity with the store a good
+// read gave it, which a good snapshot read of its daemon does once it is recorded, and which a
+// write of an address or a delete of the project's daemon resets (DeleteSettings). A project with
+// neither is not configured (ErrNoSettings). Every reader of what the intake records decides a
+// project's membership by it, written into its own statement: ReadSourceOf for one project,
+// ListAdmissionBlocks for every project, and legionfacts' legionProjectsQuery for the projects it
+// computes. key is a parameter or a column qualified by the caller's own alias, never by one of
+// the condition's own (daemon_setting, daemon_cursor). Each table is keyed by project alone, so
+// each probe reads at most one row through its primary key, and the cursor is read only for a
+// project with no setting, since coalesce stops at its first answer.
 func ReadsDaemonOf(key string) string {
 	return `coalesce((select true from legion_settings daemon_setting where daemon_setting.project = ` + key + `),` +
 		` (select true from legion_event_cursors daemon_cursor where daemon_cursor.project = ` + key +
@@ -190,10 +192,8 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 
 // ReadSourceOf is project's read source for a reader of what the intake records: the board and its
 // live view, an issue's Legion read, the pull-request closer and the rest. A project is configured
-// where Dispatch reads a daemon of it (ReadsDaemonOf): it has an address, typed or retired, or its
-// cursor follows BusIdentity with the store a good read gave it. A project with neither, of whose
-// daemon no good snapshot read has been recorded since it was created or since a delete forgot its
-// daemon, answers ErrNoSettings, and so does a key that is no Dispatch project. It reads the
+// where Dispatch reads a daemon of it (ReadsDaemonOf); any other project answers ErrNoSettings, and
+// so does a key that is no Dispatch project. It reads the
 // address and the condition in one statement (readSourceStatement), so the two answer the same
 // moment. db is the pool, or a transaction a reader holds open so its other reads answer the same
 // moment.
@@ -798,9 +798,7 @@ type AdmissionBlock struct {
 }
 
 // ListAdmissionBlocks reads every project Dispatch reads a daemon of (ReadsDaemonOf), by key, and
-// only their admission rows: each project with an address, typed or retired, and each with none of
-// whose daemon a good snapshot read has been recorded since it was created or since a delete forgot
-// its daemon.
+// only their admission rows.
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
 	rows, err := db.Query(ctx, listAdmissionBlocksQuery, AdmissionKey, FieldAdmission)
 	if err != nil {

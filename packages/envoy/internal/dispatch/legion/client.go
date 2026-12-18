@@ -36,6 +36,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // StatePath is the daemon route a whole read (Intake.readWhole) reads a project's state from. It
@@ -44,14 +46,16 @@ const StatePath = "/legion/v1/state"
 
 // RequestTimeout bounds one call to a daemon — the request and reading its body — unless the
 // caller's own context ends sooner, which always wins, and bounds a snapshot's transfer the same
-// way: from the answer's part 0 to its last part (Intake.fetchSnapshot). It is the daemon's own
-// bound on the read it serves, sixty seconds (stateReadBound,
-// packages/daemon/internal/api/server.go:46-51, which measured a healthy read of the production
+// way: from the answer's part 0 to its last part (Intake.fetchSnapshot). It is the contract's
+// transfer bound, the request age less the accept bound, which the daemon reads as
+// subjectforms.LegionStateSnapshotTransfer: a read waits the accept bound and then this, so its two
+// waits end together at the age past which the daemon answers no request, 70 s at the most in all.
+// It is sixty seconds, the daemon's own bound on the read it serves (stateReadBound,
+// packages/daemon/internal/api/server.go, which measured a healthy read of the production
 // deployment at 8.34 s): a shorter window would give up on a read the daemon is still allowed to
 // finish, and a bound at all is what keeps a whole read from holding its project's runner behind a
-// daemon that accepts a connection, or a request, and never answers. A read waits the accept bound
-// before it, so 70 s at the most in all.
-const RequestTimeout = 60 * time.Second
+// daemon that accepts a connection, or a request, and never answers.
+const RequestTimeout = contracts.LegionStateRequestMaxAge - contracts.LegionStateSnapshotAccept
 
 // stateView is the view of StatePath a whole read asks for, `?view=observed`: the daemon's state
 // in only the members State decodes (state.go), at the same JSON paths. A daemon of an earlier

@@ -70,11 +70,13 @@ body: |-
   cursor's own message at its sequence is not retained; and it otherwise passes with no WARN.
   Messages nothing places are logged with the project, a reason and each stream range of them, one
   line per range, and the snapshot covers them; a late row after a restore is logged right after the
-  first commit after it that moves the cursor's stream position, as well as at the scan's end, and
-  a scan made again logs each line once. Where the read's stream end could not be read and the
-  snapshot's store shows a restore with nothing of the snapshot's run retained, the read records
-  nothing and is owed again for retry, so the next read orders another run's messages above the
-  snapshot's sequence.
+  first commit after it that moves the cursor's stream position, as well as at the scan's end; a
+  replay of the same read made again logs each line once, and a later read's replay logs again what
+  it passes again. Where the read's stream end could not be read and the snapshot's store shows a
+  restore with nothing of the snapshot's run retained, a message of another run above the
+  snapshot's sequence defers the read: what its replay recorded before that message stays recorded,
+  the read writes none of its observations, and it is owed again for retry too, so the next read
+  orders those messages.
   Stream failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
@@ -105,7 +107,8 @@ body: |-
   keeps the cursor, every unrecorded move and every owed read, and owes the read of that address,
   made once due; any other setting write, or a delete, restarts the baseline.
   A trigger clears the stream position where an earlier build takes the cursor back or to another
-  store, and another clears the kept floor where the baseline moves. The migrations
+  store, and another clears the kept floor and the mark below where the baseline moves. The
+  migrations
   `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations`,
   `20261212184321_legion_event_cursors_stream_seq`,
   `20261214111739_legion_event_cursors_read_floor` and
@@ -114,7 +117,9 @@ body: |-
   A whole read that a process stop or a refused record ends, after its replay recorded a message
   under a baseline the stream does not place, leaves that stream position marked
   (`legion_event_cursors.unplaced_seq`), so the next read does not record a late row that baseline
-  holds as a new move.
+  holds as a new move. The mark holds while the stream position equals it, and a fill that passes a
+  message at or below the cursor's sequence that places no baseline moves it with the position;
+  every other move, and a read that moves the cursor, clears it.
 
   The whole read's line, `legion intake: whole read`, names its `transport` (`snapshot` or
   `address`), its `request`, for an address read after a request no daemon accepted,
@@ -131,9 +136,10 @@ body: |-
   the `subject`, `from`, `through`, `taken`, `skipped`, `pastCap` and its `result`: `filled`, `gap` or
   `unavailable`),
   `legion intake: a state message for a key that is no Dispatch project is dropped`, in place of
-  the line of a project with no Legion setting, and, for a cursor with no stream position,
-  `legion intake: a scan of a cursor with no stream position` (with the project, `scan`, `by`,
-  what placed its baseline, and a read's `reasons`) and, at WARN,
+  the line of a project with no Legion setting, and, for a cursor whose baseline the stream does not
+  place, one with no stream position or a marked one,
+  `legion intake: a scan of a cursor whose baseline the stream does not place` (with the project,
+  `scan`, `by`, what placed its baseline, and a read's `reasons`) and, at WARN,
   `legion intake: retained state messages that nothing places before or after the cursor's baseline are passed`
   (with the project, the `reason`, `from`, `through` and `messages`). A Dispatch of an earlier release that meets a
   snapshot part logs `legion intake: decode a state message; acknowledging it` for it,

@@ -50,10 +50,10 @@ type recordResult struct {
 // daemon. A failed read of the daemon the cursor follows keeps them: the read holds none of the
 // events, and a part held is applied whole when its transaction's last part arrives.
 //
-// A failed read records its observations, but where its replay met the cursor's baseline with no
-// stream position (replayResult.legacy): such a read places nothing against the messages the stream
-// retains past that baseline, so it records nothing over them. A read the intake made with no
-// replay, as ReadWhole's, records them.
+// A failed read records its observations, but where its replay met a cursor whose baseline the
+// stream does not place, with no stream position or a marked one (replayResult.baselineUnplaced):
+// such a read places nothing against the messages the stream retains past that baseline, so it
+// records nothing over them. A read the intake made with no replay, as ReadWhole's, records them.
 //
 // A read that leaves the cursor where it stands (readKept), one made where no sequence gap stands
 // whose snapshot is past the cursor, records none of its observations: it keeps them pending at the
@@ -97,7 +97,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 	if came != readFailed && replay.deferred {
 		came = readDeferred
 	}
-	observe := came == readMoved || came == readFailed && !replay.legacy
+	observe := came == readMoved || came == readFailed && !replay.baselineUnplaced
 	written, retired, err := recordAndRetire(ctx, tx, project, owed.reason, read, source, observe)
 	if err != nil {
 		return recordResult{}, err
@@ -225,7 +225,7 @@ func recordLate(ctx context.Context, pool *store.Pool, owed owedRead, read *whol
 		return recordResult{}, err
 	}
 	came := current.outcomeOf(owed, read)
-	if came == readKept && current.lastReadStartedAt != nil && current.lastReadStartedAt.After(read.started) {
+	if came == readKept && current.readBeganAfter(read.started) {
 		came = readMoved
 	}
 	switch came {

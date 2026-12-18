@@ -42,15 +42,13 @@ type projectStanding struct {
 // legionProjects is every project this loop computes, by key, each with its standing on this
 // pass, and the moment the roll row holds after this page: now where the page finds a roll, and
 // rollAt, the moment the page read from it, otherwise. A project is one of them once Dispatch reads
-// a Legion daemon of it (legion.ReadsDaemonOf: its row of legion_settings, typed or retired, or a
-// cursor that follows the bus with the store a good snapshot read of its daemon gave it since the
-// project was created or since a delete forgot its daemon), once Dispatch has recorded that
-// daemon's state (its observations) or once it holds a stored row. The read source is enough on
-// its own: a daemon whose state Dispatch has never recorded is still a daemon working the project,
-// whose issues carry phase work the event log holds, and four of the six Legion evals (work time,
-// phase time, rework and splitting) read the facts of that work and no observation. An event of a
-// project none of the three answers for is no work of this loop: its read source or its first
-// observation brings the project in, and the whole read then computes it.
+// a Legion daemon of it (legion.ReadsDaemonOf), once Dispatch has recorded that daemon's state (its
+// observations) or once it holds a stored row. The read source is enough on its own: a daemon
+// whose state Dispatch has never recorded is still a daemon working the project, whose issues
+// carry phase work the event log holds, and four of the six Legion evals (work time, phase time,
+// rework and splitting) read the facts of that work and no observation. An event of a project none
+// of the three answers for is no work of this loop: its read source or its first observation
+// brings the project in, and the whole read then computes it.
 //
 // A project is read whole - a pass of this same loop that runs ComputeProject over the project
 // rather than computeKeys over a key set - where no build has read it whole (it holds no record
@@ -252,10 +250,7 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 // and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
 // because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
 // Only the `legion_observations` and `issue_facts` probes are ordered: the daemon probe is
-// legion.ReadsDaemonOf, the one condition every reader of what the intake records decides
-// membership by, whose two scalar subqueries read `legion_settings` and `legion_event_cursors`,
-// each keyed by `project` alone, so each answers at most one row through its primary key, and
-// read the cursor only for a project with no setting.
+// legion.ReadsDaemonOf, whose own probes each read at most one row through a primary key.
 //
 // `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
 // would copy `held.stored` into both the select list (`held.stored is null`) and the `where`

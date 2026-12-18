@@ -223,7 +223,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheR
 	for seq, past := range []string{"testing", "merging", "reviewing"} {
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
-	last := rig.lastStreamSeq()
+	last := rig.storedSeq()
 	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
@@ -308,9 +308,9 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
-	before := rig.lastStreamSeq()
+	before := rig.storedSeq()
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
-	backlog := rig.lastStreamSeq()
+	backlog := rig.storedSeq()
 	rig.start()
 	// The take-over starts past the lane's last message the stopped intake acknowledged, and at the
 	// message at 12 or before it: the stream may hold the starting read's snapshot request between
@@ -335,14 +335,14 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	if held := rig.awaitLogRecords(heldLine, 1)[0]; held["seq"] != float64(31) || held["reason"] != ReadReasonGap || held["handBack"] != float64(1) {
 		t.Errorf("the first message sent back = %v, want 31, the first message past the cap, holding the gap read once: the message the take-over delivered at once is counted among no messages waiting on INFRA's runner", held)
 	}
-	// The window is read once every message is delivered (intakeRig.lastStreamSeq), so the 17 it
+	// The window is read once every message is delivered (intakeRig.storedSeq), so the 17 it
 	// wants is read with 32 and 33 delivered and judged beside the runner, not before the durable
 	// counts them.
 	var window int
 	var delivered, stored uint64
 	if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
 		info := rig.consumerInfo()
-		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.lastStreamSeq()
+		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.storedSeq()
 		return info.NumPending == 0 && delivered >= stored && window == stateMaxWaiting+1
 	}) {
 		t.Errorf("INFRA holds %d messages of the window while 31 holds the gap read, with the durable delivered through stream sequence %d of %d stored, want %d, every message delivered: %d waiting on its runner and 31",
@@ -452,7 +452,7 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 				return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner", rig.consumerInfo(), stateMaxWaiting)
 			})
 			rig.publishIn("INFRA", bootRun, tc.store, at, false, booted(41, stateSchema, 2))
-			boot := rig.lastStreamSeq()
+			boot := rig.storedSeq()
 			rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 				return fmt.Sprintf("control: the boot past the cap was not delivered: %+v", rig.consumerInfo())
 			})
@@ -589,7 +589,7 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreTak
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
 	}
 	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.publish("INFRA", change(32, "INFRA-1", moved("phase", "merging")))
 	rig.publish("INFRA", change(33, "INFRA-1", moved("phase", "reviewing")))
 	rig.waitFor(20*time.Second, func() bool {
@@ -760,7 +760,7 @@ func TestAMessageKeyedBeforeTheTakeOversCallbackRanCountsTowardTheCap(t *testing
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
 	}
 	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
-	past := rig.lastStreamSeq()
+	past := rig.storedSeq()
 	rig.publish("INFRA", change(32, "INFRA-1", moved("phase", "merging")))
 	rig.publish("INFRA", change(33, "INFRA-1", moved("phase", "reviewing")))
 
@@ -899,7 +899,7 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 	}
 
 	rig.publish("LINUX", change(31, "LINUX-1", moved("phase", "testing")))
-	past := rig.lastStreamSeq()
+	past := rig.storedSeq()
 	rig.publish("LINUX", change(32, "LINUX-1", moved("phase", "merging")))
 	rig.publish("LINUX", change(33, "LINUX-1", moved("phase", "reviewing")))
 	keyedThrough(t, rig, "QUIET")
@@ -1005,7 +1005,7 @@ func TestATakeOverByTheSameIntakeStartsTheCountsOfItsNewSubscriptionAgain(t *tes
 	}
 	awaitWaiting(t, rig, "INFRA", stateMaxWaiting)
 	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
-	past := rig.lastStreamSeq()
+	past := rig.storedSeq()
 	rig.publish("INFRA", change(32, "INFRA-1", moved("phase", "merging")))
 	rig.publish("INFRA", change(33, "INFRA-1", moved("phase", "reviewing")))
 	holds := testwait.Until(t, "a message past INFRA's cap to go back to the stream holding the gap read", func() ([]map[string]any, bool) {
@@ -1069,9 +1069,7 @@ func TestACallTheStopDroppedIsCalledAgainOnceTheSameIntakeTakesTheDurableOverAga
 	// read as a typed one is: a typed address would have the take-over below call for an address
 	// read too (ReadReasonAddress), whose call, deferred to the minute's end where 12's call made the
 	// read first, could make the read after the minute in 13's place.
-	if _, err := rig.database.Pool.Exec(context.Background(), `update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = 'INFRA'`); err != nil {
-		t.Fatalf("retire INFRA's address: %v", err)
-	}
+	retireTypedAddress(t, rig.database, "INFRA")
 	letFirst, _ := holdTwoMessages(t, rig)
 	letFirst()
 	testwait.Until(t, "the first message to queue the call for INFRA's owed read", func() (int32, bool) {

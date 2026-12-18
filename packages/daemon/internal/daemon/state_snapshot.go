@@ -288,17 +288,18 @@ func (s *stateSnapshots) transfer(ctx context.Context, answer snapshotAnswer) {
 		return
 	}
 	body := read.Body
-	var held int64
+	waiting := false
 	if err := s.lane(ctx, seq, func(unpublished int64) {
-		if held == 0 {
+		if !waiting {
 			s.log.Info("legion state snapshot: the body waits for the state lane to publish its rows through the body's sequence",
 				"project", s.project, "request", answer.request.ID, "seq", seq, "unpublished", unpublished)
 		}
-		held = unpublished
+		waiting = true
 	}); err != nil {
 		reason := "the state lane could not be read"
-		if held > 0 && ctx.Err() != nil {
-			reason = fmt.Sprintf("the state lane has not published state row %d, at or below sequence %d", held, seq)
+		var behind *stateLaneBehind
+		if errors.As(err, &behind) {
+			reason = behind.reason()
 		}
 		s.fail(ctx, answer, 0, reason, err)
 		return

@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -233,8 +234,22 @@ func seedProject(t *testing.T, database *store.Store, project string) {
 func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
 	t.Helper()
 	seedTypedProject(t, database, project, daemonURL)
-	if _, err := database.Pool.Exec(context.Background(),
-		`update legion_settings set retired_at = now(), retired_updated_at = updated_at where project = $1`, project); err != nil {
+	retireTypedAddress(t, database, project)
+}
+
+// retireTypedAddress retires project's typed address with the statement a good snapshot read's
+// record retires it with (retireAddress), in a transaction of its own, and fails the test where it
+// retired none.
+func retireTypedAddress(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		retired, err := retireAddress(context.Background(), tx, project)
+		if err == nil && !retired {
+			err = errors.New("it has no typed address to retire")
+		}
+		return err
+	})
+	if err != nil {
 		t.Fatalf("retire the Legion address of %s: %v", project, err)
 	}
 }
@@ -743,9 +758,10 @@ func (q inOrder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 // read's observations. INFRA's cursor follows its daemon at 10 in the rig's store, and a read of
 // that daemon fails with INFRA's own state (ErrNoDispatchURL), whose phase it observed. The read
 // records its legion_reads row and owes the read again in every case, and records the phase but
-// where its replay meets the cursor's baseline with no stream position (replayResult.legacy): such
-// a read places nothing against the messages the stream retains past the baseline. The intake's
-// own read replays the stream; ReadWhole's replays nothing.
+// where its replay meets a cursor whose baseline the stream does not place, with no stream position
+// or a marked one (replayResult.baselineUnplaced): such a read places nothing against the messages
+// the stream retains past the baseline. The intake's own read replays the stream; ReadWhole's
+// replays nothing.
 func TestAFailedReadRecordsNoObservationsWhereItsReplayPlacesNothing(t *testing.T) {
 	t.Parallel()
 	position := int64(40)
@@ -835,5 +851,68 @@ func TestAReadKeepsTheStreamPositionItVerifiedWhereTheTriggerClearsIt(t *testing
 				t.Errorf("INFRA's stream position after the read is %s on %s, want %d on %s", orNone(seq), orNone(got), tc.position, orNone(lane))
 			}
 		})
+	}
+}
+
+// TestAWriteOfAnEarlierBuildThatMovesTheBaselineClearsTheUnplacedMark: the trigger of migration
+// 20261215052812 (legion_event_cursors_baseline_moved) clears a cursor's unplaced mark where a
+// write that names no unplaced_seq, and no write of an earlier build names it, changes last_seq,
+// run, state_id or state_url. INFRA's cursor stands at 20 of a store and run, at stream position
+// 7, with the mark at 7, before each write. A message's move of last_seq forward leaves the stream
+// position at 7 (the stream position's trigger keeps it), so a mark left in place would still
+// count (baselineUnplaced) for a baseline other than the one it was set under. A write that names
+// those columns at the values the row holds, or names none of them, keeps the mark.
+func TestAWriteOfAnEarlierBuildThatMovesTheBaselineClearsTheUnplacedMark(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "INFRA")
+	set := func(columns string) string {
+		return `update legion_event_cursors set ` + columns + ` where project = 'INFRA'`
+	}
+	seven := int64(7)
+	for _, tc := range []struct {
+		name  string
+		write string
+		kept  bool
+	}{
+		{name: "a message's move of last_seq forward", write: set(`last_seq = 21, run = 'run-a', schema_version = coalesce(null, schema_version)`)},
+		{name: "last_seq back", write: set(`last_seq = 19`)},
+		{name: "last_seq to none", write: set(`last_seq = null`)},
+		{name: "another run", write: set(`run = 'run-b'`)},
+		{name: "another store", write: set(`state_id = 'store-b'`)},
+		{name: "another daemon", write: set(`state_url = ''`)},
+		{name: "a read's record of another store", write: `
+			insert into legion_event_cursors (project, state_url, run, last_seq, state_id)
+			values ('INFRA', 'http://daemon.internal.example', 'run-a', 30, 'store-b')
+			on conflict (project) do update set state_url = excluded.state_url, run = excluded.run,
+				last_seq = excluded.last_seq, state_id = excluded.state_id
+		`},
+		{name: "the baseline the row holds, written again", kept: true,
+			write: set(`last_seq = 20, run = 'run-a', state_id = 'store-a', state_url = 'http://daemon.internal.example'`)},
+		{name: "an owed read", write: set(`read_reasons = '{gap}'`), kept: true},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `delete from legion_event_cursors where project = 'INFRA'`); err != nil {
+			t.Fatalf("%s: delete INFRA's cursor: %v", tc.name, err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into legion_event_cursors (project, state_url, run, last_seq, state_id, stream_seq, stream_subject, unplaced_seq)
+			values ('INFRA', 'http://daemon.internal.example', 'run-a', 20, 'store-a', 7, $1, 7)
+		`, infraLane); err != nil {
+			t.Fatalf("%s: write INFRA's marked cursor: %v", tc.name, err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), tc.write); err != nil {
+			t.Fatalf("%s: write INFRA's cursor as an earlier build does: %v", tc.name, err)
+		}
+		var mark *int64
+		if err := database.Pool.QueryRow(t.Context(), `select unplaced_seq from legion_event_cursors where project = 'INFRA'`).Scan(&mark); err != nil {
+			t.Fatalf("%s: read INFRA's unplaced mark: %v", tc.name, err)
+		}
+		var want *int64
+		if tc.kept {
+			want = &seven
+		}
+		if orNone(mark) != orNone(want) {
+			t.Errorf("%s: INFRA's unplaced mark is %s, want %s", tc.name, orNone(mark), orNone(want))
+		}
 	}
 }

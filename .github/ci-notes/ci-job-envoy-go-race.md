@@ -18,7 +18,7 @@ The linked target is the runner for the three tests in `internal/dispatch/legion
 - `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages`.
 
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
-They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
+They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream` reports completion while that signal is held, then release it and check the settled cursor and phase.
 The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
 `forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
 It fails a package whose forced-order tests all skip.

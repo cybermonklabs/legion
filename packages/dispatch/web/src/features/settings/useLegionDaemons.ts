@@ -6,19 +6,40 @@
 // that names no address, or whose address its daemon's first good answer to Dispatch's snapshot
 // request retired, answers `null` there; the cross-project read (`legionAdmissionBlocksQuery`)
 // names every project Dispatch reads a daemon of, so each project it names whose entry is `null`
-// is one Dispatch reads over the bus with no typed address, a row with no setting.
+// is one Dispatch reads over the bus with no typed address. A project a Remove on the page took
+// off both reads keeps its row in its place, saying what became of the removal.
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { legionAdmissionBlocksQuery, legionDaemonQuery, projectsQuery } from "../../api/queries";
 import type { LegionSetting, Project } from "../../api/types";
 
-/** One project whose daemon Dispatch reads: its typed address (`setting`), or `null` for one it
- *  reads over the bus with no typed address - recorded from its daemon's snapshot with none, or
- *  with an address its daemon's first good snapshot answer retired. */
-export interface LegionDaemonRow {
+/** A Remove pressed on the page: `out` until Dispatch answers it, `made` once it has. */
+export type Removal = "out" | "made";
+
+/** A project whose daemon Dispatch reads at the address a person typed (`setting`). */
+interface AddressRow {
+  readonly kind: "address";
   readonly project: string;
-  readonly setting: LegionSetting | null;
+  readonly setting: LegionSetting;
 }
+
+/** A project whose daemon Dispatch reads over the bus with no typed address: recorded from its
+ *  daemon's snapshot with none, or with an address its daemon's first good snapshot answer
+ *  retired. */
+interface BusRow {
+  readonly kind: "bus";
+  readonly project: string;
+}
+
+/** A project a Remove on the page took off the reads, in the place its row stood (`removal`). */
+interface RemovedRow {
+  readonly kind: "removed";
+  readonly project: string;
+  readonly removal: Removal;
+}
+
+/** A row of the daemons' table. */
+export type LegionDaemonRow = AddressRow | BusRow | RemovedRow;
 
 /** The daemons of every project, and the state of the reads behind them. `rows` and `projects`
  *  are set once every read has answered, `rows` by project key, as a list of settings was
@@ -38,7 +59,10 @@ export interface LegionDaemons {
   readonly retry: () => void;
 }
 
-export function useLegionDaemons(): LegionDaemons {
+/** Every project's daemon, with a row in its place for each project in `removals` - each project
+ *  a Remove on the page was pressed on - that the reads no longer list. A project they list again
+ *  is drawn as they list it. */
+export function useLegionDaemons(removals: ReadonlyMap<string, Removal>): LegionDaemons {
   const projects = useQuery(projectsQuery());
   const read = useQuery(legionAdmissionBlocksQuery());
   const keys = projects.data?.map((project) => project.key) ?? [];
@@ -58,18 +82,9 @@ export function useLegionDaemons(): LegionDaemons {
     }),
   });
   const entries = reads.entries;
-  // A row for each project that names a typed address, and one for each project the cross-project
-  // read names whose entry answered `null`: one the project list holds, so its entry was read.
   const rows =
     projects.isSuccess && entries !== undefined && read.isSuccess
-      ? [
-          ...[...entries.values()].flatMap((setting) =>
-            setting === null ? [] : [{ project: setting.project, setting }]
-          ),
-          ...read.data.projects.flatMap(({ project }) =>
-            entries.get(project) === null ? [{ project, setting: null }] : []
-          ),
-        ].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
+      ? daemonRows(entries, read.data.projects, removals)
       : undefined;
   return {
     isError: projects.isError || reads.isError || read.isError,
@@ -86,4 +101,30 @@ export function useLegionDaemons(): LegionDaemons {
     },
     rows,
   };
+}
+
+/** The table's rows, by project key: one for each project whose entry (`entries`) names a typed
+ *  address, one for each project the cross-project read names (`blocks`) whose entry answered
+ *  `null` - one the project list holds, so its entry was read - and one in its place for each
+ *  project in `removals` that neither lists. */
+function daemonRows(
+  entries: ReadonlyMap<string, LegionSetting | null>,
+  blocks: readonly { readonly project: string }[],
+  removals: ReadonlyMap<string, Removal>
+): LegionDaemonRow[] {
+  const listed: LegionDaemonRow[] = [
+    ...[...entries.values()].flatMap((setting): LegionDaemonRow[] =>
+      setting === null ? [] : [{ kind: "address", project: setting.project, setting }]
+    ),
+    ...blocks.flatMap(({ project }): LegionDaemonRow[] =>
+      entries.get(project) === null ? [{ kind: "bus", project }] : []
+    ),
+  ];
+  const shown = new Set(listed.map((row) => row.project));
+  return [
+    ...listed,
+    ...[...removals].flatMap(([project, removal]): LegionDaemonRow[] =>
+      shown.has(project) ? [] : [{ kind: "removed", project, removal }]
+    ),
+  ].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
 }

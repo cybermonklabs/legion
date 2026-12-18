@@ -26,27 +26,29 @@ import (
 )
 
 // snapshotRequestSeen is one snapshot request the rig's responder took (answerSnapshots): its
-// project, its id and its requestedAt as its payload names them, its envelope, and the message id
-// the stream stored it under (Nats-Msg-Id).
+// project, its id and its requestedAt as its payload names them, its envelope, the message id the
+// stream stored it under (Nats-Msg-Id), and whether the responder has answered it: the stream
+// holds every message of its answer by then, which is none for a request the rig declines.
 type snapshotRequestSeen struct {
 	project, id, requestedAt string
 	envelope                 contracts.Envelope
 	msgID                    string
+	answered                 bool
 }
 
 // answerSnapshots starts the rig's snapshot responder, which stands in for the daemon of every
 // project whose release answers snapshot requests: a subscription on the rig's publisher to every
 // project's request subject (contracts.LegionStateRequestedSubject), which takes each request the
-// rig's intakes publish, records it, and publishes on the project's state lane, through the
-// listener's publish route as the daemon does (publishSnapshot), the messages answer gives for it,
-// in order. answer gives nil for a daemon that answers no request, as one of an earlier release
-// does, which the rig declines (decline), so its read reads the address once the rig has moved its
-// clock past the accept bound (passDeclined); and an empty answer for a daemon that answers
-// nothing yet, whose answer the test publishes (mustPublishSnapshot) or whose bound it passes
-// itself. It answers a reading of the requests taken, in the order taken. Start it before the
-// intake whose reads it answers: with no responder, the rig declines every request as it is
-// published. It runs until the test ends, and its cleanup waits for an answer it is publishing. A
-// request or an answer it cannot handle fails the test, unless the test has ended.
+// rig's intakes publish, records it, publishes on the project's state lane, through the listener's
+// publish route as the daemon does (publishSnapshot), the messages answer gives for it, in order,
+// and then records it answered. answer gives nil for a daemon that answers no request, as one of
+// an earlier release does, which the rig declines (decline), so its read reads the address once
+// the rig has moved its clock past the accept bound (passDeclined); and an empty answer for a
+// daemon that answers nothing yet, whose answer the test publishes (mustPublishSnapshot) or whose
+// bound it passes itself. It answers a reading of the requests taken, in the order taken. Start it
+// before the intake whose reads it answers: with no responder, the rig declines every request as
+// it is published. It runs until the test ends, and its cleanup waits for an answer it is
+// publishing. A request or an answer it cannot handle fails the test, unless the test has ended.
 func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[string]any) func() []snapshotRequestSeen {
 	r.t.Helper()
 	var mu sync.Mutex
@@ -70,6 +72,7 @@ func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[strin
 		}
 		seen.project, seen.id, seen.requestedAt = request.Project, request.RequestID, request.RequestedAt
 		mu.Lock()
+		at := len(taken)
 		taken = append(taken, seen)
 		mu.Unlock()
 		r.changes.signal()
@@ -80,6 +83,10 @@ func (r *intakeRig) answerSnapshots(answer func(snapshotRequestSeen) []map[strin
 		if err := r.publishSnapshot(seen.project, messages...); err != nil && r.t.Context().Err() == nil {
 			r.t.Errorf("the responder could not answer %s's snapshot request %s: %v", seen.project, seen.id, err)
 		}
+		mu.Lock()
+		taken[at].answered = true
+		mu.Unlock()
+		r.changes.signal()
 	})
 	if err != nil {
 		r.t.Fatalf("subscribe the snapshot responder: %v", err)
@@ -245,14 +252,29 @@ func (r *intakeRig) passSpan(d time.Duration, before int, what string) {
 }
 
 // awaitRequests waits for the responder to have taken want requests at the least (taken, which
-// answerSnapshots answered), and answers every one taken by then.
+// answerSnapshots answered) and answered the first want of them, and answers every one taken by
+// then. The responder publishes its answer from its subscription's goroutine, and the test
+// publishes from its own, so only this wait puts what the test publishes next, the body of an
+// answer the responder accepted among them, behind that answer on the stream, as a daemon's body
+// parts come behind the part 0 it published first. A body part ahead of its part 0 fails the read
+// (snapshotWait.take).
 func (r *intakeRig) awaitRequests(taken func() []snapshotRequestSeen, want int) []snapshotRequestSeen {
 	r.t.Helper()
 	var seen []snapshotRequestSeen
+	answered := func() (n int) {
+		for _, request := range seen[:min(want, len(seen))] {
+			if request.answered {
+				n++
+			}
+		}
+		return n
+	}
 	r.waitFor(20*time.Second, func() bool {
 		seen = taken()
-		return len(seen) >= want
-	}, func() string { return fmt.Sprintf("the responder took %d snapshot requests, want %d", len(seen), want) })
+		return len(seen) >= want && answered() == want
+	}, func() string {
+		return fmt.Sprintf("the responder took %d snapshot requests and answered %d of the first %d, want %d answered", len(seen), answered(), want, want)
+	})
 	return seen
 }
 
@@ -603,7 +625,7 @@ func TestAnAnswerThatComesWhileTheAddressIsReadIsOneNoReadWaitsFor(t *testing.T)
 	body := daemonState("INFRA", 30, inPhase("implementing"))
 	rig.mustPublishSnapshot("INFRA", append([]map[string]any{partZero(request, rigRun)},
 		bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 2), len(body), 30)...)...)
-	stored := rig.lastStreamSeq()
+	stored := rig.storedSeq()
 	rig.waitFor(10*time.Second, func() bool { return ackedPast(rig, stored) },
 		func() string { return fmt.Sprintf("the answer's parts are not acknowledged: %+v", rig.consumerInfo()) })
 	rig.waitFor(10*time.Second, func() bool { return len(rig.logRecords(latePartLine)) > 0 }, func() string {
@@ -709,7 +731,7 @@ func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
 	}
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= rig.lastStreamSeq() && rig.waitingOn("INFRA") == 3 && info.NumAckPending == 3
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && rig.waitingOn("INFRA") == 3 && info.NumAckPending == 3
 	}, func() string {
 		return fmt.Sprintf("INFRA's three messages do not wait on its runner behind the read with part 0 acknowledged: %d waiting, %+v",
 			rig.waitingOn("INFRA"), rig.consumerInfo())
@@ -734,6 +756,55 @@ func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
 	if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"implementing"` {
 		t.Errorf("INFRA-1's phase is %s, want the snapshot's implementing, which the messages at or below 30 leave as it is", phase)
 	}
+	if served := daemon.served(); served != 0 {
+		t.Errorf("INFRA's address served %d reads, want none: its daemon accepted the request", served)
+	}
+}
+
+// TestAwaitRequestsAnswersOnceTheStreamHoldsTheAnswer: awaitRequests answers a request only once
+// the stream holds every message of the responder's answer to it (answerSnapshots), so the body a
+// test publishes next comes behind the part 0 the responder published, as a daemon's body parts
+// come behind its part 0. INFRA's starting read asks for a snapshot, and its daemon's answer, part
+// 0 alone, is held back on the responder's goroutine. The wait's first reading that holds the
+// request is of a request taken and not answered, and only then does the answer go. The wait
+// answers the request answered, with part 0 the stream's newest message, and the body the test
+// publishes then makes a good snapshot read.
+//
+// A wait that answered a request as soon as the responder took it would answer that first reading,
+// the request not answered, and the test fails there: a body published then can come ahead of part
+// 0, which fails the read (snapshotWait.take).
+func TestAwaitRequestsAnswersOnceTheStreamHoldsTheAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.acceptBound = 20 * time.Second
+	state := daemonState("INFRA", 5, planning("INFRA"))
+	daemon := newFakeDaemon(t, state)
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	let := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(let) })
+	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		<-let
+		return heldAnswer(request)
+	})
+	// The held answer goes before the responder's cleanup waits for it.
+	t.Cleanup(letGo)
+	rig.start()
+	letOnceTaken := func() []snapshotRequestSeen {
+		requests := taken()
+		if len(requests) > 0 {
+			letGo()
+		}
+		return requests
+	}
+	request := rig.awaitRequests(letOnceTaken, 1)[0]
+	if !request.answered {
+		t.Fatalf("awaitRequests answered INFRA's request %s before the responder answered it", request.id)
+	}
+	if stored, newest := rig.storedSeq(), rig.nextStreamSeq()-1; stored == 0 || stored != newest {
+		t.Fatalf("the rig's newest message is at stream sequence %d and the stream's at %d, want both part 0 of the answer to %s", stored, newest, request.id)
+	}
+	rig.mustPublishSnapshot("INFRA", bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(state), 1), len(state), 5)...)
+	requireWholeRead(t, rig.awaitWholeReadsOf("INFRA", 1)[0], ReadReasonStart, true)
 	if served := daemon.served(); served != 0 {
 		t.Errorf("INFRA's address served %d reads, want none: its daemon accepted the request", served)
 	}
@@ -862,7 +933,7 @@ func TestReadsInFlightLeaveTheWindowRoomForTheirParts(t *testing.T) {
 	}
 	rig.waitFor(30*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= rig.lastStreamSeq() && info.NumAckPending <= held
+		return info.NumPending == 0 && info.Delivered.Stream >= rig.storedSeq() && info.NumAckPending <= held
 	}, func() string {
 		return fmt.Sprintf("the %d messages of the sixteen projects were not all delivered with %d of the window held at the most: %+v",
 			slow*(stateMaxWaiting+1), held, rig.consumerInfo())
@@ -877,7 +948,7 @@ func TestReadsInFlightLeaveTheWindowRoomForTheirParts(t *testing.T) {
 		t.Logf("QUICK's message was applied %s after its publish", time.Since(published).Round(time.Millisecond))
 	}
 
-	waiting := slices.DeleteFunc(taken(), func(request snapshotRequestSeen) bool { return request.project == "QUICK" })
+	waiting := slices.DeleteFunc(rig.awaitRequests(taken, 1+stateMaxReads), func(request snapshotRequestSeen) bool { return request.project == "QUICK" })
 	for _, request := range waiting {
 		body := daemonState(request.project, 30, planning(request.project))
 		rig.mustPublishSnapshot(request.project, bodyMessages(request, rigRun, gzipPieces(t, strings.NewReader(body), 2), len(body), 30)...)

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`
+  `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream`
   (`internal/dispatch/legion`) no longer fails at random with "the intake has not acknowledged
   through stream sequence 19". The test read INFRA's share of the durable's window, 17 messages,
   with nothing pending, and took that as 32 and 33 having joined 31's hold. nats-server counts a

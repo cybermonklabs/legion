@@ -44,13 +44,13 @@ func placeScan(current cursor, read *wholeRead, points []placePoint) retained {
 // TestThePlacementStep: the one placement step of the fill and the replay decides each retained
 // message of a cursor with no stream position, or past a known one, with no stream and no
 // database, driven by each scan's own loop with the delivery fact as the case's. A fill's case runs
-// placeFill, which answers where the fill starts to take the messages, or that it stops for the
-// read's replay, and whether it read the fact (asks). A replay's case runs the replay's pass
-// (replayPass) until it ends, and lists the steps the replay acts on in order, with stepDelivery
-// where it read the fact. by is what placed the baseline, "" for nothing. before, only and
-// unordered are the stream ranges the scan names, by reason: a fill that starts names them at its
-// first take, a replay at its end, and a fill that stops names nothing, since the read's replay
-// meets the same messages.
+// placeFill, which answers where the fill starts to take the messages and whether the stream places
+// the baseline at that message (own), or that it stops for the read's replay, and whether it read
+// the fact (asks). A replay's case runs the replay's pass (replayPass) until it ends, and lists the
+// steps the replay acts on in order, with stepDelivery where it read the fact. by is what placed
+// the baseline, "" for nothing. before, only and unordered are the stream ranges the scan names, by
+// reason: a fill that starts names them at its first take, a replay at its end, and a fill that
+// stops names nothing, since the read's replay meets the same messages.
 func TestThePlacementStep(t *testing.T) {
 	t.Parallel()
 	five := int64(5)
@@ -71,6 +71,7 @@ func TestThePlacementStep(t *testing.T) {
 		points    []placePoint
 		delivered bool
 		start     int  // a fill's
+		own       bool // a fill's
 		stop      bool // a fill's
 		asks      bool // a fill's
 		want      []placeKind
@@ -89,7 +90,7 @@ func TestThePlacementStep(t *testing.T) {
 		{name: "a boot at the next sequence between two messages of the cursor's run at or below its sequence is the baseline's",
 			current: placeCursor(nil),
 			points:  []placePoint{{run: "a", store: "S", seq: 48}, {run: "b", store: "S", seq: 51, boot: true}, {run: "a", store: "S", seq: 50}},
-			start:   2, by: placedCursorRun},
+			start:   2, own: true, by: placedCursorRun},
 		{name: "the replay too passes that boot as the baseline's, and records what follows the cursor's own message",
 			current: placeCursor(nil), read: snapshot("S", "b", 52, nil),
 			points: []placePoint{{run: "a", store: "S", seq: 48}, {run: "b", store: "S", seq: 51, boot: true}, {run: "a", store: "S", seq: 50},
@@ -199,15 +200,15 @@ func TestThePlacementStep(t *testing.T) {
 			var p *placer
 			if tc.read == nil {
 				p = fillPlacer(tc.current, "http://daemon", scan)
-				start, stop, err := placeFill(p, fact)
-				if err != nil || start != tc.start || stop != tc.stop {
-					t.Errorf("the fill starts at %d, stops %v, %v; want %d, %v", start, stop, err, tc.start, tc.stop)
+				start, own, stop, err := placeFill(p, fact)
+				if err != nil || start != tc.start || own != tc.own || stop != tc.stop {
+					t.Errorf("the fill starts at %d, own %v, stops %v, %v; want %d, %v, %v", start, own, stop, err, tc.start, tc.own, tc.stop)
 				}
 				if asks := len(got) > 0; asks != tc.asks {
 					t.Errorf("the fill read the delivery fact %v, want %v", asks, tc.asks)
 				}
 			} else {
-				p = replayPlacer(tc.current, tc.read, scan)
+				p = replayPlacer(tc.current, tc.read, scan, tc.current.baselineUnplaced())
 				pass := newReplayPass(p)
 				for {
 					step, err := pass.settle(fact)

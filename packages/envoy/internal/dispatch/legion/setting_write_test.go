@@ -201,7 +201,7 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	daemon.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)))
 	rig.clock.advance(ReadRetryAfter - left)
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.settledHolding(1)
 	if served := daemon.served(); served != 2 {
 		t.Errorf("the daemon served %d reads before the read was due, want its first starting read and the failed one", served)
@@ -287,7 +287,7 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 		return fmt.Sprintf("the take-over did not read the named daemon again: it served %d reads", named.served())
 	})
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
-	message := rig.lastStreamSeq()
+	message := rig.storedSeq()
 	testwait.Until(t, "the message of the daemon the setting named before to wait on INFRA's runner, or to be judged", func() (string, bool) {
 		return rig.judgedOrWaiting("INFRA")
 	})
@@ -760,7 +760,7 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	daemon.refuses(http.StatusServiceUnavailable)
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.waitFor(time.Minute, func() bool { return len(rig.logRecords(heldLine)) >= 1 }, func() string {
 		return "the gap's message never went back to the stream holding INFRA's read"
 	})

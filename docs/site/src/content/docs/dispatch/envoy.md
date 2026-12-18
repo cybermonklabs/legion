@@ -835,8 +835,9 @@ path, and the key is missing altogether on a listener older than the field.
 
 Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` and `notifications.dispatch.project.<key>.project.updated` of
-the project's own key and of each project in its rank order), `legion-go-<project>-github`
+`notifications.dispatch.issue.>`, and `notifications.dispatch.project.<key>.project.updated` and
+`notifications.dispatch.project.<key>.project.access_changed` of the project's own key and of each
+project whose setting its delivery-rank decision read), `legion-go-<project>-github`
 (filtering each repository the project works in) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject).

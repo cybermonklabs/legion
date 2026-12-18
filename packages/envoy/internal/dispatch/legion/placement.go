@@ -18,11 +18,11 @@ import (
 )
 
 // positionLine is logged at INFO at each whole read of a cursor whose baseline the stream does not
-// place (cursor.baselineUnplaced): one with no stream position, or with the one a replay of a read
-// before gave it under that baseline. It is logged too where a fill gives a cursor with no stream
-// position its first one: project, scan (scanRead or scanFill), by (the observable that placed the
-// cursor's baseline, one of the placed values) and, for a read, its reasons.
-const positionLine = "legion intake: a scan of a cursor with no stream position"
+// place (cursor.baselineUnplaced): one with no stream position, or with a marked one (cursor.marked).
+// It is logged too where a fill gives a cursor with no stream position its first one: project, scan
+// (scanRead or scanFill), by (the observable that placed the cursor's baseline, one of the placed
+// values) and, for a read, its reasons.
+const positionLine = "legion intake: a scan of a cursor whose baseline the stream does not place"
 
 // unplacedLine is logged at WARN where a scan of a cursor whose baseline the stream does not place
 // passes retained messages of the cursor's store or of the snapshot's that nothing places before or
@@ -78,9 +78,10 @@ const (
 	// read's position. The floor shows when a message reached the stream, not when it was
 	// committed, so it orders no message of the cursor's store at or below the cursor's sequence.
 	placedStreamEnd = "stream-end"
-	// placedReplay is the replay of a read before this one, which placed the baseline before every
-	// message past the stream position it gave the cursor under that baseline, and was not recorded
-	// (cursor.unplacedSeq).
+	// placedReplay is a marked stream position (cursor.marked): the one the replay of a read before
+	// this one, which was not recorded, gave the cursor under its baseline, or a later one a fill
+	// moved that mark to. That replay placed the baseline before every message past the position it
+	// gave.
 	placedReplay = "replay"
 	// placedKept is a read that kept the cursor where it stands (cursor.keeps): the fill places it.
 	placedKept = "kept"
@@ -210,21 +211,20 @@ type placeStep struct {
 //   - drops, the fill's drop of a store the cursor drops, as fillOne drops it: the replay records
 //     the snapshot's store whatever the cursor marked (cursor.afterRead clears the mark).
 //
-// legacy is whether the stream does not place the cursor's baseline (cursor.baselineUnplaced): a
-// message of its store at or below its sequence, of another run, is then judged as a late row
-// (storeOrder), where past a baseline the stream placed every message is past it. past is set once a
-// message placed after the baseline has been met, from the start where the cursor has a stream
-// position, or from the start where the delivery places it (delivered): every message of the
-// cursor's store or of the snapshot's met from then on was stored after it. through is, where the
-// replay of a read before this one gave the cursor its stream position under a baseline the stream
-// does not place (cursor.unplacedSeq), that position: that replay recorded or passed each message
-// at or below it, which counts here only in the store's order. by is what placed the baseline, ""
-// for none yet. lost is what the scan met before past that nothing has placed yet, and late how
-// many late rows the baseline holds it passed before past; before and only are the lost messages it
-// names as stored before the message that placed the baseline, or as placed by nothing, and
-// unordered the late rows after a restore that nothing orders, until the scan names them
-// (Intake.namePlacement). consulted is whether the scan read the delivery fact, and logged whether
-// it logged its position line.
+// baselineUnplaced is whether the stream does not place the cursor's baseline
+// (cursor.baselineUnplaced): a message of its store at or below its sequence, of another run, is
+// then judged as a late row (storeOrder), where past a baseline the stream placed every message is
+// past it. past is set once a message placed after the baseline has been met, from the start where
+// the cursor has a stream position, or from the start where the delivery places it (delivered):
+// every message of the cursor's store or of the snapshot's met from then on was stored after it.
+// through is, where the cursor's stream position is marked (cursor.marked), that position: the
+// replay that gave it, or a fill past it, recorded or passed each message at or below it, which
+// counts here only in the store's order. by is what placed the baseline, "" for none yet. lost is
+// what the scan met before past that nothing has placed yet, and late how many late rows the
+// baseline holds it passed before past; before and only are the lost messages it names as stored
+// before the message that placed the baseline, or as placed by nothing, and unordered the late rows
+// after a restore that nothing orders, until the scan names them (Intake.namePlacement). consulted
+// is whether the scan read the delivery fact, and logged whether it logged its position line.
 //
 // order, first, firstOfSnapshot, pastLive and lastCursor are one pass's (restart). firstOfSnapshot
 // is whether the scan's first state message is of the snapshot's run, another run of the cursor's
@@ -236,14 +236,14 @@ type placeStep struct {
 // read (stepDefer), while one at or below it, as a message published again is, does not. waiting is
 // the message whose decision waits for the delivery fact.
 type placer struct {
-	current  cursor
-	scan     retained
-	legacy   bool
-	through  uint64
-	floor    *int64
-	read     *wholeRead
-	bootOnly bool
-	drops    func(stateMessage) bool
+	current          cursor
+	scan             retained
+	baselineUnplaced bool
+	through          uint64
+	floor            *int64
+	read             *wholeRead
+	bootOnly         bool
+	drops            func(stateMessage) bool
 
 	past, delivered, consulted, logged bool
 	by                                 string
@@ -277,21 +277,22 @@ type stepFacts struct {
 // fillPlacer is the placement step of a fill of current, which has no stream position and follows
 // identity, over scan.
 func fillPlacer(current cursor, identity string, scan retained) *placer {
-	p := &placer{current: current, scan: scan, legacy: true, bootOnly: true,
+	p := &placer{current: current, scan: scan, baselineUnplaced: true, bootOnly: true,
 		drops: func(message stateMessage) bool { return current.drops(message, identity) }}
 	p.restart()
 	return p
 }
 
-// replayPlacer is the placement step of read's replay of current over scan. Past a stream position
-// every message is past the baseline; where a replay of a read before gave the cursor that position
-// under a baseline the stream does not place, the scan starts at the stream's first message, so the
-// store's order counts the messages that replay met.
-func replayPlacer(current cursor, read *wholeRead, scan retained) *placer {
-	p := &placer{current: current, scan: scan, legacy: current.baselineUnplaced(), floor: read.floor, read: read}
+// replayPlacer is the placement step of read's replay of current over scan, where baselineUnplaced
+// is whether the stream does not place current's baseline (cursor.baselineUnplaced), which the
+// replay reads once (replayResult.baselineUnplaced). Past a stream position every message is past
+// the baseline; where the position is marked, the scan starts at the stream's first message, so
+// the store's order counts the messages the replay that marked it met.
+func replayPlacer(current cursor, read *wholeRead, scan retained, baselineUnplaced bool) *placer {
+	p := &placer{current: current, scan: scan, baselineUnplaced: baselineUnplaced, floor: read.floor, read: read}
 	if current.streamSeq != nil {
 		p.past = true
-		if p.legacy {
+		if p.baselineUnplaced {
 			p.through, p.by = uint64(*current.streamSeq), placedReplay
 		}
 	}
@@ -338,7 +339,7 @@ func (p *placer) step(at int, m retainedMessage) placeStep {
 		}
 		return placeStep{kind: stepPassed}
 	}
-	if p.legacy && f.inCursorStore {
+	if p.baselineUnplaced && f.inCursorStore {
 		switch verdict := p.order.judge(message, f.ofCursor, below); {
 		case verdict == notLate:
 		case verdict == lateRestored || p.delivered:
@@ -631,7 +632,7 @@ func (r *retained) add(m retainedMessage, current cursor, read *wholeRead) {
 	message := m.message
 	if current.ofRun(message) && message.Seq <= *current.lastSeq {
 		r.anchor = at
-		if message.Seq == *current.lastSeq {
+		if current.owns(message) {
 			r.own = at
 		}
 	}

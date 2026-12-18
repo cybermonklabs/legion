@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed: a legacy cursor at
@@ -59,7 +57,7 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 						event = booted(point.seq, stateSchema, 2)
 					}
 					rig.publishInOn(cmp.Or(of.lane, "infra"), "INFRA", of.run, of.store, time.Now().UTC(), false, event)
-					seqs = append(seqs, rig.lastStreamSeq())
+					seqs = append(seqs, rig.storedSeq())
 				}
 			}
 			stream := slices.Concat(lineageMoves("c", 45, 45), lineageMoves("d", 30, 30), lineageBoot("b", 51), lineageMoves("b", 52, 52))
@@ -173,7 +171,7 @@ func TestAReplayThatFailsAfterItsFirstCommitStillNamesTheMessagesItPassed(t *tes
 					event = booted(point.seq, stateSchema, 2)
 				}
 				rig.publishIn("INFRA", of.run, of.store, time.Now().UTC(), false, event)
-				seqs = append(seqs, rig.lastStreamSeq())
+				seqs = append(seqs, rig.storedSeq())
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `update legion_event_cursors
 				set stream_seq = null, stream_subject = null where project = 'INFRA'`); err != nil {
@@ -290,9 +288,9 @@ func TestAReplayThatFailsPartWayKeepsWhatItRecordedForTheReadMadeAgain(t *testin
 					failed.Load(), read, err)
 			}
 			got := pending.replay
-			if pending.read == nil || got.floor != int64(seqs[5]) || got.seq != 52 || !got.retryOwed || got.pass == nil || got.pass.done ||
+			if pending.read == nil || got.floor != int64(seqs[5]) || got.seq != 52 || !got.retryOwed || got.done || got.pass == nil ||
 				got.pass.at >= len(got.pass.place.scan.messages) || got.pass.place.scan.messages[got.pass.at].stored.Sequence != failAt {
-				t.Fatalf("after the failed replay the read holds %+v with replay %+v, want the read, floor %d (D 52), seq 52, retry owed and a pass that is not done standing at D 53 (%d): what the replay recorded through D 52",
+				t.Fatalf("after the failed replay the read holds %+v with replay %+v, want the read, floor %d (D 52), seq 52, retry owed and a replay that is not done, its pass standing at D 53 (%d): what the replay recorded through D 52",
 					pending.read, got, seqs[5], failAt)
 			}
 			again := in
@@ -461,123 +459,14 @@ func TestTheReadAfterADeferredReadNamesWhatItsOwnSnapshotLeavesUnordered(t *test
 	}
 }
 
-// TestAReadMadeAgainAfterItsRecordFailedRecordsNoOldRowAsAMove: a legacy cursor at A 50; the
-// snapshot is T 5, of another store. While the daemon holds the read, T 4 and C 45 reach the
-// stream. The replay records T 4, which is above the read's floor and so after the baseline, and
-// that commit gives the cursor its first stream position; it passes C 45, of the cursor's store and
-// another run below its sequence, as a late row the baseline holds. The database then refuses the
-// read's record, and the failed read's record in its place, and the read is made again two ways.
-// The same intake makes it from its pending result: that read's replay is done already
-// (replayPass), so it is not made again against the cursor the first replay's commit gave a stream
-// position, past which C 45 would be a new move. A fresh intake, as a stop of the process between
-// that commit and the read's record leaves it, makes it with no pending result: the commit of T 4
-// kept the baseline, which the stream does not place, and marked the position it gave the cursor
-// (cursor.unplacedSeq), so this read's replay judges C 45 as a late row again. INFRA-1's history
-// holds T 4 and the snapshot, and no row of C 45. The control refuses nothing.
-func TestAReadMadeAgainAfterItsRecordFailedRecordsNoOldRowAsAMove(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		fault, fresh bool
-	}{
-		{name: "the record fails twice and the same intake makes the read again", fault: true},
-		{name: "the record fails twice and a fresh intake makes the read again", fault: true, fresh: true},
-		{name: "no fault (control)"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			rig, daemon := legacyCursorAt50(t)
-			makeLegacy(t, rig)
-			daemon.serves(daemonStateIn("INFRA", 5, inPhase("t 5"), otherStateID, otherRun))
-			rig.clock.advance(ReadRetryAfter + time.Second)
-			if tc.fault {
-				failTheReadsRecordTwice(t, rig)
-			}
-			release := daemon.holds(t)
-			in := directIntake(rig)
-			owed := readOf(infraSource(t, rig), ReadReasonGap)
-			var pending fetchedRead
-			type answer struct {
-				read *wholeRead
-				err  error
-			}
-			done := make(chan answer, 1)
-			before := daemon.served()
-			go func() {
-				read, _, err := in.readWhole(ctx, owed, nil, &pending)
-				done <- answer{read, err}
-			}()
-			daemon.awaitServed(t, "the read the daemon holds", before+1)
-			publishLineage(rig, slices.Concat(lineageMoves("t", 4, 4), lineageMoves("c", 45, 45)))
-			release()
-			first := testwait.Receive(t, "the first read", done)
-			if tc.fault {
-				if first.err == nil {
-					t.Fatalf("control: the read's record was not refused: %+v", first.read)
-				}
-				again := in
-				if tc.fresh {
-					again, pending = directIntake(rig), fetchedRead{}
-				}
-				if read, _, err := again.readWhole(ctx, owed, nil, &pending); err != nil || read == nil || read.failure != nil {
-					t.Fatalf("the read made again = %+v, %v; want a good read", read, err)
-				}
-			} else if first.err != nil || first.read == nil || first.read.failure != nil {
-				t.Fatalf("the read = %+v, %v; want a good read", first.read, first.err)
-			}
-			if got, want := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase), []string{`"planning"`, `"t 4"`, `"t 5"`}; !slices.Equal(got, want) {
-				t.Errorf("INFRA-1's phase history is %v, want %v: the replay made again recorded C 45, a row the baseline holds, as a move",
-					got, want)
-			}
-		})
-	}
-}
-
-// TestAReadThatMovesTheCursorClearsTheMarkOfAnUnrecordedReplay: a cursor at A 50 whose stream
-// position, 7, a replay of an unrecorded read gave it under a baseline the stream does not place
-// (cursor.unplacedSeq). A good read that moves the cursor to the very baseline it had, A 50 in the
-// same store and run, with a floor below 7, leaves the stream position at 7, and the column's
-// trigger sees no baseline move; the read placed that baseline in the stream all the same, so it
-// clears the mark. A read that keeps the cursor and a deferred read keep it.
-func TestAReadThatMovesTheCursorClearsTheMarkOfAnUnrecordedReplay(t *testing.T) {
-	t.Parallel()
-	url, store, run, seq, position, floor := "http://daemon", rigStateID, rigRun, int64(50), int64(7), int64(3)
-	marked := emptyCursor()
-	marked.exists, marked.stateURL, marked.stateID, marked.run, marked.lastSeq = true, url, &store, &run, &seq
-	marked.streamSeq, marked.unplacedSeq, marked.readReasons = &position, &position, []string{ReadReasonGap}
-	read := &wholeRead{source: url, stateID: &store, stateRun: &run, stateSeq: &seq, floor: &floor, started: time.Now()}
-	owed := readOf(ReadSource{Project: "INFRA", StateURL: url}, ReadReasonGap)
-	if !marked.baselineUnplaced() {
-		t.Fatal("control: the cursor's mark does not count")
-	}
-	for _, tc := range []struct {
-		name   string
-		came   readOutcome
-		marked bool
-	}{
-		{name: "a read that moves the cursor to the baseline and the position it had", came: readMoved},
-		{name: "a read that keeps the cursor (control)", came: readKept, marked: true},
-		{name: "a deferred read (control)", came: readDeferred, marked: true},
-	} {
-		next := marked.afterRead(owed, read, tc.came, replayResult{})
-		if next.streamSeq == nil || *next.streamSeq != position {
-			t.Errorf("%s: the stream position is %s, want %d", tc.name, orNone(next.streamSeq), position)
-		}
-		if got := next.baselineUnplaced(); got != tc.marked {
-			t.Errorf("%s: the stream does not place the baseline %v, want %v (mark %s)", tc.name, got, tc.marked, orNone(next.unplacedSeq))
-		}
-	}
-}
-
 // TestAReadMadeAgainAfterAFailedRecordNamesWhatItsReplayPassedOnce: a legacy cursor at A 50, whose
 // own message the stream no longer holds, meets D 45 below the read's floor; the snapshot, B 40, is
 // of the cursor's store below its sequence, so D 45 is a late row nothing orders, which the replay
 // names at its end. The database then refuses the read's record, and the failed read's record in
 // its place, once each. Between the replay and that record C 46 is published. The read is made
-// again from its pending result, whose replay is done (replayPass): D 45 is named once, and C 46,
-// which no replay of the read met, is named by none and left past the read's stream position to its
-// own delivery, as a message published between a replay and its read's record always is.
+// again from its pending result, whose replay is done (replayResult.done): D 45 is named once, and
+// C 46, which no replay of the read met, is named by none and left past the read's stream position
+// to its own delivery, as a message published between a replay and its read's record always is.
 func TestAReadMadeAgainAfterAFailedRecordNamesWhatItsReplayPassedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -588,13 +477,14 @@ func TestAReadMadeAgainAfterAFailedRecordNamesWhatItsReplayPassedOnce(t *testing
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	failTheReadsRecordTwice(t, rig)
 
-	in := directIntake(rig)
 	var published atomic.Bool
-	in.replayed = func() {
-		if published.CompareAndSwap(false, true) {
-			seqs = append(seqs, publishLineage(rig, lineageMoves("c", 46, 46))...)
+	in := directIntake(rig, func(in *Intake) {
+		in.replayed = func() {
+			if published.CompareAndSwap(false, true) {
+				seqs = append(seqs, publishLineage(rig, lineageMoves("c", 46, 46))...)
+			}
 		}
-	}
+	})
 	owed := readOf(infraSource(t, rig), ReadReasonGap)
 	var pending fetchedRead
 	if read, _, err := in.readWhole(ctx, owed, nil, &pending); err == nil || !published.Load() {
@@ -661,7 +551,7 @@ func publishLineage(rig *intakeRig, points []lineagePoint) []uint64 {
 			event = booted(point.seq, stateSchema, 2)
 		}
 		rig.publishInOn(cmp.Or(of.lane, "infra"), "INFRA", of.run, of.store, time.Now().UTC(), false, event)
-		seqs = append(seqs, rig.lastStreamSeq())
+		seqs = append(seqs, rig.storedSeq())
 	}
 	return seqs
 }

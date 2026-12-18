@@ -43,13 +43,11 @@ type legionIssueResponse struct {
 	// Project is the issue row's project_key: the project whose daemon the state and the read are
 	// of. No route moves an issue to another project.
 	Project string `json:"project"`
-	// Configured is whether Dispatch reads a daemon of the project (legion.ReadSourceOf): it has
-	// an address, typed or retired, or a good snapshot read of its daemon has been recorded since
-	// the project was created or since a delete forgot its daemon. Where it is false
-	// State and Read are null whatever rows an earlier daemon left in legion_current,
-	// legion_observations and legion_reads: DELETE /api/v1/projects/{key}/legion/daemon and DELETE
-	// /api/v2/projects/{key}/legion/daemon leave them (legion.DeleteSettings), and they are no
-	// daemon's state now.
+	// Configured is whether Dispatch reads a daemon of the project (legion.ReadsDaemonOf, which
+	// legion.ReadSourceOf reads). Where it is false State and Read are null whatever rows an
+	// earlier daemon left in legion_current, legion_observations and legion_reads: DELETE
+	// /api/v1/projects/{key}/legion/daemon and DELETE /api/v2/projects/{key}/legion/daemon leave
+	// them (legion.DeleteSettings), and they are no daemon's state now.
 	Configured bool `json:"configured"`
 	// State is null where the daemon does not record the issue: it has no `phase` row, or its
 	// newest `phase` row is `null`, which covers every issue of a project whose daemon no read has
@@ -116,8 +114,7 @@ type legionIssueWaitingLine struct {
 // answered, and AnsweredBy how, not always by a person. Each member but Kind is absent
 // where the daemon wrote none. A member the daemon writes that this type does not name is not
 // passed on, so a later daemon's member reaches a page only once Dispatch names it here, and a
-// page that links from one of these values checks it first (dispatch://INFRA-4870's "The wait's
-// link"): the daemon chooses them.
+// page that links from one of these values checks it first: the daemon chooses them.
 type legionIssueWaitingOn struct {
 	Kind        string     `json:"kind"`
 	Ask         string     `json:"ask,omitempty"`

@@ -83,7 +83,7 @@ func TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages(t *test
 	read.awaitWindow()
 	signal, let := holdSignals(t, rig)
 	read.publishPastCap(32)
-	held := rig.lastStreamSeq()
+	held := rig.storedSeq()
 	read.publishPastCap(33)
 	if reached := signal.Reached(t); reached.Seq != held {
 		t.Fatalf("the hold parked the signal of stream sequence %d (%s), want %d, the sequence the stream acknowledged 32 at",
@@ -96,7 +96,7 @@ func TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages(t *test
 	}
 	if window, wanted := read.window(); wanted {
 		t.Fatalf("the window read answers the window the test wants while the stream holds 32 and 33, which it acknowledged through stream sequence %d, unsignalled: %s",
-			rig.lastStreamSeq(), window)
+			rig.storedSeq(), window)
 	}
 	let()
 	read.awaitWindow()
@@ -193,7 +193,7 @@ func holdSignals(t *testing.T, rig *intakeRig) (signal *testnats.Hold, let func(
 	// the running one's account holds streams then, so the stream's name and the message's subject
 	// pick its signal out. A consumer can deliver a stored message before that message's signal
 	// runs, so the hold excludes every message the rig has already published.
-	stored := rig.lastStreamSeq()
+	stored := rig.storedSeq()
 	signal = hooks.Hold(streamSignal, testnats.Stream(bus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")),
 		testnats.Where(fmt.Sprintf("stream sequence after %d", stored), func(e testnats.Event) bool { return e.Seq > stored }))
 	let = func() {

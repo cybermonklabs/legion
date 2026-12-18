@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,6 +200,104 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			}
 			t.Logf("the boot event's envelope, as the listener's publish route stores it, takes %d bytes", len(envelope))
 		})
+	}
+}
+
+// serve wires the workflow's state lane into the API it serves (serveState), so a booted daemon's
+// observed view, which Dispatch's address read takes in place of a snapshot, answers no body ahead
+// of a state row the body covers. The daemon's outbox holds the state lane's rows
+// (overrides.holdOutbox), so its boot event, which commits before the API serves, stays
+// unpublished. A GET of the observed view then waits for the lane and logs that it waits; once the
+// outbox lets the rows go, the lane publishes the boot event, and the GET answers the body at a
+// sequence at or past the boot event's. A serve that wires no lane answers the GET at once, with
+// the boot event still unpublished, and the test fails there.
+func TestABootedDaemonsObservedViewWaitsForItsStateLane(t *testing.T) {
+	t.Parallel()
+	cfg := workflowConfig(t, workflowNATS(t))
+	listener := newNoticeListener()
+	envoy := httptest.NewServer(listener)
+	t.Cleanup(envoy.Close)
+	cfg.EnvoyURL = envoy.URL
+	token, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := notify.StateTopic(token)
+
+	var held atomic.Bool
+	held.Store(true)
+	var logs syncBuffer
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.holdOutbox = func(row record.OutboxRow) bool { return held.Load() && record.LaneOf(row.Kind) == record.LaneState }
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
+	// Registered after the daemon's stop, so it runs first: a GET that still waits for the lane
+	// answers once the lane publishes, and the stop's drain does not wait it out.
+	t.Cleanup(func() { held.Store(false) })
+
+	type answer struct {
+		status int
+		body   []byte
+		err    error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		replies, cancel := replyContext(t)
+		defer cancel()
+		var got answer
+		request, err := http.NewRequestWithContext(replies, http.MethodGet, d.base+"/legion/v1/state?view=observed", nil)
+		if err == nil {
+			var response *http.Response
+			if response, err = d.client.Do(request); err == nil {
+				got.status = response.StatusCode
+				got.body, err = io.ReadAll(response.Body)
+				response.Body.Close()
+			}
+		}
+		got.err = err
+		answers <- got
+	}()
+	const waits = "api: the observed view waits for the state lane to publish its rows through the body's sequence"
+	// The wait ends at the route's line or at its answer, whichever comes first, so a route that
+	// answers without waiting fails here at once, not at the test binary's deadline.
+	var early *answer
+	testwait.Until(t, "the observed view to wait for the state lane, or to answer", func() (struct{}, bool) {
+		select {
+		case got := <-answers:
+			early = &got
+			return struct{}{}, true
+		default:
+		}
+		return struct{}{}, len(loggedLines(t, logs.String(), waits)) > 0
+	})
+	if early == nil {
+		select {
+		case got := <-answers:
+			early = &got
+		default:
+		}
+	}
+	if early != nil {
+		t.Fatalf("the observed view answered %d with %d bytes (error %v) while the outbox held the boot event unpublished, want it to wait for the state lane",
+			early.status, len(early.body), early.err)
+	}
+	if published := listener.acceptedOn(topic); len(published) != 0 {
+		t.Fatalf("the daemon published %d messages on its state topic while the outbox held the state lane, want none", len(published))
+	}
+
+	held.Store(false)
+	answered := testwait.Receive(t, "the observed view's answer once the lane published the boot event", answers)
+	if answered.err != nil {
+		t.Fatalf("GET the observed view: %v", answered.err)
+	}
+	published := listener.acceptedOn(topic)
+	if len(published) == 0 {
+		t.Fatalf("the observed view answered %d before the lane published the boot event", answered.status)
+	}
+	boot := decodeState(t, published[0].Topic, published[0].Message, published[0].DedupeKey, []byte(published[0].Payload))
+	if seq, carried := observedSeqOf(t, answered.body); answered.status != http.StatusOK || !carried || seq < boot.message.Seq {
+		t.Fatalf("the observed view answered %d: %s once the lane published, want the body at the boot event's sequence %d or past it",
+			answered.status, answered.body, boot.message.Seq)
 	}
 }
 

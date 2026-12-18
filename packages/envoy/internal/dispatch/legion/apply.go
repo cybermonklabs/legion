@@ -420,9 +420,13 @@ func judge(current cursor, held []part, source ReadSource, message stateMessage,
 }
 
 // judgeDelivery is what the attempt's delivery comes to on the position applyBatch's transaction
-// holds (current, held, source): judge's answer, but for three rules that a delivery takes after
-// it and a message a fill reads back from the stream does not, since the fill stops at such a
-// message (fillOne). Each reason goes through ownRead.
+// holds (current, held, source): judge's answer, but for three rules of a delivery's own, the first
+// taken before judge and the other two on its answer. Each reason goes through ownRead. A message a
+// fill reads back from the stream takes none of the three (fillOne): no message a fill reads is at
+// or below the stream position; the fill stops at a message of another run at or below the
+// cursor's sequence and owes the boot read for it (fillBoundary); and for a cursor with no stream
+// position it places a message of another run from its whole scan (placeFill), so it takes a boot
+// of that run at the cursor's next sequence, which the second rule leaves unfollowed in a delivery.
 //   - A message of another run of the cursor's store at or below its stream position that holds
 //     the owed read (passedRun; one that holds none is finished before it is judged, passedByFill)
 //     is never applied and calls for no read of its own (outcomeForgotten), and still makes or

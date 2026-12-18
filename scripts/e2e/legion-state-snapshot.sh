@@ -12,14 +12,15 @@
 # for without losing a move (earlierDispatch), and reads an address this release retired after a
 # rollback (rollback).
 #
-# The driver (packages/daemon/internal/daemon/legion_state_snapshot_live_test.go, built with `-tags
-# e2e`) boots the real Dispatch server (envoy-dispatch) and a real Envoy listener of each build on
-# the run's nats-server, and the daemon of this checkout in its own process; a daemon of the base
-# commit runs in a process of the base commit's own build of the driver. Every program is built
-# here first, one build at a time: envoy-dispatch and the listener of this checkout and of the base
-# commit, the driver of this checkout, and the driver of the base commit, which is this checkout's
-# driver file laid over a `git archive` of that commit, as hook-prompt-two-builds.sh --legacy-case
-# lays its tests. Each check is a subtest; the run around the driver is lib/live-daemon-proof.sh's.
+# The driver (the files of packages/daemon/internal/daemon that driver_files names, built with
+# `-tags e2e`) boots the real Dispatch server (envoy-dispatch) and a real Envoy listener of each
+# build on the run's nats-server, and the daemon of this checkout in its own process; a daemon of
+# the base commit runs in a process of the base commit's own build of the driver. Every program is
+# built here first, one build at a time: envoy-dispatch and the listener of this checkout and of
+# the base commit, the driver of this checkout, and the driver of the base commit, which is this
+# checkout's driver files laid over a `git archive` of that commit, as hook-prompt-two-builds.sh
+# --legacy-case lays its tests. Each check is a subtest; the run around the driver is
+# lib/live-daemon-proof.sh's.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [LEGION_E2E_NATS_BIN=<nats-server>] \
@@ -119,7 +120,20 @@ fi
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
 
-driver_file=packages/daemon/internal/daemon/legion_state_snapshot_live_test.go
+daemon_dir=packages/daemon/internal/daemon
+# The driver's files, which the base's tree takes from this checkout as they are. The base driver's
+# process only hosts a daemon (TestLegionStateSnapshotLive), so the address fallback's tests
+# (legion_state_snapshot_fallback_live_test.go) are no part of the base driver and stay out of the
+# base.
+driver_files=(
+  legion_state_snapshot_live_test.go
+  legion_state_snapshot_dispatch_live_test.go
+  legion_state_snapshot_lane_live_test.go
+  legion_state_snapshot_checks_live_test.go
+  legion_state_snapshot_k6_live_test.go
+  legion_state_snapshot_controls_live_test.go
+  legion_state_snapshot_daemons_live_test.go
+)
 label='legion state snapshot'
 slug=legion-state-snapshot
 mode=checks
@@ -205,8 +219,11 @@ builds=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-builds.XXXXXXXX")
 work=$builds
 mkdir "$builds/base"
 git -C "$root" archive "$base_sha" | tar -x -C "$builds/base" || fail "could not take the tree of $base_sha"
-cp "$root/$driver_file" "$builds/base/$driver_file" || fail "could not lay $driver_file over the tree of $base_sha"
-note "the tree of $base_sha in $builds/base, with this checkout's $driver_file laid over it"
+for file in "${driver_files[@]}"; do
+  cp "$root/$daemon_dir/$file" "$builds/base/$daemon_dir/$file" ||
+    fail "could not lay $daemon_dir/$file over the tree of $base_sha"
+done
+note "the tree of $base_sha in $builds/base, with this checkout's driver files (${driver_files[*]}) laid over it"
 if [ "$controls" = true ]; then
   probe=$evidence/base-log-only-probe.patch
   printf '%s\n' "$base_sha" >"$evidence/base-sha.txt"

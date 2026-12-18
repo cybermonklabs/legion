@@ -1044,11 +1044,11 @@ func (l signalledLog) Write(p []byte) (int, error) {
 }
 
 // settled waits for the intake to have acknowledged every message of the rig's the stream holds
-// (lastStreamSeq): it acknowledges a message once its batch has committed, or once it was skipped
+// (storedSeq): it acknowledges a message once its batch has committed, or once it was skipped
 // or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	last := r.lastStreamSeq()
+	last := r.storedSeq()
 	var info *natsgo.ConsumerInfo
 	var err error
 	r.waitFor(20*time.Second, func() bool {
@@ -1060,20 +1060,20 @@ func (r *intakeRig) settled() {
 }
 
 // acknowledgedAll reports whether the intake has acknowledged every message of the rig's the
-// stream holds (lastStreamSeq), settled's condition, for a wait that moves the rig's clock to bring
+// stream holds (storedSeq), settled's condition, for a wait that moves the rig's clock to bring
 // back a message handed back with a delay (runUntil).
 func (r *intakeRig) acknowledgedAll() bool {
 	r.t.Helper()
-	return r.finishedThrough(r.lastStreamSeq())()
+	return r.finishedThrough(r.storedSeq())()
 }
 
 // settledHolding waits for the intake to have answered every message of the rig's the stream holds
-// (lastStreamSeq), held of them by sending it back to the stream unacknowledged, each holding its
+// (storedSeq), held of them by sending it back to the stream unacknowledged, each holding its
 // project's owed whole read (heldLine), and every other one by acknowledging it. The held messages
 // are the consumer's only messages waiting for an ack, and each has logged that it went back.
 func (r *intakeRig) settledHolding(held int) {
 	r.t.Helper()
-	last := r.lastStreamSeq()
+	last := r.storedSeq()
 	var info *natsgo.ConsumerInfo
 	var err error
 	r.waitFor(20*time.Second, func() bool {
@@ -1122,7 +1122,7 @@ func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+parked
 }
 
-// lastStreamSeq is the stream sequence of the rig's message published last: the highest stream
+// storedSeq is the stream sequence of the rig's message published last: the highest stream
 // sequence the stream acknowledged a message of the rig's at (stored, publishEnvelope). It is not
 // the stream's own last sequence: each whole read of a rig's intake publishes its snapshot request
 // on the stream too, on Dispatch's lane, which the durable does not take. A wait that needs every
@@ -1130,7 +1130,7 @@ func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 // the durable's count of messages not delivered can be 0 before it counts the newest
 // (rigState.received says why). A wait reads the durable first and this after, so a message stored
 // meanwhile counts as not delivered.
-func (r *intakeRig) lastStreamSeq() uint64 {
+func (r *intakeRig) storedSeq() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.stored
@@ -1138,7 +1138,7 @@ func (r *intakeRig) lastStreamSeq() uint64 {
 
 // nextStreamSeq is the stream sequence the rig's next message is stored at, where nothing else is
 // published before it: one past the stream's own last sequence, which counts the snapshot requests
-// the rig's intakes publish on Dispatch's lane too, so it is not lastStreamSeq's plus one where a
+// the rig's intakes publish on Dispatch's lane too, so it is not storedSeq's plus one where a
 // whole read was made since the rig's last message. A test reads it where no whole read begins
 // before its next publish.
 func (r *intakeRig) nextStreamSeq() uint64 {
@@ -3650,7 +3650,7 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 	infra.serves(daemonState("INFRA", 14, strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)))
 	rig.publish("INFRA", change(14, "INFRA-1", moved("phase", "testing")))
 	owed := time.Now()
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	// The second gap's message goes back to the stream for what is left of the minute: the rig
 	// parks its hand-back on its clock before the hand-back is logged (heldLine), and nothing moves
 	// that clock until the test does below, so LINUX's events are applied while the message waits
@@ -3823,7 +3823,7 @@ func TestAHeldReadThatKeepsFailingLetsItsMessageGoAfterTenHandBacks(t *testing.T
 	daemon.refuses(http.StatusServiceUnavailable)
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	// Each hand-back is armed on the rig's clock for holdAtLeast: runUntil moves the clock to it
 	// once the rig is quiet, stateMaxHolds hand-backs of holdAtLeast at the most.
 	var info *natsgo.ConsumerInfo
@@ -3918,7 +3918,7 @@ func TestAHeldReadThatFailsTwiceIsMadeByItsThirdRedelivery(t *testing.T) {
 	daemon.refusesFor(2, http.StatusServiceUnavailable)
 	rig.clock.advance(ReadRetryAfter - left)
 	rig.publish("INFRA", change(14, "INFRA-1", moved("phase", "testing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.settledHolding(1)
 	// The first hand-back, for what is left of the minute, is parked on the rig's clock, which
 	// nothing moves until runUntil does: the message comes back only once the jump is set.
@@ -3988,17 +3988,17 @@ func TestATakeOverDuringAHoldReplaysOnlyTheMessagesSinceTheHolder(t *testing.T) 
 	infra.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
-	before := rig.lastStreamSeq()
+	before := rig.storedSeq()
 
 	// The holder, a second gap inside the minute, and after it LINUX's 22 and 23, which are applied
 	// and acknowledged while it waits.
 	rig.publish("INFRA", change(14, "INFRA-1", moved("phase", "testing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.publish("LINUX", change(22, "LINUX-1", moved("phase", "testing")))
 	rig.publish("LINUX", change(23, "LINUX-1", moved("phase", "reviewing")))
 	rig.settledHolding(1)
 	requireLastSeq(t, rig.database, "LINUX", 23)
-	last := rig.lastStreamSeq()
+	last := rig.storedSeq()
 	if floor := rig.consumerInfo().AckFloor.Stream; floor != before {
 		t.Fatalf("the durable's ack floor is %d while the message at %d holds INFRA's read, want %d, the lane's message before it", floor, holder, before)
 	}
@@ -4071,7 +4071,7 @@ func TestAHoldsHandBacksAreCountedAcrossATakeOver(t *testing.T) {
 	// to it once the rig is quiet.
 	rig.withhold(before)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= before }, stateMaxHolds*holdAtLeast, 30*time.Second) {
 		t.Fatalf("the message went back %d times, want %d before the take-over", len(rig.logRecords(heldLine)), before)
 	}
@@ -4205,7 +4205,7 @@ func TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes(t *testing.T) {
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	from := rig.clock.Now()
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 
 	// The first hand-back follows a read that began RequestTimeout before it failed.
 	first := rig.awaitLogRecords(heldLine, 1)[0]

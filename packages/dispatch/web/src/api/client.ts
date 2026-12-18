@@ -496,21 +496,36 @@ export function isFollowerNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FOLLOWER_NOT_FOUND";
 }
 
+// A removal of a project's Legion daemon that finds none to forget (`404 NOT_FOUND`, no missing
+// route): removed already, by another page or by an earlier try whose answer was lost. An earlier
+// build answers the same for a project it holds no address of and forgets nothing, so the
+// Settings page takes it as done only where the project left the projects Dispatch reads a daemon
+// of (`LegionDaemonsSection`).
+export function isLegionDaemonForgotten(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    !isNoRoute(error)
+  );
+}
+
 /**
  * A removal - a `DELETE` - that lands on finding the thing gone already. A `DELETE` sends no key,
  * so Dispatch keeps no answer for one: made again after one that landed - stopped, or its answer
  * lost - it finds nothing to remove, and Dispatch answers the `404` that `gone` names. That is the
  * removal done, which is what the person asked, so it resolves as a `204` does; any other error
- * rejects as `removal` did.
+ * rejects as `removal` did. Where the `404` alone does not say the thing is gone, `gone` reads
+ * what does before it answers, and a `gone` that rejects rejects the removal with its own error.
  */
 export async function removedEvenIfGone(
   removal: Promise<unknown>,
-  gone: (error: unknown) => boolean
+  gone: (error: unknown) => boolean | Promise<boolean>
 ): Promise<void> {
   try {
     await removal;
   } catch (error) {
-    if (!gone(error)) throw error;
+    if (!(await gone(error))) throw error;
   }
 }
 

@@ -61,7 +61,7 @@ func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *
 			daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 			from := rig.clock.Now()
 			rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-			holder := rig.lastStreamSeq()
+			holder := rig.storedSeq()
 			var before []int
 			for _, at := range test.takeOvers {
 				rig.withhold(at)
@@ -157,7 +157,7 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 			daemon.stalls(stall)
 			from := rig.clock.Now()
 			rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-			holder := rig.lastStreamSeq()
+			holder := rig.storedSeq()
 			named := daemon
 			if test.another {
 				named = newFakeDaemon(t, "")
@@ -654,7 +654,7 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 	release := daemon.holds(t)
 	from := rig.clock.Now()
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's message at 12 never made the gap read"
 	})
@@ -761,7 +761,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	stall := func() { rig.clock.advance(RequestTimeout) }
 	daemon.stalls(stall)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	// Each hand-back is armed on the rig's clock for holdAtLeast: runUntil moves the clock to it once
 	// the rig is quiet.
 	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, 2*time.Minute) {
@@ -830,7 +830,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	owed := named.holds(t)
 	published := time.Now()
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
-	later := rig.lastStreamSeq()
+	later := rig.storedSeq()
 	rig.waitFor(time.Minute, finishedThrough(later), func() string {
 		return fmt.Sprintf("the later message of the old daemon's store is not finished: %+v", rig.consumerInfo())
 	})
@@ -1214,7 +1214,7 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			for i, phase := range []string{"merging", "accepting", "reviewing"} {
 				rig.publishIn("INFRA", h.run, h.store, at, false, change(seq+i, "INFRA-1", moved("phase", phase)))
 				if i == 0 {
-					first = rig.lastStreamSeq()
+					first = rig.storedSeq()
 				}
 			}
 			rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
@@ -1365,7 +1365,7 @@ func TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadF
 	})
 	rig.clock.advance(ReadRetryAfter - 5*time.Second)
 	rig.publish("INFRA", change(11+stateMaxWaiting, "INFRA-1", moved("phase", "merging")))
-	pastCap := rig.lastStreamSeq()
+	pastCap := rig.storedSeq()
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the old daemon's message past the cap was not delivered: %+v", rig.consumerInfo())
 	})
@@ -1485,7 +1485,7 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 	for i, phase := range []string{"merging", "accepting", "reviewing"} {
 		rig.publishIn("INFRA", rigRun, rigStateID, at, false, change(41+i, "INFRA-1", moved("phase", phase)))
 		if i == 0 {
-			first = rig.lastStreamSeq()
+			first = rig.storedSeq()
 		}
 	}
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
@@ -1563,7 +1563,7 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 40, inPhase("testing")))
 	rig.publish("INFRA", change(17, "INFRA-1", moved("phase", "testing")))
-	maker := rig.lastStreamSeq()
+	maker := rig.storedSeq()
 	rig.waitFor(20*time.Second, func() bool {
 		c := cursorOf(t, rig.database, "INFRA")
 		return c.readHolder != nil && *c.readHolder == int64(maker) && slices.Equal(c.readReasons, []string{ReadReasonGap})
@@ -1598,7 +1598,7 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	for i, phase := range []string{"merging", "accepting", "reviewing"} {
 		rig.publishIn("INFRA", rigRun, rigStateID, at, false, change(41+i, "INFRA-1", moved("phase", phase)))
 		if i == 0 {
-			first = rig.lastStreamSeq()
+			first = rig.storedSeq()
 		}
 	}
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
@@ -1712,7 +1712,7 @@ func TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound(t *testing
 		return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner", rig.consumerInfo(), stateMaxWaiting)
 	})
 	rig.publish("INFRA", change(29, "INFRA-1", moved("phase", "implementing")))
-	pastCap := rig.lastStreamSeq()
+	pastCap := rig.storedSeq()
 	rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 		return fmt.Sprintf("control: the message past the cap was not delivered: %+v", rig.consumerInfo())
 	})

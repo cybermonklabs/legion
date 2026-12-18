@@ -146,7 +146,7 @@ func TestAFailedWholeReadSetsNoRun(t *testing.T) {
 		daemon.lagsNext(func() { <-retry })
 	})
 	rig.publish("INFRA", change(20, "INFRA-1", moved("phase", "implementing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.settledHolding(1)
 	if c := cursorOf(t, rig.database, "INFRA"); !c.readOwed || c.run == nil || *c.run != rigRun {
 		t.Fatalf("after the refused gap read the cursor is %+v under the run %s, want a read owed under %s", c, orNone(c.run), rigRun)
@@ -229,7 +229,7 @@ func TestATakeOverReadsAProjectWhoseOwedReadNoMessageHolds(t *testing.T) {
 				daemon.refuses(http.StatusServiceUnavailable)
 				rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 				rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-				holder := rig.lastStreamSeq()
+				holder := rig.storedSeq()
 				if !rig.runUntil(rig.finishedThrough(holder), time.Minute, time.Minute) {
 					t.Fatalf("the message that holds INFRA's read is not acknowledged after %d hand-backs", len(rig.logRecords(heldLine)))
 				}
@@ -614,7 +614,7 @@ func TestAGapFoundRightAfterAGoodStartingReadIsReadWhenItsMinuteEnds(t *testing.
 	daemon.serves(daemonState("INFRA", 12, inPhase("testing")))
 	rig.clock.advance(10 * time.Second)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	held := rig.awaitLogRecords(heldLine, 1)
 	if delay, _ := held[0]["delay"].(float64); held[0]["streamSeq"] != float64(holder) || held[0]["reason"] != ReadReasonGap ||
 		time.Duration(delay) < 45*time.Second || time.Duration(delay) > 50*time.Second {

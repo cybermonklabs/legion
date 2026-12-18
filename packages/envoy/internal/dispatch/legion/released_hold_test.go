@@ -90,7 +90,7 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 			return fmt.Sprintf("the starting read of %s has not failed: INFRA's cursor is %s", name, cursorOf(t, rig.database, "INFRA"))
 		})
 		rig.publishIn("INFRA", run, store, time.Now().UTC().Truncate(time.Microsecond), false, change(1, "INFRA-1", moved("phase", "merging")))
-		held := rig.lastStreamSeq()
+		held := rig.storedSeq()
 		rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
 			return fmt.Sprintf("%s's message never went back to the stream holding INFRA's read: %v", name, rig.logRecords(heldLine))
 		})
@@ -188,7 +188,7 @@ func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServ
 
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
-	holder := rig.lastStreamSeq()
+	holder := rig.storedSeq()
 	rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
 		return fmt.Sprintf("the gap's message never went back to the stream holding INFRA's read: %v", rig.logRecords(heldLine))
 	})
@@ -280,7 +280,7 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 		t.Helper()
 		out := rig.withholdOf(rig.nextStreamSeq())
 		rig.publishIn("INFRA", run, store, time.Now().UTC().Truncate(time.Microsecond), false, change(1, "INFRA-1", moved("phase", "merging")))
-		held := rig.lastStreamSeq()
+		held := rig.storedSeq()
 		rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[held] >= 1 }, func() string {
 			return fmt.Sprintf("%s's message never went back to the stream holding INFRA's read: %v", name, rig.logRecords(heldLine))
 		})

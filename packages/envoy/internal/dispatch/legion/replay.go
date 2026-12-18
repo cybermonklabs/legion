@@ -30,22 +30,26 @@ type replayResult struct {
 	// that message stays recorded, each message as its own change, and the cursor stays where those
 	// records left it.
 	deferred bool
-	// legacy is whether the stream did not place the baseline of the cursor the replay placed
-	// against (cursor.baselineUnplaced). The replay sets it where the read is of the source the
-	// cursor follows and the cursor holds a baseline (cursor.holdsBaseline), before it asks what the
-	// read comes to, so a failed read's replay sets it too; a replay made again with the same pass
-	// keeps it, whatever the first one's commits did to the cursor's stream position.
-	legacy bool
-	// pass is the replay's pass over the stream (replayPass), nil until the replay has begun one.
+	// baselineUnplaced is whether the stream did not place the baseline of the cursor the replay
+	// placed against (cursor.baselineUnplaced): the cursor had no stream position, or a marked one.
+	// The replay sets it where the read is of the source the cursor follows and the cursor holds a
+	// baseline (cursor.holdsBaseline), before it asks what the read comes to, so a failed read's
+	// replay sets it too; a replay made again for the same read keeps it, whatever the first one's
+	// commits did to the cursor's stream position.
+	baselineUnplaced bool
+	// done is whether the replay of the read is over: it acted on its pass's last step and named
+	// what it passed, or it places nothing for the read (beginReplay answered no pass). A replay
+	// made again for the same read then does nothing, so it logs no second position line.
+	done bool
+	// pass is the replay's pass over the stream (replayPass), nil until the replay has begun one, and
+	// for a read it places nothing for.
 	pass *replayPass
 }
 
 // replayPass is a replay's pass over the messages its survey read back: their placement step
 // (place), the place of the message the pass stands at (at), or the end of the pass past the last
 // one, and the step decided there (step), which the replay acts on before the pass moves on
-// (next). done is set once the replay has acted on the pass's last step and named what it passed,
-// and for a read it places nothing for, a failed one or one kept where no sequence gap stands, once
-// it logged so. A replay of the same read made again, after the stream, the database or the read's
+// (next). A replay of the same read made again, after the stream, the database or the read's
 // record failed, goes on with the same pass: it acts again on the step it stopped at, places every
 // other message as the first did, whatever the first one's commits did to the cursor, and meets no
 // message twice, so it names none twice and logs no second position line.
@@ -53,7 +57,6 @@ type replayPass struct {
 	place *placer
 	at    int
 	step  placeStep
-	done  bool
 }
 
 // newReplayPass is a pass of place over its scan that stands at the first message.
@@ -108,8 +111,9 @@ func (pass *replayPass) next() bool {
 
 // replaySnapshot replays, before read's snapshot is recorded, the state messages the notification
 // stream holds past the cursor of owed's project, for the delivery of msg, nil for none, which it
-// tells NATS is still in hand every applyLastRetry, and answers what it found and did. prior is
-// what an earlier replay of the same read answered, whose pass it goes on with (replayPass).
+// tells NATS is still in hand every applyLastRetry, and moves result on with what it found and did.
+// result is what the replays of the same read answered before, whose pass it goes on with
+// (replayPass), the zero result for the first; it holds what a replay that fails part way got to.
 //
 // A snapshot authorizes missing intervals, not replacement of retained transitions. Past the
 // cursor's baseline, a message of the cursor's run, of another run of the cursor's store, or of
@@ -124,15 +128,15 @@ func (pass *replayPass) next() bool {
 //
 // The replay reads back the messages it scans before it records any (survey), and records from
 // what it read back, deciding each by the placement step (placer.step). Past a known stream
-// position every message is past the baseline. Where the replay of a read before, which was not
-// recorded, gave the cursor that position under a baseline the stream does not place
-// (cursor.unplacedSeq), the replay scans from the stream's first message, counts the messages at
-// or below the position only in the store's order, and judges the late rows past it as for a
-// cursor with no stream position. A cursor with no stream position is placed as the scan goes: the
-// replay records nothing until a message places the baseline behind it, skips what it met before as
-// the baseline's or older where a message of the cursor's run at or below its sequence placed it,
-// and otherwise names it unplaced (unplacedLine), which the snapshot then covers. Nothing stored
-// before the last message of the cursor's run at or below its sequence
+// position every message is past the baseline. Where that position is marked (cursor.marked), one
+// the replay of a read before, which was not recorded, gave the cursor under a baseline the stream
+// does not place, or a later one a fill moved that mark to, the replay scans from the stream's first
+// message, counts the messages at or below the position only in the store's order, and judges the
+// late rows past it as for a cursor with no stream position. A cursor with no stream position is
+// placed as the scan goes: the replay records nothing until a message places the baseline behind
+// it, skips what it met before as the baseline's or older where a message of the cursor's run at or
+// below its sequence placed it, and otherwise names it unplaced (unplacedLine), which the snapshot
+// then covers. Nothing stored before the last message of the cursor's run at or below its sequence
 // places the baseline (retained.anchor), whatever a restore of the store left before it. A message
 // of the snapshot's store, or of the cursor's above its sequence, stored above the stream end read
 // before the request (wholeRead.floor) was stored after the read began, so after the baseline, and
@@ -153,25 +157,25 @@ func (pass *replayPass) next() bool {
 // them, and at its end (Intake.namePlacement). A replay made again for the same read goes on with
 // the first one's pass, so it logs the line no second time and names nothing twice; the read a
 // deferral owes is another read, whose replay names again what it meets again.
-func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo.Msg, read *wholeRead, prior replayResult) (replayResult, error) {
-	result := prior
-	if in.stored == nil {
-		return result, nil
+func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo.Msg, read *wholeRead, result *replayResult) error {
+	if in.stored == nil || result.done {
+		return nil
 	}
 	if result.pass == nil {
-		pass, err := in.beginReplay(ctx, owed, msg, read, &result)
-		if err != nil || pass == nil {
-			return result, err
+		pass, err := in.beginReplay(ctx, owed, msg, read, result)
+		if err != nil {
+			return err
+		}
+		if pass == nil {
+			result.done = true
+			return nil
 		}
 		result.pass = pass
 	}
 	pass, project := result.pass, owed.source.Project
-	if pass.done {
-		return result, nil
-	}
 	p := pass.place
 	name := func() {
-		if p.legacy {
+		if p.baselineUnplaced {
 			in.namePlacement(project, scanRead, p, "reasons", owed.joined)
 		}
 	}
@@ -184,7 +188,7 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 		}
 		step, err := pass.settle(fact)
 		if err != nil {
-			return result, err
+			return err
 		}
 		switch step.kind {
 		case stepOlder, stepLateHeld, stepUnordered:
@@ -197,12 +201,12 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 			m := p.scan.messages[pass.at]
 			recorded, held, err := in.full(ctx, project, m)
 			if err != nil {
-				return result, err
+				return err
 			}
 			if held {
-				positioned, err := in.replayOne(ctx, project, read, &result, &recorded.message, recorded.stored)
+				positioned, err := in.replayOne(ctx, project, read, result, &recorded.message, recorded.stored)
 				if err != nil {
-					return result, err
+					return err
 				}
 				if positioned {
 					name()
@@ -212,7 +216,7 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 		case stepNoFloor:
 			if !result.retryOwed {
 				if err := oweAgain(ctx, in.pool, project, read.source, []string{ReadReasonRetry}); err != nil {
-					return result, err
+					return err
 				}
 				result.retryOwed = true
 			}
@@ -226,21 +230,22 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 	}
 	// The pass's last step: the held parts the read covers are completed, and what the pass passed
 	// is named.
-	if _, err := in.replayOne(ctx, project, read, &result, nil, storedMessage{}); err != nil {
-		return result, err
+	if _, err := in.replayOne(ctx, project, read, result, nil, storedMessage{}); err != nil {
+		return err
 	}
 	name()
-	pass.done = true
-	return result, nil
+	result.done = true
+	return nil
 }
 
 // beginReplay begins the replay of read, made for owed, for the delivery of msg (replaySnapshot):
 // where read is of the source that project's cursor follows and the cursor holds a baseline
-// (cursor.holdsBaseline), it sets result.legacy, and answers the pass over the messages the stream
-// holds past the cursor, read back (survey) and placed by the replay's placement step
-// (replayPlacer). It answers a pass that is done already for a read the replay places nothing for,
-// and nil where there is no cursor to replay against or the read names no snapshot; a stream or
-// database failure answers its error, before the replay committed anything.
+// (cursor.holdsBaseline), it sets result.baselineUnplaced, and answers the pass over the messages
+// the stream holds past the cursor, read back (survey) and placed by the replay's placement step
+// (replayPlacer). It answers no pass for a read the replay places nothing for: where there is no
+// cursor to replay against, where the read names no snapshot, and for a failed read or one kept
+// where no sequence gap stands, which it logs. A stream or database failure answers its error,
+// before the replay committed anything.
 func (in *Intake) beginReplay(ctx context.Context, owed owedRead, msg *natsgo.Msg, read *wholeRead, result *replayResult) (*replayPass, error) {
 	project := owed.source.Project
 	source, current, found, err := in.position(ctx, project)
@@ -250,19 +255,19 @@ func (in *Intake) beginReplay(ctx context.Context, owed owedRead, msg *natsgo.Ms
 	if source.Identity() != read.source || !current.holdsBaseline(read.source) {
 		return nil, nil
 	}
-	result.legacy = current.baselineUnplaced()
+	result.baselineUnplaced = current.baselineUnplaced()
 	// Before it replays, a read counts as kept only where it is made where no sequence gap stands:
 	// the stream holds every event above the cursor, so such a read needs no replay.
 	switch came := current.outcomeOf(owed, read); {
 	case came == readFailed, came == readKept && owed.noGap():
-		if result.legacy {
+		if result.baselineUnplaced {
 			by := placedFailed
 			if came == readKept {
 				by = placedKept
 			}
 			in.logPlaced(project, scanRead, by, "reasons", owed.joined)
 		}
-		return &replayPass{done: true}, nil
+		return nil, nil
 	}
 	if read.stateID == nil || read.stateSeq == nil {
 		return nil, nil
@@ -272,7 +277,7 @@ func (in *Intake) beginReplay(ctx context.Context, owed owedRead, msg *natsgo.Ms
 	if current.streamSubject != nil && current.holdsStore(*read.stateID) {
 		subject = *current.streamSubject
 	}
-	if !result.legacy {
+	if !result.baselineUnplaced {
 		start = uint64(*current.streamSeq) + 1
 	}
 	through, err := in.stored.LastStoredSequence(ctx, subject)
@@ -283,7 +288,7 @@ func (in *Intake) beginReplay(ctx context.Context, owed owedRead, msg *natsgo.Ms
 	if err != nil {
 		return nil, err
 	}
-	return newReplayPass(replayPlacer(current, read, scan)), nil
+	return newReplayPass(replayPlacer(current, read, scan, result.baselineUnplaced)), nil
 }
 
 // replayOne records message, which the replay of read places after the cursor's baseline, nil for
@@ -348,8 +353,8 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 			return nil
 		}
 		// Stream progress still makes each retained message once. The move keeps the cursor's
-		// baseline, so where the stream did not place it, it still does not (cursorMove.unplaced).
-		moved, err := moveCursor(ctx, tx, project, cursorMove{streamSeq: sequence, subject: &subject, unplaced: true})
+		// baseline, so where the stream did not place it, the position it moves to does not either.
+		moved, err := moveCursor(ctx, tx, project, cursorMove{streamSeq: sequence, subject: &subject, unplaced: current.baselineUnplaced()})
 		positioned = positioned || moved
 		return err
 	}

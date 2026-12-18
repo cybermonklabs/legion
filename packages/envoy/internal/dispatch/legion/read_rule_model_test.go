@@ -1043,10 +1043,10 @@ func (m *readRuleModel) burstStep() {
 	}
 	// The fill waits on the runner behind the read, unless no read began or it has ended already (a
 	// stalled read ends at the stall), so that nothing holds the runner. Either way every message
-	// of the fill is delivered before the clock moves (intakeRig.lastStreamSeq).
+	// of the fill is delivered before the clock moves (intakeRig.storedSeq).
 	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		info := m.rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= m.rig.lastStreamSeq() &&
+		return info.NumPending == 0 && info.Delivered.Stream >= m.rig.storedSeq() &&
 			(!began || !m.rig.intake.readsNow("INFRA") || info.NumAckPending >= stateMaxWaiting)
 	})
 	m.rig.clock.advance(ReadRetryAfter - left)
@@ -1459,7 +1459,7 @@ func (m *readRuleModel) finish() {
 	ended := time.Now()
 	m.awaitCaughtUp(index)
 	caughtUp := time.Since(ended)
-	last := m.rig.lastStreamSeq()
+	last := m.rig.storedSeq()
 	if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleSettle, readRuleSettle) {
 		m.record("end: take-over, so each message handed back with a delay comes back at once")
 		m.rig.stop()
@@ -1999,7 +1999,7 @@ func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
 	}
 
 	// The starting read and B's read each published a snapshot request on the stream, which the
-	// rig's last message (lastStreamSeq) does not count, and C's starting read is not due, so no
+	// rig's last message (storedSeq) does not count, and C's starting read is not due, so no
 	// read publishes one before C's first message: it is stored at nextStreamSeq.
 	first := m.rig.nextStreamSeq()
 	hold.seq.Store(first)
@@ -2025,7 +2025,7 @@ func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
 	}
 	testwait.Until(t, fmt.Sprintf("every message delivered and %d of INFRA's waiting on its runner, the held one included", stateMaxWaiting),
 		func() (string, bool) {
-			info, stored, waiting := m.rig.consumerInfo(), m.rig.lastStreamSeq(), m.rig.waitingOn("INFRA")
+			info, stored, waiting := m.rig.consumerInfo(), m.rig.storedSeq(), m.rig.waitingOn("INFRA")
 			read := fmt.Sprintf("%d not delivered, delivered through stream sequence %d of %d stored, %d waiting on INFRA's runner",
 				info.NumPending, info.Delivered.Stream, stored, waiting)
 			return read, info.NumPending == 0 && info.Delivered.Stream >= stored && waiting >= stateMaxWaiting

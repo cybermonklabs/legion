@@ -28,8 +28,9 @@ type stateLaneWake struct {
 // unpublished each time that row changes, where it has to wait at all, so a caller that gives up
 // names the row the lane holds then. It reads the outbox again each time a state row's run settles
 // (stateLaneRan), not on a timer: only a settle moves the lane, and it takes the channel before
-// each read, so a settle that commits after the read still wakes it. A ctx that ends first is an
-// error naming the lowest row still unpublished.
+// each read, so a settle that commits after the read still wakes it. A ctx that ends once it has
+// seen a row unpublished, during its wait or a read of the outbox, is a stateLaneBehind naming the
+// lowest such row.
 func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpublished int64)) error {
 	var told int64
 	for {
@@ -41,7 +42,11 @@ func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpub
 			lowest, unpublished, err = r.records.StateUnpublished(ctx, tx, r.dispatchProject)
 			return err
 		}); err != nil {
-			return fmt.Errorf("read the state lane of %s: %w", r.dispatchProject, err)
+			err = fmt.Errorf("read the state lane of %s: %w", r.dispatchProject, err)
+			if told > 0 && ctx.Err() != nil {
+				return &stateLaneBehind{row: told, seq: seq, cause: err}
+			}
+			return err
 		}
 		if !unpublished || lowest > seq {
 			return nil
@@ -53,10 +58,27 @@ func (r *outbox) awaitStateLane(ctx context.Context, seq int64, waits func(unpub
 		select {
 		case <-ran:
 		case <-ctx.Done():
-			return fmt.Errorf("the state lane has not published state row %d, at or below sequence %d: %w", lowest, seq, ctx.Err())
+			return &stateLaneBehind{row: lowest, seq: seq, cause: ctx.Err()}
 		}
 	}
 }
+
+// stateLaneBehind is a wait for the state lane (awaitStateLane) whose ctx ended while the lane
+// still held state row row, at or below sequence seq, with cause, ctx's end or the read of the
+// outbox it cut short. Its reason names the row and holds no text of the cause, so a snapshot
+// answer publishes it as the answer's error (stateSnapshots.transfer).
+type stateLaneBehind struct {
+	row, seq int64
+	cause    error
+}
+
+func (e *stateLaneBehind) reason() string {
+	return fmt.Sprintf("the state lane has not published state row %d, at or below sequence %d", e.row, e.seq)
+}
+
+func (e *stateLaneBehind) Error() string { return e.reason() + ": " + e.cause.Error() }
+
+func (e *stateLaneBehind) Unwrap() error { return e.cause }
 
 // stateLaneRuns is a channel closed at the first settle of a state row after this call
 // (stateLaneRan).

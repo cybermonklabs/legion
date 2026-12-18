@@ -198,8 +198,10 @@ func (rs stateReads) bounded(ctx context.Context, failed string, read func(ctx c
 // it, which is how both views of the state and one issue's record read the source (projectState,
 // observed, recordState). It answers a *stateReadFailure where the read failed, which names the
 // step that failed, and writes nothing: a route refuses it (refuseStateRead), and the daemon's
-// snapshot answer names it in its error. failed is the step's line when read fails. reading is the
-// caller's context, under the read's bound; read runs on the transaction's own context.
+// snapshot answer publishes its own fixed reason in its place, "the observed state could not be
+// read", and logs the failure at warn (stateSnapshots.fail). failed is the step's line when read
+// fails. reading is the caller's context, under the read's bound; read runs on the transaction's
+// own context.
 //
 // The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
 // Without it the only thing that ended this read was the client giving up, so a read that never

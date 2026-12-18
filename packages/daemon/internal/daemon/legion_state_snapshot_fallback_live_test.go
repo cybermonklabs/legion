@@ -11,12 +11,12 @@ import (
 	"testing"
 )
 
-// The lines of Dispatch's log about a scan of a cursor with no stream position, which these tests
-// keep as evidence: the scan's own line, and the WARN of retained messages that nothing places
-// before or after the cursor's baseline (packages/envoy/internal/dispatch/legion's positionLine and
-// unplacedLine).
+// The lines of Dispatch's log about a scan of a cursor whose baseline the stream does not place,
+// which these tests keep as evidence: the scan's own line, and the WARN of retained messages that
+// nothing places before or after the cursor's baseline (packages/envoy/internal/dispatch/legion's
+// positionLine and unplacedLine).
 const (
-	snapshotPositionLine = "legion intake: a scan of a cursor with no stream position"
+	snapshotPositionLine = "legion intake: a scan of a cursor whose baseline the stream does not place"
 	snapshotUnplacedLine = "legion intake: retained state messages that nothing places before or after the cursor's baseline are passed"
 )
 
