@@ -198,13 +198,14 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
-	// A person's member kind is an administrator's to read (GET /members), so a create that writes
-	// nothing tells no caller what kind of member its default assignee is; who has signed in is no
-	// secret (GET /api/v1/users lists them). A taken key is answered 409 before the default is read,
-	// whoever it names, so the 409 is the same for a full member, a restricted one and a login nobody
-	// has signed in with. On a free key, the last two get one 400 below, with one message that names
-	// nobody; only a full member's create goes on and writes the project. A key taken between this
-	// read and the inserts is still 409, from their unique checks.
+	// What the create's answers tell of its default assignee, whose member kind GET /members gives an
+	// administrator alone: a taken key is answered 409 before the default is read, whoever it names,
+	// so that 409 tells nothing of it. On a free key the create writes the project for a full member
+	// and answers anyone else one 400 below, whose message names nobody, so the 400 alone does not
+	// tell a restricted member from a login nobody has signed in with. It does not hide the kind of a
+	// person GET /api/v1/users lists, which is everyone who has signed in: for them the 400 means
+	// restricted, as the owner transfer's refusal does. A key taken between this read and the inserts
+	// is still 409, from their unique checks.
 	var projectHeld, settingHeld bool
 	if err := tx.QueryRow(r.Context(), `
 		select exists(select 1 from projects where key = $1),
