@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1235,7 +1235,6 @@
+   for (const expected of live) {
+     const drawn = retired.find((stage) => stage.stage === expected.stage);
+     if (drawn === undefined) continue;
+-    differences(expected.folds, drawn.folds, `${at}.${expected.stage}.folds`, out);
+     differences(expected.turns, drawn.turns, `${at}.${expected.stage}.turns`, out);
+   }
+   return out;

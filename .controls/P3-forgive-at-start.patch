@@ -1,0 +1,21 @@
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -438,8 +438,8 @@
+   if (since === undefined || query === undefined) {
+     return;
+   }
+-  const answered = state.answered.get(hash);
+-  if (answered !== undefined && answered > since) {
++  const begunAt = state.begun.get(hash);
++  if (begunAt !== undefined && begunAt > since) {
+     // An answer read by a fetch begun after the request has landed: it answers it, whoever started
+     // that fetch. One still out pays nothing until it lands, since it can still fail or be
+     // cancelled.
+@@ -482,6 +482,7 @@
+     driveAfter(state, queryClient, hash, wait);
+     return;
+   }
++  forgive(state, hash);
+   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+   // The cache's `fetch` action has dated this fetch by now (`begun`), so its failure can be told
+   // from another's.

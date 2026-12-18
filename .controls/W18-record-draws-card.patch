@@ -1,0 +1,24 @@
+--- a/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
+@@ -140,7 +140,20 @@
+           />
+         );
+       case "record":
+-        return <AttributeRecord ask={ask} facts={facts} />;
++        return ask === undefined ? (
++          <AttributeRecord ask={ask} facts={facts} />
++        ) : (
++          <AskCard
++            ask={ask}
++            frame="block"
++            markRead
++            onAnswered={onAnswered}
++            owner={owner}
++            thread="collapsed"
++            sourceRetired={sourceRetired}
++            variant="compact"
++          />
++        );
+     }
+   };
+   return (
