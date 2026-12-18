@@ -40,7 +40,7 @@ func (r stalledRow) Scan(...any) error { return r.err }
 // Each try an intake makes to take its durable ends at production's bound on the hold's clock: the
 // read of the hold intakeHoldRenew after the try starts (takeHold), and the step a take-over runs
 // before it changes the durable takeOverCallTimeout after it starts (runBeforeTakeOver). A test
-// process's deadline (WithTakeTryDeadline) ends both at that moment instead. Each part of a row
+// process's deadline (WithTakeDeadline) ends both at that moment instead. Each part of a row
 // stalls the try on a database that does not answer, waits for the try to arm its bound on a fake
 // hold clock that stands at its start, moves the clock to that bound, and requires the try to end
 // there with its ERROR line: the hold not taken, and the take-over not going on.
@@ -55,7 +55,7 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 		hold, step time.Duration
 	}{
 		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
-		{name: "a test process's deadline", options: []IntakeOption{WithTakeTryDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour, step: time.Hour},
+		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour, step: time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

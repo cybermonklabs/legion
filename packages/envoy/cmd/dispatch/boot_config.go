@@ -162,7 +162,7 @@ type bootConfig struct {
 	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
 	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
 	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
-	// (delivery.WithTakeTryDeadline). Its zero value keeps production's bounds. Only
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
 	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
 	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
