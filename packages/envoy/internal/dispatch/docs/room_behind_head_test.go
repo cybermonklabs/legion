@@ -1978,6 +1978,44 @@ func writeWhileLoading(t *testing.T, pair processPair, release func()) {
 	}
 }
 
+// The held load reads before Bob's append, so it can lack a row the write's fork will hold.
+func loadHeldBeforeAWrite(t *testing.T, fail error) (fake *clocktest.Fake, pair processPair, release func(), loaded <-chan error) {
+	t.Helper()
+	fake = clocktest.New(time.Now())
+	pair = newProcessPairOnClock(t, nil, fake)
+	pair.taskA.settle = time.Hour
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	var entered <-chan struct{}
+	entered, release, _ = holdNextLoad(t, pair.taskA, pair.artifactID, fail)
+	answer := make(chan error, 1)
+	go func() { answer <- pair.taskA.warmLiveDocument(context.Background(), pair.artifactID) }()
+	select {
+	case <-entered:
+	case <-time.After(roomWait(t)):
+		t.Fatal("task A's room load never read the store")
+	}
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, appendBlocks(t, "Bob's paragraph.\n"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	return fake, pair, release, answer
+}
+
+func requireRoomLeftHoldsBoth(t *testing.T, pair processPair, which string) {
+	t.Helper()
+	room := pair.taskA.srv.GetDoc(pair.artifactID)
+	if room == nil {
+		t.Fatalf("task A holds no room after %s", which)
+	}
+	if parks(room) {
+		t.Fatal("the room holds items it cannot place")
+	}
+	markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID)
+	for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
+		if !strings.Contains(markdown, want) {
+			t.Fatalf("task A's room renders %q, want it to hold %q", markdown, want)
+		}
+	}
+}
+
 // A publish waits for a room still loading no longer than its bound (publishCatchUpTimeout), and
 // then fails the room, as it fails one whose catch-up gives up: the load was under way at the
 // write's commit, so it can have read the store before a row the write was built on, and its
@@ -1986,20 +2024,7 @@ func writeWhileLoading(t *testing.T, pair processPair, release func()) {
 // The load is held from before the write until the publish has given up.
 func TestAPublishThatWaitsPastItsBoundForALoadingRoomFailsItAndKeepsTheWrite(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	pair := newProcessPairOnClock(t, nil, fake)
-	pair.taskA.settle = time.Hour
-	closeDocumentRoom(t, pair.taskA, pair.artifactID)
-	entered, release, _ := holdNextLoad(t, pair.taskA, pair.artifactID, nil)
-	loaded := make(chan error, 1)
-	go func() { loaded <- pair.taskA.warmLiveDocument(context.Background(), pair.artifactID) }()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("task A's room load never read the store")
-	}
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, appendBlocks(t, "Bob's paragraph.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	fake, pair, release, loaded := loadHeldBeforeAWrite(t, nil)
 
 	var refused atomic.Int64
 	pair.taskA.afterPublishRefused = func(string) { refused.Add(1) }
@@ -2042,20 +2067,7 @@ func TestAPublishThatWaitsPastItsBoundForALoadingRoomFailsItAndKeepsTheWrite(t *
 // publish, the room recovers, and the publish waits for the next load, held past its bound.
 func TestAPublishThatGivesUpOnALoadBegunAfterItsCommitLeavesThatLoadAlone(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	pair := newProcessPairOnClock(t, nil, fake)
-	pair.taskA.settle = time.Hour
-	closeDocumentRoom(t, pair.taskA, pair.artifactID)
-	entered, release, _ := holdNextLoad(t, pair.taskA, pair.artifactID, errors.New("test: the load under way at the commit fails"))
-	loaded := make(chan error, 1)
-	go func() { loaded <- pair.taskA.warmLiveDocument(context.Background(), pair.artifactID) }()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("task A's room load never read the store")
-	}
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, appendBlocks(t, "Bob's paragraph.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	fake, pair, release, loaded := loadHeldBeforeAWrite(t, errors.New("test: the load under way at the commit fails"))
 
 	var refused atomic.Int64
 	pair.taskA.afterPublishRefused = func(string) { refused.Add(1) }
@@ -2094,19 +2106,7 @@ func TestAPublishThatGivesUpOnALoadBegunAfterItsCommitLeavesThatLoadAlone(t *tes
 	if err := <-loadedAgain; err != nil {
 		t.Fatalf("the load that began after the write's commit: %v, want it left to load", err)
 	}
-	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	if room == nil {
-		t.Fatal("task A holds no room after the load that began after the write's commit")
-	}
-	if parks(room) {
-		t.Fatal("the room holds items it cannot place")
-	}
-	markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID)
-	for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
-		if !strings.Contains(markdown, want) {
-			t.Fatalf("task A's room renders %q, want it to hold %q", markdown, want)
-		}
-	}
+	requireRoomLeftHoldsBoth(t, pair, "the load that began after the write's commit")
 }
 
 // A load the publish's own wait starts keeps its context when the publish gives up waiting for it
@@ -2119,20 +2119,7 @@ func TestAPublishThatGivesUpOnALoadBegunAfterItsCommitLeavesThatLoadAlone(t *tes
 // leaves a room holding both paragraphs.
 func TestALoadAPublishsOwnWaitStartsOutlivesThePublishThatGivesUpOnIt(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	pair := newProcessPairOnClock(t, nil, fake)
-	pair.taskA.settle = time.Hour
-	closeDocumentRoom(t, pair.taskA, pair.artifactID)
-	entered, release, _ := holdNextLoad(t, pair.taskA, pair.artifactID, nil)
-	loaded := make(chan error, 1)
-	go func() { loaded <- pair.taskA.warmLiveDocument(context.Background(), pair.artifactID) }()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("task A's room load never read the store")
-	}
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, appendBlocks(t, "Bob's paragraph.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	fake, pair, release, loaded := loadHeldBeforeAWrite(t, nil)
 	enteredOwn, releaseOwn, ownEnded := holdNextLoad(t, pair.taskA, pair.artifactID, nil)
 
 	var refused atomic.Int64
@@ -2182,19 +2169,7 @@ func TestALoadAPublishsOwnWaitStartsOutlivesThePublishThatGivesUpOnIt(t *testing
 	if ownEnded() {
 		t.Fatal("the load the publish's own wait started had its context ended by the publish that gave up waiting for it")
 	}
-	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	if room == nil {
-		t.Fatal("task A holds no room after the load the publish's wait started")
-	}
-	if parks(room) {
-		t.Fatal("the room holds items it cannot place")
-	}
-	markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID)
-	for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
-		if !strings.Contains(markdown, want) {
-			t.Fatalf("task A's room renders %q, want it to hold %q", markdown, want)
-		}
-	}
+	requireRoomLeftHoldsBoth(t, pair, "the load the publish's wait started")
 }
 
 // A publish whose room stands at the version before its write's first reads nothing and waits for
@@ -2416,6 +2391,83 @@ func TestAPublishWhoseReplacedVerdictIsNotConfirmedCatchesTheRoomUpAgainOrFailsI
 				t.Fatalf("the publish was refused %d times, want %d", got, want)
 			}
 		})
+	}
+}
+
+// The retry after an unconfirmed replaced verdict can find the room already at the write's base:
+// another catch-up sent the missing rows while the publish confirmed the verdict. A catch-up that
+// then holds the mutex has nothing left to give this publish, so the retry must not wait for it.
+// The advisory lock holds the confirmation here until that catch-up has sent its batch and the
+// mutex is held again.
+func TestAPublishWhoseRetryFindsItsRoomAtBaseWaitsForNoCatchUp(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.taskA.settle = time.Hour
+	browser := pair.openReader(t, pair.serverA, "alice")
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	live := pair.taskA.srv.GetDoc(pair.artifactID)
+	instance := pair.taskA.instanceOf(live)
+	through := instance.cursor.heldThrough()
+	held, release := make(chan struct{}), make(chan struct{})
+	testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+	ctx, cancel := context.WithTimeout(context.Background(), roomWait(t))
+	defer cancel()
+	pair.taskA.beforePublish = func(*liveWrite) {
+		if _, err := pair.database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, pair.artifactID, through-1); err != nil {
+			t.Fatalf("stand a checkpoint below task A's cursor: %v", err)
+		}
+	}
+	var reads, refused atomic.Int64
+	pair.taskA.afterPublishRefused = func(string) { refused.Add(1) }
+	pair.taskA.catchUps.afterRead = func(room string) {
+		if room != pair.artifactID || reads.Add(1) != 1 {
+			return
+		}
+		if _, err := pair.database.Pool.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
+			t.Fatalf("take the checkpoint away: %v", err)
+		}
+		tx, err := pair.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction holding the confirmation: %v", err)
+		}
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("hold the confirmation under the document's lock: %v", err)
+		}
+		go func() {
+			defer tx.Rollback(context.Background())
+			outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, room, live)
+			if err != nil || outcome != catchUpApplied {
+				t.Errorf("the catch-up ahead of the publish's retry = %v, %v, want catchUpApplied", outcome, err)
+				return
+			}
+			instance.catchUp.Lock()
+			defer instance.catchUp.Unlock()
+			close(held)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Errorf("release the confirmation under the document's lock: %v", err)
+			}
+			<-release
+		}()
+	}
+	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
+		{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."},
+	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+		t.Fatalf("the write whose retry found its room at base: %v", err)
+	}
+	select {
+	case <-held:
+	default:
+		t.Fatal("the catch-up ahead of the publish's retry did not leave the mutex held")
+	}
+	if got := refused.Load(); got != 0 {
+		t.Fatalf("the publish was refused %d times, want none: its retry waited for a held catch-up at its base", got)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("the catch-ups read the store %d times, want 2: the replaced verdict and the batch sent ahead of the retry", got)
+	}
+	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
+		t.Fatalf("the browser never received the write after the batch sent ahead of its retry: %v", err)
 	}
 }
 

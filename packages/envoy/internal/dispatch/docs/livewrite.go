@@ -1288,10 +1288,14 @@ func (s *Service) awaitRoomLoad(ctx context.Context, write *liveWrite) error {
 	return err
 }
 
-// catchUpToBase is catchUpBeforePublish's catch-up of live, its room's instance, through base:
-// under the instance's catch-up mutex, waited for until ctx ends, and only where the cursor still
-// stands short of base once the mutex is held.
+// catchUpToBase is catchUpBeforePublish's catch-up of live, its room's instance, through base. It
+// checks the cursor before it waits for the mutex: a catch-up moves the cursor only after it sends
+// its batch, so a room already at base has nothing for this write. Under the mutex it checks again,
+// since the catch-up it waited for can have sent those rows.
 func (s *Service) catchUpToBase(ctx context.Context, rooms store.Queryer, room string, live *crdt.Doc, instance *roomInstance, base int64) (catchUpOutcome, error) {
+	if instance.cursor.heldThrough() >= base {
+		return catchUpCurrent, nil
+	}
 	if err := instance.catchUp.lockBefore(ctx); err != nil {
 		return 0, fmt.Errorf("wait for the room's catch-up in flight before the write: %w", err)
 	}
