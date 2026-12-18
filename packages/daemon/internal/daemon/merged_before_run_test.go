@@ -31,8 +31,8 @@ import (
 // check, and the issue's Verification document holds a check before the merge and one after it.
 // GitHub's closed of the merge reaches the daemon after the boot and changes nothing: the row is
 // merged already, and the snapshot stays empty. The issue walks its steps, with a pass of its check
-// before the merge at its head once it is in reviewing. Its architect's sign-off moves it into
-// merging, which takes the merge already made: no merger starts, and the issue stands in verifying
+// before the merge at its head once its tester passed, before its review. Its architect's sign-off
+// moves it into merging, which takes the merge already made: no merger starts, and it stands in verifying
 // with the status testing from that sign-off on, while its retro beside the merge runs. Its
 // snapshot names the pull request at its head, M, main and acme/widgets, the first read of its
 // checks after the entry names M as main's merge commit, close-wait.md names M, and the tester is
@@ -93,7 +93,7 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 	t.Logf("%s holds no merge snapshot after the boot and after GitHub's closed of #%d applied", key, doneByChecksPull)
 	r.awaitAttribution()
 
-	r.walkToReviewing(stepRecordsHead)
+	r.walkToReview(stepRecordsHead)
 	r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead)
 	r.walkReview(doneByChecksPull, stepRecordsHead)
 	entered := time.Now()

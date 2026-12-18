@@ -10,7 +10,8 @@
 // and a request goes to the public URL itself.
 //
 // It imports nothing from envoy-client, so the scan, which loads it, still loads no part of
-// envoy-client, and the envoy-go-checks gate keeps its narrow read.
+// envoy-client, and //packages/envoy/scripts/approve:bun_test, which runs the scan's tests, holds
+// none of envoy-client in its data.
 
 import { basename } from "node:path";
 
