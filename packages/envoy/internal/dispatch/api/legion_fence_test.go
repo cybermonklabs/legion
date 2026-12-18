@@ -1303,13 +1303,14 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 // answer, epoch 2, as a replay that counts nothing, and the GET answers 3. A read counts nothing of
 // either counter.
 //
-// The read holds a private project to the callers that see it (access.Resolve, getLegionFence): its
-// owner at a browser and a token of the owner that lists it read its fence; another person at a
-// browser, a token of the owner that lists another project, and another project's daemon are each
-// answered 404 PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project
-// check answers a private project's object as one that does not exist (project_scope.go) and the
-// going POST answers such a project (createGoingRequestFrom), and with the code each of those
-// callers gets from another read of the project, GET /projects/{key}/artifacts.
+// The read holds a private project to the callers that see it, by the request's one read of what
+// its caller sees (the sight gate, sightPath, and getLegionFence): its owner at a browser and a
+// token of the owner that lists it read its fence; another person at a browser, a token of the
+// owner that lists another project, and another project's daemon are each answered 404
+// PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
+// private project's object as one that does not exist (project_scope.go) and the going POST
+// answers such a project (createGoingRequestFrom), and with the code each of those callers gets
+// from another read of the project, GET /projects/{key}/artifacts.
 func TestTheFenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)

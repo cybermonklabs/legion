@@ -463,16 +463,14 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 
 // getLegionFence answers GET /projects/{key}/legion/fence at both versions: the project's fence,
 // epoch 0 with raised_at and raised_by null where no raise set it, to each caller that sees the
-// project (refuseUnseenProject), as access.Resolve reads what the caller sees: its person's
-// projects (a private one's owner and access list) and, for an agent's credential, the private
-// projects its list names (access.CredentialCovers). A key no project holds, and a private project
-// the caller does not see, are one answer, 404 PROJECT_NOT_FOUND (errProjectNotFound): an object
-// the caller cannot see answers as one that does not exist (project_scope.go), as
-// createGoingRequestFrom answers a credential that names one project for a private project it does
-// not name. It holds a private project to the callers that see it as GET
-// /api/v2/projects/{key}/controller (getProjectController) already did, by the same check; GET
-// /projects/{key}/legion/daemon, GET /api/v2/projects/{key}/issues and GET
-// /api/v2/projects/{key}/legion/board answer every signed-in caller.
+// project (refuseUnseenProject), by the request's one read of what the caller sees (viewerAt): its
+// person's projects (a private one's owner and access list) and, for an agent's credential, the
+// private projects its list names (access.CredentialCovers). A key no project holds, and a
+// private project the caller does not see, are one answer, 404 PROJECT_NOT_FOUND
+// (errProjectNotFound): an object the caller cannot see answers as one that does not exist
+// (project_scope.go). The sight gate holds this path's project to the caller before the handler
+// runs (sightPath), as it holds GET /api/v2/projects/{key}/controller and every other route whose
+// path names a project.
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -480,7 +478,7 @@ func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
-	if err := refuseUnseenProject(r.Context(), s.deps.Store.Pool, caller, project); err != nil {
+	if err := s.refuseUnseenProject(r.Context(), caller, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

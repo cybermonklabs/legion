@@ -218,7 +218,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
 			}
 		})
-		walked, handedOn, heldByDocumentCheck, raised := 0, 0, 0, 0
+		walked, handedOn, heldByTheGate, raised := 0, 0, 0, 0
 		for row, route := range readOnlyTable() {
 			if !keyedMethod(route) {
 				continue
@@ -342,7 +342,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		if raises == 0 || raised != raises {
 			t.Fatalf("walked %d keyed raise rows of the Legion fence as the daemon, want every one of the %d the server mounts, and one at least", raised, raises)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their document check, %d by the raise's caller check, %d by their scope gate",
-			walked, handedOn, heldByDocumentCheck, raised, walked-handedOn-heldByDocumentCheck-raised)
+		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by the sight gate, %d by the raise's caller check, %d by their scope gate",
+			walked, handedOn, heldByTheGate, raised, walked-handedOn-heldByTheGate-raised)
 	})
 }
