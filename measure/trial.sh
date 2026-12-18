@@ -41,11 +41,23 @@ bazel=(bazel --output_user_root=/work/bazel-root)
   exit 1
 }
 echo "tests started $(date -u +%FT%T.%3NZ)" | tee -a "$out/run.txt"
+# T2's own clusters live under /pgmem where the side's Job mounts it: every 5 s, each cluster's size
+# in MiB, so the tmpfs a CI leg would need is read from the run.
+sampler=
+if [ -d /pgmem ]; then
+  (while sleep 5; do
+    printf '%s' "$(date -u +%T)"
+    for c in /pgmem/pg-*; do [ -d "$c" ] && printf '\t%s=%s' "${c##*/}" "$(du -sm "$c" 2> /dev/null | cut -f1)"; done
+    printf '\n'
+  done) > "$out/pgmem.tsv" &
+  sampler=$!
+fi
 status=0
 "${bazel[@]}" test --config=ci --nocache_test_results --local_resources=cpu="$cpus" --keep_going \
   --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
   "$@" 2>&1 | tee "$out/bazel.log" || status=${PIPESTATUS[0]}
 echo "tests ended $(date -u +%FT%T.%3NZ) bazel exit $status" | tee -a "$out/run.txt"
+[ -z "$sampler" ] || kill "$sampler"
 
 testlogs=$("${bazel[@]}" info --config=ci bazel-testlogs)
 for label in "$@"; do
