@@ -17,7 +17,9 @@ const LegionVerificationCheck = "Legion verification"
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
-// Read means the reads succeeded, including a Git-history proof where needed. AcceptanceRequired
+// Read means the reads succeeded, including a Git-history proof where needed. A check whose
+// answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
+// as well: whether the bot would take the pull request is not known. AcceptanceRequired
 // means the newest plan has an acceptance:owner step; AcceptancePassed means every such step's
 // newest run passed at this head or at an earlier head with a proved clean-base-merge-only suffix.
 // A passed run without its full end commit proves no head. No plan or no such step requires none.
@@ -25,7 +27,8 @@ const LegionVerificationCheck = "Legion verification"
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
 // DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread.
+// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
+// readIssue answers the read's error instead.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool

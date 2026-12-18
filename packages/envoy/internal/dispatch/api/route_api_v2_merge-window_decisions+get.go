@@ -13,6 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"push (opened or synchronize; source_id the new head sha; event_at pull_request.updated_at); " +
 			"closed, reopened, convert_to_draft and ready_for_review (event_at pull_request.updated_at); " +
 			"approved (a review submitted approved; source_id the review id; event_at its submitted_at); " +
+			"changes_requested (a review submitted asking for changes, which takes that reviewer's approval away; source_id the review id; event_at its submitted_at); " +
 			"review_dismissed (source_id the review id; event_at the time Dispatch recorded it, since the payload carries no time of the dismissal); " +
 			"added_to_merge_queue and removed_from_merge_queue (event_at the created_at of the pull request's newest timeline event of that move, read as the event arrives; a move whose read fails is not journalled); " +
 			"base_ref_changed (a change of base branch); " +

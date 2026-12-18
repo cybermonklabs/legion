@@ -113,13 +113,14 @@ var ListenerLogSignals = []LogSignal{
 				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused%`},
 		},
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
-			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
-			"commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted " +
-			"at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 " +
-			"hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Only " +
-			"a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, " +
-			"never settling, whatever is redelivered. Read %s for the refusal's reason; the fix is a cap in " +
-			"legion's normalizer or a CI bound, not the NATS server's limits.",
+			"or `github ci suite record refused`, answered 422), so every attempt is refused. A GitHub delivery " +
+			"is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again " +
+			"for 72 hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. " +
+			"A refused CI record leaves its commit overflowed, never settling. Read %s for the reason. An " +
+			"envelope past what NATS takes or a CI record past its bound needs a cap in legion's normalizer or " +
+			"a CI bound deployed within those hours, not larger NATS limits. `X-GitHub-Delivery is no GUID` " +
+			"means a signed body was replayed under a forged header: if the GitHub App's recent deliveries " +
+			"hold none at that time, rotate the webhook secret.",
 	},
 	{
 		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of

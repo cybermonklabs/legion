@@ -1,5 +1,13 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
@@ -719,6 +727,32 @@ describe("pathCheck", () => {
     expect(await line(without(passing(), "handoff/complete"))).toBe(
       "PATH FAIL: the completion never reached the label daemon"
     );
+  });
+
+  // Catches: a scorer that reads the script from the run's own directory, which the agent under
+  // test can write, rather than from the run's service logs, where the rig writes it beside the
+  // stand-in's log (rig.sh forward_script). The rig's layout puts a run in `runs/<id>` and its
+  // service logs in `run-logs/<id>`; the agent's own copy in the run directory names another text.
+  test("pathCheck reads the script and the stand-in's log from the run's service logs in the rig's layout", async () => {
+    // Imported here for the reason `line` gives: a scorer without pathCheck fails these rows alone.
+    const { pathCheck } = await import("./score");
+    const run = passing();
+    const root = path.join(work, "path-check-layout", `rig-${++made}`);
+    const id = "0123456789abcdef";
+    const dir = path.join(root, "runs", id);
+    const logs = path.join(root, "run-logs", id);
+    mkdirSync(path.join(root, "runs"), { recursive: true });
+    renameSync(runDir(run), dir);
+    mkdirSync(logs, { recursive: true });
+    for (const file of ["standin-script.json", "model-standin.jsonl"])
+      renameSync(path.join(dir, file), path.join(logs, file));
+    const agents = passing().script;
+    agents.calls[0] = {
+      tool: "legion",
+      input: { op: "report_defect", defect: "the agent's own text" },
+    };
+    writeFileSync(path.join(dir, "standin-script.json"), JSON.stringify(agents));
+    expect(pathCheck(dir)).toBe("PATH OK d-7");
   });
 
   // Catches: a run whose pane pointed at the intercepting proxy passed as the label daemon's path.

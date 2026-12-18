@@ -84,12 +84,16 @@ head-check list and requires strict success, so neutral and skipped runs do not 
 print modes leave the window's policy unchanged. Both exclude the window's `merge-window` check
 and the bot's `merge-bot` check.
 
-In every mode but off, the window judges each open pull request that is not a draft, approved or
-not, and a pull request holds others by its rank only while the bot would take it at its current
-head: every fact of this section holds there, and the bot did not exclude that head. A member of
-a group the bot tests or merges holds a conflicting pull request at any rank, since it merges
-first. A fact of the bot's that the window cannot read leaves each verdict it could change not
-judged.
+In every mode but off, the window judges each open pull request that is not a draft and lands on
+the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
+change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
+others by its rank only while the bot would take it at its current head: every fact of this
+section holds there, and the bot did not exclude that head. A member of a group the bot tests or
+merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
+that the window cannot read, such as an issue's results or design gate whose read failed, leaves
+each verdict it could change not judged. The groups the bot records hold, as members or left
+out, only the pull requests that are queued or hold the approval evidence of the repository's
+mode.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
@@ -116,8 +120,9 @@ requires `Legion verification`: that check carries the gate once it is required,
 reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
 when it builds a group, when a staging run ends and before each queue entry. A head whose gate
 does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. An unreadable gate fact holds the head too: a failed
-read, no publication, a publication from a daemon older than the verdict, or an unknown verdict.
+out rather than testing the same group again. A gate with no publication, a publication from a
+daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
+leaves the issue's facts not read, which holds the head as well.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
@@ -503,12 +508,15 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 The merge window journals each event that can change a pull request's verdict in a repository it
 serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
-a pull request event's `updated_at`, a default-branch push's `pushed_at`, an approval's
-`submitted_at`, a check run's `completed_at`, and a queue entry's or exit's time in the pull
-request's timeline; a dismissal, and a check run whose CI record Dispatch cannot read, take the
-time Dispatch recorded them. A change of rank, issue link, result, design gate or bot group takes
-Dispatch's time. Each pass that judges the repository fills the rows recorded before its snapshot
-with its verdict (`held`, `free` or `unread`), the holders it names and the time it decided.
+a pull request event's `updated_at`, a default-branch push's `pushed_at`, the `submitted_at` of an
+approval and of a review that asks for changes (kind `changes_requested`), a check run's
+`completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
+default-branch push whose listener forwarded no `pushed_at`, and a check run whose CI record
+Dispatch cannot read take the time Dispatch recorded them. A change of rank, issue link, result,
+design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
+its acceptance steps is a change of result. Each pass that judges the repository fills the rows
+recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
+and the time it decided, and every Dispatch process deletes the rows older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
