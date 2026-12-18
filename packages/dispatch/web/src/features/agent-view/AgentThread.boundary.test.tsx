@@ -253,6 +253,18 @@ test("a tool call's arguments and its result are each a region named for what it
   }
 });
 
+test("a tool call's header names the content it opens", async () => {
+  const user = userEvent.setup();
+  render(<Harness messages={withArguments('{"path":"notes.md"}')} />);
+  const header = headerOf("call-1");
+  expect(header).toHaveAttribute("aria-expanded", "false");
+  expect(header).not.toHaveAttribute("aria-controls");
+  await user.click(header);
+  expect(header).toHaveAttribute("aria-expanded", "true");
+  const content = document.getElementById(header.getAttribute("aria-controls") ?? "");
+  expect(content).toContainElement(screen.getByTestId("agent-tool-result"));
+});
+
 // A live session's tool call streams its arguments in, and each longer text
 // is written into the same box's one text node. The box stops growing at its 16 rem, so from the
 // frame after the one that filled it the text runs past it while nothing the box holds was added

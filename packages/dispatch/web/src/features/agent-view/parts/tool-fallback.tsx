@@ -76,7 +76,7 @@ export const TOOL_STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> 
 export const textBoxClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 /** The box one call draws in, which the thread's hooks find by its call's id. */
-export function ToolFallbackRoot({
+function ToolFallbackRoot({
   children,
   kind,
   status,
@@ -104,13 +104,15 @@ export function ToolFallbackRoot({
 /** The call's header and its fold: the kind's glyph, what the call is, its one-line title, its
  *  status in words and, once it ended, how long it ran. The status is plain text: a live region
  *  per call would read the whole thread aloud as it streams. */
-export function ToolFallbackTrigger({
+function ToolFallbackTrigger({
   artifact,
+  controls,
   label,
   onToggle,
   open,
 }: {
   artifact: AgentToolArtifact;
+  controls: string | undefined;
   label: string;
   onToggle: () => void;
   open: boolean;
@@ -119,6 +121,7 @@ export function ToolFallbackTrigger({
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
   return (
     <button
+      aria-controls={controls}
       aria-expanded={open}
       className={`flex min-h-11 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
       data-slot="tool-fallback-trigger"
@@ -150,9 +153,9 @@ export function ToolFallbackTrigger({
   );
 }
 
-export function ToolFallbackContent({ children }: { children: ReactNode }): ReactNode {
+function ToolFallbackContent({ children, id }: { children: ReactNode; id: string }): ReactNode {
   return (
-    <div className="flex flex-col gap-2 pb-2" data-slot="tool-fallback-content">
+    <div className="flex flex-col gap-2 pb-2" data-slot="tool-fallback-content" id={id}>
       {children}
     </div>
   );
@@ -160,7 +163,7 @@ export function ToolFallbackContent({ children }: { children: ReactNode }): Reac
 
 /** The call's arguments as the session sent them, behind a raw toggle: each kind draws what its
  *  structured fields say, and the raw text is there for a reader who wants it. */
-export function ToolFallbackArgs({ argsText }: { argsText: string }): ReactNode {
+function ToolFallbackArgs({ argsText }: { argsText: string }): ReactNode {
   const [shown, setShown] = useState(false);
   const argsId = useId();
   return (
@@ -224,18 +227,20 @@ export function ToolFallback({
   toolCallId: string;
 }): ReactNode {
   const [pressed, setPressed] = useState<boolean>();
+  const contentId = useId();
   const open = pressed ?? defaultOpen;
   return (
     <ToolFallbackRoot kind={artifact.kind} status={artifact.status} toolCallId={toolCallId}>
       <ToolFallbackTrigger
         artifact={artifact}
+        controls={open ? contentId : undefined}
         label={label}
         onToggle={() => setPressed(!open)}
         open={open}
       />
       {notice}
       {open ? (
-        <ToolFallbackContent>
+        <ToolFallbackContent id={contentId}>
           {body ?? <ToolFallbackResult output={artifact.output} />}
           {artifact.images === undefined ? null : <AgentImages images={artifact.images} />}
           <ToolFallbackArgs argsText={argsText} />
