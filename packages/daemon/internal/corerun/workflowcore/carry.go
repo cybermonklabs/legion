@@ -546,7 +546,7 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
 // keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does, moved back as the join says. The join of a wait a re-admission carried
+// waitForJoin does, a move back. The join of a wait a re-admission carried
 // (Join.Carried, the core settle's joinCarried) queues the join alone: the start the task's row
 // keeps from before that re-admission stands as it is, its re-admission, pull selection and task
 // among it. The join of a task's first start (the core settle's startReady, its start_task carried
@@ -568,7 +568,7 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 	if j.Carried {
 		return nil
 	}
-	start := record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: j.MovedBack, StartReason: j.Reason}
+	start := record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: true, StartReason: j.Reason}
 	if firstStarts && first.carried {
 		start = record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: j.MovedBack, StartReason: first.reason,
 			Readmission: first.readmission, StartFirst: true}

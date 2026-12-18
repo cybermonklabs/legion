@@ -638,9 +638,10 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // the version before says (record.TaskPlace.Started), the task starts again at its first step where
 // its needs are done, or waits for them (startAtFirstStep), and its worker is told which version
 // did it; before the work starts it waits for its first step, as a task never stopped does
-// (waitForFirstStep). Then, once the work started, each task whose needs are done starts
-// (startReady), in the version's transaction: a task the version adds, and a task left waiting
-// whose needs the version made done.
+// (waitForFirstStep). Then, once the work started, each task that needs no task starts
+// (startReady), in the version's transaction, and the fact's settle starts each task whose needs
+// let it start, the workflow core's move (settleReplanned; R7): a task the version adds, and a task
+// left waiting whose needs the version ended.
 // Before the work starts nothing starts: the gate's opening starts each task whose needs are done
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
@@ -697,6 +698,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
+	}
+	if err := settleReplanned(ctx, issue.Key); err != nil {
+		return err
 	}
 	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
 }

@@ -345,6 +345,14 @@ func (e *Engine) FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if len(steps) == 0 {
 		return false, "", fmt.Errorf("start task %s of %s: its line %v holds no first step", task, issue.Key, s.walk.Line)
 	}
+	// The move out of admitted is where the run starts, as arrive marks it for the engine's moves: a
+	// first start of a task whose run has not started yet starts it, with the line it walks
+	// (record.RunRetro.RetroBesideMerge), which the task's later moves read.
+	if carriesRun(steps[0]) {
+		if err := e.markRunStarted(ctx, tx, s.issue); err != nil {
+			return false, "", err
+		}
+	}
 	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, s.walk.endingRole(steps[0])); err != nil {
 		return false, "", err
 	}

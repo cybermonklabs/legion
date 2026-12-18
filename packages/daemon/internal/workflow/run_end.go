@@ -60,7 +60,9 @@ type runAt struct {
 // ancestor's tree. handOffs are the busy starts the fact's settle hands the workflow core
 // (handOff). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds).
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). replanned is each issue
+// whose plan in force the fact changed without writing its record (afterVersion): a version that
+// adds a task, or ends a need, makes a task ready to start, which the core's settle starts.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -70,6 +72,7 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	replanned     []string
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -120,9 +123,10 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
 // transaction (intake.Settler). The workflow core is the one settler of each issue's own objects:
-// for each issue the fact wrote (record.IssuesWritten), and each whose run it named an end for
+// for each issue the fact wrote (record.IssuesWritten), each whose run it named an end for
 // (nameEnd) though it wrote no record of that issue, as the end of a retro after a close names one
-// (retroReported), the busy starts the fact made of the issue's steps go to the core's wait for
+// (retroReported), and each whose plan in force it changed (settleReplanned), the busy starts the
+// fact made of the issue's steps go to the core's wait for
 // their agents (CoreEvents.AwaitAgent), and the core settles the issue (CoreEvents.Settle): its
 // waits for an agent the core does not hold yet, its attestations, its own runs that are over, of
 // every generation and the boot's uncounted ones among them, its own retro held for its children,
@@ -143,7 +147,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	lingered := map[string]bool{}
 	for {
 		var own []string
-		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
+		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.replanned, runs.handedOffIssues()) {
 			if !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
@@ -329,6 +333,19 @@ func (runs *factRuns) named() []string {
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)
+}
+
+// settleReplanned names issue, whose plan in force the fact changed, for the fact's settle (the
+// core's settle starts each task the plan made ready); errOutsideFact outside a fact.
+func settleReplanned(ctx context.Context, issue string) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(runs.replanned, issue) {
+		runs.replanned = append(runs.replanned, issue)
+	}
+	return nil
 }
 
 // nameMoveEnd names the end of the run s's task stands in on its walk that a move on trigger into

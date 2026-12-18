@@ -157,11 +157,12 @@ type ReadInputs struct {
 
 // Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
 // join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, whether it is a move back (MovedBack, RunEntry.MovedBack at the join's end), and the Reason.
-// A rejoin is a move back; a start of a task that waits for its needs is one where the task ran
-// before (startOne). Carried marks the join of a wait a re-admission carried from a generation the
-// issue has left (the settle's joinCarried): the start the task's row keeps stands as it is, so the
-// join carries no From, MovedBack or Reason of its own.
+// left, and the Reason. A rejoin is a move back, which the runner writes for every join but a
+// start's. MovedBack says whether the start of a task that waited for its needs is a move back: one
+// of a task that ran before (startOne, Pass above 0; LEGION's rule of 2026-12-18 on the restart).
+// Carried marks the join of a wait a re-admission carried from a generation the issue has left (the
+// settle's joinCarried): the start the task's row keeps stands as it is, so the join carries no
+// From, MovedBack or Reason of its own.
 type Join struct {
 	Task      string
 	Attempt   int64
@@ -1105,7 +1106,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
-		From: from, MovedBack: true, Reason: rejoinReason}})
+		From: from, Reason: rejoinReason}})
 }
 
 func firstAttesting(t Task) int64 {
