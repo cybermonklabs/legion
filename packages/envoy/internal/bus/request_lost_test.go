@@ -1200,7 +1200,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 					if err != nil {
 						t.Fatalf("subscribe the core responder: %v", err)
 					}
-					if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+					if err := owner.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the core responder: %v", err)
 					}
 				} else if _, err := owner.JS().Publish(KeptRoleSubject("held-flush"), []byte(replyData)); err != nil {
@@ -1433,8 +1433,9 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // came says nothing, since the server can answer the flush first, and neither does a count of the
 // messages the connection took, since a late answer to the client's own read of the stream's
 // subjects when it connected can come in the same window. The row then cuts the link, waits for
-// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. Every wait,
-// the request's own included, is the test's own deadline (testwait): a request that answers the
+// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. Every wait is the
+// test's own deadline (testwait), and the request runs under it too, through testnats.Context, which
+// shows a deadline even under -timeout 0, as a stored forward needs: a request that answers the
 // loss fails the row by its answer, however long the cut and the reconnect take.
 //
 // The negative control is a stored forward whose flush the loss ended answering that loss
@@ -1462,7 +1463,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			conn := client.Connection()
 			reconnects := conn.Stats().Reconnects
 			answered := hold.WatchReply(form.prefix)
-			ctx := testwait.Context(t)
+			ctx := testnats.Context(t)
 			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
@@ -1616,9 +1617,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 }
 
 // flushConn flushes conn within the test's deadline, failing the test naming what the flush was for.
+// The context is testnats.Context, which shows a deadline even under -timeout 0, as nats.go's
+// FlushWithContext requires.
 func flushConn(t *testing.T, what string, conn *nats.Conn) {
 	t.Helper()
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", what, err)
 	}
 }
