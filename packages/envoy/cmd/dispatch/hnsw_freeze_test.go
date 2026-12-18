@@ -123,9 +123,6 @@ func TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass(t *testing.T) {
 	freezeScenario(t, "b")
 }
 
-// quietWait is what the harness's wait for a quiet horizon says it waits for.
-const quietWait = "no transaction of any database holding the freeze cutoff back"
-
 // While a transaction of another database holds an xid, every snapshot this database takes has it
 // for xmin, so a pass then freezes a heap no further than that xid. A heap the fixture aged past
 // the threshold after the xid was taken stays past it, and the next pass vacuums it again. Case b
@@ -135,7 +132,7 @@ func TestHNSWFreezeWaitsOutAnXidAnotherDatabaseHolds(t *testing.T) {
 	// Not parallel: the fixture advances the server-wide xid counter.
 	holder := holdXidElsewhere(t)
 	freezeScenarioWith(t, "b", func(what string, ready func() (bool, error)) {
-		if what != quietWait {
+		if what != freezetest.QuietWait {
 			return
 		}
 		quiet, err := ready()

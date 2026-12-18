@@ -331,6 +331,11 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if err = h.age(ctx, threshold+1000); err != nil {
 		return err
 	}
+	// Before the processes start: g's vacuum, once queued on the fixture's lock, holds a snapshot
+	// this wait would read and that only the lock's release ends.
+	if err = h.quiet(ctx, threshold); err != nil {
+		return err
+	}
 	if which == "g" {
 		return h.two(ctx)
 	}
@@ -410,10 +415,12 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		return fmt.Errorf("unknown scenario %q", which)
 	}
 	before := len(p.Logs())
-	if err = h.makeTable(ctx, "third", true, 100); err != nil {
-		return err
-	}
-	if err = h.age(ctx, threshold+1000); err != nil {
+	if err = h.paused(ctx, threshold, func() error {
+		if err := h.makeTable(ctx, "third", true, 100); err != nil {
+			return err
+		}
+		return h.age(ctx, threshold+1000)
+	}); err != nil {
 		return err
 	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -526,6 +533,50 @@ func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	})
 }
 
+// QuietWait is what quiet waits for, so a caller's Wait can tell that wait from the others.
+const QuietWait = "no transaction of any database holding the freeze cutoff back"
+
+// quiet waits, before a pass a case judges, until no transaction of any database on the server
+// holds an xid as old as half the threshold, and no session of this database a snapshot that old.
+// A snapshot's xmin is the oldest xid then running in any database, and a VACUUM freezes no
+// further than the oldest xmin of its own database's sessions, which the server's own work holds
+// while the pass runs. So an xid of another database (a test binary of another package on the
+// same server) taken before the fixture aged a heap, and still running at the pass, leaves that
+// heap past the threshold, and the next pass vacuums it again. Once no xid that old runs, every
+// xmin at the pass is younger than half the threshold plus what is spent before the pass.
+func (h Harness) quiet(ctx context.Context, threshold int64) error {
+	return h.wait(ctx, QuietWait, func() (bool, error) {
+		var held int
+		err := h.DB.Pool.QueryRow(ctx, `select
+			(select count(*) from pg_stat_activity where pid <> pg_backend_pid() and (age(backend_xid) >= $1
+				or (datname = current_database() and age(backend_xmin) >= $1)))
+			+ (select count(*) from pg_prepared_xacts where age(transaction) >= $1)`, threshold/2).Scan(&held)
+		return held == 0, err
+	})
+}
+
+// paused runs stage while the process's passes stand aside, then waits for a quiet horizon and
+// lets them go. It holds the work lock (hnswfreeze.WorkNamespace, key 0) meanwhile, so a pass that
+// starts finds it held and skips: the first pass to vacuum what stage aged comes after the wait.
+func (h Harness) paused(ctx context.Context, threshold int64, stage func() error) error {
+	guard, err := pgx.ConnectConfig(ctx, h.DB.Pool.Config().ConnConfig)
+	if err != nil {
+		return err
+	}
+	defer guard.Close(context.Background())
+	if _, err = guard.Exec(ctx, `select pg_advisory_lock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
+		return err
+	}
+	if err = stage(); err != nil {
+		return err
+	}
+	if err = h.quiet(ctx, threshold); err != nil {
+		return err
+	}
+	_, err = guard.Exec(ctx, `select pg_advisory_unlock($1, 0)`, hnswfreeze.WorkNamespace)
+	return err
+}
+
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
 	// About 4,000 heap pages. At cost limit 1 and 10 ms delay the worker stays observable
 	// beyond the real 30 s timeout. This table alone is slowed; no cluster flag is changed.
@@ -536,6 +587,11 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		return err
 	}
 	if err = h.age(ctx, max(120000, threshold+1000)); err != nil {
+		return err
+	}
+	// Before autovacuum may take the heap: its worker holds a snapshot from its start to its end,
+	// which this wait would read.
+	if err = h.quiet(ctx, threshold); err != nil {
 		return err
 	}
 	options := `autovacuum_enabled=true, autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
@@ -631,7 +687,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		return err
 	}
 	mark := len(p.Logs())
-	if err = h.age(ctx, threshold+1000); err != nil {
+	if err = h.paused(ctx, threshold, func() error { return h.age(ctx, threshold+1000) }); err != nil {
 		return err
 	}
 	done, err := h.run(ctx, p, "freeze_proof.first", "done", mark)

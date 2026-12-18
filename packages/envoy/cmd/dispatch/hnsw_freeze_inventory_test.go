@@ -63,6 +63,11 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		`insert into freeze_inventory.below_threshold values (1, '[0,0,1]')`,
 		`create index below_threshold_cosine on freeze_inventory.below_threshold
 			using hnsw (embedding vector_cosine_ops)`,
+		// A new table's relfrozenxid is the oldest xid then running in any database, so a
+		// transaction of another database begun before the fixture makes this table as old as
+		// the first. A VACUUM's cutoff counts only this database's sessions, none of which holds
+		// a snapshot now, so the freeze makes it young whatever runs elsewhere.
+		`vacuum (freeze) freeze_inventory.below_threshold`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("stage the HNSW inventory fixture: %v", err)
