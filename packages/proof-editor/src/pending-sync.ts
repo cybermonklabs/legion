@@ -1129,9 +1129,13 @@ export function startPendingSync({
         switch (readVarUint(decoder)) {
           case messageYjsSyncStep2:
             // A SyncStep2 is acknowledged as covering every row recorded so far, so only its
-            // bounds are checked; its content is never copied.
+            // bounds are checked; its content is never copied. A read-only socket's covers no row:
+            // the server drops what such a socket sends, and can still answer its SyncStep2 1
+            // once the room holds nothing unstored, while a restored row whose Update it answered
+            // 0 is stored nowhere (the Go row "a read-only socket receives the 0 for its Update
+            // before the 1 for its SyncStep2" in envoy's docs/receipt_test.go).
             readField(decoder);
-            sent.push({ kind: "step2", through: nextOrdinal });
+            sent.push({ kind: "step2", through: readOnly ? 0 : nextOrdinal });
             break;
           case messageYjsUpdate:
             sent.push({ kind: "update", update: readField(decoder) });

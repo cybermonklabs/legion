@@ -734,6 +734,9 @@ test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the U
   await admit(sync, false);
   expect(sent).toEqual([saved]);
 
+  // The socket the fixture was captured on was admitted read-only: its admission reaches the page
+  // before it writes either frame.
+  sync.authenticated(true);
   sync.frameWritten(updateFrame(saved));
   sync.frameWritten(syncStep2Frame(new Uint8Array([0, 0])));
   for (const answer of received) {
@@ -742,6 +745,7 @@ test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the U
 
   expect(await rowsOf(artifact)).toEqual([row]);
 });
+
 // The admission is read when its socket syncs, and the rows are read from the store after it. A
 // socket admitted read-only while that read is in flight takes no row: the page restores none and
 // drops none, since the server drops what such a socket sends.
@@ -946,16 +950,15 @@ function pauseReplays(pause: (rowsApplied: number) => Promise<void>): void {
 
 // A browser check holds a replay between two of its rows (`window.__dispatchReplayPause`), and
 // deletes the document or closes the page meanwhile. A page torn down during the pause, and one
-// admitted read-only during it, apply no further row, and every edit stays saved: the row applied
-// before the pause is saved again under this tab's client, and the row after it stays as it was.
-// The read-only page, still running, drops the applied row its new copy replaces, as any replay
-// does; the torn-down page drops nothing.
+// admitted read-only during it, apply no further row, and every edit stays saved: a restored row
+// stays in the store until the server answers a frame that carried it, so the row applied before
+// the pause and the row after it both stay as they were.
 test.each([
-  ["torn down", (sync: PendingSync) => sync.destroy(), true],
-  ["admitted read-only", (sync: PendingSync) => sync.authenticated(true), false],
+  ["torn down", (sync: PendingSync) => sync.destroy()],
+  ["admitted read-only", (sync: PendingSync) => sync.authenticated(true)],
 ] as const)(
   "a replay held between its rows and %s meanwhile applies no further row and keeps every edit saved",
-  async (_how, meanwhile, keepsAppliedRow) => {
+  async (_how, meanwhile) => {
     const artifact = artifactId();
     const server = serverWith("shared", 100);
     const [one, two] = await savedChanges(
@@ -980,13 +983,7 @@ test.each([
     await replay;
 
     expect(paragraphText(doc).toString()).toBe("shared one");
-    expect(byClient(await rowsOf(artifact))).toEqual(
-      byClient([
-        ...(keepsAppliedRow ? [one?.key] : []),
-        two?.key,
-        newFormKey(artifact, doc.clientID, 1),
-      ])
-    );
+    expect(byClient(await rowsOf(artifact))).toEqual(byClient([one?.key, two?.key]));
   }
 );
 
