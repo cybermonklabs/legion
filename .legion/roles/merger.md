@@ -4,9 +4,10 @@
 | --- | --- |
 | Any pull request | `skill://legion-pr-state` |
 
-- **Read the rules that GitHub applies to `main` before each queue step:** `gh api repos/cybermonklabs/legion/rules/branches/main`.
-  Take the case below that those rules match.
-  When the read fails, or the rules match both cases or neither, take no queue step and merge nothing: tell the architect, with the read.
+- **For a pull request whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api repos/cybermonklabs/legion/rules/branches/main`.
+  Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
+  When the read fails, or the rules match both cases or neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
+  A pull request into any other branch, such as a task's pull request into its tree's join branch, takes your role's steps as they stand, whatever `main`'s rules hold.
 
 - **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
@@ -15,9 +16,13 @@
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
-- **While the rules require the check `merge-bot` (a `required_status_checks` rule that names the context `merge-bot`), Dispatch's merge bot merges every pull request into `main`: take no queue step and merge nothing.**
+- **While the rules require the check `merge-bot` (a `required_status_checks` rule that names the context `merge-bot`), Dispatch's merge bot merges every pull request whose trunk is `main`: take no queue step and merge nothing into `main`.**
   The bot tests ready pull requests in groups and merges each pull request of a passed group itself.
-  In place of steps 2 and 3, end each turn with the line `WAITING: Dispatch's merge bot merges <head>`, until GitHub reports the pull request merged; then go to step 8.
+  The bot takes no head whose required check other than `merge-bot` failed, and no head that left one of its stagings for its own cause; it writes each departure on the issue as a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging`.
+  So on each wake, before the `WAITING` line, read the head's required checks and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
+  A failed required check other than `merge-bot`, or a departure of this head whose reason names a failed test or an unknown cause, goes to step 6.
+  A departure of this head whose reason names a conflict, or a stacked pull request that does not include its current lower layer, goes to step 4.
+  Otherwise, in place of steps 2 and 3, end each turn with the line `WAITING: Dispatch's merge bot merges <head>`, until GitHub reports the pull request merged; then go to step 8.
   The wait ends with the merge, not with a run of the `merge-bot` check.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.

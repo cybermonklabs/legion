@@ -45,7 +45,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
   After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
 
-- While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests in groups and merges each pull request of a passed group itself, and no agent merges one.
+- While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests whose trunk is `main` in groups and merges each pull request of a passed group itself, and no agent merges one into `main`.
+  A pull request's trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`; a pull request into another branch, such as a task's into its tree's join branch, merges into that branch as before.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
