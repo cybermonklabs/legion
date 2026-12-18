@@ -15,6 +15,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
+import realConfig from "../playwright.config";
 import { withoutRepositoryVariables } from "../tools/census/base";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -152,4 +153,25 @@ test("the rule's committed baseline is empty, so no spec of this tree is allowed
   // commit, which a sandboxed run cannot fetch. This rule's floor needs no base: its baseline is
   // empty, so a line added to it fails here. Write the spec's declaration instead of a line.
   expect(readFileSync(`${dispatchPackage}e2e/census-baselines/spec-choices.txt`, "utf8")).toBe("");
+});
+
+test("no Playwright pattern selects a name the census reads as no spec", () => {
+  // The census reads a spec only by a name that ends `.e2e.ts`. Every `testMatch` of the config,
+  // its own and each project's, must end there too, so `x.e2e.tsx` and a file under a directory
+  // named `x.e2e.ts` run in no project rather than run with no declaration read.
+  const patterns = [realConfig.testMatch, ...(realConfig.projects ?? []).map((p) => p.testMatch)]
+    .flat()
+    .filter((pattern) => pattern !== undefined);
+  expect(patterns.length).toBeGreaterThan(1);
+  expect(patterns.filter((pattern) => !(pattern instanceof RegExp)).map(String)).toEqual([]);
+  for (const path of [
+    `${dispatchPackage}e2e/shell.e2e.tsx`,
+    `${dispatchPackage}e2e/shell.e2e.ts/inner.ts`,
+    `${dispatchPackage}e2e/heavy-bodies.e2e.ts/inner.ts`,
+  ]) {
+    expect(
+      patterns.filter((pattern) => pattern instanceof RegExp && pattern.test(path)).map(String),
+      path
+    ).toEqual([]);
+  }
 });

@@ -28,7 +28,7 @@ import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
-const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts/;
+const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -279,7 +279,7 @@ const parallelProjects = [
   // OR tag cannot widen the project (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox-download-navigation",
-    testMatch: /shell\.e2e\.ts/,
+    testMatch: /shell\.e2e\.ts$/,
     grep: /a chunk that fails after a Download link was followed reloads the page/,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -296,7 +296,7 @@ const parallelProjects = [
   // to test the renewed-lease fallback (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium-plain-http-sign-out",
-    testMatch: /keyed-writes\.e2e\.ts/,
+    testMatch: /keyed-writes\.e2e\.ts$/,
     grep: /a sign-out/,
     use: {
       ...devices["Desktop Chrome"],
@@ -320,7 +320,7 @@ const aloneProjects = [
   {
     name: "firefox-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     grepInvert: readersPlaceRows,
     use: { ...devices["Desktop Firefox"] },
     workers: 1,
@@ -329,7 +329,7 @@ const aloneProjects = [
   {
     name: "webkit-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     use: { ...devices["Desktop Safari"] },
     workers: 1,
     retries: 0,

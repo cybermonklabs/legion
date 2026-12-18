@@ -312,6 +312,21 @@ test.skipIf(withoutGit)(
 );
 
 test.skipIf(withoutGit)(
+  "a file under a directory named like a spec is no spec: the census passes it and lists nothing for it",
+  async () => {
+    // Playwright's patterns end at `.e2e.ts`, so `e2e/shell.e2e.ts/inner.ts` runs in no project
+    // (the config row of census-spec-choices.test.ts holds that); the census reads it as no spec.
+    const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    writeFiles(repo.root, { "packages/dispatch/e2e/shell.e2e.ts/inner.ts": noDeclaration });
+    const { code, out } = await census(repo, ["--base", base]);
+    expect(out).toContain("(0 items)");
+    expect(out).not.toContain("shell.e2e.ts/inner.ts");
+    expect(code, out).toBe(0);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
   "a run that cannot read its base prints each spec's choice first, then names --base",
   async () => {
     const { repo } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
