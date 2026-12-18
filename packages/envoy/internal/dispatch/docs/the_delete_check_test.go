@@ -348,10 +348,12 @@ func TestTheDeleteCheck(t *testing.T) {
 	// judges it: the socket is answered as its admission decided and types into a room that
 	// outlived the delete. The append gate refuses that edit; no socket of the room ever receives
 	// it, since every socket's document messages wait for the store, which never takes it; the
-	// paused socket reads only stored state; and doc_updates never holds it. The page then does
-	// what it does on the close: a page with the capability reconnects with the count it holds, is
-	// closed with 4410, and opens a fresh copy at the document's count; an earlier page is refused
-	// its reconnect.
+	// paused socket reads only stored state; and doc_updates never holds it. The refusal closes
+	// each socket of the room with the delete's own code, 4410 for a page with the capability and
+	// 4412 for an earlier page (refuseDeletedDocumentAppend). The page then does what it does on
+	// the close: a page with the capability reconnects with the count it holds, is closed with
+	// 4410, and opens a fresh copy at the document's count; an earlier page is refused its
+	// reconnect.
 	for _, row := range []struct {
 		name    string
 		capable bool
@@ -386,9 +388,13 @@ func TestTheDeleteCheck(t *testing.T) {
 			awaitJoined(t, sockets["the paused socket"], "the paused socket")
 
 			sendUpdate(t, paused, rig.artifactID, typedParagraph(t, refusedEdit))
-			for who, frames := range sockets {
-				requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
+			pausedCode := contracts.DocumentAdmissionRevokedCloseCode
+			if row.capable {
+				pausedCode = contracts.DocumentDeletedCloseCode
 			}
+			requireClosedWith(t, sockets["the paused socket"], "the paused socket", pausedCode)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", contracts.DocumentAdmissionRevokedCloseCode)
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			requireNoEarlyFrame(t, "a room that outlived the delete", sockets)
 			waitForRefusedAppendClose(t, rig.service)
@@ -480,6 +486,48 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			}
 			if rig.service.srv.GetDoc(rig.artifactID) != nil {
 				t.Fatal("the delete's close left the deleted document's room resident")
+			}
+		})
+	}
+
+	// A page's edit reaches a room whose document a delete marked before the delete's own close
+	// of the room runs: the append gate refuses it (ErrDocumentDeleted), and the refusal closes the
+	// room's sockets itself (refuseDeletedDocumentAppend). It closes each with the delete's own
+	// code, as the delete's close does (closeSocketsForDelete): 4410 for a page with the
+	// capability, which then opens the fresh copy, and 4412 for an earlier page, or 4410 under
+	// earlier_page_close_4410 (INFRA-9179 R6, R8). A socket's first close stands, so the store
+	// hold's 4412 here would leave a page with the capability on 4412: it reconnects to the deleted
+	// document, is refused, and never opens the fresh copy.
+	for _, row := range []struct {
+		name     string
+		settings safedeletehooks.Settings
+		earlier  int
+	}{
+		{"a refused append on a deleted document closes a page with the capability with 4410 and an earlier page with 4412",
+			safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
+		{"with earlier_page_close_4410 a refused append on a deleted document closes an earlier page with 4410",
+			safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStoreHoldRigWith(t, func(*Deps) {})
+			rig.switches.Set(row.settings)
+			sockets := rig.watchedReaders(t, anEdit(refusedEdit))
+			const writing = "the writing socket with the capability"
+			writer := mustDialPage(t, rig.serverURL, rig.artifactID, capablePage("0"))
+			sockets[writing] = rig.watch(writing, writer, anEdit(refusedEdit))
+			sendToken(t, writer, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			awaitJoined(t, sockets[writing], writing)
+			markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
+
+			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, refusedEdit))
+			requireClosedWith(t, sockets[writing], writing, contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", row.earlier)
+			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
+			waitForRefusedAppendClose(t, rig.service)
+			if held, err := rig.storeHolds(refusedEdit); err != nil || held {
+				t.Fatalf("doc_updates never holds the refused edit: it holds it %t (%v)", held, err)
 			}
 		})
 	}

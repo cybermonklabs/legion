@@ -46,9 +46,11 @@ import (
 // and Pongs still go out. Every failure starts the close of the instance's room in the same call
 // (failInstance, failRoomLocked, the refusals' closes), and that close first closes every socket
 // of the instance with 4412 and waits, bounded, for their close frames (awaitCloseFrames), then
-// evicts or closes the room, which ends every socket of the room with no close frame. A socket
-// that joins the failed instance is closed with 4412 as it joins, and one that comes to it is
-// refused at its upgrade (authorize). On 4412 the page reconnects and reads what the store holds.
+// evicts or closes the room, which ends every socket of the room with no close frame. The delete's
+// refusal of an append closes them with the delete's own codes instead, 4410 for a page with the
+// capability (refuseDeletedDocumentAppend). A socket that joins the failed instance is closed with
+// 4412 as it joins, or with the delete's code, and one that comes to it is refused at its upgrade
+// (authorize). On 4412 the page reconnects and reads what the store holds.
 //
 // The receipt. A page deletes a saved row on the SyncStatus of 1 that answers the frame which
 // carried it, so a SyncStatus waits too (holdAnswerLocked), whatever its flag, since the hook
@@ -103,9 +105,10 @@ type roomDelivery struct {
 	// (awaitCloseFrames, closeSocketsForStore), and a delete's close with each one's own code
 	// (closeSocketsForDelete).
 	sockets map[*schemaAdmission]struct{}
-	// deleted is set once a delete closed the instance's sockets (closeSocketsForDelete), and
-	// deletedEarlier4410 is whether that close gives an earlier page 4410: a socket that joins
-	// later is closed as it joins.
+	// deleted is set once a delete closed the instance's sockets (closeSocketsForDelete), or the
+	// delete's refusal of its append failed it (failDeliveryForDelete), and deletedEarlier4410 is
+	// whether that close gives an earlier page 4410: a socket that joins later is closed as it
+	// joins, with that code.
 	deleted, deletedEarlier4410 bool
 	// waiting is the instance's held document messages, one wait per commit position in the order
 	// they were offered, and releasing whether a releaser runs for them (releaseHeld).
@@ -206,9 +209,11 @@ func (instance *roomInstance) deliveryFailure() error {
 
 // bindSocketLocked takes admission's socket among the instance's sockets, the ones the close of
 // its failed room closes (closeSocketsForStore) and a delete's close closes
-// (closeSocketsForDelete), and closes a socket that joins the instance once it has failed, or once
-// a delete closed it, at once: it receives none of it. A nil admission is a socket no admission of
-// this service made. The instance's unstoredMu is held.
+// (closeSocketsForDelete), and closes a socket that joins the instance once a delete closed it, or
+// once it has failed, at once: it receives none of it. A delete's close comes first, with the
+// socket's own code, since an instance whose append a delete refused has failed too
+// (refuseDeletedDocumentAppend). A nil admission is a socket no admission of this service made.
+// The instance's unstoredMu is held.
 func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	if admission == nil {
 		return
@@ -222,10 +227,10 @@ func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	}
 	delivery.sockets[admission] = struct{}{}
 	admission.instance.Store(instance)
-	if delivery.failure != nil {
-		admission.closeForStore(delivery.failure)
-	} else if delivery.deleted {
+	if delivery.deleted {
 		admission.closeFor(deletedRoomClose(admission, delivery.deletedEarlier4410))
+	} else if delivery.failure != nil {
+		admission.closeForStore(delivery.failure)
 	}
 }
 

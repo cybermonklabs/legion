@@ -31,8 +31,9 @@ func (a *schemaAdmission) closeForStore(cause error) {
 
 // awaitCloseFrames closes every socket of instance, which has failed, with the store hold's code
 // (closeSocketsForStore), and waits for their close frames before a close of room ends its sockets
-// with no close frame (evictFailed, closeRefusedAppendRoom, closeDeletedRefusalRoom). An instance
-// that has not failed closes nothing and is not waited for.
+// with no close frame (evictFailed, closeRefusedAppendRoom). An instance that has not failed
+// closes nothing and is not waited for. An instance whose append the delete refused closes its
+// sockets with the delete's codes instead (refuseDeletedDocumentAppend).
 func (s *Service) awaitCloseFrames(room string, instance *roomInstance) {
 	if instance.deliveryFailure() == nil {
 		return

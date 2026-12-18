@@ -3404,9 +3404,17 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // room holds nothing the store does not; the mark tells it only that a document still deleted
 // owes its room a close, which it makes.
 //
-// The refused instance fails first, as refuseClosedIssueAppend's does.
+// The refused instance fails first, as refuseClosedIssueAppend's does, so it sends nothing more,
+// and the delete's close of its sockets is recorded with the failure (failDeliveryForDelete). Its
+// sockets are then closed as the delete's own close closes them, each with its own code
+// (closeSocketsForDelete: 4410 for a page with the capability, 4412 for an earlier page, or 4410
+// under earlier_page_close_4410), and not with the store hold's 4412: a socket's first close
+// stands, and this refusal can come before the delete's close of the room, so a page with the
+// capability that got 4412 here would reconnect to the deleted document and never open its fresh
+// copy. A socket that joins the instance once it has failed is closed as it joins, with the
+// delete's code too (bindSocketLocked).
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
-	instance.failDelivery(fmt.Errorf("%w: the document is deleted", errStoreDropped))
+	instance.failDeliveryForDelete(fmt.Errorf("%w: the document is deleted", errStoreDropped), s.safeDeleteHooks.EarlierPageClosedWith4410())
 	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -3423,7 +3431,8 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
 			return
 		}
-		s.awaitCloseFrames(room, instance)
+		instance.closeSocketsForDelete(s.safeDeleteHooks.EarlierPageClosedWith4410())
+		s.awaitClosedSockets(room, instance)
 		s.closeDeletedRefusalRoom(room, instance)
 	}()
 }

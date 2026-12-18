@@ -30,6 +30,22 @@ func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
 	}
 }
 
+// failDeliveryForDelete fails the instance as failDelivery does, for an append the delete refused
+// (refuseDeletedDocumentAppend), and records the delete's close of its sockets in the same hold of
+// the instance's lock: a socket that joins the instance from then on is closed as it joins with the
+// delete's own code (bindSocketLocked), never the store hold's 4412, while the sockets that joined
+// already are closed by the refusal's close (closeSocketsForDelete). earlier4410 is
+// safedeletehooks.EarlierPageClose4410. A nil instance is one no load made.
+func (instance *roomInstance) failDeliveryForDelete(cause error, earlier4410 bool) {
+	if instance == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	instance.failDeliveryLocked(cause)
+	instance.delivery.deleted, instance.delivery.deletedEarlier4410 = true, earlier4410
+}
+
 // deletedRoomClose is the close a delete gives admission's socket (earlierPageClose).
 func deletedRoomClose(admission *schemaAdmission, earlier4410 bool) deleteClose {
 	return earlierPageClose(admission.earlierPage, earlier4410, "the document was deleted")

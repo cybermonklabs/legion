@@ -1626,6 +1626,29 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		}
 	})
 
+	// An append the delete refused fails its instance and records the delete's close with it
+	// (failDeliveryForDelete), before the refusal's close closes the sockets that joined already. A
+	// socket that joins the instance after that, as one authorized before the failure can, is closed
+	// with the delete's own code, not the store hold's 4412: a page with the capability gets 4410,
+	// on which it opens the fresh copy (INFRA-9179 R6, R8).
+	t.Run("a socket that joins an instance whose append the delete refused is closed with the delete's code", func(t *testing.T) {
+		t.Parallel()
+		instance := &roomInstance{}
+		instance.failDeliveryForDelete(errStoreDropped, false)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		instance.unstoredMu.Lock()
+		instance.bindSocketLocked(&schemaAdmission{cancel: cancel})
+		instance.unstoredMu.Unlock()
+		var closed deleteClose
+		if !errors.As(context.Cause(ctx), &closed) {
+			t.Fatalf("a page with the capability that joined the instance the delete refused was closed with %v, want the delete's close", context.Cause(ctx))
+		}
+		if code, _ := closed.CloseCode(); code != contracts.DocumentDeletedCloseCode {
+			t.Fatalf("a page with the capability that joined the instance the delete refused was closed with %d, want %d", code, contracts.DocumentDeletedCloseCode)
+		}
+	})
+
 	// The releaser lets later messages go with the oldest, whose wait it met. One whose own limit
 	// has passed by then - the releaser can be held up between its wait and the release - stays held
 	// for the releaser's next wait, which answers late. The release counts each position it lets go
