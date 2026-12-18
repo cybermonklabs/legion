@@ -1022,8 +1022,9 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 // openSharedAt opens an existing regular file without O_CREAT first (so Linux's
 // fs.protected_regular allows opening another account's file in a sticky 1777 directory), creates
 // missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, takes an
-// existing file its maker sets to 0666 within sharedModeWait, refuses one that stays at another mode
-// without changing it, and refuses a symlink with ELOOP without touching its target.
+// existing file its maker sets to 0666 within sharedModeWait, tries a plain open refused with
+// EACCES again within that bound, refuses a file that stays at another mode without changing it, and
+// refuses a symlink with ELOOP without touching its target.
 func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T) {
 	t.Parallel()
 
@@ -1195,6 +1196,56 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		file.Close()
 		if err := <-set; err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	// planted is slot-0 made at 0666 in a directory of its own, and an openFn whose plain opens of it
+	// fail with EACCES, as an open of another account's file its umask closed does, refused times.
+	planted := func(t *testing.T, refused int) (string, int, openatFunc, *int) {
+		t.Helper()
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		if err := os.WriteFile(path, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		plain := 0
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			if flags&unix.O_CREAT == 0 {
+				if plain++; refused < 0 || plain <= refused {
+					return -1, unix.EACCES
+				}
+			}
+			return openat(dfd, name, flags, mode)
+		}
+		return path, dirFD, wrapped, &plain
+	}
+	t.Run("a plain open refused while another account's maker sets the mode is tried again", func(t *testing.T) {
+		path, dirFD, wrapped, plain := planted(t, 3)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err != nil {
+			t.Fatalf("openSharedAtWith gave up after %d refused plain opens: %v", *plain, err)
+		}
+		file.Close()
+		if *plain != 4 {
+			t.Errorf("openSharedAtWith made %d plain opens, want 3 refused and 1 that opens", *plain)
+		}
+	})
+	t.Run("a plain open refused past the bound is refused, naming the file", func(t *testing.T) {
+		path, dirFD, wrapped, _ := planted(t, -1)
+		started := time.Now()
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err == nil {
+			file.Close()
+			t.Fatal("openSharedAtWith opened a file every plain open of which was refused")
+		}
+		if !errors.Is(err, unix.EACCES) || !strings.Contains(err.Error(), path) {
+			t.Errorf("the refusal %q is not EACCES naming %s", err, path)
+		}
+		if waited := time.Since(started); waited < sharedModeWait {
+			t.Errorf("openSharedAtWith gave up after %v, before sharedModeWait (%v)", waited, sharedModeWait)
 		}
 	})
 
