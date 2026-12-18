@@ -335,31 +335,9 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 	}
 }
 
-<<<<<<< ours
-// A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
-// other, so the window after a refused write holds one back. Here the store refuses the
-// operator's suspension, which opens the window; the project's pause then stops the claim, and
-// its transaction must not reach the store, leaving that stop owed; and the operator's
-// suspension, asked in that window, passes it. Its decision makes both writes the window held:
-// the repair of the pause's owed stop, through the stop transaction, and then its own takeover
-// (suspendedAgain), which leaves the row suspended by the operator. The exception is of the
-// decision, not of the end's own write, and this is where that shows.
-func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
-	t.Parallel()
-||||||| base
-// A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
-// other, so the window after a refused write holds one back. Here the store refuses the
-// operator's suspension, which opens the window; the project's pause then stops the claim, and
-// its transaction must not reach the store, leaving that stop owed; and the operator's
-// suspension, asked in that window, passes it. Its decision makes both writes the window held:
-// the repair of the pause's owed stop, through the stop transaction, and then its own takeover
-// (suspendedAgain), which leaves the row suspended by the operator. The exception is of the
-// decision, not of the end's own write, and this is where that shows.
-func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
-=======
 // An asked stop passes the refused-write window and first repairs a pause stop owed in that window.
 func TestAPausesStopWaitsOutTheWindowAndAnAskedStopRepairsIt(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
 	refusedEnd(t, h, operatorStop, StateRetired)

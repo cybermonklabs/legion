@@ -158,25 +158,12 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-<<<<<<< ours
 	// A rollback runs the ways back newest first: the generation bounds', which puts back the step
-	// runs' check on step_starts, the legacy reviewer runs', which deletes its version row alone,
-	// then those of the owner of a wait on open children and of the waits on step runs, which go back
-	// before the step runs do, then the step runs'.
-	wayBacks := []int{generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
-||||||| base
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, then those of the owner of a wait on open children and of the waits on step
-	// runs, which go back before the step runs do, then the step runs'.
-	wayBacks := []int{legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
-=======
-	// A rollback runs the ways back newest first: the release with no idle pod release's, which
-	// makes again the tables it dropped that an older way back rewrites (pod_resumes), the legacy
-	// reviewer runs', which deletes its version row alone, then those of the owner of a wait on open
-	// children and of the waits on step runs, which go back before the step runs do, then the step
-	// runs'.
-	wayBacks := []int{idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
->>>>>>> theirs
+	// runs' check on step_starts, the release with no idle pod release's, which makes again the
+	// tables it dropped that an older way back rewrites (pod_resumes), the legacy reviewer runs',
+	// which deletes its version row alone, then those of the owner of a wait on open children and of
+	// the waits on step runs, which go back before the step runs do, then the step runs'.
+	wayBacks := []int{generationBoundsMigration, idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -199,13 +186,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-<<<<<<< ours
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs and the generation bounds again",
-||||||| base
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children and the legacy reviewer runs again",
-=======
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs and the release with no idle pod release again",
->>>>>>> theirs
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the release with no idle pod release and the generation bounds again",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {

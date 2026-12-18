@@ -44,16 +44,6 @@ func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T)
 			fact.CheckRuns = []record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("daemon-go", 20)}
 			fact.Concluded = tc.older
 			rig.apply("settled", fact)
-<<<<<<< ours
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1 failed daemon-go")
-			task := wakeStarts(t, rig.pool)[0].Task
-			if strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
-				t.Fatalf("the woken role's task = %q, want daemon-go named failed and not skipped: its skipped run ran nothing", task)
-||||||| base
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1 failed daemon-go")
-			if task := wakeStarts(t, rig.pool)[0].Task; strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
-				t.Fatalf("the woken role's task = %q, want daemon-go named failed and not skipped: its skipped run ran nothing", task)
-=======
 			implementer := string(wakeToken(t, claim.RoleImplementer))
 			var told []string
 			for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
@@ -63,7 +53,6 @@ func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T)
 			}
 			if len(told) != 1 || !strings.Contains(told[0], `"daemon-go" failed`) || strings.Contains(told[0], `"daemon-go" skipped`) {
 				t.Fatalf("the implementer is told %q, want one line naming daemon-go failed and not skipped: its skipped run ran nothing", told)
->>>>>>> theirs
 			}
 			// The list names the run that failed, whose log holds the failure, and not the newer
 			// skipped run, which ran nothing.

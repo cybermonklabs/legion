@@ -233,12 +233,7 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 //
 // What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
 // letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim
-<<<<<<< ours
-// is suspended by whoever asked, and nothing is charged.
-||||||| base
-=======
 // is suspended by the daemon, and nothing is charged.
->>>>>>> theirs
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)

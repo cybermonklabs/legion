@@ -97,27 +97,9 @@ func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
 	}
 }
 
-<<<<<<< ours
-// The rule resumes every suspension but the two that hold, the operator's and the controller's:
-// the daemon's, a root's own exit, and one suspended before migration 0038 recorded its source
-// (unknown, or none), as main resumed those on the same triggers. The operator's holds until the
-// operator resumes the agent, and the controller's until the controller or the operator does.
-// (The boot's resume by rule, the one trigger main did not have, filters for daemon and exit
-// itself, leaving a released claim to its role's wake: workflow's booted.)
-func TestTheRuleResumesEverySuspensionButTheOperators(t *testing.T) {
-	t.Parallel()
-||||||| base
-// The rule resumes every suspension but the two that hold, the operator's and the controller's:
-// the daemon's, a root's own exit, and one suspended before migration 0038 recorded its source
-// (unknown, or none), as main resumed those on the same triggers. The operator's holds until the
-// operator resumes the agent, and the controller's until the controller or the operator does.
-// (The boot's resume by rule, the one trigger main did not have, filters for daemon and exit
-// itself, leaving a released claim to its role's wake: workflow's booted.)
-func TestTheRuleResumesEverySuspensionButTheOperators(t *testing.T) {
-=======
 // The rule resumes the daemon's suspension and legacy unknown or empty sources.
 func TestTheRuleResumesEverySuspension(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		suspend func(h *harness)
@@ -184,90 +166,13 @@ func TestTheRuleResumesNothingButASuspendedClaim(t *testing.T) {
 	h.wantCalls("Resume", testLimits().LaunchFailures)
 }
 
-<<<<<<< ours
-// An operator's suspend of a claim the daemon suspended takes the suspension over, so the rule
-// resumes it no more; the daemon's suspend of a claim the operator suspended leaves it the
-// operator's.
-func TestTheOperatorsSuspensionTakesASuspendedClaimOver(t *testing.T) {
-	t.Parallel()
-||||||| base
-// An operator's suspend of a claim the daemon suspended takes the suspension over, so the rule
-// resumes it no more; the daemon's suspend of a claim the operator suspended leaves it the
-// operator's.
-func TestTheOperatorsSuspensionTakesASuspendedClaimOver(t *testing.T) {
-=======
 // The daemon's own suspension is resumed by the workflow's task as by its start: the task is
 // queued and the claim launches again in its own session.
 func TestTheWorkflowsTaskResumesTheDaemonsSuspension(t *testing.T) {
->>>>>>> theirs
-	h := newHarness(t)
-	suspendedBy(h, SuspendedByDaemon)
-<<<<<<< ours
-	h.must(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
-	if got := h.store.load(testToken).SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("after the operator's suspend the store records %q, want the operator", got)
-	}
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
-	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("after the daemon's suspend the claim records %q, want the operator still", got)
-	}
-	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its phase"})
-	h.wantState(StateSuspended)
-	h.wantCalls("Suspend", 1)
-}
-
-// The workflow's task does not resume a claim an operator suspended: it is not queued, and the
-// start that carries it waits (ErrHeldByOperator). The operator's own delivery resumes the claim,
-// as the operator's resume does.
-func TestTheWorkflowsTaskWaitsOutTheOperatorsSuspension(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	suspendedBy(h, SuspendedByOperator)
-	pendingBefore := h.claim().Pending
-	if err := h.handle(RequestDeliver{Claim: testToken, Task: "Test it.", ID: "outbox:7", Phase: "testing", Generation: 1}); !errors.Is(err, ErrHeldByOperator) {
-		t.Fatalf("the workflow's task returned %v, want ErrHeldByOperator", err)
-	}
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if got := h.claim().Pending; (got == nil) != (pendingBefore == nil) || got != nil && got.ID == "outbox:7" {
-		t.Fatalf("pending %+v, want the workflow's task not queued", got)
-	}
-
-	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
-||||||| base
-	h.must(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
-	if got := h.store.load(testToken).SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("after the operator's suspend the store records %q, want the operator", got)
-	}
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
-	if got := h.claim().SuspendedBy; got != SuspendedByOperator {
-		t.Fatalf("after the daemon's suspend the claim records %q, want the operator still", got)
-	}
-	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its phase"})
-	h.wantState(StateSuspended)
-	h.wantCalls("Suspend", 1)
-}
-
-// The workflow's task does not resume a claim an operator suspended: it is not queued, and the
-// start that carries it waits (ErrHeldByOperator). The operator's own delivery resumes the claim,
-// as the operator's resume does.
-func TestTheWorkflowsTaskWaitsOutTheOperatorsSuspension(t *testing.T) {
-	h := newHarness(t)
-	suspendedBy(h, SuspendedByOperator)
-	pendingBefore := h.claim().Pending
-	if err := h.handle(RequestDeliver{Claim: testToken, Task: "Test it.", ID: "outbox:7", Phase: "testing", Generation: 1}); !errors.Is(err, ErrHeldByOperator) {
-		t.Fatalf("the workflow's task returned %v, want ErrHeldByOperator", err)
-	}
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if got := h.claim().Pending; (got == nil) != (pendingBefore == nil) || got != nil && got.ID == "outbox:7" {
-		t.Fatalf("pending %+v, want the workflow's task not queued", got)
-	}
-
-	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
-=======
+	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestDeliver{Claim: testToken, Task: "Test it.", ID: "outbox:7", Phase: "testing", Generation: 1})
->>>>>>> theirs
 	h.wantState(StateLaunching)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Spec.ResumeSessionFile != sessionFile {
 		t.Errorf("resumed %+v, want the claim's own session", resume.Spec)

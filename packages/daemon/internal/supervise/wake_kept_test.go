@@ -32,14 +32,8 @@ func waitingPlace(t *testing.T, m *Machine) *wakepace.Place {
 //
 // The negative control is the next launch joining the back of its queue: it then waits behind the
 // younger place, under a join of its own.
-<<<<<<< ours
-func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
-	t.Parallel()
-||||||| base
-func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
-=======
 func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		charged  bool

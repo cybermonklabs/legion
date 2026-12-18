@@ -654,14 +654,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.advance(2 * testRPC)
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
-<<<<<<< ours
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-||||||| base
-=======
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
->>>>>>> theirs
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
@@ -690,12 +684,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-<<<<<<< ours
-// A re-send can start and never be acknowledged: its adopt step fails, the transport loses it, or
-||||||| base
-=======
 // A re-send can start and never be acknowledged: its read of the issue's mark fails, the transport loses it, or
->>>>>>> theirs
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,

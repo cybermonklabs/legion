@@ -7,17 +7,9 @@ import (
 
 // A daemon's suspend can arrive after a phase start's RequestRuleResume changed the claim from
 // suspended to launching. It is retained through that launch and takes the claim over as soon as
-<<<<<<< ours
-// the agent is ready, rather than being refused in launching and losing the operator's hold.
-func TestAnOperatorSuspendRacingARuleResumeIsHeldAcrossTheLaunch(t *testing.T) {
-	t.Parallel()
-||||||| base
-// the agent is ready, rather than being refused in launching and losing the operator's hold.
-func TestAnOperatorSuspendRacingARuleResumeIsHeldAcrossTheLaunch(t *testing.T) {
-=======
 // the agent is ready, rather than being refused in launching and lost.
 func TestADaemonSuspendRacingARuleResumeIsHeldAcrossTheLaunch(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})

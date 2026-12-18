@@ -21,28 +21,10 @@ import (
 // not come within its wait (stream's Conn.Prompt).
 var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer)
 
-<<<<<<< ours
-// The send of a phase task is still minting the role's identity when the compaction is taken, and
-// the adoption of the working copy that follows runs out its wait: no prompt frame was written.
-// The task is not sent, so it stays owed and unconfirmed (refused): an unrelated turn under the
-// compaction is not taken for its own, since no prompt of it exists, and the idle release that
-// follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the task
-// was confirmed by that unrelated turn and retired at the release, never having run.
-func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
-	t.Parallel()
-||||||| base
-// The send of a phase task is still minting the role's identity when the compaction is taken, and
-// the adoption of the working copy that follows runs out its wait: no prompt frame was written.
-// The task is not sent, so it stays owed and unconfirmed (refused): an unrelated turn under the
-// compaction is not taken for its own, since no prompt of it exists, and the idle release that
-// follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the task
-// was confirmed by that unrelated turn and retired at the release, never having run.
-func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
-=======
 // A failed branch-mark read writes no prompt. An unrelated turn under compaction must not
 // confirm the phase task, which the daemon's subsequent suspension retires.
 func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedUntilSuspension(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	h := newHarness(t)
 	reading, read := make(chan struct{}, 1), make(chan struct{})
 	h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
@@ -270,136 +252,7 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 		t.Fatalf("compact: %v", err)
 	}
 	h.m.Wait()
-<<<<<<< ours
-	h.wantCalls("AdoptWorkingCopy", 1)
-	return h, gated, sent, otherInTurn
-}
-
-// A phase task's held prompt reached Oh My Pi, which is in its pre-turn work (streaming) when the
-// wait for its turn runs out, while another claim of the issue is in a turn. noTurn asks the agent
-// before any adoption hold, so the claim is recorded working for that prompt's turn with the
-// prompt still outstanding, nothing is adopted or prompted again, and the onTurnTimer row allows
-// StateWorking. The prompt's own agent_start confirms the task and its result settles it.
-func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
-	t.Parallel()
-	h, gated, sent, otherInTurn := heldPhasePrompt(t)
-
-	*otherInTurn = true
-	gated.SetStreaming(true)
-	h.advance(2 * testRPC)
-
-	if lines := h.logs.lines("supervise: timer"); len(lines) != 0 {
-		t.Fatalf("timer errors = %v, want none: onTurnTimer allows StateWorking", lines)
-	}
-	if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
-		t.Fatalf("outside-row errors = %v, want none", lines)
-	}
-	h.wantState(StateWorking)
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("prompts after streaming noTurn = %+v, want only the first send", prompts)
-	}
-	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
-		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
-	}
-	if lines := h.logs.lines("a claim of this issue is in a turn"); len(lines) != 0 {
-		t.Fatalf("hold lines = %v, want none: the agent is asked before any adoption hold", lines)
-	}
-	if got := h.outstanding(); !slices.Equal(got, []string{sent}) {
-		t.Fatalf("outstanding after noTurn = %v, want held prompt %s kept", got, sent)
-	}
-
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after its turn started the claim holds %+v, want %s confirmed", p, sent)
-	}
-	if run := h.claim().ServingRun(); run != 7 {
-		t.Fatalf("during the turn the claim serves run %d, want 7", run)
-	}
-	begun := h.records.of(busyTurnBegunLine)
-	if len(begun) != 1 {
-		t.Fatalf("agent-reported turn start lines = %d, want one", len(begun))
-	}
-	if delivery, named := begun[0].attr("delivery"); !named || delivery.String() != sent {
-		t.Fatalf("begun line delivery = %v (named %v), want %s", delivery, named, sent)
-	}
-
-	gated.SetStreaming(false)
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-	}
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
-	}
-||||||| base
-	h.wantCalls("AdoptWorkingCopy", 1)
-	return h, gated, sent, otherInTurn
-}
-
-// A phase task's held prompt reached Oh My Pi, which is in its pre-turn work (streaming) when the
-// wait for its turn runs out, while another claim of the issue is in a turn. noTurn asks the agent
-// before any adoption hold, so the claim is recorded working for that prompt's turn with the
-// prompt still outstanding, nothing is adopted or prompted again, and the onTurnTimer row allows
-// StateWorking. The prompt's own agent_start confirms the task and its result settles it.
-func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
-	h, gated, sent, otherInTurn := heldPhasePrompt(t)
-
-	*otherInTurn = true
-	gated.SetStreaming(true)
-	h.advance(2 * testRPC)
-
-	if lines := h.logs.lines("supervise: timer"); len(lines) != 0 {
-		t.Fatalf("timer errors = %v, want none: onTurnTimer allows StateWorking", lines)
-	}
-	if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
-		t.Fatalf("outside-row errors = %v, want none", lines)
-	}
-	h.wantState(StateWorking)
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("prompts after streaming noTurn = %+v, want only the first send", prompts)
-	}
-	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
-		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
-	}
-	if lines := h.logs.lines("a claim of this issue is in a turn"); len(lines) != 0 {
-		t.Fatalf("hold lines = %v, want none: the agent is asked before any adoption hold", lines)
-	}
-	if got := h.outstanding(); !slices.Equal(got, []string{sent}) {
-		t.Fatalf("outstanding after noTurn = %v, want held prompt %s kept", got, sent)
-	}
-
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after its turn started the claim holds %+v, want %s confirmed", p, sent)
-	}
-	if run := h.claim().ServingRun(); run != 7 {
-		t.Fatalf("during the turn the claim serves run %d, want 7", run)
-	}
-	begun := h.records.of(busyTurnBegunLine)
-	if len(begun) != 1 {
-		t.Fatalf("agent-reported turn start lines = %d, want one", len(begun))
-	}
-	if delivery, named := begun[0].attr("delivery"); !named || delivery.String() != sent {
-		t.Fatalf("begun line delivery = %v (named %v), want %s", delivery, named, sent)
-	}
-
-	gated.SetStreaming(false)
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-	}
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
-	}
-=======
 	return h, gated, sent, holds
->>>>>>> theirs
 }
 
 // A phase task's held prompt never arrived, and the wait for its turn runs out while a hold keeps

@@ -7,17 +7,9 @@ import (
 
 // A runtime suspend that fails while a rule-resuming agent becomes ready leaves the daemon's
 // launch-time hold intact and retries it at the probe interval. The claim must not remain ready
-<<<<<<< ours
-// with an in-memory-only operator hold.
-func TestAReadyTimeOperatorSuspendFailureRetriesItsHold(t *testing.T) {
-	t.Parallel()
-||||||| base
-// with an in-memory-only operator hold.
-func TestAReadyTimeOperatorSuspendFailureRetriesItsHold(t *testing.T) {
-=======
 // with an in-memory-only hold.
 func TestAReadyTimeSuspendFailureRetriesItsHold(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})

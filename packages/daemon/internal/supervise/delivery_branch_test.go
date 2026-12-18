@@ -8,28 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-<<<<<<< ours
-// The adoption a phase task makes is of the working copy of the branch its start named
-// (Delivery.Branch), the branch of the task its step is of, and it is the one each send of that
-// task makes again, after a restart of the daemon too, since the claim keeps the delivery. A task
-// of no branch adopts the issue's own working copy, as every task did before tasks had branches
-// of their own.
-func TestTheAdoptionIsOfTheDeliverysBranch(t *testing.T) {
-	t.Parallel()
-||||||| base
-// The adoption a phase task makes is of the working copy of the branch its start named
-// (Delivery.Branch), the branch of the task its step is of, and it is the one each send of that
-// task makes again, after a restart of the daemon too, since the claim keeps the delivery. A task
-// of no branch adopts the issue's own working copy, as every task did before tasks had branches
-// of their own.
-func TestTheAdoptionIsOfTheDeliverysBranch(t *testing.T) {
-=======
 // Every send of a phase task of a branch of its own (Delivery.Branch) opens with the command that
 // makes that branch's working copy, after a restart of the daemon too, since the claim keeps the
 // delivery. A task of no branch works the issue's own working copy, which its role's launch made,
 // and opens with no command.
 func TestEverySendOfATaskOfItsOwnBranchNamesTheCommandForItsWorkingCopy(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	const branch = "legion/LEGION-208.b"
 	command := "`legion working-copy --branch " + branch + "`"
 	h := newHarness(t)

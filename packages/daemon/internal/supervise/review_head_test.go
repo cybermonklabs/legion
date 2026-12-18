@@ -464,29 +464,13 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 
 // A role of type review the claim's issue's plan defines is a review role of its machine, as a
 // deployment's is (Deps.RoleCommits, read for the claim's issue): its launch records the head it
-<<<<<<< ours
-// was given (Claim.ReviewLaunchHead), a task sent once the record holds another head relaunches it
-// at that head first, on its session, and its phase task adopts no working copy. Where the plan and
-// the deployment define one name, the plan's type decides, both ways: the plan's testing role over
-// the deployment's review role of its name records no head, its task goes to the process it runs,
-// and its phase task adopts the working copy. The role's definition is read once for each launch.
-func TestAPlanReviewRoleRelaunchesAtTheNewReviewHeadAndAdoptsNothing(t *testing.T) {
-	t.Parallel()
-||||||| base
-// was given (Claim.ReviewLaunchHead), a task sent once the record holds another head relaunches it
-// at that head first, on its session, and its phase task adopts no working copy. Where the plan and
-// the deployment define one name, the plan's type decides, both ways: the plan's testing role over
-// the deployment's review role of its name records no head, its task goes to the process it runs,
-// and its phase task adopts the working copy. The role's definition is read once for each launch.
-func TestAPlanReviewRoleRelaunchesAtTheNewReviewHeadAndAdoptsNothing(t *testing.T) {
-=======
 // was given (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches
 // it at that head first, on its session. Where the plan and the deployment define one name, the
 // plan's type decides, both ways: the plan's testing role over the deployment's review role of its
 // name records no head, and its task goes to the process it runs. The role's definition is read
 // once for each launch.
 func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
->>>>>>> theirs
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		deployed, planned plan.Type
