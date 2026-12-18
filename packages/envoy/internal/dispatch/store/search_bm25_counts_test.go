@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // bm25StoredCountsQuery reads the stored counts of one search item as one text: no row where the
@@ -72,35 +74,32 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 	if _, err := writer.Exec(ctx, `update search_items set text = 'harbor ' || repeat('padding ', 520) where kind = 'comment' and id = 'a'`); err != nil {
 		t.Fatalf("the writer's update: %v", err)
 	}
+	var writerPID int32
+	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatal(err)
+	}
 	filled := make(chan error, 1)
 	go func() {
 		_, err := db.fillBM25CountsBatch(ctx, 1)
 		filled <- err
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var waiting bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
+	testwait.Until(t, "the fill's batch to wait on the writer's row", func() (bool, bool) {
 		select {
 		case err := <-filled:
 			t.Fatalf("the fill's batch ended (%v) before it waited on the writer's row", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the fill's batch did not wait on the writer's row within 30 s")
+		var waiting bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`, writerPID).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the fill's batch waits on the writer's row: %v", err)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return waiting, waiting
+	})
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	if err := <-filled; err != nil {
+	if err := testwait.Receive(t, "the fill's batch to commit", filled); err != nil {
 		t.Fatalf("the fill's batch: %v", err)
 	}
 	var lexemes []string

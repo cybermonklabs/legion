@@ -785,26 +785,20 @@ const searchBM25ProbeName = "bm25_probe"
 // of the highest score; each such token's idf from its score alone; and the idf of a lexeme whose
 // token holds more than one lexeme (a hyphenated word) from that token's score less those of its
 // other lexemes. The solve divides by the difference of the two scores' inverses, so a longer
-// second text makes their float4 rounding a smaller part of it: 40 positions, the longest
-// pg_textsearch's fieldnorm keeps exact, brought a synthetic index's worst score error from 2.0e-5
-// to 1.6e-7 of the text score, against 2 positions. Each probe text is the lexeme's own token in
-// the query (ts_debug), not the lexeme: a lexeme read again as a text is often another lexeme
-// ('releas' reads 'relea', 'embed' reads 'emb'), and probes of the lexemes put 3,084 of 16,867
-// production scores past 1e-4 of the text score
-// (dispatch://INFRA-8556/artifact/infra8556-tsv-production-txt), where probes of the tokens put
-// none (dispatch://INFRA-8556/artifact/infra8556-tsv2-production-txt). The probes took 3.2 ms a
-// search at the median there. A lexeme whose idf no token solves has a null idf, and then no
-// candidate is scored from counts (searchBM25TermsScore). Nor is one where the index scores texts
-// under another configuration than search_items_bm25_config names, as after the function changed
-// and before the index was built again: the stamp is then null.
+// second text makes their float4 rounding a smaller part of it; 40 positions is the longest
+// pg_textsearch's fieldnorm keeps exact. Each probe text is the lexeme's own token in the query
+// (ts_debug), not the lexeme: a lexeme read again as a text is often another lexeme ('releas'
+// reads 'relea', 'embed' reads 'emb'). cmd/dispatch/README.md's keyword search section holds the
+// measurements of both choices and of the probes' cost. A lexeme whose idf no token solves has a
+// null idf, and then no candidate is scored from counts (searchBM25TermsScore). Nor is one where
+// the index scores texts under another configuration than search_items_bm25_config names, as after
+// the function changed and before the index was built again: the stamp is then null.
 func searchBM25Probe() string {
 	index := store.QuoteLiteral(searchBM25Index)
 	score := func(text, query string) string {
 		return `abs(bm25_text_bm25query_score(` + text + `, to_bm25query(` + query + `, ` + index + `)))`
 	}
-	factor := func(tf, length string) string {
-		return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + length + `) / a.avgdl)))`
-	}
+	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "a.avgdl") }
 	return fmt.Sprintf(`%[1]s as materialized (
   with config as (select search_items_bm25_config() as config),
        indexed as (select o.option_value::regconfig as config
@@ -859,13 +853,23 @@ func searchBM25Probe() string {
 // the probe solved no idf for a lexeme, so that the read scores it from its text
 // (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout).
 func searchBM25TermsScore(kind, id string) string {
-	return fmt.Sprintf(`(select -coalesce((select sum(p.idf * w.n * 2.2 / (w.n + 1.2 * (0.25 + 0.75 * t.length / p.avgdl)) * p.qf)
+	return fmt.Sprintf(`(select -coalesce((select sum(p.idf * %[4]s * p.qf)
                              from %[3]s p cross join lateral (select t.counts[array_position(t.lexemes, p.lexeme)] as n) w
                             where w.n is not null), 0)
    from search_items_bm25_terms t
   where t.kind = %[1]s and t.id = %[2]s
     and t.stamp = (select p.stamp from %[3]s p limit 1)
-    and (select bool_and(p.idf is not null and p.avgdl is not null) from %[3]s p))`, kind, id, searchBM25ProbeName)
+    and (select bool_and(p.idf is not null and p.avgdl is not null) from %[3]s p))`,
+		kind, id, searchBM25ProbeName, searchBM25TermWeight("w.n", "t.length", "p.avgdl"))
+}
+
+// searchBM25TermWeight is BM25's weight of a term tf times in a text of length dl against the
+// index's average length avgdl, SQL expressions all: tf (k1 + 1) / (tf + k1 (1 - b + b dl /
+// avgdl)), k1 1.2 and b 0.75, as pg_textsearch 1.5.1 computes it (src/types/query.c,
+// bm25_text_bm25query_score). The probe solves the index's statistics through it and the counts
+// score sums it (searchBM25Probe, searchBM25TermsScore), so a change to it moves both together.
+func searchBM25TermWeight(tf, dl, avgdl string) string {
+	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
 // searchBM25RankedTitleScan is the ordered title scan of kind. The title scans of a read
