@@ -425,7 +425,10 @@ function startSnippet(drawing: SnippetDraw): void {
     inFlight.add(pending);
     const started = pending;
     const requestStart = Date.now();
+    // A snippet is read as its link is drawn, for the page that draws it, so it names the page's
+    // first load (`initial`), as a drawn reference's first read does.
     api
+      .reading({ purpose: "initial" })
       .getGitHubSnippet(link.owner, link.repo, {
         blob: link.blob,
         from: link.from,

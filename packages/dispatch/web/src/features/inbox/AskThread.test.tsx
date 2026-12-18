@@ -728,7 +728,7 @@ test("a thread row read again with its issue unchanged draws none of the thread'
   }));
   const thread = { data: { ...read, replies } } as unknown as AskThreadQuery;
   const drawnReplies = spyOn(routes, "itemRoute");
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const page = (shown: MyReplyRow) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

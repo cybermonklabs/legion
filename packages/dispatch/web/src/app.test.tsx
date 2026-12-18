@@ -78,7 +78,7 @@ test("an answer of the Inbox number's reads draws the number again and not the s
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const sockets = installFakeLiveSockets();
   const shellDraws = spyOn(liveSocket, "useLiveSocketPill");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>

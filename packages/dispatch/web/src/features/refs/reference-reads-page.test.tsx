@@ -1,10 +1,10 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type Query, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -89,7 +89,7 @@ async function afterLoaderTurn(): Promise<void> {
 
 for (const outcome of ["failed", "empty", "unmounted"] as const) {
   test(`a ${outcome} document releases the margin's reads under StrictMode`, async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const reads = answerReads();
     const tree = (loading: boolean) => (
       <StrictMode>
@@ -127,7 +127,7 @@ for (const outcome of ["failed", "empty", "unmounted"] as const) {
 }
 
 test("a page with no document opens its margin reads at mount", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = answerReads();
   const view = render(
     <QueryClientProvider client={client}>
@@ -153,7 +153,7 @@ test("a page with no document opens its margin reads at mount", async () => {
 // the page's last request no longer, and a read mounted after it goes.
 test("a painted body that starts gathering its reads without remounting holds no read mounted after it", async () => {
   await warmMarkdownRenderer();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = answerReads();
   const markdown = "The existing margin question keeps its painted words.";
   const tree = (gathered: boolean, later: boolean) => (
@@ -235,7 +235,7 @@ test("a tab shown again with no event sends no batched read again for the Conver
 });
 
 test("a route change closes the old loader without opening the next document early", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = answerReads();
   const tree = (page: string, pending: boolean) => (
     <QueryClientProvider client={client}>
@@ -273,7 +273,7 @@ test("a route change closes the old loader without opening the next document ear
 // event invalidates a query that holds data while another reader holds the last request. Only
 // the event's refresh goes now; the initial read beside it still waits for that reader.
 test("an event's refetch of cached data goes through a reader's hold without releasing its wave", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comment", "cached"], {
     comment: { ...comment, body: "before the event", id: "cached" },
     replies: [],

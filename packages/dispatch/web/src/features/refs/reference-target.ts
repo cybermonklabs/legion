@@ -34,7 +34,12 @@ import {
   usersQuery,
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
-import { openInteractiveScope, promoteFetchOutOf, readerOf } from "../../api/read-purpose";
+import {
+  openInteractiveScope,
+  promoteFetchOutOf,
+  readContextOf,
+  readerOf,
+} from "../../api/read-purpose";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -388,8 +393,12 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
         if (sibling !== undefined) return sibling.state.data;
       }
       // The member is the single read's own body, the data the query's own function answers: the
-      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-      return together.read(read, enables, refresh);
+      // route answers it by that read's handler (`GET /api/v1/reference-reads`), sent for the
+      // fetch's own read (`ReadsTogether`).
+      return together.read(read, enables, refresh, {
+        read: readContextOf(context),
+        reader: readerOf(context),
+      });
     },
   } as TOptions;
 }

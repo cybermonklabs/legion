@@ -159,7 +159,7 @@ test("a reader who moves to another field before the line's frame keeps the focu
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>

@@ -203,7 +203,7 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
   readonly client: QueryClient;
   readonly writes: Writes;
 }> {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const writes = writesOf(client);
   for (const label of labels) {

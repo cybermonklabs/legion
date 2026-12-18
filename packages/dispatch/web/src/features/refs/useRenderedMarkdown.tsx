@@ -73,7 +73,7 @@ const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
  *  what the link pass linked in it by (`ReferenceLinking`). */
 interface OutletInput {
   readonly markdown: string;
-  readonly references: ReferenceLinking;
+  readonly references: ReferenceLinking | undefined;
   readonly tree: DisplayTree | undefined;
 }
 

@@ -2,8 +2,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import type { DispatchApiClient } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import { copyText } from "../../lib/clipboard";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -49,10 +50,13 @@ interface KeptDocument {
 
 /** The name Dispatch gives a document that still exists, for rows that name none, or null where
  *  Dispatch will not name it: a query function that answers undefined fails its query
- *  (TanStack Query 5). */
-async function nameFromDispatch(artifactId: string): Promise<string | null> {
+ *  (TanStack Query 5). Read through `reader`, the client its query fetch was bound to. */
+async function nameFromDispatch(
+  reader: DispatchApiClient,
+  artifactId: string
+): Promise<string | null> {
   try {
-    return (await api.getArtifact(artifactId)).name;
+    return (await reader.getArtifact(artifactId)).name;
   } catch {
     return null;
   }
@@ -68,19 +72,20 @@ function useKeptDocuments(): { documents: readonly KeptDocument[]; loaded: boole
   const login = useSignedInLogin();
   const query = useQuery({
     enabled: login !== undefined,
-    queryFn: async (): Promise<KeptDocument[]> => {
+    queryFn: async (context): Promise<KeptDocument[]> => {
+      const reader = readerOf(context);
       const { listKeptDocuments } = await loadKeptStore();
       const held = await listKeptDocuments(login);
       const documents = await Promise.all(
         held.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
-          const answer = await readDocumentAnswer(artifactId);
+          const answer = await readDocumentAnswer(reader, artifactId);
           if (keptGroups(rows, answer, false).length === 0) {
             return undefined;
           }
           const name =
             recordedName(rows) ??
             (answer.kind === "live"
-              ? ((await nameFromDispatch(artifactId)) ?? undefined)
+              ? ((await nameFromDispatch(reader, artifactId)) ?? undefined)
               : undefined);
           return { answer, artifactId, name, rows };
         })
@@ -218,7 +223,7 @@ export function KeptEditsPanel({
   });
   const read = useQuery({
     enabled: answer === undefined && shows,
-    queryFn: () => readDocumentAnswer(artifactId),
+    queryFn: (context) => readDocumentAnswer(readerOf(context), artifactId),
     // By the login too: the answer is that person's own read, and another login's read of the
     // same document can answer otherwise (a project they may not read).
     queryKey: ["kept-edits", "answer", artifactId, login],
@@ -229,7 +234,7 @@ export function KeptEditsPanel({
   // Rows of v36.7.0's form name no document: one that still exists is named as Dispatch names it.
   const dispatchName = useQuery({
     enabled: recorded === undefined && documentAnswer?.kind === "live",
-    queryFn: () => nameFromDispatch(artifactId),
+    queryFn: (context) => nameFromDispatch(readerOf(context), artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
   // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the

@@ -15,7 +15,7 @@
 import { type KeptRow, rowBelowDeleteCount, rowParks } from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
-import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
+import { type DispatchApiClient, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
@@ -75,10 +75,14 @@ export function loadKeptTransport() {
   return importWhenOnline(() => import("@legion/proof-editor/transport"));
 }
 
-/** What the signed-in person's by-id text read of document `artifactId` answers of it. */
-export async function readDocumentAnswer(artifactId: string): Promise<DocumentAnswer> {
+/** What the signed-in person's by-id text read of document `artifactId` answers of it, read
+ *  through `reader`, the client its query fetch was bound to (`readerOf`). */
+export async function readDocumentAnswer(
+  reader: DispatchApiClient,
+  artifactId: string
+): Promise<DocumentAnswer> {
   try {
-    const text = await api.getArtifactText(artifactId);
+    const text = await reader.getArtifactText(artifactId);
     return {
       deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
       kind: "live",

@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import { type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
@@ -8,7 +8,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
-import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
+import { DispatchQueryClient, QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import {
   fullBatches,
@@ -105,7 +105,7 @@ function holdingEach(): HeldReads {
 }
 
 function gatheredAskReads(reads: StubReads = answeringEach()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const together = new ReadsTogether(reads.readSeveral);
   const path = "/api/v1/asks/shared";
   together.open();

@@ -1064,28 +1064,28 @@ func TestTheLineNamesTheAnsweringProcessesCommit(t *testing.T) {
 	}{
 		{name: "the answering process's commit", target: "/api/v1/issues",
 			serve: func(fake *clocktest.Fake) http.Handler {
-				return ServedBy(commit, HandlerOn("/api/v1/issues", held(fake), fake))
+				return ServedBy(commit, HandlerOn("/api/v1/issues", held(fake), fake, nil))
 			},
 			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}}},
 		{name: "a socket whose query names a commit", target: "/ws/live?server_commit=" + forged,
 			serve: func(fake *clocktest.Fake) http.Handler {
-				return ServedBy(commit, HandlerOn(LiveSocketRoute, held(fake), fake))
+				return ServedBy(commit, HandlerOn(LiveSocketRoute, held(fake), fake, nil))
 			},
 			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}}},
 		{name: "a process with no commit", target: "/api/v1/issues",
 			serve: func(fake *clocktest.Fake) http.Handler {
-				return ServedBy("", HandlerOn("/api/v1/issues", held(fake), fake))
+				return ServedBy("", HandlerOn("/api/v1/issues", held(fake), fake, nil))
 			},
 			want: []field{{"web_read", "interactive"}, {"started_at", startedAt}}},
 		{name: "a handler ServedBy does not serve", target: "/api/v1/issues",
-			serve: func(fake *clocktest.Fake) http.Handler { return HandlerOn("/api/v1/issues", held(fake), fake) },
+			serve: func(fake *clocktest.Fake) http.Handler { return HandlerOn("/api/v1/issues", held(fake), fake, nil) },
 			want:  []field{{"web_read", "interactive"}, {"started_at", startedAt}}},
 		{name: "a handler that panics", target: "/api/v1/issues",
 			serve: func(fake *clocktest.Fake) http.Handler {
 				return ServedBy(commit, HandlerOn("/api/v1/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 					fake.Advance(1500 * time.Millisecond)
 					panic(http.ErrAbortHandler)
-				}), fake))
+				}), fake, nil))
 			},
 			want: []field{{"web_read", "interactive"}, {"server_commit", commit}, {"started_at", startedAt}, {"aborted", "true"}}},
 	} {

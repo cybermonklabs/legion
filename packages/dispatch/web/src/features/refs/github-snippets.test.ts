@@ -2,7 +2,7 @@ import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:te
 import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
 import { settled } from "@legion/test-fixtures/wait";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,

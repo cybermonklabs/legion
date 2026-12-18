@@ -237,7 +237,7 @@ test("Settings reports copy failure rather than Copied when copying a new token 
     token: plaintext,
   });
   const restoreCopy = stubFailedCopy();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
     render(

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { api } from "../api/client";
 import { requestsThatReachedNetwork } from "./network";
+import { api } from "./shared-api";
 
 // What these rows claim is how the suite's network (`network.ts`) answers a read of several
 // records (`GET /api/v1/reference-reads`): each member by its single read's api method, called as
@@ -13,6 +13,10 @@ import { requestsThatReachedNetwork } from "./network";
 /** The single read each row sends inside its read of several records: an ask's thread, which
  *  `api.getAsk` reads. */
 const ASK_READ = "/api/v1/asks/ask-x";
+
+/** The page's client bound to a person's read: a page's loader sends its read of several records
+ *  through the client of the read it is for (`ReadsTogether`). */
+const interactive = api.reading({ purpose: "interactive" });
 
 /** What a row's spy of `api.getAsk` answers, the member's body: nothing reads its shape here, so
  *  it carries only what tells one answer from another. */
@@ -28,7 +32,7 @@ function answered(body: Record<string, unknown>) {
 test("a member is answered by the spy that stood as its read was sent, though the row restores it before the handler runs", async () => {
   const body = thread("Ship behind a flag?");
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(body as never);
-  const sent = api.getReferenceReads([ASK_READ]);
+  const sent = interactive.getReferenceReads([ASK_READ]);
   // MSW runs the read's handler well after this line, as it ran after a row whose page sent its
   // read as the row ended: the spy is gone by then.
   getAsk.mockRestore();
@@ -40,7 +44,7 @@ test("a member whose single read nothing answers still reaches the network and i
   // No spy answers `api.getAsk`, so the member's own read goes to `fetch`, where no handler
   // answers it and the network errors it. What the read of several then answers for that member
   // is that failure, which this row does not read.
-  await api.getReferenceReads(["/api/v1/asks/ask-unmocked"]).catch(() => undefined);
+  await interactive.getReferenceReads(["/api/v1/asks/ask-unmocked"]).catch(() => undefined);
   // Reading the report empties it, so the preload's `afterEach` then finds no request and does
   // not fail this row for the one asserted here.
   expect(requestsThatReachedNetwork()).toEqual(["GET /api/v1/asks/ask-unmocked"]);
@@ -52,8 +56,8 @@ test("two reads of the same records sent in a row are each answered as the spy a
   const getAsk = spyOn(api, "getAsk")
     .mockResolvedValueOnce(first as never)
     .mockResolvedValueOnce(second as never);
-  const sentFirst = api.getReferenceReads([ASK_READ]);
-  const sentSecond = api.getReferenceReads([ASK_READ]);
+  const sentFirst = interactive.getReferenceReads([ASK_READ]);
+  const sentSecond = interactive.getReferenceReads([ASK_READ]);
   // Both handlers run after this line, and each finds the members started for its own request by
   // the request's list of reads, which the two share.
   getAsk.mockRestore();
@@ -69,12 +73,12 @@ test("a row's own answer to the read of several records starts no member, and it
     const page = { items: [], limit: 0, offset: 0, total: 0 };
     const reads = spyOn(api, "getReferenceReads").mockResolvedValue(page as never);
     try {
-      expect(await api.getReferenceReads([ASK_READ])).toEqual(page);
+      expect(await interactive.getReferenceReads([ASK_READ])).toEqual(page);
       expect(getAsk).not.toHaveBeenCalled();
     } finally {
       reads.mockRestore();
     }
-    const sent = api.getReferenceReads([ASK_READ]);
+    const sent = interactive.getReferenceReads([ASK_READ]);
     // Asked for as the read is sent, before MSW could run its handler.
     expect(getAsk).toHaveBeenCalledTimes(1);
     expect((await sent).items).toEqual([answered(body)]);
@@ -88,7 +92,7 @@ test("a row's spy of the read of several records that calls through still starts
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(body as never);
   const reads = spyOn(api, "getReferenceReads");
   try {
-    const sent = api.getReferenceReads([ASK_READ]);
+    const sent = interactive.getReferenceReads([ASK_READ]);
     // Asked for as the read is sent, before MSW could run its handler.
     expect(getAsk).toHaveBeenCalledTimes(1);
     expect((await sent).items).toEqual([answered(body)]);

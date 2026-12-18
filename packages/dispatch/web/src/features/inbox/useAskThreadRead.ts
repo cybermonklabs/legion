@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { DispatchApiClient } from "../../api/client";
@@ -78,7 +78,7 @@ export function useAskThreadRead({
         initialData: refreshInitialThread ? undefined : initialThread,
         initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
         queryKey: ["ask-thread", ask.id],
-        queryFn: (context) => getAskThread(ask.id, readerOf(context)),
+        queryFn: (context: QueryFunctionContext) => getAskThread(ask.id, readerOf(context)),
         staleTime: Number.POSITIVE_INFINITY,
         // Every event that refreshes the ask's own key (`askQuery`) refreshes this thread too, and
         // claim, route and assignee moves refresh the thread alone, so its answer may stand for the

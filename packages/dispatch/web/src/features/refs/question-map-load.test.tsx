@@ -530,7 +530,12 @@ test("a text that mounts again over a held map reads none", async () => {
 /** A composer's pills under `draft`, written on CORE-1, whose `#id`s its spec declares
  *  (`draftSource`). */
 function DraftOnTheSpec({ draft }: { draft: string }): ReactNode {
-  return <DraftPills pills={useDraftPills(draft, { needsSpecOf: "CORE-1" })} />;
+  return (
+    <DraftPills
+      holdOn={{ current: undefined }}
+      pills={useDraftPills(draft, { needsSpecOf: "CORE-1" })}
+    />
+  );
 }
 
 // A draft that settles on a new `#id` keeps the question map it read the `#id` before against,

@@ -71,7 +71,7 @@ function CurrentRoute(): ReactNode {
 
 /** What `renderDialog` hands a row: the query client, the row's user and its teardown. */
 interface RenderedDialog {
-  queryClient: QueryClient;
+  queryClient: DispatchQueryClient;
   user: UserEvent;
   unmount: () => void;
 }
