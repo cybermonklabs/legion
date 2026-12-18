@@ -10,10 +10,10 @@ body: |-
   stored payload, which may or may not hold `opened_event_id`, `referenced_by_count`, `revision`,
   the part `id` of each option and of the answer, `anchor_artifact` and `approval_artifact`, as the
   write stored them; `GET /api/v1/issues/{key}/events` derives these at read time from the ask as
-  it stands, and answers an `ask.answered`'s `null` `selected` as `[]`, which the command prints as
-  stored. With no `--project` it reads every public project, so a private project's issues are
-  read only when an operator names its key. `--since` keeps the issues updated, given a hand-off,
-  or given a write of a run of a step at or after that time,
+  it stands, and answers an `ask.answered`'s `null` or absent `selected` as `[]`, which the command
+  prints as stored. With no `--project` it reads every public project, so a private project's
+  issues are read only when an operator names its key. `--since` keeps the issues updated, given a
+  hand-off, or given a write of a run of a step at or after that time,
   whatever time the write states. It reads in one read-only transaction, and the same records
   print the same bytes. It prints records, not rows derived from them, so a reader outside
   Dispatch keeps the one derivation of what it shows.

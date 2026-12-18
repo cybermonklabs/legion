@@ -56,7 +56,7 @@ type Project struct {
 // may not hold opened_event_id, referenced_by_count, revision, the part id of each option and of
 // the answer, anchor_artifact and approval_artifact, as the write stored them; the events route
 // derives these at read time from the ask as it stands (the API's attachAskEventFields), and
-// answers an ask.answered's null selected as [], which this line keeps as stored.
+// answers an ask.answered's null or absent selected as [], which this line keeps as stored.
 type Event struct {
 	Record     string          `json:"record"`
 	ID         int64           `json:"id"`

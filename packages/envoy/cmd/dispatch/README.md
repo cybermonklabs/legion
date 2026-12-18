@@ -6133,7 +6133,7 @@ An operator gives any project to another full member with the database credentia
 envoy-dispatch project-owner <KEY> <email>
 ```
 
-It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
+It reads `DATABASE_URL`, as each subcommand that opens the database does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
 It exits 0 once the change commits;
 2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
@@ -6169,7 +6169,7 @@ It prints one JSON object a line, whose `record` member says what it is (`issuer
 - `project`: a project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so that a private project's rows stay private there.
 
 - `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` as the event log stores it and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`): a deleted post's own events carry none of its words, and an edited post's carry the time of its last edit as `edited_at`.
-  An event of an ask (each kind `asof.AskStateTypes` names, such as `ask.opened`, `ask.edited`, `ask.answered` and `ask.resolved`) is printed with its stored payload, which may or may not hold `opened_event_id`, `referenced_by_count`, `revision`, the part `id` of each option and of the answer, `anchor_artifact` and `approval_artifact`, as the write stored them; the events route derives these at read time from the ask as it stands, and answers an `ask.answered`'s `null` `selected` in its `answer` or `previous_answer` as `[]`, which the command prints as stored.
+  An event of an ask (each kind `asof.AskStateTypes` names, such as `ask.opened`, `ask.edited`, `ask.answered` and `ask.resolved`) is printed with its stored payload, which may or may not hold `opened_event_id`, `referenced_by_count`, `revision`, the part `id` of each option and of the answer, `anchor_artifact` and `approval_artifact`, as the write stored them; the events route derives these at read time from the ask as it stands, and answers an `ask.answered`'s `null` or absent `selected` in its `answer` or `previous_answer` as `[]`, which the command prints as stored.
 
 - `handoff`: one hand-off of an issue, with every column of its row: its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `issue_key`, `phase`, `version`, `created_at` and `author`, its `check_states_serial` and `step_session` where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
 
@@ -6178,7 +6178,7 @@ It prints one JSON object a line, whose `record` member says what it is (`issuer
 The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, issue by issue, then each issue's runs in the order they ran.
 `--project` names a project whose issues it reads, once a flag; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
 `--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (its start, end, rating, experiment or commits), at or after it, whatever time the write states, since a run's write appends no event and so updates no issue; each kept issue comes with all its events, hand-offs and runs.
-It reads `DATABASE_URL`, as every other subcommand does, in one read-only transaction that sees one snapshot, and writes nothing.
+It reads `DATABASE_URL`, as each subcommand that opens the database does, in one read-only transaction that sees one snapshot, and writes nothing.
 The same records print the same bytes, so a reader keyed by issue and `seq`, by a hand-off's `id` and by a run's `id` stores no record twice from a second run.
 
 It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
