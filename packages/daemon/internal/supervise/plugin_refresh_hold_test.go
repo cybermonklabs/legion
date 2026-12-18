@@ -37,6 +37,7 @@ import (
 // (launchWaits): the claim records its process, is idle, and holds a wake of no kind, so the
 // only thing standing between the task and the prompt is the contract.
 func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -96,6 +97,7 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 // the contract it records for the same reason. Held here, its task would wait for a replacement
 // process the daemon is never going to start, for the rest of the deployment's life.
 func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)
@@ -132,6 +134,7 @@ func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.
 // refusing them would stall agents that work today. The same reading holds the task: there is no
 // replacement process to wait for.
 func TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)

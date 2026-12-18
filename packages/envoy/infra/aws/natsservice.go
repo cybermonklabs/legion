@@ -299,6 +299,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			TailnetSecretArn: tailnetSecretArn,
 			LogGroup:         logGroupName,
 			Region:           region,
+			EcsExec:          args.EcsExec,
 		})
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{
@@ -370,7 +371,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags(name),
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}

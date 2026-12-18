@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -33,29 +34,31 @@ const discardReasonRunes = storetext.FarSideErrorRunes
 
 // Records is what the replay and the discard of give-ups read of the intake (Consumers.Records):
 // the pool the records and every fact are kept in, the consumers' spec, the repositories GitHub
-// intake hears now, and the decoder's index of the pull requests the issues link (linkIndex), which
-// a replay decodes a GitHub event against as a delivery is decoded. Records built by hand hold no
-// index, and a replay through them decodes as one of a project whose issues link no pull request.
+// intake hears now, the decoder's index of the pull requests the issues link (linkIndex), which
+// a replay decodes a GitHub event against as a delivery is decoded, and when the notification
+// stream the consumers opened was made, the first part of a replayed message's stream position
+// (kept.go). Records built by hand hold no index, and a replay through them decodes as one of a
+// project whose issues link no pull request; with no stream time, a replayed message's position
+// orders before every message of the stream.
 type Records struct {
 	Pool         store.TxPool
 	Spec         ConsumerSpec
 	Repositories func() []ghrepo.Repository
 	links        *linkIndex
+	created      time.Time
 }
 
 // GiveUps replays and discards a project's give-ups, the messages the intake gave up and keeps
 // whole (record.IntakeFailure). A replay applies the stored message through the handling a live
 // delivery takes, with the handlers a live delivery runs, and publishes nothing to the stream, so
-// GiveUps needs no NATS. dropped is the replay's own memory of the checks settlements whose drop
-// it logged (droppedSettlements), as a consumer keeps one, so a settlement replayed again names
-// its drop once.
+// GiveUps needs no NATS.
 type GiveUps struct {
 	pool         store.TxPool
 	spec         ConsumerSpec
 	repositories func() []ghrepo.Repository
 	links        *linkIndex
+	created      time.Time
 	handlers     []Handler
-	dropped      *droppedSettlements
 }
 
 // NewGiveUps is the replay and the discard of the give-ups of records' project, a replay applying
@@ -71,8 +74,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, handlers: handlers,
-		dropped: newDroppedSettlements()}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, created: records.created,
+		handlers: handlers}, nil
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -131,7 +134,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	}
 	// A replay is one entry point of the daemon's pool, with a hold mark of its own, as one
 	// message's handling is (consumeMessage).
-	ctx = store.ForConcurrentWorker(context.WithoutCancel(ctx))
+	ctx = pg.Worker(context.WithoutCancel(ctx), pg.ClassSupervise)
 	var claim record.IntakeReplayClaim
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -179,7 +182,24 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
+	// order and an opened records its pull request at its own place: the creation time of the
+	// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
+	// message of an earlier stream orders against that stream's kept facts by its sequence. A
+	// record that holds none (one written before the column) is ordered as before: a message
+	// stored before the stream the consumers opened was made is of an earlier stream, before all of
+	// this one, and any other is on this one. A fact it keeps holds the record's message, so a kept
+	// review GitHub later reports gone is given up whole again.
+	created := given.StreamCreated
+	if created.IsZero() {
+		created = g.created
+		if given.StoredAt.Before(created) {
+			created = time.Time{}
+		}
+	}
+	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+		renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
+	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)
@@ -250,7 +270,7 @@ func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, c
 		return nil, &RequestError{Err: fmt.Errorf("a discard's reason is at most %d characters, and this one has %d", discardReasonRunes, runes)}
 	}
 	var ids []int64
-	if err := g.write(store.ForConcurrentWorker(ctx), func(ctx context.Context, tx pgx.Tx) error {
+	if err := g.write(pg.Worker(ctx, pg.ClassSupervise), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Now())
 		return err
@@ -283,7 +303,7 @@ type replayCloseKey struct{}
 // withReplayClose is ctx carrying replay, for ApplyFact to close the replayed give-up in the
 // fact's own transaction (closeReplayed). The close cannot be a transaction of its own held open
 // across the apply, since the daemon's pool refuses a second connection under the hold mark the
-// replay takes (store.ErrNestedAcquire), and one after the commit, which can fail, would leave the
+// replay takes (poolguard.ErrNestedAcquire), and one after the commit, which can fail, would leave the
 // fact applied and its record open.
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)
