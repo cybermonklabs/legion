@@ -282,55 +282,40 @@ type Source int
 const (
 	// SourceNone: nobody defines the name.
 	SourceNone Source = iota
-	// SourceLegion: the name is one of Legion's own (IsLegionName), which no plan and no
-	// deployment redefines.
+	// SourceLegion: the name is one of Legion's own (IsLegionName), which no plan redefines.
 	SourceLegion
 	// SourcePlan: the issue's plan in force defines the role.
 	SourcePlan
-	// SourceDeployment: the deployment's settings define the role, and the issue's plan does not.
-	SourceDeployment
 )
 
 // SourceOf is the one rule of whose definition a role's name takes for one issue, which every
 // reader of a role asks, through RoleOf or directly where it holds no definition but the fact
-// (appauth.AppRoleFor): a name of Legion's own (IsLegionName) is Legion's, whatever a plan or the
-// deployment says; else the issue's plan in force, where it defines the role (planned); else the
-// deployment, where its settings define the role (deployed); else nobody's. A plan's role is read
-// before the deployment's role of its name, so an issue keeps its plan's role when the deployment
-// later takes the name, until a version of its plan changes it. Validate refuses a version that
-// defines a name the deployment holds already, so the order decides nothing for a version that is
-// judged.
-func SourceOf(name string, planned, deployed bool) Source {
+// (appauth.AppRoleFor): a name of Legion's own (IsLegionName) is Legion's, whatever a plan says;
+// else the issue's plan in force, where it defines the role (planned); else nobody's.
+func SourceOf(name string, planned bool) Source {
 	switch {
 	case IsLegionName(name):
 		return SourceLegion
 	case planned:
 		return SourcePlan
-	case deployed:
-		return SourceDeployment
 	}
 	return SourceNone
 }
 
-// Overrides is whether the issue's plan in force takes name over the deployment's settings: it
-// defines a role of that name (planned) and the name is none of Legion's, which is SourceOf's
-// answer where the deployment holds the name too. Such a role takes neither the deployment's role
-// of its name nor any setting the deployment keys by its name (its harness in worker_backends, its
-// bound in worker_stall_backstop_hours, a hook's roles), so a reader of one of those settings asks
-// this first.
+// Overrides is whether name is a role the issue's plan in force defines (planned) and none of
+// Legion's: SourceOf's SourcePlan.
 func Overrides(name string, planned bool) bool {
-	return SourceOf(name, planned, true) == SourcePlan
+	return SourceOf(name, planned) == SourcePlan
 }
 
 // RoleOf is the definition a role's name takes for one issue, by SourceOf: the role the issue's
 // plan in force defines (planned, nil where it defines none), of its type and its model on Oh My
-// Pi, and none of the settings the deployment keys by its name; else d's role of that name. For a
-// name of Legion's it answers d's definition where d holds one (the five roles of a step), else a
-// RoleDef of the name alone (the architect, the merger, the controller). Like a role of the
-// deployment, a role of the plan names no phase: its step runs as step (RunsAs).
+// Pi; else d's role of that name. For a name of Legion's it answers d's definition where d holds
+// one (the five roles of a step), else a RoleDef of the name alone (the architect, the merger, the
+// controller). A role of the plan names no phase: its step runs as step (RunsAs).
 func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 	def, deployed := d.Roles[name]
-	source := SourceOf(name, planned != nil, deployed)
+	source := SourceOf(name, planned != nil)
 	switch source {
 	case SourceLegion:
 		if !deployed {

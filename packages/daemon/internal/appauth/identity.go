@@ -33,7 +33,7 @@ var ErrRoleNotDefined = errors.New("the issue's plan does not define it")
 // exhaustive over plan.LegionNames but the names an issue pod uses for itself (claim.PodNames),
 // which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
 func AppRoleFor(role claim.Role, planned Planned) (AppRole, error) {
-	switch plan.SourceOf(string(role), planned.Defines, false) {
+	switch plan.SourceOf(string(role), planned.Defines) {
 	case plan.SourceLegion:
 		switch role {
 		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, claim.RoleSubOwner, "acceptance":

@@ -419,12 +419,12 @@ func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue reco
 	return nil
 }
 
-// keepsOneReviewCommit says whether role keeps one review commit: a role outside Legion's six that
-// the stored plan does not define (plan.SourceOf answers SourceDeployment for it). A role the
-// stored plan defines keeps its agents' review history.
+// keepsOneReviewCommit says whether role keeps one review commit: a role nobody defines for the
+// issue, none of Legion's six and none the stored plan defines (plan.SourceOf answers SourceNone).
+// A role the stored plan defines keeps its agents' review history.
 func keepsOneReviewCommit(roles []record.PlanRole, role claim.Role) bool {
 	planned := slices.ContainsFunc(roles, func(defined record.PlanRole) bool { return defined.Role == string(role) })
-	return plan.SourceOf(string(role), planned, true) == plan.SourceDeployment
+	return plan.SourceOf(string(role), planned) == plan.SourceNone
 }
 
 func (e *Engine) keepsOneCommit(w Walk, role claim.Role) bool {
