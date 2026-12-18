@@ -478,7 +478,8 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 // TestAChecksTextAndARequirementsTextKeepALinksText is R10's first case (the parent's R9.2), which
 // R3.3 lets /api/v1 change too: a check whose words hold [the link text](https://example.com)
 // answers "the link text" and no URL in the checks read, and a requirement holding the same link
-// answers it so in the coverage report, under both versions; a bare URL is still left out.
+// answers it so in the coverage report, under both versions; a bare URL keeps its host and path
+// without its scheme.
 func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -493,15 +494,15 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	awaitSettled(t, tour.database, issue.Document)
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check reads [the link text](https://example.com) back.\n:::\n")
-	const check, requirement = "The check reads the link text back.", "The server keeps the link text in the report, left out."
+	const check, requirement = "The check reads the link text back.", "The server keeps the link text in the report, example.org/bare left out."
 	get := func(target string) []byte {
 		t.Helper()
 		response := dispatchRequest(t, tour.handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		if strings.Contains(response.Body.String(), "example.") {
-			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
+		if body := response.Body.String(); strings.Contains(body, "example.com") || strings.Contains(body, "https://") {
+			t.Errorf("GET %s answers a link's target or a URL's scheme: %s", target, body)
 		}
 		return response.Body.Bytes()
 	}
