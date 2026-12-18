@@ -14,13 +14,13 @@ import (
 // package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
 // missing-objects subtest covers every route whose path names an object Dispatch stores; a raise
 // of a missing project's Legion fence, whose {key} that subtest leaves out, is 403 to every
-// caller and never 404; a route whose path names a session, and the app-installation read, answer
-// as /api/v1 does; and a parent loop and a dependency loop are declared with one code and answer
-// it, each sent to PATCH /api/v2/issues/{key}. The document's code list equalling the declared
-// codes is TestTheV2DocumentListsEveryCodeItCanAnswer (openapi_test.go), which leaves out every
-// code only /api/v1 answers; one condition with one code is TestOneConditionOneCode; the unknown
-// path, /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
-// package.
+// caller and never 404 while no project is private; a route whose path names a session, and the
+// app-installation read, answer as /api/v1 does; and a parent loop and a dependency loop are
+// declared with one code and answer it, each sent to PATCH /api/v2/issues/{key}. The document's
+// code list equalling the declared codes is TestTheV2DocumentListsEveryCodeItCanAnswer
+// (openapi_test.go), which leaves out every code only /api/v1 answers; one condition with one
+// code is TestOneConditionOneCode; the unknown path, /auth/callback and the origin guard are
+// TestAuthAndOriginRefusalsCarryACode in the routes package.
 func TestV2Refusals(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -61,7 +61,10 @@ func TestV2Refusals(t *testing.T) {
 		// resolves to nothing (withinProjectScope), and the raise's caller check answers every
 		// other caller 403 FENCE_WRITER before anything reads the project
 		// (refuseFenceRaiseByAnother), so no caller is answered a 404. The daemon's token here is
-		// the missing project's own, the one caller the raise of an existing project admits.
+		// the missing project's own, the one caller the raise of an existing project admits. That
+		// holds while no project is private, as in this tour: once one is, the sight gate answers
+		// a person, who no longer sees every row, the 404 PROJECT_NOT_FOUND of a project nobody
+		// holds before either check (sightPath), and leaves the daemon's token to the project check.
 		const missing = "NOPE"
 		route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
 		person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
