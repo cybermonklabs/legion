@@ -481,6 +481,12 @@ A monitor that stopped while the statement still ran leaves `old-boot-lock-obser
 While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
 A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
+The closed numbered set's concurrent files `0061` and `0062` are built on head only by explicit `migrate`, under `8330002`, the key the merge-base release's serving boot builds them under.
+`closed-set-recheck`, `closed-set-builder-exclusion`, `closed-set-idle-retry`, `runner-lock-order` and `old-boot-progress-unrelated-build` read both runners' statement records through `ciphertest/pgrelay`, which keeps Bind parameter values of version-table inserts alone, and `pg_locks`/`pg_stat_activity` samples every 20 ms; a gap above 100 ms makes the property UNKNOWN.
+Each monitor records every gap that leaves its observation UNKNOWN (`gaps_over_bound`, and `sample_gaps` over each closed-set property's window), split into the send, the server's time and the return, with the test and PostgreSQL containers' `cpu.stat` and pressure totals; it decides no verdict.
+`TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the server's statement and behind a lock on `broker_schema_migrations`, and requires a record over each stall that holds it in its own part.
+The busy-process case runs only where `AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA=1`, which the `route.sh` that runs the proof's Job sets, and fails there without a usable quota.
+A CI leg gives a test no such quota, and the database-skip count of `cipherd_multiprocess_test` refuses a skip, so the case is not run there.
 Its capacity case starts the broker with its audit export on against the Cloud Storage stand-in and holds every work connection with real work: the bound's grant-log pages, blocked on the audit table's lock, and a lag sample, timed to a tick with no export round, held at its wire Execute through a relay; an authenticated request must still be answered, and every page and the sample finish once let go.
 After a password-authenticated role's token changes, the first token is refused with 28P01 on the work pool's route, and each of two held new work backends mints and signs in with the changed one.
 The disposal target holds the real command's result writer before deferred `Store.Close`.
@@ -2694,20 +2700,21 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
+`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
+(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
-`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
-each entry by the commit the targets look for.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
+targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
