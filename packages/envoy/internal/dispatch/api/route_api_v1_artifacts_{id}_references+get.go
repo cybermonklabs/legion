@@ -11,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/references",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Cross-references to and from a document." +
 		" The outgoing list contains the artifact's visible mentions, including links written in its blocks. " +
 		"A block target keeps its own kind and ID. It has its document in artifact while the current document " +

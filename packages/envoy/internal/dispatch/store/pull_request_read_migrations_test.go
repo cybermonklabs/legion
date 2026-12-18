@@ -105,12 +105,12 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 		select (select count(*) from issue_external_links) || ' ' ||
 			(select string_agg(repo || '#' || number || ' ' || coalesce(github_read_at::text, 'unread'), ' ') from pull_request_heads) || ' ' ||
 			(select count(*) from delivery_pull_requests) || ' ' ||
-			(select count(*) from pull_request_reads_owed) || ' ' || (select count(*) from pull_request_texts)
+			(select count(*) from pull_request_reads_owed)
 	`).Scan(&rows); err != nil {
 		t.Fatalf("read the rows after the migrations: %v", err)
 	}
-	if want := "2 acme/widgets#7 unread 1 0 0"; rows != want {
-		t.Errorf("after the migrations the store holds %q (links, head rows, timeline rows, owed reads, texts), want %q", rows, want)
+	if want := "2 acme/widgets#7 unread 1 0"; rows != want {
+		t.Errorf("after the migrations the store holds %q (links, head rows, timeline rows, owed reads), want %q", rows, want)
 	}
 
 	fresh := openEmptyTestStore(t)
