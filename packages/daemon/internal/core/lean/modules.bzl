@@ -514,6 +514,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestOwnRow",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
@@ -807,6 +808,9 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
+        "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.PullRequestOwnRow": [
         "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.Faults.QueueReversed": [

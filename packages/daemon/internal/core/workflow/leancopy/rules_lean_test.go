@@ -1085,6 +1085,28 @@ func TestLean_Faults_PullRequestIgnored_refutes(t *testing.T) {
 	r3WorkflowFaultsPullRequestIgnored.Check(t, "Workflow.Faults.PullRequestIgnored.refutes")
 }
 
+var r3WorkflowFaultsPullRequestOwnRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PullRequestOwnRow",
+	"Workflow.Faults.PullRequestOwnRow.table",
+	"Workflow.Faults.PullRequestOwnRow.controls",
+	"Workflow.Faults.PullRequestOwnRow.refutes_today",
+	"Workflow.Faults.PullRequestOwnRow.refutes_elsewhere")
+
+func TestLean_Faults_PullRequestOwnRow_table(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.table")
+}
+
+func TestLean_Faults_PullRequestOwnRow_controls(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.controls")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_today(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_today")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_elsewhere(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_elsewhere")
+}
+
 var r3WorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.returnPlace_eq", "Workflow.no_inputs_runs_its_step_again")
 
@@ -1106,6 +1128,7 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_unjudged",
 	"Workflow.PullRequestRules.covers_untold",
 	"Workflow.pull_request_event_rule",
+	"Workflow.pull_request_moves_on_own_row",
 	"Workflow.rule_determines")
 
 func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
@@ -1142,6 +1165,10 @@ func TestLean_PullRequestRules_covers_untold(t *testing.T) {
 
 func TestLean_PullRequestRules_pull_request_event_rule(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_event_rule")
+}
+
+func TestLean_PullRequestRules_pull_request_moves_on_own_row(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_moves_on_own_row")
 }
 
 func TestLean_PullRequestRules_rule_determines(t *testing.T) {
