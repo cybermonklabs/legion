@@ -631,6 +631,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.PullHead",
+        "Cores.Workflow.Witnesses.RerunUnmerged",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
@@ -720,6 +721,8 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.PullHeadRules",
+        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalBehindWaits": [
@@ -1129,6 +1132,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseCx": [
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWhole",
     ],
     "Cores.Workflow.ProgressCloseCx2": [
@@ -1159,6 +1163,7 @@ MODULES = {
     "Cores.Workflow.ProgressCloseSettle": [
         "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.ProgressCloseRead",
+        "Cores.Workflow.ProgressKept",
     ],
     "Cores.Workflow.ProgressCloseWhole": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1202,8 +1207,16 @@ MODULES = {
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
     ],
+    "Cores.Workflow.ProgressHeads": [
+        "Cores.Workflow.Faults.HeadsUnrecorded",
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.Rows.InputsOf",
+    ],
     "Cores.Workflow.ProgressHolds": [
-        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressWrites",
+    ],
+    "Cores.Workflow.ProgressKept": [
+        "Cores.Workflow.ProgressPassHead",
     ],
     "Cores.Workflow.ProgressPassHead": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1212,6 +1225,7 @@ MODULES = {
         "Cores.Workflow.SettleRules",
     ],
     "Cores.Workflow.ProgressRelease": [
+        "Cores.Workflow.C5Queue",
         "Cores.Workflow.ProgressRelease2",
         "Cores.Workflow.ReportRuleSettle",
     ],
@@ -1241,6 +1255,17 @@ MODULES = {
     "Cores.Workflow.ProgressReportTaken": [
         "Cores.Workflow.ProgressReportStill",
     ],
+    "Cores.Workflow.ProgressSelfCovered": [
+        "Cores.Workflow.DoneOnly",
+        "Cores.Workflow.ProgressCloseCx3",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.MainGateRules",
+        "Cores.Workflow.ProgressRelease",
+        "Cores.Workflow.SettleRules",
+    ],
     "Cores.Workflow.ProgressSettle": [
         "Cores.Workflow.ProgressEntryMoves",
         "Cores.Workflow.ProofsReturn",
@@ -1250,13 +1275,13 @@ MODULES = {
     "Cores.Workflow.ProgressStated": [
         "Cores.Workflow.Progress",
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressKept",
     ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.ProgressWrites": [
-        "Cores.Workflow.C5Frames",
-        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressReportRound",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1505,6 +1530,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.PullHead": [
         "Cores.Workflow.PullHeadRules",
+    ],
+    "Cores.Workflow.Witnesses.RerunUnmerged": [
+        "Cores.Workflow.Witnesses.MainGateRoute",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
