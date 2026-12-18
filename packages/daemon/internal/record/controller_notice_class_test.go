@@ -29,6 +29,8 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	UpdateStalledNotice:       ClassWake,
+	AgentQuestionNotice:       ClassWake,
+	AgentDecisionNotice:       ClassWake,
 	MemoryGuardKillNotice:     ClassWake,
 	ProviderErrorsNotice:      ClassWake,
 	ClosedCheckFailedNotice:   ClassWake,

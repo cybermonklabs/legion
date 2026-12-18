@@ -875,7 +875,7 @@ func upsertDeploy(t *testing.T, database *store.Store, id int64, head, done time
 	}); err != nil {
 		t.Fatalf("upsert deploy run %d: %v", id, err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: id, Name: "release / release", StartedAt: &head, CompletedAt: &done, Conclusion: &jobSuccess},
 	}, true); err != nil {
 		t.Fatalf("upsert deploy run %d's job: %v", id, err)
@@ -1022,7 +1022,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert the running deploy: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
 	}, false); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
@@ -1044,7 +1044,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	// does): those pull requests ship.
 	done := now.Add(-3 * time.Hour)
 	success := delivery.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
 	}, false); err != nil {
 		t.Fatalf("finish the production job: %v", err)
@@ -3564,7 +3564,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 		{Repo: "acme/widgets", RunID: 102, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},
 		{Repo: "acme/widgets", RunID: 102, Name: "release / release", Conclusion: &jobSkipped},
 	}
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs, true); err != nil {
 		t.Fatalf("upsert run 102's jobs: %v", err)
 	}
 	// A pull request of another repository, merged before the window: a change to it recomputes
@@ -3581,7 +3581,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	// The pass writes the first-listed job and pull request again as they were.
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, jobs[:1], true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs[:1], true); err != nil {
 		t.Fatalf("upsert run 102's first job again: %v", err)
 	}
 	upsertPR(t, rig.database, prs[0])
