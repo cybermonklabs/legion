@@ -73,14 +73,13 @@ _DELIVERY_OMP = [
 ]
 
 # Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
-# Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
-# against a NATS container of its own (@legion/envoy-client/test/nats-server.ts): the image is the
-# //bazel/images loader this target names in images, which with-tools.sh loads into the leg's test
-# Docker before the run, started by the tag LEGION_TEST_NATS_IMAGE gives (requires-docker,
-# bazel/sh/defs.bzl), so the image is an input of its key, as it is of //packages/envoy-client:
-# bun_test's. src/skills-guard.test.ts runs the Oh My Pi of the declared omp tool, whose path
-# with-tools.sh sets in LEGION_TEST_OMP, as the lanes below do. No file this command runs reads a
-# NATS or Postgres server of the job.
+# Oh My Pi lanes', in the sandbox under block-network, so its servers answer on a loopback of its
+# own: the rows of extensions/envoy.test.ts that count what dials nats.js's default
+# 127.0.0.1:4222 bind that port there, which no job service holds, and run rather than skip.
+# src/skills-guard.test.ts runs the Oh My Pi of the declared omp tool, whose path with-tools.sh
+# sets in LEGION_TEST_OMP, as the lanes below do. No file this command runs reads a NATS or
+# Postgres server of the job. LEGION_E2E is unset, so the reply-grant row of envoy.test.ts, which
+# starts a NATS container, skips here: bun_test_reply_grant runs it.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -90,6 +89,34 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT + GEN_API,
     data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
+    script = "test:main",
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+    tools = ["omp"],
+)
+
+# Job test-x86_64: the reply-grant row of extensions/envoy.test.ts (the test:main script on that
+# file, the one row by name, with LEGION_E2E on), against a NATS container of its own
+# (@legion/envoy-client/test/nats-server.ts): the image is the //bazel/images loader this target
+# names in images, which with-tools.sh loads into the leg's test Docker before the run, started by
+# the tag LEGION_TEST_NATS_IMAGE gives (requires-docker, bazel/sh/defs.bzl), so the image is an
+# input of its key, as it is of //packages/envoy-client:bun_test's. It runs in the runner's network
+# namespace, where that Docker answers, so it runs no other row: the -t filter leaves out the rows
+# that read whether the runner's 127.0.0.1:4222 is free, which bun_test runs. envoy.test.ts imports
+# route-answers, so the copy assembles the API document first (GEN_API).
+bun_test(
+    name = "bun_test_reply_grant",
+    timeout = "long",
+    srcs = ["extensions/envoy.test.ts"],
+    before = GEN_API,
+    bun_args = [
+        "extensions/envoy.test.ts",
+        "-t",
+        "\"own NATS grant\"",
+    ],
+    data = _TEST_DATA,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
@@ -100,7 +127,6 @@ bun_test(
         "requires-docker",
         "x86_64",
     ],
-    tools = ["omp"],
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
