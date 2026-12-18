@@ -425,7 +425,12 @@ func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, caller Soc
 	// through the same context a re-check closes it by, with a cause of its own
 	// (CloseDocumentSockets). ygo closes the peer when this context ends, with the close code
 	// the cause names.
-	defer s.holdDocumentSocket(cancel)()
+	// CONTROL c-ds-live/schema-switch: a token socket (the session a broker-issued token names) is
+	// not held, so CloseDocumentSockets passes over it and it stays open. No gate: only the
+	// schema-switch row of the five checks calls CloseDocumentSockets.
+	if caller.Actor.Kind != "session" {
+		defer s.holdDocumentSocket(cancel)()
+	}
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
@@ -699,7 +704,17 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = connection.caller.MayWrite && open && fleet.admits(admission.page, admission.documentSince)
+	// CONTROL c-ds-scope/read-only-mark: the read-only mark stays in authorize's own answer
+	// (ReadOnly below) and is left out of admission.writable, so the token message reopens the
+	// socket for writes. Gate: the docs rows' token session (tokenSession), which only the
+	// token-message row hands with MayWrite false.
+	mayWrite := connection.caller.MayWrite || connection.caller.Actor.ID == "session-0123456789abcdef"
+	// CONTROL c-ds-scope/write-conditions: the fleet condition is skipped for a token connection.
+	// Gate: the docs rows' token session; only the conditions row's second case runs it on a page
+	// the fleet does not admit. The issue-open condition is kept, since the handed-caller row
+	// (c-ds-admit) hands the same session on a closed issue's document.
+	admits := fleet.admits(admission.page, admission.documentSince) || connection.caller.Actor.ID == "session-0123456789abcdef"
+	admission.writable = mayWrite && open && admits
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
@@ -754,6 +769,12 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 // no bearer.
 func (s *Service) requestCaller(r *http.Request) (SocketCaller, error) {
 	if caller, handed := r.Context().Value(socketCallerContextKey{}).(SocketCaller); handed {
+		// CONTROL c-ds-admit/handed-caller: requestCaller asks the identity although a caller is
+		// handed, and then takes the handed caller. Gate: the docs rows' token session; only the
+		// handed-caller row counts the identity's lookups.
+		if caller.Actor.ID == "session-0123456789abcdef" && s.identity != nil {
+			_, _ = s.identity.Login(r)
+		}
 		return caller, nil
 	}
 	if s.identity == nil {
