@@ -494,7 +494,7 @@ class StagingVerdictNames(unittest.TestCase):
     BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
     CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
     STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
-    # The bot pushes a staging, and a final merge group's untested tree, to its own branches.
+    # The bot pushes each staging to its own branch.
     REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
     VERDICTS = ("ci-ok", "pr-title", "private-names")
 
