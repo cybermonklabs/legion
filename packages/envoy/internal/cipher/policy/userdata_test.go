@@ -30,7 +30,9 @@ func TestAUserDataSecretNamesWhoMayHoldAPrefix(t *testing.T) {
 	}{
 		{"shared, two groups, agent tier", userData(nil), "", policy.RequesterFaultNone},
 		{"a person and a group", userData(func(s *policy.TagSet) { s.Requesters = "ada@example.com " + approversOwner }), "", policy.RequesterFaultNone},
-		{"a group's own, human tier", userData(func(s *policy.TagSet) { s.Owner, s.Tier, s.Requesters = approversOwner, policy.TierHuman, approversOwner }), "", policy.RequesterFaultNone},
+		{"a group's own, human tier", userData(func(s *policy.TagSet) {
+			s.Owner, s.Tier, s.Requesters = approversOwner, policy.TierHuman, approversOwner
+		}), "", policy.RequesterFaultNone},
 		{"no requesters", userData(func(s *policy.TagSet) { s.Requesters = "" }), policy.ReasonRequestersNotOwner, policy.RequesterFaultUserDataUnlisted},
 		{"a service among them", userData(func(s *policy.TagSet) { s.Requesters = approversOwner + " legion-daemon" }), policy.ReasonRequestersNotOwner, policy.RequesterFaultUserDataService},
 		{"a service at human tier", userData(func(s *policy.TagSet) { s.Tier, s.Requesters = policy.TierHuman, "legion-daemon" }), policy.ReasonRequestersNotOwner, policy.RequesterFaultUserDataService},
@@ -58,7 +60,7 @@ func TestAUserDataSecretNamesWhoMayHoldAPrefix(t *testing.T) {
 	if secret, served := set.Secrets["USER_DATA"]; !served || secret.Type() != policy.TypeUserData {
 		t.Fatalf("USER_DATA = %+v, served %v, refused %v; want it served as %s", secret, served, set.Refused, policy.TypeUserData)
 	}
-	if refusal, refused := set.Refused["UNLISTED_DATA"]; !refused || refusal.Reason != policy.ReasonRequestersNotOwner {
+	if refusal, refused := set.Refused[policytest.ID("UNLISTED_DATA")]; !refused || refusal.Reason != policy.ReasonRequestersNotOwner {
 		t.Fatalf("UNLISTED_DATA refused %+v (%v), want %s", refusal, refused, policy.ReasonRequestersNotOwner)
 	}
 	for _, value := range []string{
