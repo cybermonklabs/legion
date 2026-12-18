@@ -7,14 +7,11 @@
 -- not valid, so it scans no stored row and still refuses every row written after it, and ACCESS
 -- EXCLUSIVE on defects lasts for the catalog write alone.
 --
--- Way back: the preceding daemon refuses a 64-digit head at its route and never reads one. With the
--- daemon stopped:
---
--- begin;
--- alter table defects drop constraint defects_check,
---   add constraint defects_check check (kind <> 'defect' or head ~ '^[0-9a-f]{40}$') not valid;
--- delete from schema_version where version = 20261217212751;
--- commit;
+-- It carries no way back: the widened check admits every row the preceding daemon writes, so a
+-- rollback past this release leaves it in place. Narrowing it again would break that daemon: it
+-- updates a defect's row when it carries, merges, withdraws or closes it, and Postgres holds every
+-- updated row to the check, so each such transaction over a defect stored at a 64-digit head would
+-- fail on every try.
 alter table defects
   drop constraint defects_check,
   add constraint defects_check check (kind <> 'defect' or head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') not valid;
