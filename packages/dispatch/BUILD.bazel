@@ -307,7 +307,9 @@ bun_script_test(
 # before it runs the row the fault is to fail; the live proofs' control patches are held to the
 # same rule (scripts/e2e/docs/control-patches.md). The faults apply from the root, so the script
 # runs there over the directory, which it searches itself, and it exits 2 where the directory
-# holds no patch: a check that applied nothing has shown nothing.
+# holds no patch: a check that applied nothing has shown nothing. A fault mutates a spec or a
+# harness module as well as the app, so the copy holds every TypeScript file of e2e/ beside the
+# app program's files.
 bun_script_test(
     name = "e2e_planted_faults_apply",
     before = GEN_API + "\n",
@@ -319,6 +321,9 @@ bun_script_test(
     data = glob(
         ["e2e/planted-faults/**/*.patch"],
         allow_empty = True,
+    ) + glob(
+        ["e2e/**/*.ts"],
+        exclude = ["e2e/__tests__/**"],
     ) + [
         "e2e/tools/apply-planted-faults.sh",
         ":typecheck_web_files",

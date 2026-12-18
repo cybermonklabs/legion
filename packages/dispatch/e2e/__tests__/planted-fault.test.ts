@@ -311,7 +311,11 @@ describe("the run around the destinations", () => {
 
 describe("the expectations", () => {
   test("one destination or a list of them", () => {
-    const one = { runner: "go", target: go, tests: [{ assertion: "a", id: "TestA/b" }] };
+    const one: Destination = {
+      runner: "go",
+      target: go,
+      tests: [{ assertion: "a", id: "TestA/b" }],
+    };
     expect(parseExpectations(one)).toEqual([one]);
     expect(parseExpectations([one, one])).toHaveLength(2);
   });
