@@ -131,8 +131,8 @@ filegroup(
 )
 
 # This BUILD file and the family files it loads, which the Bun report reader reads to tell a
-# bun_test from a harness of a bun_test name: the reader's harness and the proof reader's Bun
-# profile tests read them as they are.
+# bun_test from a harness of a bun_test name: the proof reader's Bun profile tests read them as
+# they are.
 filegroup(
     name = "build_files",
     srcs = ["BUILD.bazel"] + glob(["families/*.bzl"]),
