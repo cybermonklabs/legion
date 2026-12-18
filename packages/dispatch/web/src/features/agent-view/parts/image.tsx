@@ -95,8 +95,10 @@ function ImagePreview({ alt, src }: { alt: string; src: string }): ReactNode {
     else setErrorSrc(src);
   }, [src]);
 
+  // The frame holds a box for the mark only until the picture loads; then it takes the picture's
+  // own size, so a small picture leaves no empty band below it.
   return (
-    <div className="relative min-h-32" data-slot="image-preview">
+    <div className={`relative ${loaded ? "" : "min-h-32 min-w-32"}`} data-slot="image-preview">
       {!loaded && !error ? (
         <div
           className={`absolute inset-0 flex items-center justify-center ${surfaceMutedBg}`}
