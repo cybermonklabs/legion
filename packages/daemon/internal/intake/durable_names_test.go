@@ -175,7 +175,7 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 			spec := consumerSpec(&lockedBuffer{})
 			spec.Names = consumernames.ModeFixed
 
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if !tc.refused {
 				if err != nil {
 					t.Fatalf("OpenConsumers = %v, want the fixed names opened", err)
@@ -399,7 +399,7 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 		return connect(ctx, name)
 	}
 
-	if _, err := OpenConsumers(context.Background(), js, pool, spec); !errors.Is(err, consumernames.ErrConsumerLimit) {
+	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); !errors.Is(err, consumernames.ErrConsumerLimit) {
 		t.Fatalf("OpenConsumers at the cap = %v, want the cap's refusal", err)
 	}
 	dialMu.Lock()
@@ -523,7 +523,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 			}
 			putRecord(t, pool, dispatch, consumernames.Record{Current: fresh, Start: 1, Op: &consumernames.Op{Kind: consumernames.OpReplace, Owner: "the operator's convert", Old: dispatch, Candidate: fresh, ReservedAt: time.Now()}})
 
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if !tc.held {
 				if err != nil {
 					t.Fatalf("the fresh boot over a convert's replace whose fixed name is gone = %v, want it open", err)
@@ -565,7 +565,7 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	refused.Connect = func(context.Context, string) (*nats.Conn, error) {
 		return nil, errors.New("the auth service refused the connection")
 	}
-	if _, err := OpenConsumers(context.Background(), js, pool, refused); err == nil {
+	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), refused); err == nil {
 		t.Fatal("OpenConsumers with every dial refused opened")
 	}
 	line := oneErrorLine(t, logs, dispatch, operationConnect)
@@ -598,7 +598,7 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	bounded, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	began := time.Now()
-	_, err := OpenConsumers(bounded, js, pool, spec)
+	_, err := OpenConsumers(bounded, js, countedFixturePool(pool), spec)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("OpenConsumers with a dial slower than its context = %v, want the context's deadline", err)
 	}
@@ -652,7 +652,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		var boots sync.WaitGroup
 		errs := make([]error, 2)
 		for i := range errs {
-			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, pool, spec) })
+			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec) })
 		}
 		boots.Wait()
 		for i, err := range errs {
@@ -977,7 +977,7 @@ func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 		t.Fatalf("create the stream on the server announcing v2.10.29: %v", err)
 	}
 	logs := &lockedBuffer{}
-	consumers, err := OpenConsumers(context.Background(), refused, pool, freshSpec(t, logs, refused))
+	consumers, err := OpenConsumers(context.Background(), refused, countedFixturePool(pool), freshSpec(t, logs, refused))
 	if err == nil || !strings.Contains(err.Error(), "2.10.29") || !strings.Contains(err.Error(), natsversion.FixedReleases) {
 		t.Fatalf("OpenConsumers on nats:2.10 on fresh names = %v, %v; want the refusal naming 2.10.29 and %q", consumers, err, natsversion.FixedReleases)
 	}

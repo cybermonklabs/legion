@@ -27,7 +27,7 @@ func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 	t.Parallel()
 	r := newCutRig(t)
 	cutting := &cutOnStream{JetStream: r.js, cut: r.cut}
-	if _, err := OpenConsumers(context.Background(), cutting, r.pool, r.spec); err == nil {
+	if _, err := OpenConsumers(context.Background(), cutting, countedFixturePool(r.pool), r.spec); err == nil {
 		t.Fatal("OpenConsumers on a cut connection opened the consumers")
 	} else if !natsauth.Unreachable(err) {
 		t.Fatalf("OpenConsumers while cut = %v, which natsauth.Unreachable does not call transient: the boot would exit rather than wait", err)
@@ -50,7 +50,7 @@ func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
 	r := newCutRig(t)
 	r.cut()
 	attempt, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, err := OpenConsumers(attempt, r.js, r.pool, r.spec)
+	_, err := OpenConsumers(attempt, r.js, countedFixturePool(r.pool), r.spec)
 	cancel()
 	if err == nil {
 		t.Fatal("OpenConsumers on a cut connection opened the consumers")
@@ -102,7 +102,7 @@ func (r *cutRig) restoreAndOpen(t *testing.T) {
 	t.Helper()
 	r.p.Restore()
 	testwait.Eventually(t, "the reconnect", r.conn.IsConnected)
-	consumers, err := OpenConsumers(context.Background(), r.js, r.pool, r.spec)
+	consumers, err := OpenConsumers(context.Background(), r.js, countedFixturePool(r.pool), r.spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers after the reconnect: %v", err)
 	}

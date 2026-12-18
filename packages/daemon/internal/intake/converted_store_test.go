@@ -15,7 +15,9 @@ import (
 )
 
 // failingReads is a Pool whose first reads fail with err, then read the pool it wraps: a store
-// whose cutover marker the boot cannot read yet.
+// whose cutover marker the boot cannot read yet. The fixed names read the marker in a read-only
+// transaction (refuseConvertedStore, store.ReadOnly), so the reads that fail are those of each
+// transaction it begins.
 type failingReads struct {
 	Pool
 	err   error
@@ -23,11 +25,25 @@ type failingReads struct {
 	reads atomic.Int64
 }
 
-func (f *failingReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if f.reads.Add(1) <= f.fails {
-		return failedRow{f.err}
+func (f *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := f.Pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
 	}
-	return f.Pool.QueryRow(ctx, sql, args...)
+	return failingTx{Tx: tx, reads: f}, nil
+}
+
+// failingTx is a transaction of failingReads, whose QueryRow counts each read against the pool's.
+type failingTx struct {
+	pgx.Tx
+	reads *failingReads
+}
+
+func (t failingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if t.reads.reads.Add(1) <= t.reads.fails {
+		return failedRow{t.reads.err}
+	}
+	return t.Tx.QueryRow(ctx, sql, args...)
 }
 
 type failedRow struct{ err error }

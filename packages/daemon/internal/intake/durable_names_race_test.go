@@ -21,7 +21,7 @@ import (
 // openIntake boots the daemon's intake once and fails t when it refuses.
 func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec) *Consumers {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	selectedAndLost(t, pool, wake)
 	calls := watchConsumerCalls(t, js.Conn())
 
-	_, err := OpenConsumers(context.Background(), js, pool, spec)
+	_, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if !errors.Is(err, consumernames.ErrNoSafeStart) {
 		t.Fatalf("OpenConsumers = %v, want the refusal for no safe start", err)
 	}
@@ -136,7 +136,7 @@ func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	}
 	calls := watchConsumerCalls(t, js.Conn())
 
-	if consumers, err := OpenConsumers(context.Background(), js, pool, spec); err == nil {
+	if consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err == nil {
 		t.Fatalf("OpenConsumers opened %v over a checkpoint with no selection record, want a refusal", consumers)
 	}
 	if created := calls.created(t); len(created) != 0 {
