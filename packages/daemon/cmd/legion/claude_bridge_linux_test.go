@@ -13,11 +13,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -66,6 +69,188 @@ func TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure(t *testing.T) {
 		!strings.Contains(string(output), "this process has "+testMainEnv+"=1") ||
 		!strings.Contains(string(output), closed) {
 		t.Fatalf("the child must fail at copy refusal with both caller descriptors closed (%v):\n%s", err, output)
+	}
+}
+
+// A normal helper call under -timeout 0 inherits no deadline and uses the product grace.
+func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
+	// Not parallel: it re-executes this test with no testing or programbound deadline.
+	const childEnv = "LEGION_TEST_BRIDGE_NO_DEADLINE"
+	const livenessEnv = "LEGION_TEST_BRIDGE_NO_DEADLINE_LIVENESS"
+	pidFile := os.Getenv(childEnv)
+	probe := pidFile != ""
+	var parentDeadline, liveness time.Time
+	if probe {
+		if deadline, finite := t.Deadline(); finite {
+			t.Fatalf("the no-deadline fixture has a test deadline %s", deadline)
+		}
+		var err error
+		liveness, err = time.Parse(time.RFC3339Nano, os.Getenv(livenessEnv))
+		if err != nil || liveness.IsZero() {
+			t.Fatalf("the no-deadline fixture has no parent-derived liveness deadline: %v", err)
+		}
+	} else {
+		var finite bool
+		parentDeadline, finite = t.Deadline()
+		if !finite {
+			t.Fatal("the no-deadline bridge fixture needs a finite-deadline parent")
+		}
+		liveness = time.Now().Add(testwait.Remaining(t) / 2)
+		dir := testtmp.Dir(t, claudebridge.InboxLongestPath)
+		pidFile = filepath.Join(dir, "bridge.pid")
+	}
+
+	copy := legionCopy(t)
+	selector := childEnv + "=" + pidFile
+	killGroup := func(pid int) {
+		// Both groups carry this fixture's unique selector. The executable alone is shared
+		// by other tests, so it is not enough to identify a pid that might have been reused.
+		environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil || !standInRuns(pid, copy) ||
+			!strings.Contains("\x00"+string(environ), "\x00"+selector+"\x00") {
+			t.Errorf("refusing to kill pid %d without this no-deadline fixture's identity (read environment: %v)", pid, err)
+			return
+		}
+		group, err := syscall.Getpgid(pid)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if err != nil || pid <= 1 || group != pid || group == syscall.Getpgrp() {
+			t.Errorf("refusing to kill pid %d without its own process group (group %d: %v)", pid, group, err)
+			return
+		}
+		if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill the no-deadline fixture's process group %d: %v", group, err)
+		}
+	}
+	bridgeParent := os.Getpid()
+	killBridge := func() bool {
+		if pid, ok := standInPID(pidFile); ok {
+			killGroup(pid)
+			return true
+		}
+		// Before the stand-in can report its parent, look only at this probe's direct
+		// children. killGroup still requires the unique selector and an owned group.
+		tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", bridgeParent))
+		for _, task := range tasks {
+			children, err := os.ReadFile(task)
+			if err != nil {
+				continue
+			}
+			for _, child := range strings.Fields(string(children)) {
+				pid, err := strconv.Atoi(child)
+				if err == nil && standInRuns(pid, "claude-bridge") {
+					killGroup(pid)
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	if probe {
+		// MustGuard keeps the LEGION_TEST_* selector and drops the parent's inherited
+		// command deadline. TestMain under -timeout 0 supplies none of its own.
+		// This guard changes neither testing's deadline nor any programbound bound.
+		timer := time.NewTimer(time.Until(liveness))
+		finished, guarded := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() {
+			timer.Stop()
+			close(finished)
+			<-guarded
+			killBridge()
+		})
+		go func() {
+			defer close(guarded)
+			select {
+			case <-finished:
+				return
+			case <-timer.C:
+			}
+			t.Errorf("the no-deadline bridge fixture did not complete by its parent's liveness deadline %s", liveness)
+			// A slow setup may not have started the bridge yet. Keep the cleanup armed
+			// until it does or setup fails. The normal helper's Wait reaps the killed
+			// bridge and its cleanup joins that Wait before this probe exits.
+			tick := time.NewTicker(testwait.Poll)
+			defer tick.Stop()
+			for !killBridge() {
+				select {
+				case <-finished:
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+		p := startClaudeBridge(t, "printf '%s\\n' \"$PPID\" > \"$CLAUDE_STANDIN_BRIDGE_PID\"\n"+
+			"trap '' TERM\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+			goneShim(t), "CLAUDE_STANDIN_BRIDGE_PID="+pidFile)
+		state, _ := p.hangUp()
+		if code := state.ExitCode(); code != 128+int(syscall.SIGKILL) {
+			t.Fatalf("the no-deadline bridge ended %v, want SIGKILL's exit %d after the child ignored SIGTERM:\n%s",
+				state, 128+int(syscall.SIGKILL), p.logged())
+		}
+		want := fmt.Sprintf("Claude Code is still running %v after SIGTERM; killing it", claudebridge.Grace)
+		if !strings.Contains(p.logged(), want) {
+			t.Errorf("the no-deadline bridge did not report the product grace %q:\n%s", want, p.logged())
+		}
+		return
+	}
+
+	dir := filepath.Dir(pidFile)
+	printed, err := os.Create(filepath.Join(dir, "fixture-output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = printed.Close() })
+	child := exec.Command(copy, "-test.run=^TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace$",
+		"-test.timeout=0", "-test.v")
+	child.Env = append(os.Environ(), selector, livenessEnv+"="+liveness.Format(time.RFC3339Nano), "TMPDIR="+dir)
+	child.Stdout, child.Stderr = printed, printed
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	exited := make(chan struct{})
+	var waitErr error
+	t.Cleanup(func() {
+		// Register both groups' cleanup before Start, including the bridge's separate
+		// group if the probe failed during the normal helper's readiness wait.
+		killBridge()
+		if child.Process == nil {
+			return
+		}
+		select {
+		case <-exited:
+			return
+		default:
+		}
+		// Let the probe's helper reap its bridge before stopping the probe itself.
+		// Keep half the parent's remaining cleanup time for the probe's own reap.
+		select {
+		case <-exited:
+			return
+		case <-time.After(time.Until(parentDeadline) / 2):
+		}
+		killGroup(child.Process.Pid)
+		select {
+		case <-exited:
+		case <-time.After(time.Until(parentDeadline)):
+			t.Error("the no-deadline test copy was not reaped by its parent's cleanup deadline")
+		}
+	})
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	bridgeParent = child.Process.Pid
+	go func() {
+		waitErr = child.Wait()
+		close(exited)
+	}()
+	testwait.Receive(t, "the no-deadline bridge fixture to exit after its product grace", exited)
+	output, err := os.ReadFile(printed.Name())
+	if waitErr != nil || err != nil ||
+		!strings.Contains(string(output), "--- PASS: TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace (") {
+		t.Fatalf("the no-deadline bridge fixture did not pass (%v; read output: %v):\n%s", waitErr, err, output)
 	}
 }
 

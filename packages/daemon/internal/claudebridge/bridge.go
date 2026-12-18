@@ -455,14 +455,15 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 // killed. It runs apart from the loop, so its timers need nothing of it (Run states the bounds).
 func (b *bridge) end(ctx context.Context, claude *os.Process, inputEnded, exited, stalled <-chan struct{}) {
 	var inputBound, killAt <-chan time.Time
-	grace := programbound.Of(&graceBound)
+	var inputGrace, killGrace time.Duration
 	terminate := func(why string) {
 		if killAt != nil {
 			return
 		}
 		b.log.Printf("%s: sending SIGTERM to Claude Code", why)
 		_ = claude.Signal(syscall.SIGTERM)
-		killAt = b.cfg.clock().After(grace)
+		killGrace = programbound.Of(&graceBound)
+		killAt = b.cfg.clock().After(killGrace)
 	}
 	done := ctx.Done()
 	for {
@@ -477,12 +478,13 @@ func (b *bridge) end(ctx context.Context, claude *os.Process, inputEnded, exited
 			terminate("Claude Code stopped reading its input")
 		case <-inputEnded:
 			inputEnded = nil
-			inputBound = b.cfg.clock().After(grace)
+			inputGrace = programbound.Of(&graceBound)
+			inputBound = b.cfg.clock().After(inputGrace)
 		case <-inputBound:
 			inputBound = nil
-			terminate(fmt.Sprintf("Claude Code is still running %v after its input ended", grace))
+			terminate(fmt.Sprintf("Claude Code is still running %v after its input ended", inputGrace))
 		case <-killAt:
-			b.log.Printf("Claude Code is still running %v after SIGTERM; killing it", grace)
+			b.log.Printf("Claude Code is still running %v after SIGTERM; killing it", killGrace)
 			_ = claude.Kill()
 			return
 		}
