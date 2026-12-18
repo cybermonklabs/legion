@@ -87,8 +87,25 @@ func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 	}
 }
 
-// Only a malformed reply is asked again: a provider's error, a refusal, a reply cut at its length
-// or a call past its bound ends the call on the first try.
+// A try whose Anthropic stream a proxy ended before its message_stop is a stream that broke, not
+// a refusal, so it is asked again as a malformed reply is, and the second try's answer is the
+// call's.
+func TestAStreamThatBrokeIsAskedAgain(t *testing.T) {
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: `{"rewritten":`, CutBeforeStop: true}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}},
+	)
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 2 || len(stand.Requests()) != 2 {
+		t.Fatalf("calls = %+v over %d requests, want one call of two tries", rewritten.Calls, len(stand.Requests()))
+	}
+}
+
+// Only a malformed reply or a stream that broke is asked again: a provider's error status, a
+// refusal, a reply cut at its length or a call past its bound ends the call on the first try.
 func TestOnlyAMalformedReplyIsAskedAgain(t *testing.T) {
 	for _, test := range []struct {
 		name  string

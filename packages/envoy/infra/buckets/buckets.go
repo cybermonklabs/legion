@@ -28,9 +28,9 @@
 //     writer's is open. It can only add a blocker: an empty census proves no process absent.
 //
 // --first-deployment adds one check to the proof, and replaces none of it: the server must hold
-// neither the notification stream, which every listener and envoy-dispatch create at their first
-// connect, nor any of the buckets. An empty server is no proof that no writer runs - a hub on a new
-// disk is empty while its old clients still run - so the inventory is required with it as without.
+// neither the notification stream, which a shared listener creates at its first connect, nor any
+// of the buckets. An empty server is no proof that no writer runs - a hub on a new disk is empty
+// while its old clients still run - so the inventory is required with it as without.
 //
 // A create that finds every bucket it names already there changes nothing, so it takes no proof:
 // it reads each bucket (missingBuckets), says that every one exists and exits 0. That lets a
@@ -619,8 +619,7 @@ func (f fence) prove(ctx context.Context, out io.Writer, js nats.JetStreamContex
 }
 
 // firstDeploymentBlockers is what keeps a server from being a first deployment's: the
-// notification stream, which every listener and envoy-dispatch create at their first connect, or
-// any copied bucket.
+// notification stream, which a shared listener creates at its first connect, or any copied bucket.
 func firstDeploymentBlockers(js nats.JetStreamContext) []string {
 	var blockers []string
 	for _, stream := range append([]string{bus.Stream}, prefixed(bus.CopiedBuckets())...) {
