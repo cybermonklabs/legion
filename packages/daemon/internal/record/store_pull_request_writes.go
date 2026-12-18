@@ -92,7 +92,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// which what the pull request remembers of its settled heads follows (on update cascade). The
 	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
 	// moves it to another. No task and no link is written: a row's task is the task whose branch it
-	// is on and its link the link its issue holds, each read at each read.
+	// is on and its link the link its issue holds, each read at each read. A row that merged stays
+	// merged, and keeps where it merged (merged_into_issue_base): GitHub merges a pull request once,
+	// so a write that says otherwise was read before the merge.
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
@@ -108,18 +110,23 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		generation = excluded.generation, snapshot = excluded.snapshot, statuses = excluded.statuses,
 		pushes = excluded.pushes, head_moves = excluded.head_moves, head_run = excluded.head_run,
 		review_seen = excluded.review_seen,
-		review_seen_at = excluded.review_seen_at, state = excluded.state, checked_head = excluded.checked_head,
+		review_seen_at = excluded.review_seen_at,
+		state = case when pull_requests.state = 'merged' then pull_requests.state else excluded.state end,
+		checked_head = excluded.checked_head,
 		mergeability = excluded.mergeability, merge_state = excluded.merge_state, reviews_requested = excluded.reviews_requested,
 		head_checks = excluded.head_checks, null_mergeable_reads = excluded.null_mergeable_reads,
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
-		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
+		conflicting_head = excluded.conflicting_head,
+		merge_sha = excluded.merge_sha,
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, forward_read = excluded.forward_read,
 		conflict_notice = excluded.conflict_notice,
-		merged_at = excluded.merged_at, merged_into_issue_base = excluded.merged_into_issue_base, merged_as_own = excluded.merged_as_own,
+		merged_at = excluded.merged_at,
+		merged_into_issue_base = case when pull_requests.state = 'merged' then pull_requests.merged_into_issue_base else excluded.merged_into_issue_base end,
+		merged_as_own = excluded.merged_as_own,
 		review_decision = excluded.review_decision,
-		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
-		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
+		stacked_check_base = case when excluded.state = 'merged' or pull_requests.state = 'merged' then pull_requests.stacked_check_base else '' end,
+		stacked_check_after = case when excluded.state = 'merged' or pull_requests.state = 'merged' then pull_requests.stacked_check_after end
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
