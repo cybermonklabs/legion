@@ -282,7 +282,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 
 	var answer stepModelsAnswer
-	var hold, turnEnded bool
+	var hold, turnEnded, startsSubagent bool
 	step := -1
 	switch {
 	case served.Subagent:
@@ -302,7 +302,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		if place > 0 {
 			served.Step, served.Place = step+1, place
 		}
-		answer, hold, turnEnded = s.answerAt(turn.tools, script, place)
+		answer, hold, turnEnded, startsSubagent = s.answerAt(turn.tools, script, place)
 	}
 
 	// A step its agent ends has its handoff record written before the call that completes it. A
@@ -330,7 +330,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if hold && s.peer != nil && !s.peer.awaitSettled(req.Context(), s.stopped) {
 		return
 	}
-	if served.Place == 2 {
+	if startsSubagent {
 		s.mu.Lock()
 		s.running++
 		s.mu.Unlock()
@@ -372,27 +372,28 @@ func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepMo
 }
 
 // answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
-// a turn that is no step's. It also says whether it waits for the step's handoff record first. It
-// says, too, whether it is the text that ends the turn of a step another fact ends.
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, stoppedTurnEnded bool) {
+// a turn that is no step's. It also says whether it waits for the step's handoff record first,
+// whether it is the text that ends the turn of a step another fact ends, and whether it starts the
+// step's subagent.
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, stoppedTurnEnded, subagent bool) {
 	switch {
 	case place == 1:
 		// One response of two content blocks under one id: what the turn is about to do, and the
 		// shell call it makes. A reader that counts blocks rather than responses counts this twice.
 		return s.blocks("tool_use",
 			anthropicText("I will run the scratch check of this step."),
-			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false, false
+			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false, false, false
 	case place == 2:
 		return s.blocks("tool_use",
-			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
+			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false, true
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
 		if script.verdict != "" {
 			completion["verdict"] = script.verdict
 		}
-		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false, false
 	default:
-		return s.text(stepModelsWaiting), false, place == 3
+		return s.text(stepModelsWaiting), false, place == 3, false
 	}
 }
 
@@ -699,6 +700,32 @@ func TestTheStandInGivesEachResponseItsOwnID(t *testing.T) {
 			t.Fatalf("the response names the model %q; want the served model %q", response.model, standinModel("omp"))
 		}
 	})
+}
+
+// TestAStandInSettlesOnlyOnceEverySubagentHasReported holds a step-models stand-in to waiting for
+// the report of every subagent its answers started before it reads as settled. A Claude Code
+// subagent that ends inside the turn that started it hands its report to the pane after that turn,
+// at a moment the machine's speed decides. Until then the pane holds no request and answers
+// nothing, so a stand-in that read that quiet as settled would let the peer's completion make its
+// start read beside the response of the report's turn.
+func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
+	t.Parallel()
+	quietSince := time.Now().Add(-2 * stepModelsAnswerDelay)
+	s := &stepModelsStandin{answered: quietSince, running: 1}
+	if s.settled() {
+		t.Fatalf("a stand-in quiet since %s, holding no request, with one subagent not reported, reads as settled; "+
+			"the turn that subagent's report starts is still to come", quietSince.Format(time.RFC3339Nano))
+	}
+	settled := make(chan bool, 1)
+	go func() { settled <- s.awaitSettled(t.Context(), make(chan struct{})) }()
+	// The report arrives, as readStepModelsTurn counts it in the turn that carries it, and the
+	// stand-in has been quiet long enough since.
+	s.mu.Lock()
+	s.running = 0
+	s.mu.Unlock()
+	if !<-settled {
+		t.Fatal("awaitSettled answered false once every subagent had reported and the stand-in was quiet")
+	}
 }
 
 // ---- the run: two issues, four driven panes, both real harnesses --------------------------------
@@ -1720,12 +1747,20 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
-	r.await(string(event.token)+" to sit idle with its stand-in settled", stepModelsWait, func() bool {
+	deadline := time.Now().Add(stepModelsWait)
+	for {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
-		return idle && pane.settled()
-	})
+		if idle && pane.settled() {
+			break
+		}
+		if time.Now().After(deadline) {
+			r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+				stepModelsWait, event.token, held.State, pane.where())
+		}
+		time.Sleep(testwait.Poll)
+	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
 		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
 	if status != http.StatusOK {
