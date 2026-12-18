@@ -175,16 +175,13 @@ bun_test(
 )
 
 # Job test-arm64: the frozen Kubernetes index and ways-back guide (`bun test
-# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the guides and the
-# index lines they held when they were frozen.
+# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the two files and
+# holds their lines.
 bun_test(
     name = "bun_test_kubernetes_guide_index_frozen",
     srcs = ["kubernetes-guide-index-frozen.test.ts"],
     bun_args = ["scripts/kubernetes-guide-index-frozen.test.ts"],
-    data = [
-        "testdata/kubernetes-guide-index-frozen.txt",
-        "//:reads_scripts_guides",
-    ],
+    data = ["//:reads_scripts_guides"],
     directory = "",
     script = None,
 )
