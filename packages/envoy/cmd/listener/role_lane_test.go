@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -109,13 +110,10 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 
 // startRoleLaneListeners starts one listener binary per machine id against uri, with env added to
 // each one's environment, and waits until every one is healthy. Each one's output is logged when the
-// test fails. The binary is the held-bounds build (heldBoundsListenerBinary): the rows judge what
-// the lanes forward and store, not how soon a route answers, and on the production build a loaded
-// runner spent a holder's registration budget first, so the row failed at its setup with "status
-// 503: … the message bus did not answer: … context deadline exceeded".
+// test fails.
 func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs ...string) []*listenerProcess {
 	t.Helper()
-	binary := heldBoundsListenerBinary(t)
+	binary := cmdtest.Build(t, "envoy-listener")
 	listeners := make([]*listenerProcess, len(machineIDs))
 	for i, machineID := range machineIDs {
 		listeners[i] = startListenerProcess(t, binary, uri, machineID, env...)
@@ -134,13 +132,48 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 }
 
 // claimRoleThrough registers a session as Oh My Pi does, asking for the consumer its messages are
-// relayed from, through listener, has it claim role, and returns its id.
+// relayed from, through listener, has it claim role, and returns its id. Each post is sent again
+// while the listener answers it 503 with its error opening with busUnansweredPrefix, as a
+// deployed client sends again the answer it reads as the message bus not answering
+// (isBusUnanswered, packages/envoy-client/src/transport.ts): the route's budget, 5 s for the
+// registration, is production's, and on a loaded runner one attempt spent it before its bus reads
+// did and the row failed at its setup with "/v1/interests/subscribe: status 503 … the message bus
+// did not answer: … context deadline exceeded". Both posts write again what a first post that
+// landed wrote: the registration is the session's heartbeat (holderRegistration), and the claim
+// is the same session's.
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
-	postListener(t, listener.port, "/v1/interests/subscribe", holderRegistration(sessionID))
-	postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
+	postAsAClient(t, listener, "/v1/interests/subscribe", holderRegistration(sessionID))
+	postAsAClient(t, listener, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
 	return sessionID
+}
+
+// postAsAClient posts body to listener's path as the test's shared-token caller until the
+// listener answers 200, sending it again while the answer is the 503 a deployed client reads as
+// the message bus not answering (busUnanswered), within the test's bound, and fails t on any other
+// answer.
+func postAsAClient(t *testing.T, listener *listenerProcess, path, body string) {
+	t.Helper()
+	testwait.Until(t, "the listener on port "+strconv.Itoa(listener.port)+" to answer "+path+" 200", func() (string, bool) {
+		status, answer := callListener(t, listener.port, http.MethodPost, path, body)
+		if status == http.StatusOK {
+			return "", true
+		}
+		if !busUnanswered(status, answer) {
+			t.Fatalf("%s: status %d: %s", path, status, answer)
+		}
+		return fmt.Sprintf("status %d: %s", status, answer), false
+	})
+}
+
+// busUnanswered reports whether a listener's answer of status and body is the 503 whose error
+// opens with busUnansweredPrefix, which a deployed client sends again (isBusUnanswered).
+func busUnanswered(status int, body string) bool {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	return status == http.StatusServiceUnavailable && json.Unmarshal([]byte(body), &answer) == nil && strings.HasPrefix(answer.Error, busUnansweredPrefix)
 }
 
 // holderRegistration is the registration body a role lane holder posts to
@@ -176,7 +209,10 @@ func holderRegistration(sessionID string) string {
 // A caller calls it once the listeners have started, so that cleanup runs before theirs (cleanups
 // run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
 // fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
-// stopped the loop, which is then what ended the renewal's request.
+// stopped the loop, which is then what ended the renewal's request. A renewal answered the 503 a
+// deployed client reads as the message bus not answering (busUnanswered) is not a failure: such a
+// client registers again at its next heartbeat, as the loop does, and a renewal that lands within
+// session.LiveWindow keeps the holder live.
 func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -222,7 +258,7 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 	if err != nil {
 		return fmt.Errorf("read the answer: %w", err)
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK && !busUnanswered(response.StatusCode, string(answer)) {
 		return fmt.Errorf("status %d: %s", response.StatusCode, answer)
 	}
 	return nil
