@@ -35,11 +35,11 @@ func GithubCISubject(owner, repo, kind string) string {
 // of the stream reads every field GitHub sent; the summary names the action, the repository, the
 // job or the run, and its status. The dedupe key is the GitHub lane's, github.<delivery>.
 func GithubCIEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
-	summary := workflowJobSummary(input.Body)
+	summary := workflowJobSummary
 	if input.Event == GithubWorkflowRun {
-		summary = workflowRunSummary(input.Body)
+		summary = workflowRunSummary
 	}
-	item := githubCIEnvelope(input, summary)
+	item := githubCIEnvelope(input, summary(input.Body))
 	item.Payload = string(raw)
 	return item
 }

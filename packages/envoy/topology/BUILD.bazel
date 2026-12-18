@@ -24,7 +24,6 @@ go_test(
     ],
 )
 
-# The readings the CI events row is sized from, which the webhook route's size test reads.
 exports_files(
     ["testdata/ci-events-readings.json"],
     visibility = ["//packages/envoy/internal/webhook:__pkg__"],

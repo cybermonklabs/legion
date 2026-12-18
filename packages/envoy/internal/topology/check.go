@@ -552,8 +552,8 @@ type Rule struct {
 	// row's configuration that omits the key, or nil where the server omits the key itself.
 	Default json.RawMessage
 	// refused is why Apply leaves held, the hub's value of a RuleServerDefault key, rather than set
-	// the key back to Default: nats-server refuses that change in place, or Default is a lower
-	// limit. It is "" where Apply sets the key back, and nil for a key Apply always sets back.
+	// the key back to Default: nats-server refuses that change in place. It is "" where Apply sets
+	// the key back, and nil for a key Apply always sets back.
 	refused func(held json.RawMessage) string
 }
 
@@ -587,23 +587,6 @@ func (rule Rule) refusedOff(refusal string) Rule {
 // difference, quoting the server's refusal.
 func (rule Rule) refusedAlways(refusal string) Rule {
 	rule.refused = func(json.RawMessage) string { return serverRefuses(refusal) }
-	return rule
-}
-
-// refusedLower is rule for a limit whose default is lower than the hub's value, where a value of 0
-// or less, or none, is no limit, the highest: Apply refuses to lower it, for the reason lowered.
-func (rule Rule) refusedLower(lowered string) Rule {
-	var limit int64
-	if json.Unmarshal(rule.Default, &limit) != nil {
-		panic("the default of a limit is no integer: " + string(rule.Default))
-	}
-	rule.refused = func(held json.RawMessage) string {
-		var deployed int64
-		if held != nil && json.Unmarshal(held, &deployed) != nil {
-			return lowered
-		}
-		return refusedIf(lowers(limit, deployed), lowered)
-	}
 	return rule
 }
 
