@@ -479,8 +479,8 @@ The proxy starts before the servers, since both serve its origin, so A's and B's
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
 `DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
-It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
-Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
+It runs the `*.multiprocess.e2e.ts` specs but the two sign-in specs below, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
+Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in specs run only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
@@ -562,20 +562,23 @@ The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
 On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
 The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+The harness does not enable RUM for the OIDC sign-in specs or when B runs a release's server binary.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
-both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
+both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only the
+sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`,
+and the verified GitHub specs run then.
 Both servers admit the Workspace domain `example.com` (`DISPATCH_SIGNIN_DOMAIN`), as production does, with the issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`).
 `e2e/refused-sign-in.ts` makes the issuer refuse one person, as Google refuses a suspended or deleted account: `refuseRefresh` has it refuse every refresh token it issued that person so far, and `ageConfirmation` dates the person's last confirmation back, so Dispatch asks the issuer about them at their next request.
-The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
-The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
+`e2e/signin.multiprocess.e2e.ts` starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
+`e2e/refused-sign-in.multiprocess.e2e.ts` has that person make a personal token in Settings and sign out: once the issuer refuses her, the token answers `401 MEMBERSHIP_HELD`, and it answers again once she signs in again.
+The command names the sign-in specs alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
 ```bash
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts
+  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts \
+  e2e/refused-sign-in.multiprocess.e2e.ts
 ```
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
@@ -654,7 +657,7 @@ bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packa
 
 `--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
 CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
-The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
+The sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`, stay in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names them (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
 
@@ -1445,14 +1448,15 @@ leave the row in `chromium`, where its phone assertions fail at the desktop widt
 than passing unseen.
 
 `signInSpecs`:
-The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
-people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
-spec, which signs in through dev sign-in, runs only without it.
+The two sign-in specs of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts),
+`signin.multiprocess.e2e.ts` and `refused-sign-in.multiprocess.e2e.ts`, whose servers sign
+people in through the dev OIDC issuer alone: they run only then, and every other multiprocess
+spec, which signs in through dev sign-in, runs only without them.
 
 `verifiedGithubSpecs`:
 The UI, ACCOUNT and CACHE specs of the verified GitHub profile (above, "The verified GitHub
 profile"): they run in the chromium project of DISPATCH_E2E_SIGNIN=oidc alone, beside the
-sign-in spec, and every other project ignores them, so none of their rows runs, or is skipped,
+sign-in specs, and every other project ignores them, so none of their rows runs, or is skipped,
 in an ordinary profile.
 
 `twoProcessWitnessSpecs`:
@@ -1596,9 +1600,10 @@ unknown and a governed row's single action between 30 s and 45 s has been measur
 Move it only on a measurement of the same shape.
 
 `multiprocessProjects`:
-Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
-verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
-two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
+Two-process mode's one project: the multiprocess specs, in Chromium, the two sign-in specs
+(`signInSpecs`) and the verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every
+other one without it, the two-builds spec among them only where the run names a B (`namesBuildB`
+in `e2e/playwright.config.ts`),
 and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
 of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.

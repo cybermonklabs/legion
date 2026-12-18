@@ -10,7 +10,8 @@
  * with the dev issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`), so what
  * Dispatch does once Google refuses a person's refresh is what they do once the issuer refuses one
  * (`e2e/refused-sign-in.ts`). A build `DISPATCH_E2E_BINARY_B` names that predates that setting
- * refuses to start here. The specs that run then are `e2e/signin.multiprocess.e2e.ts` and the
+ * refuses to start here. The specs that run then are the sign-in specs,
+ * `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`, and the
  * verified GitHub profile (`verifiedGithubSpecs`, e2e/configurations.ts), whose people each sign
  * in through the issuer as a verified issuer and subject of their own, queued at the issuer's
  * `/_dev/sign-in-as` (`e2e/verified-identity.ts`): the subject is the fixture's, never one derived
@@ -50,8 +51,9 @@ function resolveSignIn(): HarnessSignIn {
   }
   if (harnessProcessCount !== 2) {
     throw new Error(
-      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: its one spec starts a sign-in on " +
-        "Dispatch A and completes it on B. Run `DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess`."
+      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: e2e/signin.multiprocess.e2e.ts " +
+        "starts a sign-in on Dispatch A and completes it on B. Run " +
+        "`DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess`."
     );
   }
   return "oidc";

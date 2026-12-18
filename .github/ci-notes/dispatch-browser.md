@@ -146,8 +146,9 @@ A job's `bun install` step, which the publish replaced, stays inside the figure 
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
-The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
+The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in rows in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
+The sign-in step's 13 s predates its second spec, whose one row took 4.2 s on a developer's machine ([its section](#multiprocess-sign-in)): 436 s with it, and 436 x 1.15 = 501 s, under the bound below.
+The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in specs (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts e2e/refused-sign-in.multiprocess.e2e.ts`).
 The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
@@ -1183,7 +1184,7 @@ fails fails the leg, and the trace it carries is of its one attempt, which the c
 
 ## Multiprocess rows
 
-The browser target runs the [two-builds rows](#two-builds), [dashboard rows](#multiprocess-dashboard) and [sign-in row](#multiprocess-sign-in) in that order.
+The browser target runs the [two-builds rows](#two-builds), [dashboard rows](#multiprocess-dashboard) and [sign-in rows](#multiprocess-sign-in) in that order.
 Its [Bazel budget](#bazel-budgets) accounts for those three parts together.
 
 The browser suite's two-process mode (packages/dispatch/e2e/harness-processes.ts): two
@@ -1390,7 +1391,9 @@ apt source, which it carried only because that source's index intermittently fai
 `apt-get update`.
 
 The fonts are not needed: the specs of the two jobs that run this step for two processes are every *.multiprocess.e2e.ts there is --
-coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job, and
+coedit, cross-build, define-lost-answer, document-delete-outlived-room, document-delete-stale-readers,
+read-marker-disk-stall, refused-sign-in, schema-switch, signin, task-comment-drawing and two-builds
+today in the multiprocess job, and
 concurrent-witness in the two-process witness job
 (`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
 one joins without an edit here) -- and they run
@@ -1481,14 +1484,18 @@ included, it is skipped. The runner's own cc builds it.
 ## Multiprocess sign-in
 
 Both processes sign people in through the dev OIDC issuer (DISPATCH_E2E_SIGNIN=oidc,
-e2e/harness-signin.ts) under the Workspace domain, as production does, and its one spec starts a
+e2e/harness-signin.ts) under the Workspace domain, as production does. Its first spec starts a
 sign-in on A and completes it on B, then signs out a person the issuer refuses until she signs in
-again. B serves A's build, which this spec does not tell apart.
+again; its second, e2e/refused-sign-in.multiprocess.e2e.ts, has that person make a personal token,
+sign out, and see the token held once the issuer refuses her and work again once she signs in
+again. B serves A's build, which these specs do not tell apart.
 Its Postgres is a second one the harness starts from the same image.
-Its run in e2e/multiprocess-run.sh names e2e/signin.multiprocess.e2e.ts: the OIDC profile also
+Its run in e2e/multiprocess-run.sh names those two specs: the OIDC profile also
 selects the verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecs`),
 which run in //packages/dispatch:e2e_verified_github, the [verified GitHub job](#verified-github-rows)'s
 target, and not in this job's budget.
+The second spec's one row took 4.2 s on a developer's machine (2026-12-18), inside the sign-in
+step's two-minute floor above.
 
 ## Multiprocess traces
 

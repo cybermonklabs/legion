@@ -32,7 +32,8 @@ import { verifiedClaims } from "./verified-identity";
  *  only for a person whose `/auth/whoami` answered (AuthGate). */
 const next = "/settings";
 
-// The one spec of DISPATCH_E2E_SIGNIN=oidc, where the servers mount no dev sign-in route at all
+// One of the two sign-in specs of DISPATCH_E2E_SIGNIN=oidc, with
+// e2e/refused-sign-in.multiprocess.e2e.ts, where the servers mount no dev sign-in route at all
 // (e2e/harness-signin.ts), so the default context's sign-in has nothing to mint at. Each row
 // opens its own context and signs in through the issuer, which is its whole subject.
 test.use({ signedIn: false });
