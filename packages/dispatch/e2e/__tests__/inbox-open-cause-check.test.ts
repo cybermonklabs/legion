@@ -899,13 +899,13 @@ test("a body read from the response's first byte holds its transfer, which the p
 });
 
 test("a body read that starts once the transfer has ended counts beside it in full", () => {
-  // Press 319.4 ms: the 200 ms transfer runs from 35.5 to 235.5 ms, the 50 ms body read from
-  // 235.5 to 285.5 ms.
+  // Press 469.4 ms: the 200 ms transfer runs from 35.5 to 235.5 ms, the 200 ms body read from
+  // 235.5 to 435.5 ms, so counting only one of the two leaves 200 ms, past the tolerance, unheld.
   expect(
-    partSums(candidateProfileWith({ bodyReadMs: 50, pressMs: 319.4, transferMs: 200 }))
+    partSums(candidateProfileWith({ bodyReadMs: 200, pressMs: 469.4, transferMs: 200 }))
   ).toEqual([]);
   // The same press with no transfer: nothing holds 35.5 to 235.5 ms.
-  expect(partSums(candidateProfileWith({ bodyReadMs: 50, pressMs: 319.4, transferMs: 0 }))).toEqual(
-    [{ rule: "part-sum", where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1` }]
-  );
+  expect(
+    partSums(candidateProfileWith({ bodyReadMs: 200, pressMs: 469.4, transferMs: 0 }))
+  ).toEqual([{ rule: "part-sum", where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1` }]);
 });
