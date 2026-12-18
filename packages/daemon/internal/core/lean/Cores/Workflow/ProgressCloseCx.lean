@@ -12,17 +12,19 @@ is in the finding's configuration, and the issue, which wants agents, has an ope
 (`¬ Progressing`). Every state is decided by the kernel (`decide +kernel`); the needs' rank is given where a task needs
 another.
 
-- `cx_mergeAtClosedPull`: the merge at rest on a closed pull request. `fact_mergeAtClosedPull` reaches it by one fact,
-  the merger's report, from a state with a next move (M3), so `factKeepsProgress_false : ¬ FactKeepsProgress step`.
-- `cx_pullMovedAfterPass`, `cx_finishedAttesterUncovered`, `cx_ownAttestationStale` (one implementing task),
-  `cx_ownAttestationStale_gate` (the merge task at its gate and its input wait for each other; `gate_cycle` gives both
-  waits, and neither has a next move), `cx_approvalNotAtHead`, `cx_gateUnreadable`, `cx_workNotStanding`.
+- `cx_mergeAtClosedPull`: the merge at rest while the issue holds no pull request (neither open, merged nor closed).
+  `fact_mergeAtClosedPull` reaches it by one fact, the merger's report, from a state with a next move (M3), so
+  `factKeepsProgress_false : ¬ FactKeepsProgress step`.
+- `cx_pullMovedAfterPass`, `cx_finishedAttesterUncovered`, `cx_ownAttestationStale` (one implementing task, which the
+  stale-evidence rerun skips), `cx_approvalNotAtHead`, `cx_gateUnreadable`, `cx_workNotStanding`.
+  `ProgressCloseCx3.lean` holds the other cases the rerun leaves (an attester that implements and failed itself, one
+  on main, a current pass with no read head).
 - One fact from a state with a next move reaches each of these: `fact_pullMovedAfterPass` and
   `fact_approvalNotAtHead` (the answer of a read that was due, M4), `fact_gateUnreadable` (a re-admission, from M4).
-  The read answer that reached the merge task's deadlock is no longer a write: that read is not due.
-- `gate_stale_control`: the merge task's deadlock needs its join to read the input's new head. Where its join is
-  stale, the settle rejoins the merge task (M5), and every open task has a next move. `read_after_return_control`: a
-  read of the merge task answered after its need returned leaves no deadlock either.
+- `gate_rerun_control`: the merge task at its gate and its input wait for each other in `gateDeadlock` (`gate_cycle`,
+  `gate_no_moves`), and the close's stale-evidence rerun (LEGION 2026-12-18 07:39Z) rejoins the merge task (M5), so
+  every open task has a next move. `gate_stale_control`: where the merge task's join is stale the settle rejoins it
+  too. `read_after_return_control`: a read of the merge task answered after its need returned leaves no deadlock.
 - `closeProgress_false : ¬ CloseProgress step`.
 
 Each docstring says what the copy does and whether a fact the engine can apply reaches the configuration (a copy
@@ -108,11 +110,13 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | startReady hu => exact fun hm => (h _ hm).1 hu.idle
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and the
-issue's own pull request is neither open nor merged: M7's notices need another phase or a merged pull request, M8 an
-open one, and M6 for an unstarted task and M9 need it at place 0, where no step, so no merge, stands. -/
+issue's own pull request is neither open, nor merged, nor closed: M7's notices need another phase or a merged or closed
+pull request, M8 an open one, and M6 for an unstarted task and M9 need it at place 0, where no step, so no merge,
+stands. -/
 theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hM : phaseAt t = Merging) (hOp : s.pullRequest.state ≠ PullRequestOpen)
-    (hMg : s.pullRequest.state ≠ PullRequestMerged) : ¬ NextMove reaches s t := by
+    (hMg : s.pullRequest.state ≠ PullRequestMerged) (hCl : s.pullRequest.state ≠ PullRequestClosed) :
+    ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
   have hnp : t.state ≠ TaskPassed := by rw [hs]; decide +kernel
@@ -137,6 +141,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestElsewhere _ hp _ => exact absurd (hM.symm.trans hp) (by decide +kernel)
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => exact hMg hm
+    | pullRequestClosed _ _ hc => exact hCl hc
     | reviewRound _ hp _ => exact absurd (hM.symm.trans hp) (by decide +kernel)
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu =>
@@ -167,10 +172,11 @@ def reviewPlain : LineStep := { (default : LineStep) with phase := Reviewing, ro
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
-/-! ## The merge at rest on a closed pull request (`MergeAtClosedPull`) -/
+/-! ## The merge at rest on a pull request the record does not hold (`MergeAtClosedPull`) -/
 
 /-- Task `m` of an issue in generation 3 stands idle at its merge, the only step of its line; the run of the merger is
-open at place 1 in the generation and is the generation's run of entry 1; the issue's own pull request is closed. -/
+open at place 1 in the generation and is the generation's run of entry 1; the issue's own pull request is neither
+open, nor merged, nor closed (its state is empty: the record holds no pull request of the issue). -/
 def mergeTask : Task := { (default : Task) with id := "m", line := [mergeStep], «at» := 1, state := TaskRunning }
 
 def mergerRun : Run :=
@@ -184,7 +190,7 @@ def mergerOpenRun : OpenRun :=
 def mergeOwed : State :=
   { (default : State) with
     generation := 3, owner := "L-1/architect", tasks := [mergeTask], runningAgentsKnown := true, lastEffect := 2,
-    pullRequest := { (default : PullRequest) with state := PullRequestClosed, head := "hp" },
+    pullRequest := { (default : PullRequest) with head := "hp" },
     runs := [mergerRun], openRuns := [mergerOpenRun] }
 
 /-- After it reported: the merger's row of place 1 is completed at 200 with the report's claim, commit and record, the
@@ -208,13 +214,15 @@ def mergeFact : List Act := [.event (NewReport 200 mergerReport)]
 /-- The close leaves the merge at rest as it is. -/
 theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] = mergeAtRest := by decide +kernel
 
-/-- **Copy defect (the merge at rest on a closed pull request).** Task `m` stands idle at its merge, the merger's run
-is open at that place in the generation, its row is completed, and the issue's own pull request is closed. The close
-changes nothing: the settle keeps the run (its task stands idle at its place, `runOver`), no pass of the settle moves a
-task idle at its merge, and no agent waits. No case of `NextMove` reads the configuration: the report is taken (M3
-needs it owed), M8 needs the pull request open, M7's merge notices need it merged. A fact reaches it:
-`fact_mergeAtClosedPull`, the merger's report, which `report` takes and which moves nothing (`Step.lean:663-680` has
-no branch for `Merging`). -/
+/-- **Copy defect (the merge at rest on a pull request the record does not hold).** Task `m` stands idle at its merge,
+the merger's run is open at that place in the generation, its row is completed, and the issue's own pull request is
+neither open, nor merged, nor closed. The close changes nothing: the settle keeps the run (its task stands idle at its
+place, `runOver`), no pass of the settle moves a task idle at its merge, and no agent waits. No case of `NextMove` reads
+the configuration: the report is taken (M3 needs it owed), M8 needs the pull request open, M7's merge notices need it
+merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. A fact reaches
+it: `fact_mergeAtClosedPull`, the merger's report, which `report` takes and which moves nothing (`Step.lean:673-690`
+has no branch for `Merging`). Whether the engine can stand a task at its merge while the issue holds no pull request is
+read from no Go code here. -/
 theorem cx_mergeAtClosedPull :
     Inv mergeAtRest ∧ Inv (closeFact step mergeAtRest 300 []) ∧ CloseOK step 300 [] mergeAtRest ∧
       ¬ NoMergeAtClosedPull (closeFact step mergeAtRest 300 []) ∧
@@ -224,7 +232,7 @@ theorem cx_mergeAtClosedPull :
     by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The fact that leaves the merge at rest.** From `mergeOwed`, which keeps the invariant and where task `m` has M3
 (its report is owed), the merger's report meets the fact's contract (`FactActs`); `report` takes it (the row is
@@ -241,8 +249,8 @@ theorem fact_mergeAtClosedPull :
   · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.1
   · rw [hf, ← mergeAtRest_close]; exact cx_mergeAtClosedPull.2.2.2.2
 
-/-- **Progress over a fact is false over the copy**: the merger's report while the issue's own pull request is
-closed (`fact_mergeAtClosedPull`), its close with no engine acts (`mid = []`). -/
+/-- **Progress over a fact is false over the copy**: the merger's report while the issue holds no pull request
+(`fact_mergeAtClosedPull`), its close with no engine acts (`mid = []`). -/
 theorem factKeepsProgress_false : ¬ FactKeepsProgress step := by
   intro h
   obtain ⟨hI, -, hF, -, -, hP⟩ := fact_mergeAtClosedPull
@@ -329,13 +337,16 @@ def testerFinished : State :=
 /-- `b` needs `a`. -/
 def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 
-/-- **Copy defect (an attester finished before its input passed again).** Task `a` passed again at `h1`; its tester
-`b` is done and attests `a` at `h0`. The close changes nothing: `finishAttested` skips `a` (`taskAttested` reaches `b`,
-which does not cover `a` at `h1`), the settle's loop rejoins no done task, and `returnLacking` does not return `a`
-(its read stands and lacks nothing). `WaitsFor.attester` needs the attester open, so `a` has no next move. Read from the
-code: a fact reaches it. `b` finishes only once `a` is done (`inputsDone`), and a later failure that names `a`, such as
-the merge's review rejecting it (`returnAttested`, then `returnInputs`, whose `revocable` takes a done task), returns
-`a` to its implementation; `a` passes again at a new head, and no pass rejoins the done `b`. -/
+/-- **Copy defect (a done attester whose evidence went stale).** Task `a` passed again at `h1`; its tester `b` is done
+and attests `a` at `h0`; `b`'s one input `a` passed its steps, so `a` waits for no input through `b`
+(`WaitsFor.throughFinished` needs one that has not passed). The close changes nothing: `finishAttested` skips `a`
+(`taskAttested` reaches `b`, which does not cover `a` at `h1`), the settle's pass rejoins no done task, and
+`returnLacking` does not return `a` (its read stands and lacks nothing). `WaitsFor.attester` needs the attester open, so
+`a` has no next move. Read from the code: a fact reaches it. `b` finishes only once `a` is done (`inputsDone`), and a
+later failure that names `a`, such as the merge's review rejecting it (`returnAttested`, then `returnInputs`, whose
+`revocable` takes a done task), returns `a` to its implementation; `a` passes again at a new head, and no pass rejoins
+the done `b`. The done attester's rerun (`rerunDone`, LEGION 2026-12-18 15:08Z, not in the copy this file reads) is the
+fix. -/
 theorem cx_finishedAttesterUncovered :
     Inv testerFinished ∧ Inv (closeFact step testerFinished 300 []) ∧ CloseOK step 300 [] testerFinished ∧
       FinishedAttesterUncovered (closeFact step testerFinished 300 []) ∧
@@ -344,7 +355,7 @@ theorem cx_finishedAttesterUncovered :
   rw [hc]
   refine ⟨by inv_dec testerRank, by inv_dec testerRank, closeOK_nil (by decide +kernel) (by decide +kernel),
     ⟨inputAgain, doneTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-      AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
+      AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
   exact not_progressing_of (t := inputAgain) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
@@ -363,19 +374,24 @@ def selfStale : State :=
     evidence := [{ (default : Attestation) with
       task := "a", attester := "a", position := 2, sourceHead := "h0", readHead := "r0", verdict := VerdictPass }] }
 
+/-- The close leaves `selfStale` as it is. -/
+theorem selfStale_close : closeFact step selfStale 300 [] = selfStale := by decide +kernel
+
 /-- **Invariant gap (one implementing task whose own attestation went stale).** Task `a` passed at `h1`, its own head
-read, while its own test's evidence attests it at `h0`. The close changes nothing: `finishAttested` skips `a` (its own
-attestation is not covered), and `returnLacking` does not return it (its read stands, and `containsAttestationHeads`
-reads only the evidence of `a`'s implementation inputs, of which it has none). Read from the code: no fact reaches it.
-The copy moves `a`'s passed head only where `a` passes its last implementation place (`passAttested`, `implemented`),
-after which `a` enters its test again (`moveOn`), and a passing report there keeps evidence at the new passed head
-(`attestationsKept` reads it through `completionInputs`), of a raised entry, which `putAttestation` keeps. -/
+read, while its own test's evidence attests it at `h0`. The close changes nothing (`selfStale_close`): `finishAttested`
+skips `a` (its own attestation is not covered), the stale-evidence rerun skips it because it implements (`RerunSkips`;
+`rejoinAttester` returns at once for a task that implements), and `returnLacking` does not return it (its read stands,
+and `containsAttestationHeads` reads only the evidence of `a`'s implementation inputs, of which it has none). Facts the
+copy's contract accepts reach it only through two acts wider than the Go: a re-admission that carries an owed start
+with no open run, and an open run in no run row, so the report of `a`'s test writes its pass at entry 0 and
+`putAttestation` keeps the older pass. No run of the engine reaches it; the invariant that excludes it is that each
+passed implementing task holds its own current pass at each attesting place, which the copy keeps by hypothesis, read
+from the code (`a`'s own report is the only writer of that row and writes `a`'s current passed head). -/
 theorem cx_ownAttestationStale :
     Inv selfStale ∧ Inv (closeFact step selfStale 300 []) ∧ CloseOK step 300 [] selfStale ∧
       OwnAttestationStale (closeFact step selfStale 300 []) ∧
       ¬ Progressing (fun _ => True) (closeFact step selfStale 300 []) := by
-  have hc : closeFact step selfStale 300 [] = selfStale := by decide +kernel
-  rw [hc]
+  rw [selfStale_close]
   refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
     by decide +kernel, ?_⟩
   exact not_progressing_of (t := staleSelf) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -426,32 +442,32 @@ theorem gate_no_moves (reaches : Notice → Prop) :
   ⟨(no_move_all (by decide +kernel) _ · (by decide +kernel)),
     (no_move_all (by decide +kernel) _ · (by decide +kernel))⟩
 
-theorem gateDeadlock_close : closeFact step gateDeadlock 300 [] = gateDeadlock := by decide +kernel
+/-- The merge task `m` after the close's rerun rejoined it: it waits for its join at its review, its pass and join
+attempt raised. -/
+def rerunMerge : Task := { gateMerge "h1" with wait := WaitJoin, pass := 1, joinAttempt := 1 }
 
-/-- **Invariant gap (the merge task's review went stale: a deadlock).** The merge task `m` waits at its gate; its review
-attested its input `t` at `h0`; `t` passed again at `h1` and the read of its own head stands; `m`'s join reads `t` at
-`h1`. The gate waits for `t` to be done, and `t`'s finish waits for `m` to cover it (`gate_cycle`); neither has a next
-move (`gate_no_moves`). The close changes nothing: `finishAttested` skips `t` (`m` does not cover it), the settle's
-loop finds `m`'s work standing, its join current and its approval at its head and moves it on, and its gate stays shut
-on `t`; `returnLacking` returns neither (`t`'s read lacks nothing; `m` implements nothing and is not unreadable).
+/-- **The control of the stale-evidence rerun (LEGION 2026-12-18 07:39Z).** In `gateDeadlock` neither task has a next
+move (`gate_no_moves`). Its close rejoins `m`, which implements nothing and is not on main, because its own evidence for
+`t` attests `t` at `h0`, not at `t`'s passed head `h1` (`StaleEvidence.settle_rejoins_stale`): `m` waits for its join
+(M5), and `t` waits for its attester `m` (M6). The same deadlock with `m` on main, which the rerun skips, stays
+(`ProgressCloseCx3.cx_mainGate`). -/
+theorem gate_rerun_control :
+    Inv gateDeadlock ∧ (closeFact step gateDeadlock 300 []).tasks = [gateInput, rerunMerge] ∧
+      ∀ reaches, Progressing reaches (closeFact step gateDeadlock 300 []) := by
+  have hl : (closeFact step gateDeadlock 300 []).tasks = [gateInput, rerunMerge] := by decide +kernel
+  refine ⟨by inv_dec gateRank, hl, fun reaches => ?_⟩
+  have hm : NextMove reaches (closeFact step gateDeadlock 300 []) rerunMerge :=
+    NextMove.join (by decide +kernel) (by decide +kernel)
+  intro _ x ⟨hx, _⟩
+  rw [hl, List.mem_cons, List.mem_singleton] at hx
+  rcases hx with rfl | rfl
+  · refine NextMove.waitsOn (u := rerunMerge) (Or.inl (by decide +kernel)) ?_ hm
+    exact WaitsFor.attester (x := "t") (by rw [hl]; decide +kernel) (by decide +kernel) (by decide +kernel)
+      AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  · exact hm
 
-Where `m`'s join still reads `t` at `h0`, as `t`'s pass again leaves it, the settle rejoins `m` (M5,
-`gate_stale_control`), and its next review attests `t` at `h1`. Read from the code, not proved: the copy's events do not
-make `m`'s join read `h1` while it waits at its gate (a join answer leaves `m` at its review, whose next approval
-writes evidence at `h1`, `approveAttestation`; a late review that carries a read rewrites the join but completes a row
-that requests changes, which the settle rejoins). The read answer that reached it is no longer a write (below). -/
-theorem cx_ownAttestationStale_gate :
-    Inv gateDeadlock ∧ Inv (closeFact step gateDeadlock 300 []) ∧ CloseOK step 300 [] gateDeadlock ∧
-      OwnAttestationStale (closeFact step gateDeadlock 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step gateDeadlock 300 []) := by
-  rw [gateDeadlock_close]
-  refine ⟨by inv_dec gateRank, by inv_dec gateRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    by decide +kernel, ?_⟩
-  exact not_progressing_of (t := gateMerge "h1") (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (gate_no_moves _).2
-
-/-! The read answer of `m` reading `t` at `h1`, which took `gateState "h0"` to `gateDeadlock`, is no longer a write:
-`m`'s read is not due (its need `t` is not done), and `EngineWrite.readAnswer` takes only a due read. -/
+/-! `m`'s read answer at `h1`, which took `gateState "h0"` to `gateDeadlock`, is no longer a write: `m`'s read is not
+due (its need `t` is not done), and `EngineWrite.readAnswer` takes only a due read. -/
 
 /-- `m` after the settle rejoined it: it waits for its join at its review, its pass and join attempt raised. -/
 def rejoinedMerge : Task :=
@@ -717,8 +733,8 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms gate_cycle
 /-- info: 'Workflow.Progress.Close.Cx.gate_no_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_no_moves
-/-- info: 'Workflow.Progress.Close.Cx.cx_ownAttestationStale_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_ownAttestationStale_gate
+/-- info: 'Workflow.Progress.Close.Cx.gate_rerun_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_rerun_control
 /-- info: 'Workflow.Progress.Close.Cx.gate_stale_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_stale_control
 /-- info: 'Workflow.Progress.Close.Cx.read_after_return_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

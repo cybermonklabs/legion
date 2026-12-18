@@ -3,6 +3,7 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.C5
+import Cores.Workflow.SettleAttest
 
 /-!
 # What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
@@ -564,14 +565,68 @@ theorem Fields.releaseFree {st : Stepping} {i : Nat} (h : Fields a st) : Fields 
 theorem Fields.releaseHeld {st : Stepping} {i : Nat} (h : Fields a st) : Fields a (releaseHeld st i) :=
   Fields.rememberHeldRetroAgent (Fields.holdsStart (Fields.released h))
 
+/-! ## The rows a release writes: the released task's alone -/
+
+theorem rowOf_agentRows (rows : List Row) (t : Task) (step : LineStep) {x : String} (hx : t.id ≠ x) (p : Int64)
+    (r : String) : rowOf (agentRows rows t step) x p r = rowOf rows x p r := by
+  unfold agentRows
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true] at h
+    have hk := (rowOf_key h.1.1.2).1
+    exact SettleAttest.rowOf_putRow_ne (by show (rowOf rows t.id t.«at» step.role).1.task ≠ x; rw [hk]; exact hx) p r
+  · rfl
+
+theorem rows_remember (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    (rememberRunningAgent q t step claim).s.rows = q.s.rows := by
+  obtain ⟨ra, h⟩ := rememberRunningAgent_eq q t step claim
+  rw [h]
+
+theorem rows_takeMerge (Y : Stepping) (t : Task) (step : LineStep) (claim : String) (n : Notice) :
+    (takeMerge Y t step claim n).s.rows = Y.s.rows := by
+  unfold takeMerge
+  dsimp only [Id.run, pure, bind]
+  generalize entryRun Y.s.runs t.id t.«at» step.role = er
+  obtain ⟨entry, ran⟩ := er
+  generalize taskIndex Y.s.tasks t.id = p
+  obtain ⟨ti, ok⟩ := p
+  dsimp only
+  rw [show ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows from fun _ _ => rfl,
+    SettleAttest.rows_tellEnded]
+
+/-- An entry from a held start (`fromAgent`) writes at most the row of its own task: a reviewer's decision no person
+made is cleared (`agentRows`). -/
+theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (claim reason : String) (mb : Bool)
+    (c : Handoff) (n : Notice) (failed : FailedInput) {x : String} (hx : t.id ≠ x) (p : Int64) (r : String) :
+    rowOf (enterReady st t step claim mb c reason n true failed).s.rows x p r = rowOf st.s.rows x p r := by
+  have key : ∀ q : Stepping, q.s.rows = agentRows st.s.rows t step → rowOf q.s.rows x p r = rowOf st.s.rows x p r :=
+    fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
+  have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s)
+  · cases hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
+        st.s.pullRequest.mergedIntoIssueBase)
+    · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
+      dsimp only
+      apply key
+      split
+      · rw [hemit, SettleAttest.rows_tellEnded, rows_remember]
+      · rw [SettleAttest.rows_tellEnded, rows_remember]
+    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb]
+      apply key
+      rw [SettleAttest.rows_tellEnded]
+  · rw [enterReady_agent_take st t step claim mb c reason n failed ht]
+    apply key
+    rw [rows_takeMerge]
+
 /-- Where no tree hold stands, a release writes only the task its held start names, at the index of its id: released
-from its wait, and verifying where the entry takes a merge. -/
+from its wait, and verifying where the entry takes a merge; and only the rows of that task. -/
 theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.s.resting = [])
     (hc : st.s.openChildren = []) (hf : (taskIndex st.s.tasks (heldW st i).task).2 = true) :
     ∃ Z, (releaseFree st i).s.tasks = st.s.tasks.set (heldIdx st i) Z ∧
       ((∃ r, Z = { heldT st i with wait := "", retroHeldTold := r }) ∨
        (∃ r, Z = { heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying } ∧
-         phaseAt (heldT st i) = Merging)) := by
+         phaseAt (heldT st i) = Merging)) ∧
+      ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
   have hid : (heldT st i).id = (heldW st i).task := SettleFrame.taskIndex_found hf
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hRt : (released st i).s.tasks = st.s.tasks.set (heldIdx st i) { heldT st i with wait := "" } := rfl
@@ -579,6 +634,8 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
     (heldW st i).start.report default hb hr hc
+  have hHr : (heldHold st i).2.s.rows = st.s.rows := by
+    rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
       st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } := by
     rcases hH with h | h
@@ -594,12 +651,17 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
     rw [hHt]; exact SettleFrame.getD_set_self hj
   have hHids : (heldHold st i).2.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hHt]; exact SettleFrame.map_id_set rfl
+  have hrows : ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
+    intro x hx p r'
+    show rowOf (enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) _ _ _ _ _ _
+      true _).s.rows x p r' = _
+    rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ (by rw [hHg]; exact hx), hHr]
   rcases enterReady_agent_tasks (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.reason
       (heldW st i).start.movedBack (heldW st i).start.report default (heldW st i).start.failed with h | ⟨hph, h⟩
-  · exact ⟨_, h.trans hHt, Or.inl ⟨r, rfl⟩⟩
+  · exact ⟨_, h.trans hHt, Or.inl ⟨r, rfl⟩, hrows⟩
   · refine ⟨{ heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying }, h.trans ?_,
-      Or.inr ⟨r, rfl, hph⟩⟩
+      Or.inr ⟨r, rfl, hph⟩, hrows⟩
     rw [hHg]
     show putTask (heldHold st i).2.s.tasks (taskIndex (heldHold st i).2.s.tasks (heldT st i).id).1 _ = _
     rw [taskIndex_of_ids _ hHids, show taskIndex st.s.tasks (heldT st i).id = taskIndex st.s.tasks (heldW st i).task
@@ -624,21 +686,25 @@ theorem forIn_fst_keeps {α β : Type} (P : Stepping → Prop) {l : List α} {in
 
 /-! ## The two loops -/
 
-/-- What the loops keep from the stepping `st0` they start from: the fields and runs (`Fields`), the tasks' ids, and
-each task as it was or released from its wait for its agent. -/
+/-- What the loops keep from the stepping `st0` they start from: the fields and runs (`Fields`), the tasks' ids, each
+task as it was or released from its wait for its agent, and the rows of every id no task of `st0` that runs and waits
+for its agent bears. -/
 def Inv2 (st0 b : Stepping) : Prop :=
   Fields st0 b ∧ b.s.tasks.map (·.id) = st0.s.tasks.map (·.id) ∧
-    ∀ k, b.s.tasks.getD k default = st0.s.tasks.getD k default ∨
-      Released (st0.s.tasks.getD k default) (b.s.tasks.getD k default)
+    (∀ k, b.s.tasks.getD k default = st0.s.tasks.getD k default ∨
+      Released (st0.s.tasks.getD k default) (b.s.tasks.getD k default)) ∧
+    ∀ x, (∀ u ∈ st0.s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
+      ∀ p r, rowOf b.s.rows x p r = rowOf st0.s.rows x p r
 
-theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 := ⟨Fields.refl st0, rfl, fun _ => Or.inl rfl⟩
+theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 :=
+  ⟨Fields.refl st0, rfl, fun _ => Or.inl rfl, fun _ _ _ _ => rfl⟩
 
 theorem wait_ne : WaitAgent ≠ "" := by decide
 
 theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
     (hc : st0.s.openChildren = []) (h : Inv2 st0 st) (hv : invalidAgentWait st.s (heldW st i) = "")
     (hre : agentWaitReady st.s i = true) : Inv2 st0 (releaseFree st i) := by
-  obtain ⟨hF, hI, hT⟩ := h
+  obtain ⟨hF, hI, hT, hR⟩ := h
   obtain ⟨-, hf, hwait, -⟩ := invalidAgentWait_keeps hv
   obtain ⟨-, hrun⟩ := ready_running hre
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
@@ -652,10 +718,10 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
   have hb' : st.s.beneath = [] := hF.2.2.2.1.trans hb
   have hr' : st.s.resting = [] := hF.2.2.2.2.1.trans hr
   have hc' : st.s.openChildren = [] := hF.2.2.2.2.2.1.trans hc
-  obtain ⟨Z, hZ, hZc⟩ := releaseFree_tasks (i := i) hb' hr' hc' hf
+  obtain ⟨Z, hZ, hZc, hrows⟩ := releaseFree_tasks (i := i) hb' hr' hc' hf
   have hZid : (st.s.tasks.getD (heldIdx st i) default).id = Z.id := by
     rcases hZc with ⟨r, rfl⟩ | ⟨r, rfl, -⟩ <;> rfl
-  refine ⟨hF.trans (Fields.releaseFree (Fields.refl st)), ?_, fun k => ?_⟩
+  refine ⟨hF.trans (Fields.releaseFree (Fields.refl st)), ?_, fun k => ?_, fun x hxu p r => ?_⟩
   · rw [hZ, SettleFrame.map_id_set hZid, hI]
   · rw [hZ]
     by_cases hk : k = heldIdx st i
@@ -666,6 +732,17 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
       exact hZc
     · rw [SettleFrame.getD_set_ne hk]
       exact hT k
+  · have hj0 : heldIdx st i < st0.s.tasks.length := by
+      have := congrArg List.length hI
+      simp only [List.length_map] at this
+      rw [← this]; exact hj
+    have hne : (heldT st i).id ≠ x := by
+      intro he
+      refine hxu _ (Rows.getD_mem hj0) (by rw [← hx]; exact he) ⟨?_, ?_⟩
+      · rw [← hx]; exact hrun
+      · rw [← hx]; exact hwait
+    rw [hrows x hne p r]
+    exact hR x hxu p r
 
 /-- The first loop withdraws stale held starts only: no task changes. -/
 theorem moot_loop {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Inv2 st0 b0.1) :
@@ -783,21 +860,24 @@ theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
 
 /-- **What the close's `AgentAvailable` writes of the tasks.** Over a state with no tree holds, `agentAvailable` with
 no work point keeps the number of tasks; each task is as it was or released from its wait for its agent
-(`Released`); and every task and place that held a run still holds one. -/
+(`Released`); every task and place that held a run still holds one; and the rows of an id no task that runs and waits
+for its agent bears stand. -/
 theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     (_hN : (s.tasks.map (·.id)).Nodup) (hb : s.beneath = []) (hr : s.resting = []) (hc : s.openChildren = []) :
     let out := (agentAvailable s at_ g none).1
     out.tasks.length = s.tasks.length ∧
     (∀ k, out.tasks.getD k default = s.tasks.getD k default ∨
       Released (s.tasks.getD k default) (out.tasks.getD k default)) ∧
-    (∀ id p, (latestRunAt s.runs id p).2 = true → (latestRunAt out.runs id p).2 = true) := by
+    (∀ id p, (latestRunAt s.runs id p).2 = true → (latestRunAt out.runs id p).2 = true) ∧
+    (∀ x, (∀ u ∈ s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
+      ∀ p r, rowOf out.rows x p r = rowOf s.rows x p r) := by
   intro out
-  obtain ⟨st, hst, hF, hI, hT⟩ := agentAvailable_inv s at_ g hb hr hc
+  obtain ⟨st, hst, hF, hI, hT, hR⟩ := agentAvailable_inv s at_ g hb hr hc
   have hout : out = st.s := by
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.2⟩
+  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.2, hR⟩
 
 /-- **What the close's `AgentAvailable` keeps of the state.** -/
 theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :

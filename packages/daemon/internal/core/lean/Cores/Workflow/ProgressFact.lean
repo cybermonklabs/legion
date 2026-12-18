@@ -8,10 +8,11 @@ import Cores.Workflow.ProgressWrites
 
 The close of a fact leaves a next move for every open task only where its result holds none of the configurations
 `Excluded` names (`ProgressClose.lean`): each is a state today's copy leaves with no next move, built as a
-counterexample in `ProgressCloseCx.lean` and `ProgressCloseCx2.lean`, and named as a #10082 defect. So the guarantee
-over a fact is stated in two parts: the invariant after every fact, unconditionally, and a next move for every open
-task where the fact's result is not excluded. When the copy's fixes land (LEGION 2026-12-18 01:41Z, the settle's
-fixpoint, for `FinishOwed`, `StaleJoinUnrejoined` and `AttestationReleasable`), their exclusions go.
+counterexample in `ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean`, and named as a #10082
+defect. So the guarantee over a fact is stated in two parts: the invariant after every fact, unconditionally, and a
+next move for every open task where the fact's result is not excluded. The copy's settle fixpoint (LEGION 2026-12-18
+01:41Z) and its stale-evidence rerun (07:39Z) removed three exclusions and narrowed two, and the engine's close notice
+(M7, 08:34Z) narrowed `MergeAtClosedPull` to a missing pull request (`ProgressClose.lean`).
 -/
 
 namespace Workflow
