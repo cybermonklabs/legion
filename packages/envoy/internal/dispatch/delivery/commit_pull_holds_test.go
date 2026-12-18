@@ -132,7 +132,7 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 // recorded and a commit.
 func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when string, want ...[2]string) {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select repo, sha from commit_pull_reads order by repo, sha`)
+	rows, err := pool.Query(ctx, `select repo, sha from commit_pull_reads`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,9 @@ func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when stri
 	}); err != nil {
 		t.Fatal(err)
 	}
-	slices.SortFunc(want, func(a, b [2]string) int { return strings.Compare(a[0]+a[1], b[0]+b[1]) })
+	byPair := func(a, b [2]string) int { return strings.Compare(a[0]+" "+a[1], b[0]+" "+b[1]) }
+	slices.SortFunc(held, byPair)
+	slices.SortFunc(want, byPair)
 	if !slices.Equal(held, want) {
 		t.Fatalf("the holds %s = %v, want %v", when, held, want)
 	}

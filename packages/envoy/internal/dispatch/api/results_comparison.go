@@ -242,7 +242,7 @@ type comparisonReader struct {
 	answeredElsewhere map[[2]string]bool
 	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
 	// last delivery.CommitPullHeldMost (delivery.PullRequestEventsArrive), read once where a writer's
-	// read first asks it (holdsUntilHeadMoves), and nil before.
+	// read first asks it (holdsUntilHeadMoves), and nil before it and after a read that failed.
 	eventsArrive *bool
 }
 
@@ -1524,7 +1524,8 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 // events reach its current name, where no read of repo in this process named its default branch,
 // and where GitHub named a pull request of another repository, whose later heads reach that one.
 // Each of those keeps the short spans. A read of the evidence that fails is logged and counts as
-// none.
+// none for that answer alone, and the next answer asks again: a walk whose request ended under the
+// read leaves keepFetched, which runs on a context of its own, to read the evidence itself.
 func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
 	if pulls.OtherBase {
 		return false
@@ -1536,6 +1537,7 @@ func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
 		if err != nil {
 			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			return false
 		}
 		c.eventsArrive = &arrive
 	}
