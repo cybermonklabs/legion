@@ -2034,19 +2034,19 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
 release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
-first-rollout tag must still name it). The base release, the keyed-write rollback build and this
-tree's own build are Bazel outputs a cacheable target holds, so nothing prepares them. `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+first-rollout tag must still name it). The base release, the keyed-write rollback build, the
+rank-first build and this tree's own build are Bazel outputs a cacheable target holds, so nothing
+prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base and keyed-write rollback
-commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend from.
-`dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
+rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
+from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
 `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
@@ -2062,7 +2062,9 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 `go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`,
-`:dispatch_first_rollout_release` and `:dispatch_retry_rollback_release` are the three releases.
+`:dispatch_first_rollout_release`, `:dispatch_retry_rollback_release` and
+`:dispatch_rank_first_release` are the releases the previous-release scenario holds, and
+`:dispatch_base_release` the base scenario's.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the

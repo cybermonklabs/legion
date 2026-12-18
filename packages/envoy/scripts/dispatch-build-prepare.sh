@@ -14,8 +14,9 @@
 #                  history (build-dispatch-build.sh --previous-release).
 #   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
 #                  must name the same commit, since the tag can move and the commit is the pin.
-# The other pinned builds (the base release, the keyed-write rollback build) and this tree's own are
-# Bazel outputs a cacheable target holds (packages/envoy/scripts/defs.bzl), never prepared here.
+# The other pinned builds (the base release, the keyed-write rollback build, the rank-first build)
+# and this tree's own are Bazel outputs a cacheable target holds (packages/envoy/scripts/defs.bzl),
+# never prepared here.
 #
 # resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
 # history of HEAD, no older than its floor release), so a leg can key a cache entry by it before
