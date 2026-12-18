@@ -494,9 +494,9 @@ owner_cases_launch() {
 # the topic, message and key from ANSWER's one publish and the payload, compact, from REQUEST's one
 # notice (the bytes task.txt records), publishes to the batch's listener with its token
 # (service_value), and retries a 404 (no live holder yet, the owner not having claimed its role)
-# every two seconds up to BOUND seconds; any other answer, or the bound, ends it with a failure,
-# which launch_rpc reads at its next look and fails the run with, naming its log (rpc.sh
-# rpc_notice_check).
+# every two seconds up to BOUND seconds, printing each answer with its time, which launch_rpc keeps
+# in logs/notice.log; any other answer, or the bound, ends it with a failure, which launch_rpc reads
+# at its next look and fails the run with, naming that log (rpc.sh rpc_notice_check).
 owner_cases_publish_notice() {
   local answer=$1 request=$2 bound=$3
   local url token_file topic message key body route status deadline
@@ -516,6 +516,7 @@ owner_cases_publish_notice() {
     status=$(printf 'Authorization: Bearer %s' "$(<"$token_file")" |
       curl -sS -o /dev/null -w '%{http_code}' -H @- -H 'Content-Type: application/json' \
         --data-binary "$body" "$route" 2>/dev/null) || status=000
+    printf '%s the owner'\''s catch-up publish to %s answered HTTP %s\n' "$(date -u +%FT%TZ)" "$topic" "$status"
     case $status in
     200) return 0 ;;
     404 | 000) ;; # no live holder yet, or a request that did not answer: the owner has not claimed its role

@@ -2108,11 +2108,17 @@ describe("owner_cases_publish_notice", () => {
   // Catches: the owner's catch-up kept before the pane, whose card carries a kept_at the head
   // daemon's does not. The publish names no source session (from: agent, #9514 F7) and keep false,
   // so the listener delivers it to the live holder (200) rather than keeping it, and the rig retries
-  // until the owner claims its role. The control: a listener that answers 404 forever.
+  // until the owner claims its role, writing each answer with its time to its log (logs/notice.log
+  // under launch_rpc), so a run's record shows the 404s before the owner held its role and the 200.
+  // The control: a listener that answers 404 forever.
   test("publishes the catch-up keep: false, naming no source session, retried until a live holder takes it", () => {
     const { result, auths, bodies } = publish(1, 30);
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(bodies.length).toBe(2); // one 404 while the owner has no role yet, then the 200
+    const answer = new RegExp(
+      String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the owner's catch-up publish to ${TOPIC.replaceAll(".", "\\.")} answered HTTP (\d+)$`
+    );
+    expect(result.stdout.trim().split("\n").map((line) => answer.exec(line)?.[1])).toEqual(["404", "200"]);
     expect(auths).toEqual([
       `Authorization: Bearer ${ENVOY_TOKEN}`,
       `Authorization: Bearer ${ENVOY_TOKEN}`,
