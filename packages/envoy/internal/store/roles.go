@@ -939,38 +939,57 @@ func (r *Registry) roleViewEpoch() uint64 {
 // (RenewRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
 // (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
 // its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
-// role not named here gets the checks it got before the holder epoch. An epoch of 0 is none,
-// since a holder epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
+// role not named here gets the effect's own checks alone. An epoch of 0 is none, since a holder
+// epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
 type HolderEpochs map[string]uint64
 
-// of is the statement e makes for role, the zero statement where e names none for it or maps it
-// to 0, which states no epoch since a holder epoch is never 0.
-func (e HolderEpochs) of(role string) roleEpochStatement {
+// HolderShown reports whether the request that states holder epochs may learn of the claim
+// holderSessionID holds: an edge listener shows a request only the holders its scope shows. A
+// stated epoch is weighed only against a claim whose holder it shows, since a refusal as
+// superseded, or none, tells the request whether that claim's epoch is later than the one it
+// stated. A read that did not answer is its error, and fails the effect. Nil shows every holder.
+type HolderShown func(ctx context.Context, holderSessionID string) (bool, error)
+
+// of is the statement e makes for role, weighed against the claims whose holder shown shows: the
+// zero statement where e names none for role or maps it to 0, which states no epoch since a holder
+// epoch is never 0.
+func (e HolderEpochs) of(role string, shown HolderShown) roleEpochStatement {
 	epoch := e[role]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0}
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: shown}
 }
 
 // roleEpochStatement is the holder epoch one effect states for the one role it acts on
 // (HolderEpochs.of). named is whether it states one at all: an effect that states none decides
-// on a direct read of the claim and is never refused as superseded, as before the holder epoch.
+// on a direct read of the claim and is never refused as superseded. shown is whose claims the
+// statement is weighed against (HolderShown).
 type roleEpochStatement struct {
 	epoch uint64
 	named bool
+	shown HolderShown
 }
 
 // supersededBy reports whether claim carries a later holder epoch than the one this statement
 // states, which makes the effect a former holder's: only a change of holder raises the epoch. A
 // stated epoch equal to the claim's or above it, one stated over a claim that carries none
 // (RoleClaim.HolderEpoch 0, granted by the build before the holder epoch), and no statement at
-// all are not superseded, and get the effect's own checks.
-func (s roleEpochStatement) supersededBy(claim RoleClaim) bool {
-	return s.named && s.epoch < claim.HolderEpoch()
+// all are not superseded, and get the effect's own checks. Neither is a claim whose holder the
+// statement's shown does not show: it gets the effect's own checks too, as with no statement, so
+// the answer says nothing of its epoch. shown is asked only of a claim that would otherwise
+// supersede the statement, and its read that did not answer is the error.
+func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) (bool, error) {
+	if !s.named || s.epoch >= claim.HolderEpoch() {
+		return false, nil
+	}
+	if s.shown == nil {
+		return true, nil
+	}
+	return s.shown(ctx, claim.HolderSessionID)
 }
 
 // readClaim reads role's claim as an effect making this statement decides on it: from the role
 // bucket stream's leader where the effect states an epoch (RoleClaimFromLeader), since a direct
 // get can answer a copy that still holds a delete marker or the former holder's claim, and a
-// direct get (RoleClaim) where it states none, as before the holder epoch.
+// direct get (RoleClaim) where it states none.
 func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {
 	if s.named {
 		return r.RoleClaimFromLeader(ctx, role)
@@ -1071,7 +1090,11 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		if claim.Revision == 0 {
 			return roleClaimWriteStood, claim, nil
 		}
-		if w.stated.supersededBy(claim) {
+		superseded, err := w.stated.supersededBy(ctx, claim)
+		if err != nil {
+			return roleClaimWriteFailed, claim, err
+		}
+		if superseded {
 			return roleClaimWriteSuperseded, claim, nil
 		}
 		if !w.writes(claim) {
@@ -1113,7 +1136,11 @@ func (r *Registry) refusedRoleClaimWrite(ctx context.Context, w roleClaimWrite, 
 	if err != nil {
 		return roleClaimWriteFailed, claim, err
 	}
-	if w.stated.supersededBy(standing) {
+	superseded, err := w.stated.supersededBy(ctx, standing)
+	if err != nil {
+		return roleClaimWriteFailed, claim, err
+	}
+	if superseded {
 		return roleClaimWriteSuperseded, standing, nil
 	}
 	return outcome, claim, nil

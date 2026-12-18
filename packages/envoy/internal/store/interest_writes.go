@@ -721,10 +721,11 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // that could free nothing, whether the claim it marks names a process or none.
 //
 // A release that states holder epochs (RoleReleaseAuthority.HolderEpochs) is refused on each
-// role it states an epoch for whose claim carries a later one: that role's claim is neither
-// freed nor marked, its lane topic stays in the record and out of Removed, and the role is
-// answered in Superseded. A deregistration keeps those lane topics too: it removes the record's
-// other topics rather than deleting the record. Every other role and topic goes as before.
+// role it states an epoch for whose claim carries a later one and names a holder
+// RoleReleaseAuthority.HolderShown shows: that role's claim is neither freed nor marked, its lane
+// topic stays in the record and out of Removed, and the role is answered in Superseded. A
+// deregistration keeps those lane topics too: it removes the record's other topics rather than
+// deleting the record.
 //
 // A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a

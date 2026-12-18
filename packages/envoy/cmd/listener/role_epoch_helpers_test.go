@@ -78,7 +78,7 @@ func openEpochListenerStore(t *testing.T, client *bus.Client, options ...store.O
 	return registry
 }
 
-// previousBuildRoleClaim is a role claim record as the build before the holder epoch (e6bc1bf8)
+// previousBuildRoleClaim is a role claim record as the build before the holder epoch
 // writes it: the stored fields of store.RoleClaim at that build, so a grant id of the 32
 // hexadecimal characters id.New gives and no holder_epoch.
 type previousBuildRoleClaim struct {

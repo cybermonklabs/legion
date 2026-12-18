@@ -247,11 +247,18 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
 
 		// The flag package prints a flag set's usage to the set's output before Parse answers
-		// flag.ErrHelp, so a command that also prints its help itself writes it twice: on standard
-		// error, or as a second copy of its first line on standard output.
+		// flag.ErrHelp, so a command that also prints its help itself writes a usage twice: on
+		// standard error, or on standard output as a second copy of the help's first line or as
+		// the flag package's own usage line beside the help's.
 		first, _, _ := strings.Cut(stdout, "\n")
-		if exit != 0 || stderr != "" || first == "" || strings.Count(stdout, first) != 1 {
-			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, its help once on standard output and nothing on standard error", exit, stdout, stderr)
+		usages := 0
+		for line := range strings.Lines(stdout) {
+			if strings.HasPrefix(strings.ToLower(line), "usage") {
+				usages++
+			}
+		}
+		if exit != 0 || stderr != "" || first == "" || strings.Count(stdout, first) != 1 || usages != 1 {
+			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, one usage on standard output and nothing on standard error", exit, stdout, stderr)
 		}
 	})
 }

@@ -320,7 +320,7 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	if err != nil {
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
-	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil)
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil, nil)
 	if err != nil || !slices.Contains(renewal.Renewed, role) {
 		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
 	}
@@ -859,6 +859,48 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		}
 		renewed := renewEpochRole(t, rig.registry, holder, holdingProcess, role, bare)
 		requireAnswerHolderEpoch(t, "GET /v1/roles/"+role+" after its renewal", readNoGrantTime("its renewal", renewed), renewed.HolderEpoch())
+	})
+
+	// The publish route's 200 names a holder and carries an epoch only where that is the claim the
+	// answered forward went to. A sender publishes to a role while another session holds it, then
+	// claims the role, then repeats the publish under the same dedupe key: an echo, which is
+	// answered from the forward the route stored for the earlier holder (roleSend.deliveredHeld)
+	// and names the sender, the holder now. That forward carries the earlier holder's epoch, which
+	// the answer naming the sender leaves out (roleSend.delivered).
+	t.Run("I-A19 an echo's repeat names its sender as the holder and carries no epoch of the earlier holder's claim", func(t *testing.T) {
+		t.Parallel()
+		const earlier, role, key = "ses_epoch_echo_earlier", "epoch-answer-echo", "epoch-answer-echo-key"
+		rig := newCrashRig(t)
+		rig.relayed(earlier, answerDone)
+		rig.claim(rig.mux, earlier, role)
+		before := epochLeaderClaim(t, rig.harness.registry, role)
+		publish := func() *httptest.ResponseRecorder {
+			t.Helper()
+			fields := roleMessage(role, crashSender, "the same message twice")
+			fields["dedupe_key"] = key
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+		}
+		first := publish()
+		if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"holder":"`+earlier+`"`) {
+			t.Fatalf("UNKNOWN: the first publish answered %d %s, not 200 for %s, so the repeat has no earlier forward to echo", first.Code, first.Body.String(), earlier)
+		}
+		requireAnswerHolderEpoch(t, "the first publish's 200 for "+earlier, first, before.HolderEpoch())
+
+		rig.relayed(crashSender, answerDone)
+		rig.claim(rig.mux, crashSender, role)
+		if after := epochLeaderClaim(t, rig.harness.registry, role); after.HolderSessionID != crashSender || after.HolderEpoch() <= before.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the leader holds %+v after %s's claim, not its claim above epoch %d", after, crashSender, before.HolderEpoch())
+		}
+		repeat := publish()
+
+		if repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), `"holder":"`+crashSender+`"`) {
+			t.Fatalf("the repeat after %s took %s answered %d %s, want 200 naming %s", crashSender, role, repeat.Code, repeat.Body.String(), crashSender)
+		}
+		requireNoHolderEpoch(t, "the echo's repeat naming "+crashSender, repeat)
 	})
 }
 

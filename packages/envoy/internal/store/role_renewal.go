@@ -146,8 +146,10 @@ type RoleRenewal struct {
 // after a write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
 // RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role epochs does not
 // name, or maps to 0, is renewed as the paragraphs above say and is never refused as superseded
-// (HolderEpochs.of, renewRoleClaim).
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs) (RoleRenewal, error) {
+// (HolderEpochs.of, renewRoleClaim). shown is whose claims epochs is weighed against
+// (HolderShown): a claim whose holder it does not show gets the renewal's own checks alone. Nil
+// shows every holder.
+func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs, shown HolderShown) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -157,7 +159,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role))
+		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role, shown))
 		if errors.Is(err, errRoleEffectSuperseded) {
 			renewal.Superseded = append(renewal.Superseded, role)
 			continue
