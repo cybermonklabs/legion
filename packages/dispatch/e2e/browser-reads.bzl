@@ -19,6 +19,7 @@ E2E_READS = {
     "e2e/dispatch-cli.ts": ["//packages/envoy-client:dispatch_cli"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
+    "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",
         "web/src/features/issue-page/IssueComposer.tsx",
