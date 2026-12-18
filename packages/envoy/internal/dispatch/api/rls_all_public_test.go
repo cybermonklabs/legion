@@ -42,9 +42,9 @@ type allPublicPair struct {
 // newAllPublicPair builds the pair on the drive world's database, each from the drive rig's own
 // dependencies with its two stores replaced, so both serve the GitHub, the listener, the broker and
 // the identity the world was written with, and neither holds what the rig's own server kept in
-// memory while it seeded. NewDeps builds the merge bot's records and the linked accounts on the
-// request store, so each server's are built again on its own: the baseline sends no statement
-// through the rig's request store, which runs as dispatch_app.
+// memory while it seeded. NewDeps builds the merge bot's records on the request store, so each
+// server's are built again on its own: the baseline sends no statement through the rig's request
+// store, which runs as dispatch_app.
 func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 	t.Helper()
 	build := func(request *store.Store) *rlsServer {
@@ -52,9 +52,6 @@ func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 		deps.Store, deps.System = request, world.raw
 		if deps.MergeBot != nil {
 			deps.MergeBot = mergebotstore.New(request.Pool)
-		}
-		if deps.GitHubConnections != nil {
-			deps.GitHubConnections = store.NewGitHubConnections(request.Pool, testSigningKey)
 		}
 		mux := http.NewServeMux()
 		served := register(mux, t.Context(), deps)

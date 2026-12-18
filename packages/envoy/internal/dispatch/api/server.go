@@ -672,9 +672,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	// A person's GitHub link is credential state read before any viewer exists, and the routes
+	// package's link flow (routes.authGitHubStart, authGitHubComplete) runs outside the route
+	// table, so its requests carry none: it lives on the system store.
 	var connections *store.GitHubConnections
-	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	if input.System != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.System.Pool, input.GitHubTokenKeys)
 	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
