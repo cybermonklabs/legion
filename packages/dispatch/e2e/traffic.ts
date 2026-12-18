@@ -1,4 +1,11 @@
-import { expect, type Frame, type Page, type Request, test } from "@playwright/test";
+import {
+  type BrowserContext,
+  expect,
+  type Frame,
+  type Page,
+  type Request,
+  test,
+} from "@playwright/test";
 
 import type { QueryActivity } from "../web/src/api/query-activity";
 
@@ -70,7 +77,11 @@ function frameOf(request: Request): Frame | null {
  * never counts at all: Playwright can report it as a request in flight for as long as the socket
  * is open.
  */
-function watchInFlight(page: Page): { count(): number; quietFor(ms: number): boolean } {
+function watchInFlight(page: Page): {
+  count(): number;
+  quietFor(ms: number): boolean;
+  started(): number;
+} {
   /** Each request in flight, by the frame whose next commit of a new document ends its count.
    *  The navigation's own request is under none: it belongs to the document it loads, so that
    *  document's commit must not end it. */
@@ -79,6 +90,7 @@ function watchInFlight(page: Page): { count(): number; quietFor(ms: number): boo
    *  commit. */
   const navigating = new Map<Frame, Request>();
   let lastSettledAt = Date.now();
+  let started = 0;
   const settle = (request: Request) => {
     if (inFlight.delete(request)) lastSettledAt = Date.now();
   };
@@ -89,6 +101,7 @@ function watchInFlight(page: Page): { count(): number; quietFor(ms: number): boo
   };
   page.on("request", (request) => {
     if (isLiveSocket(new URL(request.url()))) return;
+    started += 1;
     const navigation = request.isNavigationRequest();
     const frame = frameOf(request);
     if (navigation && frame !== null) navigating.set(frame, request);
@@ -122,6 +135,7 @@ function watchInFlight(page: Page): { count(): number; quietFor(ms: number): boo
   return {
     count: () => inFlight.size,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    started: () => started,
   };
 }
 
@@ -184,6 +198,10 @@ export interface ApiRequests {
   /** Every request since the last `reset`, in the order the page sent them. */
   readonly requests: readonly ApiRequest[];
   reset(): void;
+  /** How many requests the page has started since it was watched - every request but the live
+   *  socket's upgrade (`isLiveSocket`), a script chunk as much as a read, and never reset - so a
+   *  caller can tell whether something it did started one. */
+  started(): number;
   /** How many requests under `/api/` were sent since the last `reset`. */
   total(): number;
 }
@@ -241,8 +259,38 @@ export function watchApiRequests(page: Page): ApiRequests {
     reset: () => {
       requests.length = 0;
     },
+    started: inFlight.started,
     total: () => requests.length,
   };
+}
+
+/** The context whose clock `watchLoad` installed, so a second page of it installs no second one. */
+const clocked = new WeakSet<BrowserContext>();
+
+/** The window property `watchLoad`'s init script sets in each document that loads after the
+ *  page clock was installed, which is how `expectNothingLater` knows that every timer of the
+ *  document it reads is the clock's to run. */
+const LOAD_ON_CLOCK = "__dispatchLoadOnPageClock";
+
+/**
+ * `watchApiRequests` for a load a row counts, or reads for what it did not send: it first installs
+ * the page clock in `page`'s context (`page.clock.install()`), once for the context, so that every
+ * timer a document loaded from now on sets is the clock's, and `expectNothingLater` can run them
+ * forward instead of waiting them out. Call it before the load: a timer set by a document that
+ * loaded before the clock is the browser's own. The clock still runs with the wall clock until a
+ * row moves it. A row that moves the page clock itself calls this in place of its own
+ * `page.clock.install()`, since a context installs one clock.
+ */
+export async function watchLoad(page: Page): Promise<ApiRequests> {
+  const context = page.context();
+  if (!clocked.has(context)) {
+    clocked.add(context);
+    await context.clock.install();
+    await context.addInitScript((property) => {
+      Reflect.set(window, property, true);
+    }, LOAD_ON_CLOCK);
+  }
+  return watchApiRequests(page);
 }
 
 /** How long nothing may be in flight before a load is counted finished where the page reads out
@@ -274,9 +322,10 @@ function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
 }
 
 /**
- * Fails unless the load is done, which is the moment a load's cost is read at and the moment a
- * row may act on what the load drew. It first awaits `loaded`, the caller's web-first assertion
- * of what the load's last read draws: an answer can start a read on a timer, or the notify
+ * Fails unless the load's started work is done: the moment a row may act on what the load drew. A
+ * row that counts what a load sent, or checks that it sent nothing, calls `expectNothingLater`,
+ * which also runs the page's timers forward. This first awaits `loaded`, the caller's web-first
+ * assertion of the content it waits for: an answer can start a read on a timer, or the notify
  * scheduler (`web/src/api/notify-scheduler.ts`) can tell an observer its answer in a later task,
  * so zero activity read before that content is drawn can come before the last read starts. Then
  * it reads, each time after two animation frames, until the page has no read or write of
@@ -285,16 +334,17 @@ function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
  * feed holds (`web/src/api/event-feed.ts`) or a read its refresh scheduler holds back
  * (`web/src/api/query-refresh.ts`); the helper reads both from the state the test build exposes,
  * never from a timer or a duration, and there is no fixed window. So it settles the reads that
- * have started and the refreshes the app already owes when it reads, and nothing a later event
- * or a later render will start: a caller waits for such a read on its own fact, the content that
- * read draws, or, for a refresh that draws nothing new, the event itself, whose refresh the app
- * owes from then on.
+ * have started and the refreshes the app already owes when it reads, and nothing a later event,
+ * a later render or a page timer will start: a caller waits for such a read on its own fact, the
+ * content that read draws, or, for a refresh that draws nothing new, the event itself, whose
+ * refresh the app owes from then on; `expectNothingLater` runs the timers.
  *
- * The build the browser targets serve reads its activity out (`__dispatchQueryActivity`,
- * `main.tsx`); a deployed build does not, and there it waits, after `loaded`, until nothing has
- * been in flight for `LOAD_QUIET_MS`. Playwright's own `networkidle` is no stand-in for either:
- * measured on this pod, the same unchanged page counted 39, 35 and 38 requests at it, since its
- * 500 ms of quiet is less than a read waiting on another read's answer takes under load.
+ * The test build (`DISPATCH_TEST_HOOKS=1`, which every build the browser suite serves sets) reads
+ * its activity out (`__dispatchQueryActivity`, `main.tsx`); a deployed build does not, and there
+ * it waits, after `loaded`, until nothing has been in flight for `LOAD_QUIET_MS`. Playwright's own
+ * `networkidle` is no stand-in for either: measured on this pod, the same unchanged page counted
+ * 39, 35 and 38 requests at it, since its 500 ms of quiet is less than a read waiting on another
+ * read's answer takes under load.
  */
 export async function expectQueriesSettled(
   page: Page,
@@ -303,18 +353,30 @@ export async function expectQueriesSettled(
 ): Promise<void> {
   await loaded();
   if ((await activityAfterFrames(page)) === null) {
-    await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
-      await expect
-        .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
-          message: "the page never went quiet, so its load has no settled cost",
-          // The predicate reads only local state, so the default backoff would only add time.
-          intervals: [100],
-          timeout: 30_000,
-        })
-        .toBe(true);
-    });
+    await quietWindow(traffic);
     return;
   }
+  await untilSettled(page, traffic);
+}
+
+/** The deployed build's wait, which reads no page activity: nothing in flight for
+ *  `LOAD_QUIET_MS`, under a step that says so. */
+async function quietWindow(traffic: ApiRequests): Promise<void> {
+  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+    await expect
+      .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
+        message: "the page never went quiet, so its load has no settled cost",
+        // The predicate reads only local state, so the default backoff would only add time.
+        intervals: [100],
+        timeout: 30_000,
+      })
+      .toBe(true);
+  });
+}
+
+/** Reads the page's activity, after two animation frames each time, until it and `traffic` show
+ *  nothing left to do. */
+async function untilSettled(page: Page, traffic: ApiRequests): Promise<void> {
   await expect
     .poll(
       async (): Promise<LoadActivity | null> => {
@@ -330,4 +392,52 @@ export async function expectQueriesSettled(
       }
     )
     .toEqual(SETTLED);
+}
+
+/**
+ * `expectQueriesSettled`, and then what the page's own timers start: for a row that counts what a
+ * load sent, or checks that it sent nothing, at the moment it reads. `expectQueriesSettled` reads
+ * no timer, so a read, a write or a script chunk that a timer of the page starts after the load's
+ * last answer would start after it returned: a thread's read mark 1 s after it is shown
+ * (`useDwell`), the issue's, a catch-up read, a fetch the page makes once it is idle. The window
+ * of 1.5 s of quiet this helper replaced counted each such request that came inside it.
+ *
+ * So once the load has settled, this runs the page clock forward `LOAD_QUIET_MS` at once, which
+ * fires every page timer due inside it, waits for the page's activity to settle again, and runs
+ * the clock again for as long as a run started a request. It spends no wall-clock time on the
+ * timers, and returns once a run of `LOAD_QUIET_MS` of page time started nothing: the window the
+ * quiet window gave a load's timers, in the page's own time. It requires the page clock that
+ * `watchLoad` installs before the load, and fails without it, since a timer the browser owns
+ * cannot be run forward. On a deployed build, which reads out no activity, the quiet window
+ * covers the same timers in real time, and the clock is not run.
+ */
+export async function expectNothingLater(
+  page: Page,
+  traffic: ApiRequests,
+  loaded: () => Promise<unknown>
+): Promise<void> {
+  await loaded();
+  if ((await activityAfterFrames(page)) === null) {
+    await quietWindow(traffic);
+    return;
+  }
+  await untilSettled(page, traffic);
+  expect(
+    await page.evaluate((property) => Reflect.get(window, property) === true, LOAD_ON_CLOCK),
+    "the page loaded before its clock was installed, so its timers cannot be run forward: watch the load with watchLoad"
+  ).toBe(true);
+  await test.step(`run the page's clock ${LOAD_QUIET_MS} ms at a time until a run starts no request`, async () => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const before = traffic.started();
+      await page.clock.runFor(LOAD_QUIET_MS);
+      await untilSettled(page, traffic);
+      if (traffic.started() === before) return;
+      if (Date.now() > deadline) {
+        throw new Error(
+          "the page's timers kept starting requests for 30 s, so its load has no settled cost"
+        );
+      }
+    }
+  });
 }

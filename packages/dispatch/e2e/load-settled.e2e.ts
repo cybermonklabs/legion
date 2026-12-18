@@ -8,10 +8,11 @@
  * 300 ms after its reads have all answered, timed afresh whenever a read starts first, so nothing
  * is in flight in those 300 ms:
  *
- * - `late-notification.patch` holds a notification in the notify scheduler
- *   (`web/src/api/notify-scheduler.ts`) for those 300 ms, after which its observer starts the
- *   read. The notification row's fact is the first answer's content, so only the scheduler's
- *   count of notifications not yet told (`scheduled`) can keep the helper waiting.
+ * - `late-notification.patch` puts off by 300 ms the notify scheduler's run
+ *   (`web/src/api/notify-scheduler.ts`) that tells a real notification, queued once the page's
+ *   reads have all answered, after which its observer starts the read. The notification row's
+ *   fact is the first answer's content, so only the scheduler's count of the notifications it
+ *   holds and has not told (`scheduled`) can keep the helper waiting.
  * - `late-query.patch` starts a query that depends on the page's first answer on a 300 ms timer.
  *   The query row's fact is that query's own content, which only the helper's wait for its
  *   caller's fact can see.
@@ -32,6 +33,13 @@
  * live event asked for: `ignore-owed.patch` makes the helper read no refresh as owed, and
  * `lost-owed.patch` makes the refresh scheduler (`web/src/api/query-refresh.ts`) drop a read the
  * one-a-second rule holds back from what it owes, while a timer of its own still starts it.
+ *
+ * `expectNothingLater`, which also runs the page's timers forward, has its control in the row of
+ * `issue-dashboard-today.e2e.ts` that loads today's page and checks that it fetched no Dashboard
+ * chunk: `idle-prefetch.patch` fetches that chunk 300 ms after the page's last fetch answered,
+ * which the row must catch, and `no-timer-run.patch` makes the helper run no timer, with which
+ * the row misses it. `unclocked-load.patch` watches that load with no page clock installed, which
+ * the helper must refuse with its own message rather than pass on timers it cannot run.
  *
  * The rows load the Spec view, not the issue's bare address: that address opens the Dashboard,
  * whose chunk loads after the page's own, and whose render reads the issue's handoffs once that

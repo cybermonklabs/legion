@@ -64,7 +64,7 @@ import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequests, expectQueriesSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 const BODY = "[data-ask-body]";
 const CARD = "[data-decision-card]";
@@ -1275,9 +1275,9 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
   for (const surface of SURFACES) {
     const page = await context.newPage();
     try {
-      const traffic = watchApiRequests(page);
+      const traffic = await watchLoad(page);
       const card = await surface.open(page, data);
-      await expectQueriesSettled(page, traffic, () =>
+      await expectNothingLater(page, traffic, () =>
         expect(card.locator(BODY), surface.name).toBeVisible()
       );
       expectReads(traffic, data, surface.name);
@@ -1289,11 +1289,11 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
     const page = await context.newPage();
     try {
       await wide(page);
-      const traffic = watchApiRequests(page);
+      const traffic = await watchLoad(page);
       await page.goto(`/issues/${data.key}/${where}`);
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
-      await expectQueriesSettled(page, traffic, () => expect(card).toBeVisible());
+      await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       const reads = getPaths(traffic);
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
@@ -1310,7 +1310,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       // top of the window (the `sticky top-0` column in `app.tsx`), so no scroll puts a link there.
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
-      await expectQueriesSettled(page, traffic, () =>
+      await expectNothingLater(page, traffic, () =>
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
       expect(getPaths(traffic)).toEqual(reads);
@@ -1345,11 +1345,11 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
     const page = await context.newPage();
     try {
       await wide(page);
-      const traffic = watchApiRequests(page);
+      const traffic = await watchLoad(page);
       await page.goto(`/issues/${data.key}/${where}`);
       // A card draws a statement by its first line once its words are read, and by the card's
       // word for a statement it shaped before, so each line drawn here is the read's or the batch's.
-      await expectQueriesSettled(page, traffic, async () => {
+      await expectNothingLater(page, traffic, async () => {
         for (const entry of data.decisionCases) {
           if (where === "spec" && entry.case === "replaced") continue;
           const statements = decisionRoots(page, entry, where === "spec")

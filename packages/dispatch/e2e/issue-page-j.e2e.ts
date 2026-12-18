@@ -78,6 +78,7 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
+  expectViewDrawn,
   focusRow,
   focusThePage,
   longWords,
@@ -134,7 +135,13 @@ import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
-import { type ApiRequests, expectQueriesSettled, watchApiRequests } from "./traffic";
+import {
+  type ApiRequests,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -317,12 +324,13 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
         if (preset === "conversation" || preset === "dashboard") continue;
         const where = `with the ${PRESET_NAMES[preset]} view at ${size.width} px`;
         // A view's body draws rows of its own shape - a table under Verification, a chart under
-        // Plan - so the page is waited for until it has nothing left to do, which is what says it
-        // has drawn everything it is going to. A view whose part has not filled its slot draws
-        // no tree, so only the Spec view is read for one.
-        const traffic = watchApiRequests(page);
-        await expectQueriesSettled(page, traffic, async () => {
+        // Plan - and its part loads and reads after the page's column, so the page is waited for
+        // until the view has drawn its own body, then until it has nothing left to do, which is
+        // what says it has drawn everything it is going to. Only the Spec view is read for a tree.
+        const traffic = await watchLoad(page);
+        await expectNothingLater(page, traffic, async () => {
           await gotoIssue(page, presetPath(seeded.key, preset));
+          await expectViewDrawn(page, preset);
           if (preset === "spec") await expectIssuePageDrawn(page);
         });
         expect(await contentsPane(page).count(), `a Contents pane is drawn ${where}`).toBe(0);
@@ -2857,7 +2865,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(
       page,
       `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
@@ -2873,7 +2881,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
     const before = await offsets();
     comments.resolve();
     await expect(absent).toBeVisible();
-    await expectQueriesSettled(page, traffic, () => expect(view).toHaveCount(0));
+    await expectNothingLater(page, traffic, () => expect(view).toHaveCount(0));
     await expectStillOnBody(
       page,
       offsets,

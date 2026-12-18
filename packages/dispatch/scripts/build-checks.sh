@@ -17,8 +17,10 @@ bun run build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
 bun web/scripts/today-chunks.ts dist
 # A deployed build carries no test hook: main.tsx puts the page's query activity on the window
-# (web/src/api/query-activity.ts) only where Vite's build ID is `bazel`, the build the browser
-# targets serve, so this build drops it. A build with no chunk to read is no pass.
+# (web/src/api/query-activity.ts) only in the test build, made with DISPATCH_TEST_HOOKS=1, which
+# this build is not, so it drops it. This reads the window property alone; the live feed's count
+# of what it holds is dropped by the same switch (`TEST_HOOKS`) and has no name a chunk keeps.
+# A build with no chunk to read is no pass.
 if ! compgen -G 'web/dist/assets/*.js' >/dev/null; then
   echo "build-checks: web/dist/assets holds no .js chunk to read for the test hook" >&2
   exit 1

@@ -116,6 +116,7 @@ import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
+  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -206,7 +207,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -379,8 +380,8 @@ test("the conversation is the outline and the history is in the panel", async ({
   await phase(browser, seedHistoryThreads, async (page, seeded) => {
     // The asks, comments and messages arrive by reads of their own after the tree, so the load
     // is waited out until its reads settle before the branches they draw are opened.
-    const settling = watchApiRequests(page);
-    await expectQueriesSettled(page, settling, async () => {
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
     });
@@ -633,9 +634,9 @@ test("the history lists the events and the agents' threads the outline does not 
     const page = await alice.newPage();
     // The asks arrive by a read of their own after the tree, so the load is waited out until its
     // reads settle before the branches they draw are opened.
-    const settling = watchApiRequests(page);
+    const settling = await watchLoad(page);
     const history = historyPanel(page);
-    await expectQueriesSettled(page, settling, async () => {
+    await expectNothingLater(page, settling, async () => {
       await gotoIssue(page, `/issues/${issue.key}/activity`);
       await expect(history).toBeVisible();
     });
@@ -3847,16 +3848,16 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         const url = new URL(request.url());
         if (!isReadMarkRead(url, seeded.key)) read.push(url.pathname);
       });
-      const settling = watchApiRequests(page);
+      const settling = await watchLoad(page);
       // The comments arrive by a read of their own after the tree, so the load's reads settle
       // before the branches they draw are opened.
-      await expectQueriesSettled(page, settling, async () => {
+      await expectNothingLater(page, settling, async () => {
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expect(tree(page)).toBeVisible();
       });
       await unfoldEveryBranch(page);
       await focusRow(page, seeded.first);
-      await expectQueriesSettled(page, settling, () => expect(marginShell(page)).toBeHidden());
+      await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
@@ -6311,8 +6312,8 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       // With Details shut, the question focused, the page reads nothing of the question's own.
       // The row is focused and read by the focus alone, as a page that draws a row's facts on
       // its face draws the focused row no body.
-      const shut = watchApiRequests(page);
-      await expectQueriesSettled(page, shut, async () => {
+      const shut = await watchLoad(page);
+      await expectNothingLater(page, shut, async () => {
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expect(tree(page)).toBeVisible();
       });
@@ -6321,7 +6322,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await row.focus();
       await expect(row, "the question's row did not take the focus").toBeFocused();
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.ask);
-      await expectQueriesSettled(page, shut, () => expect(marginShell(page)).toBeHidden());
+      await expectNothingLater(page, shut, () => expect(marginShell(page)).toBeHidden());
       expect(askReads, "the facts read the question with Details shut").toEqual([]);
       // The load has settled, so every read of the questions' threads sent so far has answered.
       page.off("response", threadRead);
@@ -6329,7 +6330,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const threadHeld = (await Promise.all(threadReads)).some((holds) => holds);
 
       // Opened, Details draws the facts of the row the reader is on under their own heading.
-      const opened = watchApiRequests(page);
+      const opened = await watchLoad(page);
       await openDetails(page);
       const facts = focusedNodeFacts(page);
       await expect(
@@ -6374,7 +6375,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         ).toBeVisible();
       }
 
-      await expectQueriesSettled(page, opened, () => expect(askerName(true)).toBeVisible());
+      await expectNothingLater(page, opened, () => expect(askerName(true)).toBeVisible());
       const most = threadHeld ? 0 : 1;
       expect(
         askReads.length,
@@ -7264,8 +7265,13 @@ test("the history says when the runs fail to read, with a Retry", async ({ brows
         status: 500,
       });
     });
-    const settling = watchApiRequests(page);
-    await expectQueriesSettled(page, settling, () => gotoIssue(page, `/issues/${seeded.key}`));
+    // The bare address opens the Dashboard, whose part loads and reads after the page's column,
+    // so the load is waited for until the Dashboard has drawn what waits on the reader.
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expectViewDrawn(page, "dashboard");
+    });
     expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
 
     await openDetails(page);
@@ -8960,8 +8966,8 @@ test("a row's chip whose target is gone wraps inside the page at 390 px", async 
       await page.setViewportSize(PHONE);
       // The names of what the words cite arrive by a read of their own after the tree, so the
       // load is waited out until its reads settle: the chip is then drawn as that read left it.
-      const settling = watchApiRequests(page);
-      await expectQueriesSettled(page, settling, async () => {
+      const settling = await watchLoad(page);
+      await expectNothingLater(page, settling, async () => {
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectIssuePageDrawn(page);
       });

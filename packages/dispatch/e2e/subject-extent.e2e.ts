@@ -7,7 +7,7 @@ import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, test } from "./test";
-import { type ApiRequests, expectQueriesSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 async function seedSubjects(repeatedPiece = false) {
   await createProject({ key: "CORE", name: "Core" });
@@ -36,7 +36,7 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
   page,
 }) => {
   const seeded = await seedSubjects();
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   const piece = inboxRow(page, replyRowId(seeded.pieceThread)).locator(".dispatch-markdown");
@@ -54,7 +54,7 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
   await selectRow(page, replyRowId(seeded.wholeThread));
   await expect(subject).toContainText("ships Monday.");
   await page.mouse.move(0, 0);
-  await expectQueriesSettled(page, traffic, () =>
+  await expectNothingLater(page, traffic, () =>
     expect(references(subject, seeded.whole.key)).toHaveAttribute(
       "href",
       `/issues/${seeded.whole.key}`
@@ -74,7 +74,7 @@ test("subject extent: the person page reads only the whole node title's leading 
   page,
 }) => {
   const seeded = await seedSubjects();
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   await page.goto("/people/alice");
   const nodes = page.getByRole("list", { name: "Person nodes" });
   const piece = nodes.getByRole("listitem").filter({ hasText: "ships Friday." });
@@ -82,7 +82,7 @@ test("subject extent: the person page reads only the whole node title's leading 
   await expect(piece).toHaveCount(1);
   await expect(references(piece, seeded.piece.key)).toHaveCount(0);
   await expect(whole).toHaveCount(1);
-  await expectQueriesSettled(page, traffic, () =>
+  await expectNothingLater(page, traffic, () =>
     expect(references(whole, seeded.whole.key)).toHaveAttribute(
       "href",
       `/issues/${seeded.whole.key}`
@@ -171,13 +171,13 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
     refused += 1;
     await route.abort();
   });
-  const traffic = watchApiRequests(page);
+  const traffic = await watchLoad(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "commit" });
   const piece = inboxRow(page, replyRowId(seeded.pieceThread)).locator(".dispatch-markdown");
   const whole = inboxRow(page, replyRowId(seeded.wholeThread)).locator(".dispatch-markdown");
   await expect(piece).toHaveAttribute("data-markdown-fallback", "true");
-  await expectQueriesSettled(page, traffic, () =>
+  await expectNothingLater(page, traffic, () =>
     expect(whole).toHaveAttribute("data-markdown-fallback", "true")
   );
   await expect
@@ -207,7 +207,7 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
     )
     .toHaveAttribute("href", `/issues/${seeded.whole.key}`);
   await page.mouse.move(0, 0);
-  await expectQueriesSettled(page, traffic, () =>
+  await expectNothingLater(page, traffic, () =>
     expect(subject.locator("[data-markdown-fallback]")).toHaveCount(1)
   );
   expect(

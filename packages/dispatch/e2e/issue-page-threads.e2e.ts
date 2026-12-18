@@ -136,7 +136,13 @@ import {
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
-import { type ApiRequest, expectQueriesSettled, watchApiRequests } from "./traffic";
+import {
+  type ApiRequest,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -691,14 +697,14 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   const seedWithResolvedQuestion = () => seedThreads({ resolved: true });
   await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     expect(
       await threadsView(page).locator(SELECTORS.choices).getByRole("button").allTextContents(),
       "the four choices are not drawn in R2's order"
     ).toEqual(CHOICE_ORDER.map((choice) => CHOICES[choice]));
-    await expectQueriesSettled(page, reads, () => expectRowsDrawn(page, "All"));
+    await expectNothingLater(page, reads, () => expectRowsDrawn(page, "All"));
     const held = await allFirstPages(key);
 
     // Waiting on me: the rows of `me/replies` less the daemon's, in the route's order, each
@@ -753,7 +759,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(waitingIds, "Waiting on me draws the Legion daemon's thread").not.toContain(
       seed.messages.daemon
     );
-    await expectQueriesSettled(page, reads, () =>
+    await expectNothingLater(page, reads, () =>
       expect(threadsView(page).locator(SELECTORS.choices)).toBeVisible()
     );
     const unheld = new Set(
@@ -1328,7 +1334,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     const record = (await recordsById(key)).get(ask)?.record;
     expect(record, "the open ask is in no page of All").toBeDefined();
     if (record === undefined) return;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     await openRow(page, key, ask);
@@ -1339,7 +1345,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       openedRecord(page).locator(`${SELECTORS.box}, [data-ask-answer]`),
       "the open ask draws other than one box"
     ).toHaveCount(1);
-    await expectQueriesSettled(page, reads, () =>
+    await expectNothingLater(page, reads, () =>
       expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(1)
     );
     expect(
@@ -1682,7 +1688,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
   test.setTimeout(300_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     const [allFirst, agentsFirst] = await Promise.all([allPages(key), agentsPages(key)]);
     const heldRows = {
       agents: new Set(pageIds(agentsFirst.slice(0, 1)).flat()),
@@ -1815,7 +1821,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       ).toBeVisible();
       await expect(openedRecord(page), `/threads/${id} opens a record`).toHaveCount(0);
     }
-    await expectQueriesSettled(page, reads, () =>
+    await expectNothingLater(page, reads, () =>
       expect(threadsMain(page).getByText(NOT_FOUND_LINE, { exact: true })).toBeVisible()
     );
     expect(
@@ -2530,9 +2536,11 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       { id: nobody, thread: null, what: "an id that names no record" },
     ]) {
       const cold = await page.context().newPage();
-      const reads = watchApiRequests(cold);
+      const reads = await watchLoad(cold);
       await loadThreads(cold, key, load.id);
-      await expectQueriesSettled(cold, reads, async () => {
+      // The record's read mark is a timer of the page (`useDwell`), which the wait runs forward,
+      // so the mark and the refreshes it asks for are counted here, as the base's quiet counted them.
+      await expectNothingLater(cold, reads, async () => {
         if (load.id === nobody) {
           await expect(
             threadsMain(cold).getByText(NOT_FOUND_LINE, { exact: true }),

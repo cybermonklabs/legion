@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/e2e/issue-dashboard-today.e2e.ts b/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
+--- a/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
++++ b/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
+@@ -116,5 +116,5 @@ import { withIssuePage } from "./issue-page-option";
+ import { verificationCard } from "./issue-page-v";
+ import { expect, type Locator, type Page, test } from "./test";
+-import { expectNothingLater, watchLoad } from "./traffic";
++import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
+ 
+ /** Today's ten tabs, by the names and in the order `features/issue/issue-tab-list.ts` gives them
+@@ -171,5 +171,6 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
+     }
+   });
+-  const reads = await watchLoad(page);
++  // Planted fault (e2e/planted-faults/b6): the load is watched with no page clock installed.
++  const reads = watchApiRequests(page);
+ 
+   // The bare address still opens Spec, with Dashboard first and today's ten tabs after it.

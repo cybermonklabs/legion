@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index 9dfb82fc86c66..14b91ceaec377 100644
+index 109cf25652847..9bca0ec0b9bab 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -35,7 +35,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
  > = {
    notification: {
      loaded: "[data-testid=issue-column]",
@@ -16,56 +16,84 @@ index 9dfb82fc86c66..14b91ceaec377 100644
    query: {
      loaded: "[data-testid=issue-column]",
 diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
-index 24d79663da81b..95cc1bde6de9a 100644
+index 24d79663da81b..f4b9b41fd3c77 100644
 --- a/packages/dispatch/web/src/api/notify-scheduler.ts
 +++ b/packages/dispatch/web/src/api/notify-scheduler.ts
-@@ -1,5 +1,11 @@
+@@ -1,5 +1,12 @@
  import { defaultScheduler } from "@tanstack/react-query";
  
-+/** Planted fault (e2e/planted-faults/b6): notifications held back from every run for good. */
-+let heldBack = 0;
-+export function tellAfter(_notify: () => void, _ms: number): void {
-+  heldBack += 1;
++/** Planted fault (e2e/planted-faults/b6): the next run never tells, so every notification
++ *  queued for it stays queued, and counted, for good. */
++let putOff = false;
++export function putOffNextRun(_ms: number): void {
++  putOff = true;
 +}
 +
  /**
   * A scheduler for TanStack Query's notify manager (`notifyManager.setScheduler`) that tells the
   * notifications queued in one task together, in one later task. The first notification queued
-@@ -44,5 +50,5 @@ export function oneTaskNotifications(
-     waiting.push(notify);
-     if (waiting.length === 1) later(tellWaiting);
+@@ -40,9 +47,13 @@ export function oneTaskNotifications(
+       }
+     }
    };
--  return Object.assign(schedule, { queued: () => waiting.length });
-+  return Object.assign(schedule, { queued: () => waiting.length + heldBack });
++  const run = () => {
++    if (putOff) return;
++    tellWaiting();
++  };
+   const schedule = (notify: () => void) => {
+     waiting.push(notify);
+-    if (waiting.length === 1) later(tellWaiting);
++    if (waiting.length === 1) later(run);
+   };
+   return Object.assign(schedule, { queued: () => waiting.length });
  }
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index ac17a84081855..2e08b97db070b 100644
+index ac17a84081855..7c1ef84b45751 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 @@ -1,8 +1,9 @@
- import { useQuery } from "@tanstack/react-query";
+-import { useQuery } from "@tanstack/react-query";
 -import type { ReactNode } from "react";
-+import { type ReactNode, useEffect, useState } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { type ReactNode, useEffect } from "react";
  import { Link, useLocation } from "react-router-dom";
  
  import { ApiError } from "../../api/client";
-+import { tellAfter } from "../../api/notify-scheduler";
++import { putOffNextRun } from "../../api/notify-scheduler";
  import { issueQuery } from "../../api/queries";
  import { QueryError } from "../../components/QueryError";
  import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-@@ -59,6 +60,18 @@ export function IssueOutlinePage(): ReactNode {
+@@ -59,6 +60,36 @@ export function IssueOutlinePage(): ReactNode {
   */
  function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
    const issue = useQuery(issueQuery(route.key));
-+  // Planted fault (e2e/planted-faults/b6): a notification of the first answer, held 300 ms in the
-+  // notify scheduler, after which its observer starts one more read.
++  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
++  // query's data is set, whose observer's notification the notify scheduler queues, and the run
++  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for
++  // 300 ms nothing is in flight and nothing is owed, and only the scheduler's own queue of
++  // notifications not yet told shows that read to come.
++  const client = useQueryClient();
 +  const answered = issue.data !== undefined;
-+  const [lateRead, setLateRead] = useState(false);
++  const trigger = useQuery({
++    enabled: false,
++    queryFn: () => true,
++    queryKey: ["planted-late-trigger", route.key],
++  });
 +  useEffect(() => {
-+    if (answered) tellAfter(() => setLateRead(true), 300);
-+  }, [answered]);
++    if (!answered) return;
++    let queued = false;
++    const queueWhenIdle = () => {
++      if (queued || client.isFetching() > 0) return;
++      queued = true;
++      putOffNextRun(300);
++      client.setQueryData(["planted-late-trigger", route.key], true);
++    };
++    const unsubscribe = client.getQueryCache().subscribe(queueWhenIdle);
++    queueWhenIdle();
++    return unsubscribe;
++  }, [answered, client, route.key]);
 +  useQuery({
-+    enabled: lateRead,
++    enabled: trigger.data === true,
 +    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-read", route.key],
 +  });

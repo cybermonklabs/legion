@@ -74,7 +74,7 @@ import {
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 /** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
@@ -1158,7 +1158,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(page, presetPath(issue.key, "decisions"));
     await expect.poll(() => held).toBeGreaterThan(0);
     const foot = decisionsFoot(page);
@@ -1170,7 +1170,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     release.resolve();
-    await expectQueriesSettled(page, traffic, () => expect(foot).toBeVisible());
+    await expectNothingLater(page, traffic, () => expect(foot).toBeVisible());
     await expectStillOnBody(page, offsets, before, "the foot's asks read answered");
   } finally {
     await reader.close();
@@ -1209,7 +1209,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(
       page,
       `${presetPath(issue.key, "decisions")}${addressed ? `?ask=${asked.id}` : ""}`
@@ -1240,7 +1240,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     released.resolve();
-    await expectQueriesSettled(page, traffic, () => expect(row).toHaveCount(1));
+    await expectNothingLater(page, traffic, () => expect(row).toHaveCount(1));
     await expectStillOnBody(
       page,
       offsets,

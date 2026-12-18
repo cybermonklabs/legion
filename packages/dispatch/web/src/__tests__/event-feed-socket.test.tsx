@@ -11,17 +11,11 @@ import {
 import type { ReactNode } from "react";
 
 import { api } from "../api/client";
-import {
-  BATCH_WINDOW_MS,
-  heldEventRefreshes,
-  useEventFeed,
-  WHOLE_CACHE_REFRESH_MS,
-} from "../api/event-feed";
+import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, owedRefreshes } from "../api/query-refresh";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
@@ -814,47 +808,6 @@ test("a child's status move refreshes its parent's detail and no other issue's",
       unsubscribe();
     }
   }
-});
-
-// The test build's activity reading counts both (`api/query-activity.ts`): from an event's frame
-// to the start of the read it refreshes, nothing is in flight, while the feed holds the event for
-// its batch window and the scheduler then holds the read back for its one-a-second rule.
-test("an event's refresh is counted held, then owed, until its read starts", async () => {
-  jest.useFakeTimers();
-  const queryClient = newClient();
-  // The feed first, so the scheduler records when the read's first fetch began.
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-  let fetches = 0;
-  const unsubscribe = new QueryObserver(queryClient, {
-    queryFn: async () => {
-      fetches += 1;
-      return { key: "CORE-1" };
-    },
-    queryKey: ["issue", "CORE-1"],
-  }).subscribe(() => {});
-  const counts = () => ({
-    held: heldEventRefreshes(queryClient),
-    owed: owedRefreshes(queryClient),
-  });
-  try {
-    const { socket, sub } = openFeed("0", true);
-    await waitFor(() => expect(fetches).toBe(1));
-    expect(counts()).toEqual({ held: 0, owed: 0 });
-
-    receive(socket, eventFrame(sub, issueUpdated(1)));
-    expect(counts()).toEqual({ held: 1, owed: 0 });
-    await advance(BATCH_WINDOW_MS);
-    expect(fetches, "the read started inside the second after its first fetch").toBe(1);
-    expect(counts()).toEqual({ held: 0, owed: 1 });
-    await advance(MIN_REFETCH_INTERVAL_MS);
-    expect(fetches).toBe(2);
-    expect(counts()).toEqual({ held: 0, owed: 0 });
-  } finally {
-    realClock();
-    hook.unmount();
-    unsubscribe();
-  }
-  expect(heldEventRefreshes(queryClient), "an unmounted feed is still counted").toBe(0);
 });
 
 test("a steady event trickle on a slow first load gives that load and one more after it settles", async () => {
