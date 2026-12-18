@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, jest, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -935,23 +936,38 @@ describe("the sender of a row this plugin delivered", () => {
   )
 })
 
+// The follower polls on a `setInterval` that the fake clock holds, so each poll runs when a row
+// moves the clock; the reads a poll starts, and the change notifications, run on real turns of the
+// event loop.
 describe("followTranscript", () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
+    jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await Bun.sleep(60)
+      // Three polls find no file to read.
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
       await follower.read()
-      await Bun.sleep(60)
+      // The line still being written waits for its newline, however many polls pass.
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await Bun.sleep(100)
+      await turnsUntil("the appended whole lines", () => lines.length === 3, {
+        each: () => jest.advanceTimersByTime(20),
+      })
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
     } finally {
       follower.stop()
+      jest.useRealTimers()
     }
   })
 

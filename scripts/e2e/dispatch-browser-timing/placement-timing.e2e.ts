@@ -102,15 +102,11 @@ function charWork(placement: Work[], card: Work[]): PerChar {
   return { total, kinds, nestedCard };
 }
 
+/** Lets the page go quiet before a row times it: its fonts load, then thirty frames pass, each
+ *  with the task after it (`frameAndTask`), so the first character's work is its own. */
 async function settleFrames(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    for (let frame = 0; frame < 30; frame += 1) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => setTimeout(resolve, 0));
-      await promise;
-    }
-  });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (let frame = 0; frame < 30; frame += 1) await frameAndTask(page);
 }
 
 /** Types TYPED one character at a time in `other`, waits for each to reach `page` and settle,
