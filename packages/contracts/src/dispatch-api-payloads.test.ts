@@ -429,6 +429,11 @@ test("the project event schema reads both rank orders and accepts older events",
     expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
   }
   expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
+  // project.created's row carries the visibility after the create; older events and the reads omit it.
+  for (const visibility of ["public", "private"] as const) {
+    expect(ProjectSchema.parse({ ...project, visibility })).toEqual({ ...project, visibility });
+  }
+  expect(ProjectSchema.safeParse({ ...project, visibility: "hidden" }).success).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

@@ -273,6 +273,9 @@ export const ProjectSchema = z
      *  advances: 0 for a project whose setting and visibility never changed. Older events and
      *  servers omit it. */
     rank_revision: z.number().int().nonnegative().optional(),
+    /** The project's visibility after the create: `project.created`'s row carries it, and
+     *  `project.updated`'s row and the project reads do not. Older events omit it. */
+    visibility: z.enum(["public", "private"]).optional(),
     created_at: z.string(),
   })
   .readonly();
@@ -417,9 +420,10 @@ export const PriorityUpdatedEventPayloadSchema = z
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project, which change it was and the project's delivery-rank
- *  revision, and nothing else: no email, group name or channel id, since every reader of the
- *  project's events reads it. It is owned by the project and wakes nobody. */
+ *  channels committed. It names the project, which change it was, the project's visibility after
+ *  the write and its delivery-rank revision, and nothing else: no email, group name or channel id,
+ *  since every reader of the project's events reads it. It is owned by the project and wakes
+ *  nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -432,6 +436,8 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "group_removed",
       "slack_channels",
     ]),
+    /** The project's visibility after the write; absent from an older Dispatch. */
+    visibility: z.enum(["public", "private"]).optional(),
     /** The project's delivery-rank revision after the change; absent from an older Dispatch. */
     rank_revision: z.number().int().nonnegative().optional(),
   })
