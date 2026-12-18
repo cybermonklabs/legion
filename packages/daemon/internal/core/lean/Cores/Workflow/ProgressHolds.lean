@@ -8,7 +8,9 @@ import Cores.Workflow.Progress
 `Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
-owed), so the issue progresses. Holds (4) to (6) give no such counterexample; each says what excludes it instead.
+owed), so the issue progresses. Hold (6) gives the same, but its fact has a write after which the hold still stands, so
+it meets every contract of `FactActs` but that write's `NoHolds`. Holds (4) and (5) give no such counterexample; each
+says what excludes it instead.
 `Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
 one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
 children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
@@ -28,16 +30,19 @@ the old reading and the new.
   children stays held after every fact (`agentWaitReady`, `Step.lean:163-164`), yet M2 holds of it, since no occupant
   and no earlier held start holds its agent: `agent_held_moves`; control `agent_free_control`. What refutes this hold
   is the no-obsolete-hold invariant (draft section 8): the start is held, and its agent does no other step.
-- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): no counterexample of the statement as it stands.
-  Code reading, not proved here: such a start is valid only while its task waits for its agent at its place in its
-  generation, and then `Ledger []` gives the task a valid held start that children do not hold, with the same task,
-  place and generation. The two stay valid together through every act but a re-admission, and the copy's reads
-  (`agentWaitReady`, `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. A re-admission
-  into the generation of a stored start held by children makes that start the task's only current one:
-  `stale_children_excluded`. `HandOffNotStale` excludes the hand-off that fact needs, and without that exclusion the
-  fact leaves the task no next move. Go's re-admission enters `Generation + 1` (`admit/admit.go:2303`), but neither
-  `Contract` nor `Readmitted` says that no start of a later generation is stored. Control `stale_free_control`. What
-  refutes this hold is the no-obsolete-hold invariant.
+- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): `stale_children_excluded`, control
+  `stale_free_control`. Code reading, not proved here: such a start is valid only while its task waits for its agent at
+  its place in its generation, and then `Ledger []` gives the task a valid held start that children do not hold, with
+  the same task, place and generation. The two stay valid together through every act but a re-admission, and the copy's
+  reads (`agentWaitReady`, `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. A
+  re-admission into the generation of a stored start held by children makes that start the task's only current one
+  (Go's re-admission enters `Generation + 1`, `admit/admit.go:2303`, but neither `Contract` nor `Readmitted` says that
+  no start of a later generation is stored). The hand-off of the task's start then meets `EventOK` and changes nothing:
+  its loop meets that start, valid (it reads no `childrenHeld`), before the free branch that ends the wait (LEGION's
+  rule of 2026-12-18 08:34Z). The close does not release it, and the task has no next move. Until that rule the
+  hand-off also failed the exclusion `HandOffNotStale`, so this file said (6) gave no counterexample of the statement;
+  with that exclusion gone, `NoHolds`' part `childrenHeld = false` is what excludes the fact. What refutes this hold is
+  the no-obsolete-hold invariant.
 -/
 
 namespace Workflow
@@ -57,7 +62,7 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (HandOffNotStale s e) := by unfold HandOffNotStale; infer_instance
+instance (s : State) : Decidable (IdsRoom s) := by unfold IdsRoom; infer_instance
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
@@ -542,12 +547,17 @@ theorem stale_free_control :
       by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (6), excluded by `HandOffNotStale`, not by `NoHolds` alone: the re-admission into generation 4 makes the held start
-held by children the only current start of task `a`, and leaves task `a`'s start to be handed (the one act that gives
-it is its hand-off); that hand-off matches the step (`StartMatches`) but finds no held start M2 can read
-(`HandOffNotStale` fails). Taken anyway, it changes nothing; the close withdraws the first held start (`moot`,
-`run_end`) and does not release the second (`agentWaitReady` is false for a held start held by children). Task `a`
-waits for its agent with no held start M2 can read: no next move. -/
+/-- (6), excluded by `NoHolds` alone (its part `∀ w ∈ s.agentWaiters, w.childrenHeld = false`): from `staleChildren`,
+which meets `Contract`, `Ledger []` and `Occupants` and fails `NoHolds` in that part only (`staleFree`, the same state
+with the second held start not held by children, meets `Inv`), the fact meets every contract of `FactActs` but the
+write's `NoHolds`. The re-admission into generation 4 is an `EngineWrite` after which `Contract` and `Occupants` hold
+and the held start held by children is the only current start of task `a`, whose start it leaves to be handed. The
+hand-off meets `EventOK` (its start matches the step, and the id allocator has room) and mints nothing; its loop meets
+the held start held by children, valid in generation 4 (the loop reads no `childrenHeld`), so it changes nothing and
+LEGION's rule (the free branch ends the wait) is not reached. The close meets `CloseOK`: it withdraws the first held
+start (`moot`, `run_end`) and does not release the second (`agentWaitReady` is false for a held start held by
+children). Task `a` waits for its agent with no held start M2 can read: no next move. Until 2026-12-18 the hand-off
+failed the exclusion `HandOffNotStale` too; with that exclusion gone, `NoHolds` is what excludes this fact. -/
 theorem stale_children_excluded :
     Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
     staleChildren = { staleFree with agentWaiters := [heldStart, staleHeld] } ∧
@@ -555,11 +565,17 @@ theorem stale_children_excluded :
     handOffs (readmitted staleChildren) = [("a", 1)] ∧
     Contract (readmitted staleChildren) ∧ Occupants (readmitted staleChildren) ∧
     ¬ NoHolds (readmitted staleChildren) ∧
-    StartMatches (readmitted staleChildren) implStart ∧ ¬ HandOffNotStale (readmitted staleChildren) handOff ∧
+    EventOK (readmitted staleChildren) handOff ∧ IdsPositive (step (readmitted staleChildren) handOff).2 ∧
+    step (readmitted staleChildren) handOff = (readmitted staleChildren, []) ∧
+    pendAfter (handOffs (readmitted staleChildren)) handOff = [] ∧
+    CloseOK step 300 [] (step (readmitted staleChildren) handOff).1 ∧
     ∀ reaches, ¬ Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl,
     EngineWrite.readmit _ _ (by decide +kernel), by decide +kernel, by contract_dec, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_,
+    fun reaches => ?_⟩
+  · simp only [CloseOK, ActsOK]
+    decide +kernel
   exact not_progressing (by decide +kernel) (by decide +kernel)
     (waiting_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 

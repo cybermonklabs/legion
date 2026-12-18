@@ -9,12 +9,15 @@ INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event,
 
 - `EventDelivered` (`Step.lean:973-975`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
   it covered keeps its open run (`eventKeeps_delivered`).
-- `EventAwaitAgent` (`awaitAgent`, `Step.lean:779-804`): the hand-off names a task that stands at its place running,
-  waiting for nothing or for its agent, at a step that is no merge (`StartMatches`); one that waits for its agent has
-  its held start (`HandOffNotStale`, the exclusion this proof found, `ProgressEventsFindings.lean`), which the loop
-  meets and changes nothing. A task that waits for nothing is owed already (nothing changes, its owe carried), or
-  entered as the release of a wait enters it (`enterReady`), or waits for its busy agent (`waitAgent`), its start
-  dropped from the starts the fact owes (`awaitAgent_keeps_of`).
+- `EventAwaitAgent` (`awaitAgent`, `Step.lean:783-810`): the hand-off names a task that stands at its place running,
+  waiting for nothing or for its agent, at a step that is no merge (`StartMatches`). Where the loop meets a valid held
+  start of the task at its place in the generation, nothing changes, and that held start is the task's own: its
+  validity reads the task waiting for its agent there, and no children hold it (`NoHolds`). Otherwise, where the agent
+  is free, the hand-off ends the task's wait (LEGION's rule of 2026-12-18 08:34Z for #10082, which fixed the finding
+  this proof made, planted as `Faults/HandOffKeepsWait.lean` and `Faults/OwedKeepsWait.lean`): an owe of the start
+  stands (only the wait ends, the owe carried) or the start is entered as the release of a wait enters it
+  (`enterReady`); where the agent is busy, the task waits for it on the held start `waitAgent` puts. Its start is
+  dropped from the starts the fact owes (`awaitAgent_keeps_of`). No exclusion is read.
 - `EventPullRequest` (`pullRequestEvent`, `Step.lean:524-551`): the event carries the pull request the fact's write
   left (`EventOK`), so only the move on of the task that stands implementing (`moveOn`) and the tell of another head
   change what the invariant reads (`eventKeeps_pullRequest_of`).
@@ -120,21 +123,25 @@ theorem invalid_of_idle {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task
     simp only [this, not_false_eq_true, ↓reduceIte]
     simp [Core.EntrySuperseded]
 
-/-- **A hand-off keeps the invariant within a fact**, given what the entry of a free start (`enterReady`) and the wait
-of a busy one (`waitAgent`) keep. -/
+/-- **A hand-off keeps the invariant within a fact**, given what the entry of a free start keeps (`enterReady`, after
+the hand-off ends the task's wait) and what the wait of a busy one keeps (`waitAgent`). The task may wait for its agent
+on no held start of the generation (a wait a re-admission carried): the free branch ends that wait, the busy branch
+puts the task's held start, so no exclusion is read. -/
 theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
-    (h : InvAt P s) (hSM : StartMatches s start) (hNS : ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
-      t.wait = WaitAgent → ∃ i, HeldStart s t i)
+    (h : InvAt P s) (hSM : StartMatches s start)
     (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
-      (s.tasks.getD ti default).«at» = start.place → Idle (s.tasks.getD ti default) →
+      (s.tasks.getD ti default).«at» = start.place → (s.tasks.getD ti default).state = TaskRunning →
       stepAt (s.tasks.getD ti default) start.place = (step, true) →
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
-        (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-          start.report start.reason default true start.failed))
+        (enterReady
+          { s := { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }, effects := [],
+            «at» := at_ }
+          { s.tasks.getD ti default with wait := "" } step start.claim start.movedBack start.report start.reason
+          default true start.failed))
     (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
-      Idle (s.tasks.getD ti default) → stepAt (s.tasks.getD ti default) start.place = (step, true) →
+      (s.tasks.getD ti default).state = TaskRunning → stepAt (s.tasks.getD ti default) start.place = (step, true) →
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
@@ -197,110 +204,73 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
   have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
     rw [hat, hst, hok2]
   have hnm : step.phase ≠ Merging := by rw [hph]; exact hSM.1
-  -- a task that waits for its agent has its held start, so the state is unchanged
-  have hheld : (s.tasks.getD ti default).wait = WaitAgent →
-      ∀ u ∈ s.tasks, u.id = start.task → u.«at» = start.place → Carried s u := by
-    intro hw u hu hu' _
-    obtain rfl := hsame u hu hu'
-    exact carried_held hrun hw (by rw [hstep]) (hNS _ hmem hid hat hw)
-  -- a task that waits for nothing meets no held start of its own in the loop
-  have hloop : (s.tasks.getD ti default).wait = "" → ∀ b0 (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-      Id (ForInStep (Option (State × List Effect) × Core.Time))),
-      (∀ w ∈ s.agentWaiters, ∀ b, w.task = (s.tasks.getD ti default).id →
-        f w (none, b) = ForInStep.yield (none, b) ∨ f w (none, b) = ForInStep.yield (none, w.since)) →
-      (∀ w ∈ s.agentWaiters, ∀ b, w.task ≠ (s.tasks.getD ti default).id → f w (none, b) = ForInStep.yield (none, b)) →
-      (forIn (m := Id) s.agentWaiters ((none : Option (State × List Effect)), b0) f).1 = none := by
-    intro _ b0 f h1 h2
-    refine forIn_none _ _ _ fun w hw b => ?_
-    by_cases hwt : w.task = (s.tasks.getD ti default).id
-    · rcases h1 w hw b hwt with he | he
-      · exact ⟨_, he⟩
-      · exact ⟨_, he⟩
-    · exact ⟨_, h2 w hw b hwt⟩
   split
-  · -- the loop met a valid held start of the task: nothing changes
+  · -- the loop met a valid held start of the task at its place in the generation: nothing changes, and that held
+    -- start is the task's own (its validity reads the task waiting for its agent there; no children hold it, `NoHolds`)
     rename_i r hr
-    rcases hwait with hw | hw
-    · exfalso
-      rw [hloop hw at_ _ ?_ ?_] at hr
+    have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
+          Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
+        (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
+        (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) f)).1 = some r → r = (s, []) := by
+      intro f r hf hr
+      rcases forIn_none_or s.agentWaiters at_ (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
+    have hrs := key _ r (fun w b => by
+      dsimp only [Id.run, pure, bind]
+      repeat' split
+      all_goals dsimp only [ForInStep.value]
+      all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
+    subst hrs
+    have hfound : ∃ w ∈ s.agentWaiters, w.generation = s.generation ∧ w.task = (s.tasks.getD ti default).id ∧
+        w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧ invalidAgentWait s w = "" := by
+      refine Classical.byContradiction fun hno => ?_
+      rw [forIn_none s.agentWaiters at_ _ ?_] at hr
       · cases hr
-      · intro w _ b hwt
-        have hinv := invalid_of_idle hN hmem hw hwt
-        have hc' : (w.episode != 0 && invalidAgentWait s w == "") = false := by simp [hinv]
+      · intro w hw b
         try dsimp only
         by_cases h1 : (w.generation != s.generation || w.task != (s.tasks.getD ti default).id ||
             w.place != (s.tasks.getD ti default).«at») = true
-        · exact Or.inl (by simp only [h1, ↓reduceIte])
-        · by_cases h3 : (w.episode == 0) = true
-          · exact Or.inr (by simp only [h1, hc', h3, Bool.false_eq_true, ↓reduceIte])
-          · exact Or.inl (by simp only [h1, hc', h3, Bool.false_eq_true, ↓reduceIte])
-      · intro w _ b hwt
-        try dsimp only
-        have : (w.generation != s.generation || w.task != (s.tasks.getD ti default).id ||
-            w.place != (s.tasks.getD ti default).«at») = true := by
-          simp only [Bool.or_eq_true, bne_iff_ne, ne_eq]
-          exact Or.inl (Or.inr hwt)
-        simp only [this, ↓reduceIte]
-    · have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-            Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
-          (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
-          (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) f)).1 = some r → r = (s, []) := by
-        intro f r hf hr
-        rcases forIn_none_or s.agentWaiters at_ (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
-      have hrs := key _ r (fun w b => by
-        dsimp only [Id.run, pure, bind]
-        repeat' split
-        all_goals dsimp only [ForInStep.value]
-        all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
-      subst hrs
-      exact hstill (hheld hw)
-  · -- the main path: the task waits for nothing
-    rename_i hr
-    have hw : (s.tasks.getD ti default).wait = "" := by
+        · exact ⟨b, by simp only [h1, ↓reduceIte]⟩
+        · have h2 : (w.episode != 0 && invalidAgentWait s w == "") = false := by
+            simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
+            cases h2 : (w.episode != 0 && invalidAgentWait s w == "")
+            · rfl
+            · simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at h2
+              exact absurd ⟨w, hw, h1.1.1, h1.1.2, h1.2, h2.1, h2.2⟩ hno
+          by_cases h3 : (w.episode == 0) = true
+          · exact ⟨w.since, by simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]⟩
+          · exact ⟨b, by simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]⟩
+    obtain ⟨w, hwm, hwg, hwt, hwp, hwe, hwi⟩ := hfound
+    have hw : (s.tasks.getD ti default).wait = WaitAgent := by
       rcases hwait with hw | hw
+      · exact absurd hwi (invalid_of_idle hN hmem hw hwt)
       · exact hw
-      · exfalso
-        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, -⟩ := heldStart_iff.mp (hNS _ hmem hid hat hw)
-        have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-              Id (ForInStep (Option (State × List Effect) × Core.Time))),
-            (∀ a b, (∃ b', f a (none, b) = ForInStep.yield (none, b')) ∨
-              (∃ b', f a (none, b) = ForInStep.done (some (s, []), b'))) →
-            (∀ b, ∃ b', f w (none, b) = ForInStep.done (some (s, []), b')) →
-            (forIn (m := Id) s.agentWaiters ((none : Option (State × List Effect)), at_) f).1 = none → False := by
-          intro f hf hfire hnone
-          have := forIn_some ((s, []) : State × List Effect) f w hf hfire s.agentWaiters at_ hwm
-          simp only [Id.run] at this
-          rw [hnone] at this
-          cases this
-        refine key _ (fun a b => ?_) (fun b => ?_) hr
-        · try dsimp only
-          by_cases h1 : (a.generation != s.generation || a.task != (s.tasks.getD ti default).id ||
-              a.place != (s.tasks.getD ti default).«at») = true
-          · exact Or.inl ⟨b, by simp only [h1, ↓reduceIte]⟩
-          · by_cases h2 : (a.episode != 0 && invalidAgentWait s a == "") = true
-            · exact Or.inr ⟨b, by simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]⟩
-            · by_cases h3 : (a.episode == 0) = true
-              · exact Or.inl ⟨a.since, by simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]⟩
-              · exact Or.inl ⟨b, by simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]⟩
-        · refine ⟨b, ?_⟩
-          have h1 : (w.generation != s.generation || w.task != (s.tasks.getD ti default).id ||
-              w.place != (s.tasks.getD ti default).«at») = false := by simp [hwg, hwt, hwp]
-          have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by simp [hwe, hwi]
-          try dsimp only
-          simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
-    have hidle : Idle (s.tasks.getD ti default) := ⟨hrun, hw⟩
+    refine hstill fun u hu hu' _ => ?_
+    obtain rfl := hsame u hu hu'
+    exact carried_held hrun hw (by rw [hstep])
+      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, h.2.1.2.2.2.2.2 w hwm⟩)
+  · -- the main path: no valid held start of the task stands; the task waits for nothing or on a wait of no use
+    rename_i hr
     split
     · split
-      · -- an owe of the start stands: nothing changes
+      · -- the agent is free and an owe of the start stands: the hand-off only ends the task's wait
         rename_i _ hany
-        refine hstill fun u hu hu' _ => ?_
-        obtain rfl := hsame u hu hu'
         obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
         simp only [Bool.and_eq_true, beq_iff_eq] at hm
-        refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
-        unfold phaseAt; rw [hstep]; exact hnm
-      · exact ⟨_, rfl, hfree ti step hlt hid hat hidle (by rw [hst, hok2]) hcl hnm⟩
-    · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hidle (by rw [hst, hok2]) hcl hnm⟩
+        have hstepU : stepAt { s.tasks.getD ti default with wait := "" }
+            { s.tasks.getD ti default with wait := "" }.«at» = (step, true) := hstep
+        refine ⟨{ ({ s, effects := [], «at» := at_ } : Stepping) with
+          s.tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }, rfl, ?_⟩
+        refine putTask_keeps (ProgressEntry.Keeps.start h) hlt _ rfl rfl rfl
+          (fun hI => hI.2.1.2.2.2.2.1 (s.tasks.getD ti default) hmem)
+          (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
+          (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, by rw [hstepU]⟩) (fun x hx hne => ?_) (Or.inr fun _ => ?_)
+        · refine List.mem_filter.mpr ⟨hx, ?_⟩
+          have : x.1 ≠ start.task := hid ▸ hne
+          simp [this]
+        · refine carried_owed hrun rfl (by rw [hstepU]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
+          unfold phaseAt; rw [hstepU]; exact hnm
+      · exact ⟨_, rfl, hfree ti step hlt hid hat hrun (by rw [hst, hok2]) hcl hnm⟩
+    · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun (by rw [hst, hok2]) hcl hnm⟩
 
 /-- The busy hand-off's withdrawal of the owes and of the occupant keeps the tasks and what `claimOf` reads. -/
 theorem moot_forget_fields (st : Stepping) (m : Owed → Bool) (b : Core.Withdrawal) (id : String) :
