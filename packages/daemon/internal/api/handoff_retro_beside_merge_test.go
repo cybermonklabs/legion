@@ -12,25 +12,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// runRetroRow is the run_retros row of key's run, which the test fails without.
-func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
+// runRetroRow is the retro of the one task that merges of key's run (record.TaskRetro), which the
+// test fails without: these tests run a plan with one task that merges, whose retro it is.
+func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.TaskRetro {
 	t.Helper()
-	var row *record.RunRetro
+	var rows []record.TaskRetro
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		row, err = record.NewStore().RunRetro(ctx, tx, key, run)
+		rows, err = record.NewStore().RetrosOfRun(ctx, tx, key, run)
 		return err
 	}); err != nil {
-		t.Fatalf("read the record of %s run %d: %v", key, run, err)
+		t.Fatalf("read the retros of %s run %d: %v", key, run, err)
 	}
-	if row == nil {
-		t.Fatalf("the record holds no row of %s run %d", key, run)
+	if len(rows) != 1 {
+		t.Fatalf("the record holds %d retros of %s run %d (%+v), want the one of its task that merges", len(rows), key, run, rows)
 	}
-	return *row
+	return rows[0]
 }
 
 // newRetroBesideMergeClaim records LEGION-208 in merging at generation 1, on an owner's plan of one
@@ -62,8 +64,17 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
-	if retro := runRetroRow(t, h, key, run); !retro.Open() || !retro.RetroBesideMerge {
-		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
+	var runRow *record.RunRetro
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		runRow, err = record.NewStore().RunRetro(ctx, tx, key, run)
+		return err
+	}); err != nil {
+		t.Fatalf("read the record of %s run %d: %v", key, run, err)
+	}
+	if retro := runRetroRow(t, h, key, run); !retro.Open() || runRow == nil || !runRow.RetroBesideMerge {
+		t.Fatalf("the record of %s run %d = %+v, its retro %+v, want the retro open on a run of the retro beside the merge: this case proves nothing",
+			key, run, runRow, retro)
 	}
 	return implementer, run
 }
@@ -145,7 +156,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 				return
 			}
 			completion(t, h.complete(req))
-			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
+			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run, Task: plan.DefaultTask,
 				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
 			if got := facts.recorded(); len(got) != 1 || got[0] != want {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
@@ -200,8 +211,9 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
+		task := runRetroRow(t, h, key, run).Task
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, task, retroStepStartedAt.Add(time.Hour),
 				record.RetroOutcomeStopped, record.RetroEndReturn)
 			return err
 		}); err != nil {

@@ -117,7 +117,7 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 			now = now.Add(time.Microsecond)
 		}
 	}
-	task, err := e.mergingTask(ctx, tx, issue)
+	task, err := e.checkTask(ctx, tx, issue, merge)
 	if err != nil {
 		return err
 	}
@@ -229,13 +229,34 @@ func (e *Engine) checkOfMerge(check record.ProductionCheck, generation uint64, m
 	return (opened == 0 || opened == generation) && e.checksMerge(check, merge)
 }
 
-// mergingTask is the task whose merge a production check of issue's run reads, which openCheck
-// records on the check and the leave reads before it opens one: the plan's task that merges
-// (record.StoredPlan.MergingTask), "" for a run with no plan rows, whose one task needs no name.
-func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+// checkTask is the task whose merge a production check of issue's run reads, which openCheck
+// records on the check and the leave reads before it opens one: the task whose own pull request
+// merge is, where that task merges by itself (ownMergeOfTask, R22), so each merge's check is its
+// task's; else the plan's task that merges (record.StoredPlan.MergingTask), as for a merge of a
+// linked pull request or one that a later merge carries; "" for a run with no plan rows, whose one
+// task needs no name.
+func (e *Engine) checkTask(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge) (string, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return "", err
+	}
+	if merge.Number > 0 {
+		set, err := e.pullRequestSet(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		for _, pr := range set {
+			if pr.Number != merge.Number || !e.sameRepository(pr.Repo, merge.Repo) {
+				continue
+			}
+			own, err := e.ownMergeOfTask(ctx, tx, stored, pr)
+			if err != nil {
+				return "", err
+			}
+			if own {
+				return pr.Task, nil
+			}
+		}
 	}
 	task, _ := stored.MergingTask()
 	return task, nil

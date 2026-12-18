@@ -152,10 +152,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt, true); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, key, 1, observedAt); err != nil {
+		if err := records.MarkRetroStarted(ctx, tx, key, 1, "b", observedAt); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, key, 1, "LEGION-300", observedAt.Add(time.Minute),
+		return records.OpenRetroAfterClose(ctx, tx, key, 1, "b", "LEGION-300", observedAt.Add(time.Minute),
 			observedAt.Add(time.Hour), token, 2)
 	})
 	held.release <- struct{}{}
@@ -181,7 +181,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	// No ServingRetro marker backs this retained phase turn. Its generation/entry fallback
 	// identifies only an open retro, so closing the row changes the descriptor back to false.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		_, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, observedAt.Add(2*time.Minute),
+		_, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, "b", observedAt.Add(2*time.Minute),
 			record.RetroOutcomePassed, record.RetroEndReport)
 		return err
 	})

@@ -81,7 +81,8 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
+// non-implementing needs, each where it passed its steps as an input (InputPassed). Empty heads are
+// not usable join inputs.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -90,7 +91,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
+		if !ok || !p.InputPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -129,12 +130,27 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
+		if input.PassedHead == "" || id != task && !p.InputPassed(input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead
 	}
 	return inputs, true
+}
+
+// InputPassed says whether task, a task of p, passed its steps as an input another task reads: its
+// steps passed (TaskState.StepsPassed), or it waits at its merge's gate (GatedPassed), as the
+// workflow core's inputPassed reads it.
+func (p *StoredPlan) InputPassed(task PlanTask) bool {
+	return task.State.StepsPassed() || p.GatedPassed(task)
+}
+
+// GatedPassed says whether task, a task of p that merges by itself (Merges), waits at its merge's
+// gate: it runs, and its step waits for attestation at its last step's place, as the workflow core's
+// gatedPassed reads the task's fields alone.
+func (p *StoredPlan) GatedPassed(task PlanTask) bool {
+	return task.State == TaskRunning && task.StepWait == StepWaitAttestation && task.Place.Kind == PlaceStep &&
+		task.Place.Position == len(p.Steps[task.Task]) && p.Merges(task.Task)
 }
 
 // Attestation is the independent evidence of one step about one implementation input. "read"

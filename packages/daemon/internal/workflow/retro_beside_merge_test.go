@@ -531,7 +531,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
 		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
 	}
-	if !record.RetroTaskHolds(*held, 1) {
+	if !record.RetroTaskHolds(*held, 1, nil) {
 		t.Fatal("the retro's task is not deliverable while the merger is held, want it delivered: the retro beside the merge goes on")
 	}
 	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {

@@ -3055,28 +3055,31 @@ type CheckBound struct {
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetroReport is the report of the retro Legion runs after issue Issue's close: the `legion`
-// tool's `handoff_complete` on a `done` issue, from the claim that serves the retro, carrying a
-// plan rating and its reason and no verdict and no commit (api/handoff.go). Generation is the
-// run the route read the claim as serving, so a report of a retro that a later run replaced is
-// refused rather than recorded against the newer one. The workflow ends the retro's row as passed
-// and writes the rating onto the retro's step record, and writes no status (workflow's
-// retroReported).
+// RetroReport is the report of the retro Legion runs of task Task after issue Issue's close or
+// beside that task's merge: the `legion` tool's `handoff_complete` from the claim that serves the
+// retro, carrying a plan rating and its reason and no verdict and no commit (api/handoff.go).
+// Generation is the run the route read the claim as serving, so a report of a retro that a later
+// run replaced is refused rather than recorded against the newer one. Task is the task whose retro
+// it is (record.TaskRetro.Task): each task that merges by itself has its own (R13). The workflow
+// ends that retro's row as passed and writes the rating onto the retro's step record, and writes no
+// status (workflow's retroReported).
 type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating record.PlanRating
 }
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetroBoundEnded is the bound of issue Issue's retro after its close coming due (the retro_bound
-// row at the run's bound_at): the retro of run Generation, if it is still open, ends as stopped
+// RetroBoundEnded is the bound of the retro of task Task of issue Issue coming due (the retro_bound
+// row at the task's bound_at): the retro of run Generation, if it is still open, ends as stopped
 // with no rating. Generation names the run, so a row of an earlier run ends nothing.
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -3248,25 +3251,26 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs or is
-// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge.
+// merge away from task, a task that merges by itself (record.StoredPlan.Merges), while task runs or
+// is held: needers, in id order, are the tasks the version makes need it, so it would merge no
+// more. It started as a task that merges, and its line ends at its retro and its merge.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is a task that merges by itself, and this version makes %s need it, "+
 		"which moves the merge away from it.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
-// a task that does not merge and whose own steps passed, the task that merges: no task of the
-// version needs it. Its line ended at its last step, which it passed, so nothing would take its
-// work to a merge; a task of the version that needs it keeps the merge where it is.
+// a task that does not merge and whose own steps passed, a task that merges by itself: no task of
+// the version needs it, or its block says it merges. Its line ended at its last step, which it
+// passed, so nothing would take its work to a merge; a version in which a task still needs it and
+// its block does not say it merges keeps the merge where it is.
 func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
-		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it merge by itself, "+
+		"so its work would never merge. Keep a task that needs it, and leave merges out of its block.", task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

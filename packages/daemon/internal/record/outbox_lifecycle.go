@@ -490,15 +490,19 @@ type CheckBound struct {
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 
-// RetroBound is the bound of the retro Legion runs after the issue's close, due at the run's
-// row's bound_at (RunRetro.BoundAt, RetroAfterCloseBound after the retro's start): it ends the
-// retro as stopped, with no rating, when it is still open at that run. Generation is the run the
-// retro is of, so a row left over from an earlier run of the issue ends nothing, and a row that
-// names no run (0) is refused. It runs on the lifecycle lane, and a project's pause does not hold
-// it: it ends a retro and starts no turn. The release before it refuses the kind, and the way
-// back of migration 20261126164240_run_retros deletes such rows.
+// RetroBound is the bound of the retro Legion runs of a task after the issue's close or beside the
+// task's merge, due at the task's row's bound_at (TaskRetro.BoundAt, RetroAfterCloseBound after the
+// retro's start): it ends the retro as stopped, with no rating, when it is still open at that run.
+// Generation is the run the retro is of, so a row left over from an earlier run of the issue ends
+// nothing, and a row that names no run (0) is refused. Task is the task whose retro it is; a row
+// written before migration 20261218032037_task_retros names none, and is the retro of the run's
+// one task that merges, as the executor reads it (the newest open retro of the run). It runs on
+// the lifecycle lane, and a project's pause does not hold it: it ends a retro and starts no turn.
+// The release before it refuses the kind, and the way back of migration 20261126164240_run_retros
+// deletes such rows.
 type RetroBound struct {
 	Generation uint64 `json:"generation"`
+	Task       string `json:"task,omitempty"`
 }
 
 func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

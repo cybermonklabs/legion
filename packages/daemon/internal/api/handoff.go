@@ -1312,10 +1312,10 @@ func namesCurrentLook(check record.ProductionCheck, lookID string) bool {
 // claim's worker took (supervise.Claim.ServingRetro), or the retro's own turn that was running at
 // the close: that turn took the task of the retro phase before the close, which names no retro
 // after a close, and the record of the retro the close kept names its phase entry
-// (record.RunRetro.Entry), so a completion of the claim of the retro's agent serving that run and
+// (record.TaskRetro.Entry), so a completion of the claim of the retro's agent serving that run and
 // that entry is that retro's report. Without it, the close of an issue in its retro would refuse
 // the very report the close kept the turn for.
-func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetro) uint64 {
+func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.TaskRetro) uint64 {
 	if run := c.ServingRetro(); run > 0 {
 		return uint64(run)
 	}
@@ -1337,7 +1337,7 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // the issue moved on to a later run), or a completion of a done issue (doneNotServed). A retro
 // that ended any other way holds no report, so a late report of it, rated or not, still reaches
 // retroReport and is refused RETRO_NOT_OPEN.
-func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
+func retroReportRecorded(retro *record.TaskRetro, run uint64) bool {
 	return retro != nil && retro.Generation == run && retro.EndedAt != nil && retro.EndedBy == record.RetroEndReport
 }
 
@@ -1360,7 +1360,7 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 //     merger sent the work back, or when a next change of the issue started, each named. A retro
 //     its own report ended is left to the apply, so
 //     the same report sent again is answered as already received, as a phase completion's is.
-//   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
+//   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.TaskRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.
 //   - CHECK_WAKE_UNEXPECTED: a wakeAt, which belongs to a production check's pending report.
 //   - INVALID_RETURN_TO, RETURN_TO_NEEDS_FAIL: a returnTo (returnToRefusal), since the retro after a
@@ -1394,10 +1394,11 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 // refusal that names either asks for a change the agent can make.
 //
 // No GitHub read is made and no status is written: the retro pushes nothing and moves the issue
-// nowhere. The event is the issue and the run, so the report sent again is answered
-// HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
-// between, or its agent is another claim) leaves the event unspent.
-func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
+// nowhere. The event is the issue, the run and the retro's task, so the report sent again is
+// answered HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro
+// ended in between, or its agent is another claim) leaves the event unspent. Each task that merges
+// by itself has its retro (R13), so the retro is the one of the caller's agent (completionStanding).
+func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.TaskRetro, run uint64, req HandoffCompleteRequest) {
 	if len(req.FailedTasks) > 0 {
 		s.writeFailure(w, r, http.StatusBadRequest, "FAILED_TASKS_UNEXPECTED", "a retro reports no failed implementation inputs; nothing was recorded")
 		return
@@ -1448,8 +1449,8 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s carries a report, and a retro ends with no handoff: its report rates the plan; send it again without report, and nothing was recorded", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
-		Claim: grant.Claim, Generation: run, PlanRating: *rating})
+	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d:%s", grant.Issue, run, retro.Task), intake.RetroReport{Issue: grant.Issue,
+		Claim: grant.Claim, Generation: run, Task: retro.Task, PlanRating: *rating})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a retro report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -1470,7 +1471,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 // retroNotOpen is why a report of the retro of no phase of key's run, called name
 // (record.RetroName), is refused, retro being the newest record of key that holds such a retro (nil
 // for none): the issue holds none, the one it holds is another run's, or it ended, by what and how.
-func retroNotOpen(key string, run uint64, retro *record.RunRetro, name string) string {
+func retroNotOpen(key string, run uint64, retro *record.TaskRetro, name string) string {
 	switch {
 	case retro == nil:
 		return fmt.Sprintf("%s holds no %s, and this report is of run %d's; nothing was recorded", key, name, run)
@@ -1491,7 +1492,7 @@ func retroNotOpen(key string, run uint64, retro *record.RunRetro, name string) s
 // retro with a rating of the plan. It holds no look id. A retro that ended at its bound is named
 // as ended, so its agent's late report reads as late rather than as one nobody asked for. An
 // issue with neither has nothing for any role to report.
-func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunRetro, reported bool) string {
+func doneNotServed(key string, check *record.ProductionCheck, retro *record.TaskRetro, reported bool) string {
 	var whose []string
 	if check != nil && check.Open() {
 		whose = append(whose, fmt.Sprintf(

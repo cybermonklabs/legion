@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -119,10 +120,10 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, retroOpened); err != nil {
+			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, plan.DefaultTask, retroOpened); err != nil {
 				return err
 			}
-			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
+			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, plan.DefaultTask, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
 		})
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			held, err := engine.retroHoldsCheck(ctx, tx, issue, record.ProductionCheck{Role: claim.RoleTester, Generation: issue.Generation})
@@ -138,7 +139,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		child := stepChild(t, pool, key, phase.Done, nil)
 		openCheck(t, pool, child)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.stopIssueAfterRetro(ctx, tx, issue, root, record.RunRetro{Agent: agent, Outcome: record.RetroOutcomeStopped})
+			return engine.stopIssueAfterRetro(ctx, tx, issue, root, record.TaskRetro{Agent: agent, Outcome: record.RetroOutcomeStopped})
 		})
 		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 1 || closes[0].Role != claim.RoleTester {
 			t.Fatalf("the retro's end queued %+v, want one close of its tester because the check has no worker", closes)

@@ -29,8 +29,10 @@ import (
 // starts raised the entry each role stands on (record.Store.EntryRuns), the production check at the
 // requested opening, nil if no opening is requested or none is recorded there, and, where an
 // opening is requested or the issue is done, the newest open check, which only a refusal's text
-// reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
-// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
+// reads (checkReport, doneNotServed). The snapshot also holds the retro of no phase the completing
+// claim's agent works on the newest run that holds one of its, else one of another agent's on the
+// newest run that holds one (record.TaskRetro.AfterClose), open or ended, nil if none: each task
+// that merges by itself has its retro (R13), whose agent alone reports it. Each route
 // reads a role's row where the task stands from these (roleRow), and the run of the role's entry
 // there (roleEntry), and holds the asking claim to stepClaim as the completion route holds a
 // completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent
@@ -87,7 +89,7 @@ type completionPosition struct {
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
 	stepClaim       claim.Token
-	retro           *record.RunRetro
+	retro           *record.TaskRetro
 	plan            *record.StoredPlan
 }
 
@@ -298,9 +300,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.Merges(task.Task)
 			// A completion is keyed and judged where its task stands, whatever the plan's
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
@@ -318,8 +319,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		// beside where its task stands: the phase its completion is of (selectCompletion).
 		pos.completion, pos.ran = run.Phase()
 	}
-	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
+	if pos.retro, err = s.records.NewestRetroOfAgent(ctx, tx, key, completing); err != nil {
 		return completionPosition{}, err
+	}
+	if pos.retro == nil {
+		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
+			return completionPosition{}, err
+		}
 	}
 	return pos, nil
 }
@@ -327,13 +333,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
-// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
-// completion is of no step of the plan.
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the one task
+// that merges (record.StoredPlan.SoleMergingTask), none where several do. ok is false where that
+// task is not a task of stored: the completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id, _ = stored.SoleMergingTask()
 	}
 	return stored.TaskOf(id)
 }

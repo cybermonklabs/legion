@@ -48,11 +48,11 @@ const (
 	// outbox_core_point.go).
 	OutboxKindCorePoint OutboxKind = "core_point"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
-	// other tasks once the pull request of the task that merges has merged, and that of a task a
-	// later version of the plan removed (TaskPullRequestsClose).
+	// tasks whose work a merge of a task that merges by itself carries, and that of a task a later
+	// version of the plan removed (TaskPullRequestsClose).
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindTaskPullRequestBase moves the open pull request of a task onto the base its task
-	// reads (TaskPullRequestBase). This release queues none.
+	// reads once the merge of a task it needs that merges by itself landed (TaskPullRequestBase).
 	OutboxKindTaskPullRequestBase OutboxKind = "task_pull_request_base"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).
@@ -237,7 +237,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskPullRequestBase, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -967,6 +967,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindTaskPullRequestsClose:
 		value := TaskPullRequestsClose{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTaskPullRequestBase:
+		value := TaskPullRequestBase{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

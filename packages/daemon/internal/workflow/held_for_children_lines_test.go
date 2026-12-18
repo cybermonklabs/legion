@@ -586,7 +586,7 @@ func heldParentReaders() []heldParentReader {
 		}},
 		{"record/run_retro.go RetroTaskHolds of an open retro of the run", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
-			return record.RetroTaskHolds(issue, issue.Generation)
+			return record.RetroTaskHolds(issue, issue.Generation, nil)
 		}},
 		{"record/project.go Accepted", func(t *testing.T, h heldParent) any {
 			return record.Accepted(h.issue(t))
@@ -877,7 +877,7 @@ func heldParentReaders() []heldParentReader {
 				}
 				return fmt.Sprintf("refused %q; %s held %+v, stands at %s, stands in merging %t, retro task holds %t, stopped step %q; notices %v",
 					refusalCode(result), stopped.Phase, *stopped.Hold, record.StandsAt(*stopped), record.StandsIn(*stopped, phase.Merging),
-					record.RetroTaskHolds(*stopped, 1), role, notices), nil
+					record.RetroTaskHolds(*stopped, 1, nil), role, notices), nil
 			})
 		}},
 		{"workflow retryOrEscalate: the architect's retry of the hold and its escalation, and where each leaves the held parent", func(t *testing.T, h heldParent) any {

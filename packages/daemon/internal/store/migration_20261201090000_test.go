@@ -234,6 +234,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		t.Fatalf("plan_tasks_hold_reason_held_check before the way back = %v, want the check of 20261204000100_task_held standing", got)
 	}
 
+	// The way back of each later migration runs first, newest first, as a rollback runs them: the
+	// task retros' gives each run its retro back on run_retros, which this way back reads.
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, taskRetrosVersion, taskRetrosRelease)); err != nil {
+		t.Fatalf("run the way back of the task retros: %v", err)
+	}
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
 		t.Fatalf("run the way back on a store that holds 20261204000100_task_held's check: %v", err)
 	}
@@ -337,10 +342,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, 1, given.Add(time.Hour)); err != nil {
+			if err := records.MarkRetroStarted(ctx, tx, key, 1, "default", given.Add(time.Hour)); err != nil {
 				return err
 			}
-			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
+			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, "default", key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
 				return err
 			}
 			if seed.ended != "" {
@@ -348,7 +353,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				if seed.ended == record.RetroEndReport {
 					outcome = record.RetroOutcomePassed
 				}
-				if _, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, given.Add(2*time.Hour), outcome, seed.ended); err != nil {
+				if _, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, "default", given.Add(2*time.Hour), outcome, seed.ended); err != nil {
 					return err
 				}
 			}
@@ -417,7 +422,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		runs = `select issue || '/' || generation::text || ' ' || coalesce(retro_started_at::text, 'null')
 			|| '|' || row(opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)::text from run_retros order by issue, generation`
 		unopened = `(,,"",0,,"","")`
-		queued   = `select issue || ' ' || kind || ' ' || coalesce((payload->>'role') || ' ', '')
+		// runsForward is runs read on the schema of the roll-forward, where each run's retro is its
+		// task's (task_retros, migration 20261218032037).
+		runsForward = `select r.issue || '/' || r.generation::text || ' ' || coalesce(t.retro_started_at::text, 'null')
+			|| '|' || row(t.opened_at, t.bound_at, coalesce(t.agent, ''), coalesce(t.entry, 0), t.ended_at, coalesce(t.outcome, ''), coalesce(t.ended_by, ''))::text
+			from run_retros r left join task_retros t on t.issue = r.issue and t.generation = r.generation order by r.issue, r.generation`
+		queued = `select issue || ' ' || kind || ' ' || coalesce((payload->>'role') || ' ', '')
 			|| coalesce('retro ' || (payload->>'retroRun'), 'generation ' || (payload->>'generation'))
 			from outbox where kind in ('retro_bound', 'supervise') order by issue, kind, payload->>'retroRun' nulls first`
 		served = `select c.issue || ' ' || c.serving_retro_run::text || ' ' || coalesce(d.retro_run::text, 'none')
@@ -426,6 +436,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		// each seed stood its issue on.
 		steps = `select issue || ' ' || kind || ' ' || run from step_starts where task = 'a' order by issue, kind`
 	)
+	// The way back of each later migration runs first, newest first, as a rollback runs them: the
+	// task retros' gives each run its retro back on run_retros, which the reads and this way back
+	// read.
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, taskRetrosVersion, taskRetrosRelease)); err != nil {
+		t.Fatalf("run the way back of the task retros: %v", err)
+	}
 	before := rowsByFirstWord(t, store, runs)
 	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1", "LEGION-220/1"} {
 		if strings.HasPrefix(before[run], "null|") || strings.HasSuffix(before[run], "|"+unopened) {
@@ -484,7 +500,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	forward := rowsByFirstWord(t, store, runs)
+	forward := rowsByFirstWord(t, store, runsForward)
 	for _, run := range []string{"LEGION-219/1", "LEGION-220/1"} {
 		if forward[run] != before[run] {
 			t.Errorf("%s after roll-forward = %q, want %q", run, forward[run], before[run])

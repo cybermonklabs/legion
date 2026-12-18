@@ -350,9 +350,9 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 // The read of an issue's pull request judges, of a plan of any count of tasks, the task a
 // completion names, else the task of the implementer's run (implementerTask) where the plan holds
 // that task, else, for an implementer that ran no step, or ran one of a task a later version took
-// off the plan, the task that merges (record.StoredPlan.MergingTask); and the issue's own work, the
-// zero task, where the issue has no plan rows. A named task the plan does not hold judges none, and
-// so does an implementer that ran no task of a plan in which no task merges.
+// off the plan, the one task that merges (record.StoredPlan.SoleMergingTask); and the issue's own
+// work, the zero task, where the issue has no plan rows. A named task the plan does not hold judges
+// none, and so does an implementer that ran no task of a plan in which several tasks merge.
 //
 // The fault it catches is a plan of one task judged by its count of tasks rather than by the task
 // named, and an implementer that ran no step, or ran a task the plan no longer holds, judging none,
@@ -378,7 +378,7 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 		{"two tasks, the implementer's task", chain, "a", "", "a", true},
 		{"two tasks, an implementer that ran no step: the task that merges", chain, "", "", "b", true},
 		{"two tasks, an implementer of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
-		{"two tasks that no task needs, an implementer that ran no step: none merges", apart, "", "", "", false},
+		{"two tasks that no task needs, an implementer that ran no step: each merges, so no one task", apart, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, judged := judgedTask(tc.stored, tc.implementer, tc.named)

@@ -81,6 +81,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if len(value.Numbers) == 0 || value.Comment == "" {
 			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
 		}
+	case TaskPullRequestBase:
+		if value.Task == "" || value.Number <= 0 || value.Base == "" {
+			return fmt.Errorf("a move of a task's pull request onto its base names the task, the pull request and the base")
+		}
 	case TaskCopyRemove:
 		if value.Task == "" {
 			return fmt.Errorf("a task copy's removal names the task the plan removed")

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -364,10 +365,10 @@ func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 		if err := r.records.MarkRunStarted(ctx, tx, issue.key, read.Generation, issue.tree, started.Add(-time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, stepplan.DefaultTask, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, issue.key, read.Generation, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
+		return r.records.OpenRetroAfterClose(ctx, tx, issue.key, read.Generation, stepplan.DefaultTask, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
 	}); err != nil {
 		t.Fatal(err)
 	}

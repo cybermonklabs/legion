@@ -1214,9 +1214,9 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 
 // agentRun is agentTask with the run the task was discovered from, the claim's open run at the
 // issue's generation, else its latest run there, an ended run included (record.Store.RunOfClaim),
-// and whether the claim runs one: that run names the pull request askAgain reads. The merging
-// task a claim that runs none is read on comes with no run, and a plan with no rows names no task
-// and no run.
+// and whether the claim runs one: that run names the pull request askAgain reads. A claim that runs
+// none is read on the one task that merges (record.StoredPlan.SoleMergingTask), with no run, and on
+// no task where several merge; a plan with no rows names no task and no run.
 func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, record.Run, bool, error) {
 	if stored == nil {
 		return "", record.Run{}, false, nil
@@ -1224,7 +1224,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if run, ran, err := claimRun(ctx, store, tx, issue, factClaim(issue, role, token)); err != nil || ran {
 		return run.Ref.Task().String(), run, ran, err
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.SoleMergingTask()
 	return merging, record.Run{}, false, nil
 }
 

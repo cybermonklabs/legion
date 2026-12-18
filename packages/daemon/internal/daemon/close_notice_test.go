@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,33 +71,42 @@ func (r *newsPathRig) markRunStarted(key string) {
 	})
 }
 
-// runRetroOf is the record of key's first run as the store holds it now, nil for none.
-func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
+// runRetroOf is the record of key's first run as the store holds it now, and the retro of its one
+// task that merges, each nil for none.
+func (r *newsPathRig) runRetroOf(key string) (*record.RunRetro, *record.TaskRetro) {
 	r.t.Helper()
 	var run *record.RunRetro
+	var retro *record.TaskRetro
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(r.ctx, tx, key, 1)
+		if run, err = r.records.RunRetro(r.ctx, tx, key, 1); err != nil {
+			return err
+		}
+		retros, err := r.records.RetrosOfRun(r.ctx, tx, key, 1)
+		if len(retros) > 0 {
+			retro = &retros[0]
+		}
 		return err
 	})
-	return run
+	return run, retro
 }
 
 // openRetroBesideTheMerge records the retro of key's first run open beside its merge, by agent, as
 // the move into merging opens it on a run whose row walks that line (workflow's
-// giveRetroBesideMerge): its step started a minute ago, and the retro of no phase open on the run,
-// bound RetroAfterCloseBound after that start. The run's start wrote the row (markRunStarted).
+// giveRetroBesideMerge), on its task default: its step started a minute ago, and the retro of no
+// phase open on the task, bound RetroAfterCloseBound after that start. The run's start wrote the
+// row (markRunStarted).
 func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	r.t.Helper()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
+		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, stepplan.DefaultTask, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
+		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, stepplan.DefaultTask, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
 	})
-	if run := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || !run.Open() || run.Agent != agent {
-		r.t.Fatalf("the run of %s = %+v, want its retro open beside the merge by %s: the case's own premise", key, run, agent)
+	if run, retro := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || retro == nil || !retro.Open() || retro.Agent != agent {
+		r.t.Fatalf("the run of %s = %+v, its retro %+v, want its retro open beside the merge by %s: the case's own premise", key, run, retro, agent)
 	}
 }
 
@@ -503,7 +513,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			if err := r.records.MarkRunStarted(r.ctx, tx, pathChild, 1, pathRoot, started, false); err != nil {
 				return err
 			}
-			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
+			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, stepplan.DefaultTask, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
 		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
@@ -512,8 +522,8 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
-		if run := r.runRetroOf(pathChild); run == nil || !run.Open() || run.Agent != turn.token {
-			t.Fatalf("the run of %s after the done = %+v, want its retro kept open by %s: the close this case is about kept nothing", pathChild, run, turn.token)
+		if _, retro := r.runRetroOf(pathChild); retro == nil || !retro.Open() || retro.Agent != turn.token {
+			t.Fatalf("the retro of %s after the done = %+v, want it kept open by %s: the close this case is about kept nothing", pathChild, retro, turn.token)
 		}
 		r.toldNothing(mark, turn.token, "its turn is the retro's own")
 	})

@@ -11,16 +11,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps, on stored, whose tasks that merge are
-// merging (record.StoredPlan.MergingSet), which this release does not read. Runs admitted before
-// attestation retain the earlier rule, which requires final done.
-func needsDone(stored *record.StoredPlan, _ map[string]bool, task record.PlanTask) bool {
+// needsDone says whether each need of task lets it start (R7, CHECK's statement (2), Attest.lean's
+// needReady), on stored, whose tasks that merge by themselves are merging
+// (record.StoredPlan.MergingSet, which the caller reads once): a need that merges by itself and
+// that task does not attest once that merge is on main, the need done at it; one that task attests
+// once its last step passed (lastStepPassed); any other need once it finished its own steps. Runs
+// admitted before attestation retain the earlier rule, which requires final done.
+func needsDone(stored *record.StoredPlan, merging map[string]bool, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+		row, ok := stored.TaskOf(need)
+		switch {
+		case !ok:
+			return false
+		case row.State == record.TaskDone:
+		case !stored.TaskAttestations:
+			return false
+		case merging[need]:
+			if !attestsNeed(stored, task.Task, need) || !lastStepPassed(stored, row) {
+				return false
+			}
+		case row.State != record.TaskPassed:
 			return false
 		}
 	}
 	return true
+}
+
+// lastStepPassed says whether row, a task of stored that merges by itself, passed its last step
+// (Attest.lean's lastStepPassed): its steps passed; or it stands past them, at its retro or its
+// merge; or it waits for attestation at its last step's place, where a task that merges waits at
+// its merge's gate once that step passed, the workflow core setting that wait only on the step's
+// pass (mergeAttested).
+func lastStepPassed(stored *record.StoredPlan, row record.PlanTask) bool {
+	switch {
+	case row.State == record.TaskPassed:
+		return true
+	case !row.State.RunningOrHeld():
+		return false
+	case row.Place.Kind == record.PlaceRetro || row.Place.Kind == record.PlaceMerge:
+		return true
+	}
+	return row.StepWait == record.StepWaitAttestation && row.Place.Kind == record.PlaceStep &&
+		row.Place.Position == len(stored.Steps[row.Task])
+}
+
+// attestsNeed says whether a step of task, a task of stored, attests need, a task it needs (R24): a
+// step that attests (record.AttestingStep) of a task with no step of the type implementation, and a
+// need that has one.
+func attestsNeed(stored *record.StoredPlan, task, need string) bool {
+	return !stored.Implements(task) && stored.Implements(need) && slices.ContainsFunc(stored.Steps[task], record.AttestingStep)
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
@@ -99,8 +138,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	var ready []string
+	merging := stored.MergingSet()
 	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, nil, row) {
+		if row.State == record.TaskWaiting && needsDone(stored, merging, row) {
 			ready = append(ready, row.Task)
 		}
 	}

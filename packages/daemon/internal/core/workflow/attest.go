@@ -167,6 +167,23 @@ func stepsPassed(t Task) bool {
 	return t.State == TaskPassed || t.State == TaskVerifying || t.State == TaskDone
 }
 
+// gatedPassed says whether t, a task that merges, waits at its merge's gate: it runs and waits for
+// attestation at its last step's place, which is a step (passAttested). It reads t's fields alone,
+// as Attest.lean's gatedPassed does (CHECK's model of several merges, INFRA-3570): that the step's
+// row is completed, not failed and asks no changes is an invariant of the gate's wait, which every
+// event keeps.
+func gatedPassed(t Task) bool {
+	return merges(t) && t.State == TaskRunning && t.Wait == WaitAttestation && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
+}
+
+// inputPassed says whether t passed its steps as an input another task reads: its steps passed
+// (stepsPassed), or it waits at its merge's gate (gatedPassed), so a task that attests it joins,
+// reads, covers and can return it while its gate waits for that attestation (Attest.lean's
+// inputPassed).
+func inputPassed(t Task) bool {
+	return stepsPassed(t) || gatedPassed(t)
+}
+
 func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
@@ -177,19 +194,20 @@ func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged
 }
 
-// revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main by its own pull request.
+// revocable says whether a failure sends input t back to its last implementation step: it passed
+// its steps as an input (inputPassed), a task at its merge's gate among them, and its work is not on
+// main by its own pull request.
 func revocable(t Task) bool {
-	return stepsPassed(t) && !onMainByOwnPullRequest(t)
+	return inputPassed(t) && !onMainByOwnPullRequest(t)
 }
 
-// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
-// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
-// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
-// verifying, whose checks raise a defect of main's. It is done only as any task is, through
-// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+// standsOnMain says whether t passed its steps as an input (inputPassed) and its own pull request
+// merged (onMainByOwnPullRequest), whoever merged it. Its work is on main: no return can bring an
+// input its head lacks (revocable is false), and it holds no task that needs it nor the merge's gate
+// (inputDone), so the issue reaches verifying, whose checks raise a defect of main's. It is done only
+// as any task is, through finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
 func standsOnMain(t Task) bool {
-	return stepsPassed(t) && onMainByOwnPullRequest(t)
+	return inputPassed(t) && onMainByOwnPullRequest(t)
 }
 
 // inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
@@ -284,12 +302,12 @@ func lastImplementation(t Task) int64 {
 
 // joinInputs is the heads t's join takes, its direct needs' and its implementation inputs' passed
 // heads and the joined work of a direct need beyond its pass, and whether each has passed at a
-// recorded head.
+// recorded head as an input (inputPassed), a task waiting at its merge's gate among them.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
 		need, ok := taskOf(tasks, id)
-		if !ok || !stepsPassed(need) || need.PassedHead == "" {
+		if !ok || !inputPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
@@ -319,7 +337,7 @@ func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 	}
 	for _, id := range attestedInputs(s, t, place) {
 		input, _ := taskOf(s.Tasks, id)
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) {
+		if input.PassedHead == "" || id != t.ID && !inputPassed(input) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: input.PassedHead})
@@ -715,14 +733,17 @@ func merges(t Task) bool {
 // merge: each task whose attestation is complete is done first (finishAttested) and the ancestry
 // read the task's attestation waits for is asked (queueAttestationRead, doc.go "To settle the
 // attestations": the read is asked wherever the gate is read, also where another task keeps it
-// shut); then every other task must be done, and the task's own head must be current, joined with
-// its done inputs and attested.
+// shut); then each other task the task reads (reads: its needs, theirs, and so on, its join's
+// inputs among them) must be done or stand on main (inputDone), and the task's own head must be
+// current, joined with its done inputs and attested. A task it does not read, another task that
+// merges by itself among them, holds no gate of it: its work reaches main by its own merge (R12),
+// as Attest.lean's mergeAttested states it (CHECK's model of several merges, INFRA-3570).
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
 	st.queueAttestationRead(st.s, t)
 	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !inputDone(u) {
+		if u.ID != t.ID && reads(st.s.Tasks, t.ID, u.ID) && !inputDone(u) {
 			return false
 		}
 	}
@@ -1072,7 +1093,7 @@ func attesterCovered(s State, t Task) bool {
 		for _, id := range attestedInputs(s, t, p) {
 			input, _ := taskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
-			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
+			if !ok || input.PassedHead == "" || id != t.ID && !inputPassed(input) ||
 				a.SourceHead != input.PassedHead || a.Verdict != VerdictPass || a.ReadHead == "" {
 				return false
 			}

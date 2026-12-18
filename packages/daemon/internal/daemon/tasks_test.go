@@ -30,9 +30,7 @@ import (
 // holds once register_plan took the plan, before the gate opens, so C starts with A and B before
 // B passed its own steps. The walk judges that rule once it worked C's first step (afterStep), from every task
 // as the store held it when that step was taken (walkedStep.tasks), and fails there, before the
-// walk goes on: a plan in which C needs nothing has two tasks that merge, which register_plan
-// refuses to build, and the walk of such a store fails later, at E's tester's completion. The
-// assertion that C starts only after B passed its own steps (startedAfter) stays.
+// walk goes on. The assertion that C starts only after B passed its own steps (startedAfter) stays.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

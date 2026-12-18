@@ -371,8 +371,8 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 // no block default. The owner's version adds default and gives each block the parent default. The
 // answer is 200, the three blocks keep their ids, and Legion carries out the one task default.
 //
-// Issue F is as E, but the owner's version leaves t1 at the top. Legion refuses it, each reason
-// naming default and t1 and neither block under default, and records nothing.
+// Issue F is as E, but the owner's version leaves t1 at the top. Legion takes it: t1 is a second
+// task that no task needs, so it merges by itself (R12), and default stands where it stood.
 //
 // Issue G runs default steps that name no planner and has no plan.md. While the implementer works,
 // the owner writes plan.md with the one block default and gives it. The answer is 200, and the
@@ -461,27 +461,23 @@ func (r *ownerStepsRig) ownerPlacesThePlannersBlocks() {
 	}
 }
 
-// ownerLeavesABlockAtTheTop is issue F (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).
+// ownerLeavesABlockAtTheTop is issue F (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks): the
+// owner's version leaves t1 at the top beside default, with t2 and t3 under default. Legion takes
+// it, as it takes any plan of several tasks that merge (R12): default still runs at its
+// implementer's step, and t1 is a task of its own beside it. The control is the plan check of the
+// release before, which refuses the version for its two tasks that no task needs.
 func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	t := r.t
 	t.Helper()
 	doc := r.plannerAtTheTop()
-	before := r.taskRow("default")
 	given := r.upload("plan.md", plannerTasks(r.key, "Owner text six", "t2", "t3"), r.live(doc).Token)
-	refusal := r.refused(given.id, given.version)
-	// Each reason names the block at the top: how many kinds of cause the version gives (a plan of
-	// two tasks, and of two tasks that no task needs) is the plan package's, so the test holds what
-	// every reason says, not how many there are.
-	if len(refusal.Reasons) == 0 {
-		t.Fatalf("Legion refuses the version that leaves t1 at the top with no reason, want each reason to name default and t1")
+	running := r.registeredRunning(given.id, given.version)
+	if got, ok := running["default"]; !ok || !slices.Equal(got, []runningAct{stepAt(2, claim.RoleImplementer)}) {
+		t.Fatalf("register_plan of %s's version that leaves t1 at the top names default at %+v, want it running at its implementer's step", r.key, got)
 	}
-	for _, each := range refusal.Reasons {
-		if reason := each.Reason; !strings.Contains(reason, "default") || !strings.Contains(reason, "t1") ||
-			strings.Contains(reason, "t2") || strings.Contains(reason, "t3") {
-			t.Fatalf("Legion refuses the version that leaves t1 at the top with %q among %+v, want each reason to name default and t1 and neither block under default", reason, refusal.Reasons)
-		}
+	if _, ok := running["t1"]; !ok || len(running) != 2 {
+		t.Fatalf("register_plan of %s's version that leaves t1 at the top names %+v, want default and t1, each a task of its own", r.key, running)
 	}
-	r.standsAsItWas("the refused version", "default", before)
 }
 
 // ownerWritesThePlan is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).

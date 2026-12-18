@@ -481,7 +481,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if !needsDone(s.plan, nil, row) {
+	if !needsDone(s.plan, s.plan.MergingSet(), row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
 		}
@@ -494,7 +494,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from, first := s.standsAt(), steps[0]
 	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroAtReturn(ctx, tx, issue, s.walk.Task); err != nil {
 			return err
 		}
 	}

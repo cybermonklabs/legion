@@ -325,9 +325,9 @@ func (g *waitGraph) attesterReasons(p Plan, free []bool, found *reasons) bool {
 				if !reach[t] {
 					continue
 				}
-				path := g.pathToWaiter(t, a)
 				added = true
 				found.add(waitsAttester, p.Tasks[t].ID, func() string {
+					path := g.pathToWaiter(t, a)
 					return fmt.Sprintf("step %d of task %s attests task %s, which merges by itself, and task %s needs %s, which starts only once the merge of %s is on main: "+
 						"that merge waits for step %d of task %s, and that step waits for the merge.",
 						s+1, p.Tasks[t].ID, p.Tasks[a].ID, p.Tasks[t].ID, needPathOf(p, path[1:]), p.Tasks[a].ID, s+1, p.Tasks[t].ID)

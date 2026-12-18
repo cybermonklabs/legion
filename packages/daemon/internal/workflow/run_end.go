@@ -627,8 +627,8 @@ type issueReader func(key string) (*record.Issue, error)
 // (standingStep, on the task's scope, scopeOrNoPlan, which a task its plan no longer holds has none
 // of, and which a task its plan holds stands in no step of); or when its tree's root lingers, unless
 // it is a merge that can still land in that linger (mergeCanLand, whose closed lingers runs holds).
-// One run is none of these whatever the issue's standing: the retro of a run whose retro after the
-// close is open (record.RunRetro.Open), which runs after the issue left its phases, at the run it is
+// One run is none of these whatever the issue's standing: the retro of a task whose retro after the
+// close or beside its merge is open (record.TaskRetro.Open), which runs after the issue left its phases, at the run it is
 // of, while the tree lingers, and ends by its report, its bound or a todo, each of which ends the
 // record first. The record is read only where the rule of the standing answers over. The workflow
 // core holds the same rule for the issues it settles (its runOver and settleStart, the linger clause
@@ -644,7 +644,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
+	retro, err := e.store.TaskRetro(ctx, tx, run.issue, run.generation, run.place.Task)
 	if err != nil {
 		return false, err
 	}

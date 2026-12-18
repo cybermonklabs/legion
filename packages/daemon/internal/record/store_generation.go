@@ -576,10 +576,11 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 	if plan == nil && len(rows) == 1 {
 		return rows[0], true, nil
 	}
-	var merging string
-	var merges bool
+	// merging is each task that merges by itself (StoredPlan.MergingSet), whose branch holds the
+	// merges of the set; a generation with no plan rows has one task, "", on the issue's own branch.
+	merging := map[string]bool{"": true}
 	if plan != nil {
-		merging, merges = plan.MergingTask()
+		merging = plan.MergingSet()
 	}
 	// taskOf is the task of the plan whose branch row stands on, none for every row of a
 	// generation with no plan rows.
@@ -589,23 +590,22 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		}
 		return plan.TaskOfBranch(issue, row.pr.Repo, row.pr.Branch)
 	}
-	// onMergingBranch says whether row stands on the branch of the task that merges, or, of a
+	// onMergingBranch says whether row stands on the branch of a task that merges, or, of a
 	// generation with no plan rows, on the issue's own branch in its repository.
 	onMergingBranch := func(row clearedRow) bool {
 		if plan == nil {
 			return plan.HoldsBranch(issue, row.pr.Repo, row.pr.Branch)
 		}
 		task, held := taskOf(row)
-		return held && merges && task == merging
+		return held && merging[task]
 	}
-	// recorded is the own pull request of the task that merges as the shared rule takes it
+	// recorded is, for each task that merges, its own pull request as the shared rule takes it
 	// (ownPullRequest) among every row of the issue, an open row and a row this clear does not
 	// delete included, each classified again by the plan of the generation the clear leaves
-	// (classify), where that row merged as its task's own (PullRequest.MergedAsOwn); nil where it
-	// did not, and then every row on the branch of the task that merges is its own
-	// (onMergingBranch).
-	var recorded *PullRequest
-	if plan == nil || merges {
+	// (classify), where that row merged as its task's own (PullRequest.MergedAsOwn); a task with
+	// none has every row on its branch as its own (onMergingBranch).
+	recorded := map[string]*PullRequest{}
+	if len(merging) > 0 {
 		byIssue, err := issueRows(ctx, tx, []string{issue.Key}, fmt.Sprintf("read the pull requests of %s to find its own", issue.Key), "clearedMerge")
 		if err != nil {
 			return clearedRow{}, false, err
@@ -614,13 +614,16 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		for at := range every {
 			every[at].classify(issue, plan)
 		}
-		if at := ownPullRequest(every, merging); at >= 0 && every[at].MergedAsOwn {
-			recorded = &every[at].PullRequest
+		for task := range merging {
+			if at := ownPullRequest(every, task); at >= 0 && every[at].MergedAsOwn {
+				recorded[task] = &every[at].PullRequest
+			}
 		}
 	}
 	own := func(row clearedRow) bool {
-		if recorded != nil {
-			return row.pr.Number == recorded.Number && strings.EqualFold(row.pr.Repo, recorded.Repo)
+		task, _ := taskOf(row)
+		if pr := recorded[task]; pr != nil {
+			return row.pr.Number == pr.Number && strings.EqualFold(row.pr.Repo, pr.Repo)
 		}
 		return onMergingBranch(row)
 	}

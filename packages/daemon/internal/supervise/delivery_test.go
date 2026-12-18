@@ -322,7 +322,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 			t.Run(window.name+", "+answer.name, func(t *testing.T) {
 				h := newBareHarness(t)
 				var asked []RetroRun
-				h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, run RetroRun) (bool, error) {
+				h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, run RetroRun, _ claim.Token) (bool, error) {
 					if issue != "LEGION-209" {
 						t.Errorf("asked whether a retro of %s is open, want the claim's issue LEGION-209", issue)
 					}

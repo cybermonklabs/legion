@@ -695,9 +695,11 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 				until := time.Now().Add(time.Hour)
 				root.Status, root.LingerUntil = "done", &until
 			})
-			exec("open the retro after the root's close", `insert into run_retros
-				(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
-				values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
+			exec("start the root's run", `insert into run_retros (issue, generation, tree, started_at)
+				values ($1, 1, $1, now() - interval '2 hours')`, rootIssue)
+			exec("open the retro after the root's close", `insert into task_retros
+				(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent)
+				values ($1, 1, 'default', $1, now() - interval '1 hour', now() - interval '1 hour',
 					now() + interval '23 hours', $2)`, rootIssue, string(releasedToken))
 			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, architectToken, claim.RoleArchitect, pods.WakeRoleMessage, time.Now().UTC(), 0); err != nil || !taken {
 				t.Fatalf("take the architect's wake = %t, %v; want it taken", taken, err)
@@ -713,7 +715,7 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 					root.Status, root.Generation, root.LingerUntil = "in_progress", 2, nil
 				})
 				exec("raise the tree's run with the re-admission", `update issues set tree_generation = 2 where key = $1`, rootIssue)
-				exec("end the retro by the todo", `update run_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
+				exec("end the retro by the todo", `update task_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
 					ended_by = 'todo' where issue = $1`, rootIssue)
 			}
 			told := map[claim.Role]DroppedWake{}

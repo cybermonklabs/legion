@@ -255,15 +255,14 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 	if !ok {
 		return TaskScope{}, false
 	}
-	merging, _ := stored.MergingTask()
-	return scopeOfTask(issue, stored, row, merging), true
+	return scopeOfTask(issue, stored, row, stored.Merges(task)), true
 }
 
-// scopeOfTask is the scope of row, a task of stored, the plan of issue's run, whose task that
-// merges is merging (record.StoredPlan.MergingTask), "" for none: the issue as read, and the
-// task's walk (walkOfTask), where the task stands (TaskScope.standing).
-func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
-	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored, taskID: row.ID}
+// scopeOfTask is the scope of row, a task of stored, the plan of issue's run, which merges by itself
+// where merges says so (record.StoredPlan.Merges): the issue as read, and the task's walk
+// (walkOfTask), where the task stands (TaskScope.standing).
+func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merges bool) TaskScope {
+	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merges), plan: stored, taskID: row.ID}
 }
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
@@ -310,16 +309,16 @@ func scopeWithRunResult(ctx context.Context, store record.Store, tx pgx.Tx, s Ta
 }
 
 // scopesOn is the scope of each task of stored, the plan of issue's run, in task id order
-// (scopeOfTask, on the task that merges read once, as walksOf reads it), and the one scope
+// (scopeOfTask, on the tasks that merge read once, as walksOf reads them), and the one scope
 // noPlanScope makes where stored is nil.
 func scopesOn(issue record.Issue, stored *record.StoredPlan) []TaskScope {
 	if stored == nil {
 		return []TaskScope{noPlanScope(issue)}
 	}
-	merging, _ := stored.MergingTask()
+	merging := stored.MergingSet()
 	scopes := make([]TaskScope, len(stored.Tasks))
 	for at, row := range stored.Tasks {
-		scopes[at] = scopeOfTask(issue, stored, row, merging)
+		scopes[at] = scopeOfTask(issue, stored, row, merging[row.Task])
 	}
 	return scopes
 }
@@ -721,7 +720,7 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 			return s, err == nil, err
 		}
 		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			task, _ = stored.MergingTask()
+			task, _ = stored.SoleMergingTask()
 		}
 	}
 	s, ok := scopeOn(issue, stored, task)

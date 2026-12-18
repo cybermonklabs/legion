@@ -43,3 +43,36 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 	}
 	return nil
 }
+
+// setTaskPullRequestBase moves the pull request the row names, the own pull request of a task of
+// the row's issue, onto the base its task reads now, once the merge of a task it needs that merges
+// by itself landed (workflow's endTaskAtMerge), as branchClient makes each write of a branch (the
+// implement App), within branchRowTimeout (ghbranch.SetPullRequestBase). A pull request GitHub
+// shows closed, or on that base already, is done, so a row that runs again moves nothing. A row of
+// a generation the issue has left finishes without acting.
+func (r *outbox) setTaskPullRequestBase(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestBase) error {
+	issue, err := r.issue(ctx, row.Issue)
+	if err != nil {
+		return err
+	}
+	if payload.Generation != issue.Generation {
+		r.log.Info("outbox move of a task's pull request onto its base serves an earlier generation; finished without acting", "row", row.ID,
+			"issue", issue.Key, "generation", payload.Generation, "current", issue.Generation)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	github, repo, err := r.branchClient(ctx, issue)
+	if err != nil {
+		return err
+	}
+	moved, err := ghbranch.SetPullRequestBase(ctx, github, repo, payload.Number, payload.Base)
+	if err != nil {
+		return fmt.Errorf("move the pull request #%d of task %s of %s onto %s: %w", payload.Number, payload.Task, issue.Key, payload.Base, err)
+	}
+	if moved {
+		r.log.Info("outbox moved the pull request of a task onto its base", "row", row.ID, "issue", issue.Key, "task", payload.Task,
+			"pullRequest", payload.Number, "base", payload.Base)
+	}
+	return nil
+}

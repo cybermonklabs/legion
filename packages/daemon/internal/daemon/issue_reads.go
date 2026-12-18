@@ -345,8 +345,7 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 	if !found || task.StepWait != record.StepWaitNone {
 		return record.StepPlace{}, false
 	}
-	merging, _ := r.plan.MergingTask()
-	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], task.Task == merging))
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], r.plan.Merges(task.Task)))
 	return task.Place.StepPlace(task.Task), at == phase.Implementing
 }
 
@@ -356,10 +355,10 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 // (issuesInWorkflow), none where the plan holds no such task; else the task of the runs the issue's
 // implementer runs or ran at the issue's generation (implementerTask), where they are of one task
 // and the plan holds it; else, for an implementer that ran no step at the issue's generation, one
-// that ran steps of two tasks, or one of a task a later version took off the plan, the task that
-// merges (record.StoredPlan.MergingTask), none where no one task merges. So the one task of a plan
-// of one is judged whatever the run names, as the issue's own pull request was. An issue with no
-// plan rows judges its own work, the zero task, on the issue's branch.
+// that ran steps of two tasks, or one of a task a later version took off the plan, the one task
+// that merges (record.StoredPlan.SoleMergingTask), none where no task or several tasks merge. So
+// the one task of a plan of one is judged whatever the run names, as the issue's own pull request
+// was. An issue with no plan rows judges its own work, the zero task, on the issue's branch.
 func judgedTask(stored *record.StoredPlan, implementer, named string) (record.PlanTask, bool) {
 	switch {
 	case stored == nil:
@@ -370,7 +369,7 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 	if task, ok := stored.TaskOf(implementer); ok {
 		return task, true
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.SoleMergingTask()
 	return stored.TaskOf(merging)
 }
 
@@ -406,7 +405,7 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 	if stored == nil || named != "" {
 		return false
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.SoleMergingTask()
 	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging })
 }
 

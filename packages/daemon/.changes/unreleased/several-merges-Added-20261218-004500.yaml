@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    register_plan takes a plan in which several tasks merge: each task whose block says `merges`,
+    and each task that no task needs, walks to its own retro and its own merge on its own pull
+    request. A merge before the last ends its task and not the issue, a task that needs such a task
+    starts once that merge is on main, and only the last merge enters verifying. Each merge has a
+    production check of its own, worked by its task's checking worker. A task that needs a task that
+    merges by itself bases its pull request on that task's branch until its merge lands, and Legion
+    then moves the pull request onto the default branch. The merge's gate of a task waits only for
+    the tasks it reads. Legion refuses a plan whose waits form a cycle, and names the case of a step
+    that attests a task that merges by itself while its task needs a task that waits for that merge.
+time: 2026-12-18T00:45:00Z
+custom:
+    Issue: INFRA-3570

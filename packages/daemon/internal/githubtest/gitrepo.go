@@ -197,7 +197,8 @@ func (g *GitRepo) PullRequests() []PullRequest {
 //     names none, or closed, or all), and GET /repos/{owner}/{name}/pulls/{number}: the pull
 //     requests the fake opened, each naming its head branch's commit as it stands when it is read.
 //   - PATCH /repos/{owner}/{name}/pulls/{number} with the state closed: the pull request closed,
-//     200, whether it was open or closed already; 422 "Validation Failed" for any other state; 404
+//     200, whether it was open or closed already; with a base alone: the pull request on that base,
+//     200; 422 "Validation Failed" for any other update; 404
 //     for a number the fake did not give. It writes no comment: a comment on a pull request is a
 //     path the fake leaves to the test's own handler, as it leaves every path beneath a pull
 //     request ({number}/files, {number}/reviews and the like).
@@ -656,12 +657,14 @@ func (g *GitRepo) readPull(w http.ResponseWriter, number string) {
 	}
 }
 
-// updatePull answers the update of the pull request numbered number that r's body names, which is
-// its close alone (state closed): 200 with the pull request closed, whether it was open or closed
-// already; 422 for any other state, which the fake has no call for.
+// updatePull answers the update of the pull request numbered number that r's body names: its close
+// (state closed), 200 with the pull request closed, whether it was open or closed already; or the
+// change of its base to another branch (base), 200 with the pull request on that base. 422 for any
+// other update, which the fake has no call for.
 func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number string) {
 	var update struct {
 		State string `json:"state"`
+		Base  string `json:"base"`
 	}
 	err := json.NewDecoder(r.Body).Decode(&update)
 	g.mu.Lock()
@@ -671,11 +674,13 @@ func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number stri
 	case !ok:
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
-	case err != nil || update.State != "closed":
+	case err != nil || (update.State != "closed") == (update.Base == "") || update.Base != "" && update.State != "":
 		g.refuse(w, http.StatusUnprocessableEntity, "Validation Failed")
 		return
 	}
-	if g.pulls[pull.Number-1].State != "closed" {
+	if update.Base != "" {
+		g.pulls[pull.Number-1].Base = update.Base
+	} else if g.pulls[pull.Number-1].State != "closed" {
 		g.pulls[pull.Number-1].State, g.pulls[pull.Number-1].closedAt = "closed", time.Now().UTC()
 	}
 	if answer, ok := g.pullRead(w, g.pulls[pull.Number-1], false); ok {

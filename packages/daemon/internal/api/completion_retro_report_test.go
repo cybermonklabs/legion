@@ -400,7 +400,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	}
 	// This is a retro phase already running at the close, rather than a task carrying RetroRun.
 	if _, err := h.store.Pool().Exec(context.Background(),
-		"update run_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {
+		"update task_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {
 		t.Fatalf("record the retro's retained phase entry: %v", err)
 	}
 	stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
@@ -465,7 +465,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			t.Fatal("the open retro has no bound")
 		}
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, worker.issue, run, *retro.BoundAt,
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, worker.issue, run, retro.Task, *retro.BoundAt,
 				record.RetroOutcomeStopped, record.RetroEndBound)
 			return err
 		}); err != nil {

@@ -30,12 +30,13 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
-// its generation, each as its id, its branch, its needs, its state and its place, in task id
-// order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
+// its generation, each as its id, its branch, its needs, whether its block says it merges, its
+// state and its place, in task id order: the facts StoredPlan.TaskOfBranch and
+// StoredPlan.MergingTask read from. An issue with no
 // plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
 // a plan by its presence and never by its count of tasks (scanPullRequest).
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
-	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
+	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'merges', t.merges, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
@@ -50,31 +51,80 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 // whether a task of its issue's plan holds its branch in its issue's repository (held,
 // StoredPlan.HoldsBranch), whether it is of its issue's repository (ownRepo), whether its issue
 // has no plan rows at its generation (noPlan), its task's base (taskBase, the issue's default
-// branch on main), and the issue's merging task (mergeTask, hasMerge).
+// branch on main), the issue's merging task (mergeTask, hasMerge), and, where several tasks merge
+// and each is done, each of them (mergedAll), of whose own pull requests the newest merge is the
+// issue's (mergeRow).
 type pullRequestRow struct {
 	PullRequest
 	held, ownRepo, noPlan bool
 	taskBase              string
 	mergeTask             string
 	hasMerge              bool
+	mergedAll             []string
 }
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
 // (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
-// held, ownRepo, noPlan, taskBase and the merging task. scanPullRequest classifies each row by its
+// held, ownRepo, noPlan, taskBase and the merging tasks. scanPullRequest classifies each row by its
 // issue's plan at the issue's generation; a clear classifies them again by the plan of the
 // generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
 // and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
-	row.Task, row.mergeTask, row.hasMerge = "", "", true
+	row.Task, row.mergeTask, row.hasMerge, row.mergedAll = "", "", true, nil
 	if plan != nil {
 		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
 		row.mergeTask, row.hasMerge = plan.MergingTask()
+		row.mergedAll = mergedAll(plan)
 	}
 	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
 	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
+}
+
+// mergedAll is each task of plan that merges by itself (StoredPlan.MergingSet), in id order, where
+// more than one does and each of them is done; none otherwise.
+func mergedAll(plan *StoredPlan) []string {
+	merging := plan.MergingSet()
+	if len(merging) < 2 {
+		return nil
+	}
+	var done []string
+	for _, task := range plan.Tasks {
+		if !merging[task.Task] {
+			continue
+		}
+		if task.State != TaskDone {
+			return nil
+		}
+		done = append(done, task.Task)
+	}
+	return done
+}
+
+// mergeRow is the place among rows, one issue's (issueRows), of the own pull request of the
+// issue's merge (R12, R22): of its merging task (StoredPlan.MergingTask), the task that merges
+// still to land; and where several tasks merge and each is done (mergedAll), the newest merge
+// among their own pull requests by GitHub's merge time (CompareMergeTimes), the merge that moved
+// the issue into verifying. -1 for none.
+func mergeRow(rows []pullRequestRow) int {
+	if len(rows) == 0 || !rows[0].hasMerge {
+		return -1
+	}
+	newest := -1
+	for _, task := range rows[0].mergedAll {
+		at := ownPullRequest(rows, task)
+		if at < 0 || rows[at].State != PullRequestMerged {
+			continue
+		}
+		if newest < 0 || CompareMergeTimes(&rows[at].PullRequest, &rows[newest].PullRequest) > 0 {
+			newest = at
+		}
+	}
+	if newest >= 0 {
+		return newest
+	}
+	return ownPullRequest(rows, rows[0].mergeTask)
 }
 
 // ofTask says whether the reads of an issue's task pull requests answer row (TaskPullRequests): a
@@ -364,10 +414,7 @@ func mergePullRequest(ctx context.Context, tx pgx.Tx, issue, readBy string) (*Pu
 		return nil, err
 	}
 	rows := byIssue[issue]
-	if len(rows) == 0 || !rows[0].hasMerge {
-		return nil, nil
-	}
-	at := ownPullRequest(rows, rows[0].mergeTask)
+	at := mergeRow(rows)
 	if at < 0 {
 		return nil, nil
 	}
@@ -713,10 +760,7 @@ func issuesRead(one, many string, issues []string) string {
 func mergesOf(byIssue map[string][]pullRequestRow) map[string]PullRequest {
 	requests := make(map[string]PullRequest, len(byIssue))
 	for issue, rows := range byIssue {
-		if len(rows) == 0 || !rows[0].hasMerge {
-			continue
-		}
-		if at := ownPullRequest(rows, rows[0].mergeTask); at >= 0 {
+		if at := mergeRow(rows); at >= 0 {
 			requests[issue] = rows[at].PullRequest
 		}
 	}
@@ -879,10 +923,14 @@ func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue 
 		return nil, err
 	}
 	rows := byIssue[issue]
-	if len(rows) == 0 || !rows[0].hasMerge {
+	merge := mergeRow(rows)
+	if merge < 0 && (len(rows) == 0 || !rows[0].hasMerge) {
 		return nil, nil
 	}
 	task := rows[0].mergeTask
+	if merge >= 0 && len(rows[0].mergedAll) > 0 {
+		task = rows[merge].Task
+	}
 	at, ran := -1, false
 	if !rows[0].noPlan {
 		runs, err := taskRunPullRequests(ctx, tx, []string{issue}, task, describe)
@@ -1012,6 +1060,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 			Task   string    `json:"task"`
 			Branch string    `json:"branch"`
 			Needs  []string  `json:"needs"`
+			Merges bool      `json:"merges"`
 			State  TaskState `json:"state"`
 			Place  struct {
 				Kind     string `json:"kind"`
@@ -1026,7 +1075,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if of.Tasks != nil {
 		tasks := make([]PlanTask, len(*of.Tasks))
 		for i, task := range *of.Tasks {
-			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
+			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, Merges: task.Merges, State: task.State,
 				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
 		}
 		stored = &StoredPlan{Tasks: tasks}

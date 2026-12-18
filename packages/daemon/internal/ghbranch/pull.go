@@ -120,3 +120,25 @@ func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo
 	}
 	return true, nil
 }
+
+// SetPullRequestBase moves the pull request numbered number on repo, whose REST API github calls,
+// onto base (PATCH /repos/{owner}/{repo}/pulls/{number} with the base), and answers whether it moved
+// it. A pull request GitHub shows closed or merged, or on base already, is left as it is, so a move
+// made again writes nothing. Every answer other than 2xx is an error naming the repository, the pull
+// request and base, and wrapping GitHub's *githubrest.Answer.
+func SetPullRequestBase(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, base string) (bool, error) {
+	failed := func(err error) error {
+		return fmt.Errorf("move pull request #%d on %s onto %s: %w", number, repo, base, err)
+	}
+	var pull githubrest.PullRequest
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+		return false, failed(err)
+	}
+	if pull.State != "open" || pull.Base.Ref == base {
+		return false, nil
+	}
+	if err := github.Patch(ctx, fmt.Sprintf("/pulls/%d", number), map[string]string{"base": base}, nil); err != nil {
+		return false, failed(err)
+	}
+	return true, nil
+}

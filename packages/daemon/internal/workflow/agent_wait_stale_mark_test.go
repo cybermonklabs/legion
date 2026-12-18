@@ -15,7 +15,8 @@ import (
 // holds open (a stale mark: the wait's obligation is gone) is taken onto the core's one wait for
 // that agent at the fact's settle, in its place in the queue: the same freed agent and FIFO as
 // TestAFreedAgentTakesTheStepThatWaitedLongest, but p's wait (the oldest) carries mark 5 with no
-// obligation behind it. When s frees k, p starts, once, and q keeps waiting behind it.
+// obligation behind it. When s frees k, p starts, once, and q keeps waiting behind it. z needs p, q
+// and s, so z alone merges and s is done at its one step.
 //
 // The fault it catches is a settle that leaves a marked wait to a core wait that no longer exists
 // (the deleted legacy hand-on's fence did): p and q then both wait for k forever.
@@ -28,7 +29,7 @@ func TestAWaitWhoseMarkNamesNoOpenObligationIsTakenInItsPlace(t *testing.T) {
 		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "q", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q", "s"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "s")
 	t1, t2 := stepClock.Add(-2*time.Hour), stepClock.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {

@@ -738,10 +738,10 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
+		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, stepplan.DefaultTask, started); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0)
+		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, stepplan.DefaultTask, issue.Tree, started, started.Add(time.Hour), retroToken, 0)
 	}); err != nil {
 		t.Fatalf("open the retro after the close: %v", err)
 	}

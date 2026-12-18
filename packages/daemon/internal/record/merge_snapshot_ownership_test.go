@@ -93,7 +93,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "a current merge with unknown time replaces a previous snapshot", rows: []PullRequest{unknownTime}, target: unknownTime,
 				before: previous, want: mergeOf(unknownTime)},
 			{name: "a merge into another issue branch stays excluded", rows: []PullRequest{stacked}, target: stacked, before: previous, want: previous},
-			{name: "plan tasks with no merging task give no fallback", noMergeTask: true, rows: []PullRequest{a}, target: a},
+			{name: "three tasks that no task needs each merge, a's own among them", noMergeTask: true, rows: []PullRequest{a}, target: a, want: mergeOf(a)},
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},
 		} {

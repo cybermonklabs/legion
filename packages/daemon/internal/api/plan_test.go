@@ -104,8 +104,8 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // has, and answers each cause of a plan this release does not carry out with its own reason
 // (plan.Supported) and a role nobody defines with plan.Validate's: both checks run, so a plan
 // with a cause of each kind is answered both, and none of them records anything. A plan of two
-// tasks that no task needs is refused for that reason, beside the reason of their two merges; a
-// plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A plan both
+// tasks that no task needs is taken, each of them merging by itself (R12), and so is a plan of two
+// tasks where b needs a, whose one task that no task needs is b. A plan both
 // checks take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
 // its tasks, each with its needs, and the tasks the version added as the store recorded them,
 // none here. No id decides whether a registration given again is the one taken (intake.ApplyFact
@@ -141,26 +141,13 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		refused(t, registerPlan(h, worker.grant(t), "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
 		refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
 			"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
-		twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
-		twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
-		t.Run("version 1", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoSinks, twoMerges)
-		})
 		t.Run("version 2", func(t *testing.T) {
 			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
 				PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
 		})
 		t.Run("version 3", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges,
+			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3),
 				PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
-		})
-		// A version that keeps the task of the default steps and adds a second that neither needs is a
-		// plan of two tasks whose work would each merge, like any other: the route refuses it, so the
-		// workflow never takes it.
-		t.Run("version 6", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
-				PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
-				PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
 		})
 		if got := facts.recorded(); len(got) != 0 {
 			t.Fatalf("refused registrations recorded %#v, want nothing", got)
@@ -200,6 +187,18 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 			t.Fatalf("the fact of version 7 = %#v, want its tasks a and b, b needing a", got[len(want)])
 		}
 		assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
+	})
+
+	// Two tasks that no task needs each merge by themselves (R12), so the plan of a and b is taken
+	// as any other, and so is a version that keeps the task of the default steps and adds a second
+	// that neither needs.
+	t.Run("the versions of two tasks that each merge", func(t *testing.T) {
+		for _, version := range []int{1, 6} {
+			h, _, architect, _ := planVersionsHarness(t)
+			if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, version); taken.Code != http.StatusOK {
+				t.Fatalf("register version %d = %d %s, want 200: each of its two tasks merges by itself", version, taken.Code, taken.Body)
+			}
+		}
 	})
 }
 
@@ -508,8 +507,8 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 // `parent` that is not one reference, and task blocks under each other, are a plan Legion cannot
 // read, answered with one reason. None records anything. The fault is a route that reads a
 // `parent` against no document, or against the wrong one. The control is planAt given the artifact
-// form of the primary document: version 1 is refused as two tasks that no task needs, and version
-// 3 refused as an element with steps.
+// form of the primary document: version 1 then reads e1 as a task at the top, and version 3 is
+// refused as an element with steps.
 func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -522,8 +521,8 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 		return PlanReason{Task: id, Reason: "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
 			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names steps."}
 	}
-	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
-	twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
+	missingGone := PlanReason{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 4 of the plan holds. " +
+		"Name a typed block of this version in parent, or leave parent out."}
 	// The fake gives planDoc no slug, so it is the primary document of LEGION-208.
 	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", ""), spec))
 	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", "implementer"), spec))
@@ -536,10 +535,12 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 		t.Fatalf("register version 1 = %d %s, want 200: e1 is an element of a, which names nothing only a task carries out", taken.Code, taken.Body)
 	}
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2), elementWithSteps("e1"))
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges)
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), twoSinks, twoMerges,
-		PlanReason{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 4 of the plan holds. " +
-			"Name a typed block of this version in parent, or leave parent out."})
+	// b's parent names a block of another document, so b is a task at the top beside a, and each
+	// merges by itself (R12).
+	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3); taken.Code != http.StatusOK {
+		t.Fatalf("register version 3 = %d %s, want 200: b is a task at the top beside a", taken.Code, taken.Body)
+	}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), missingGone)
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5),
 		PlanReason{Reason: `task block b: its parent "` + spec + ` ` + spec + `" is not one dispatch:// reference.`})
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
@@ -550,12 +551,16 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), elementWithSteps("b"))
 
 	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("facts = %#v, want the one fact of version 1", got)
+	if len(got) != 2 {
+		t.Fatalf("facts = %#v, want the facts of versions 1 and 3", got)
 	}
 	given, ok := got[0].(intake.PlanGiven)
 	if want := []plan.Element{{ID: "e1", Of: "a", Under: "a"}}; !ok || len(given.Plan.Tasks) != 1 || given.Plan.Tasks[0].ID != "a" || !reflect.DeepEqual(given.Plan.Elements, want) {
 		t.Fatalf("the fact of version 1 = %#v, want the one task a and the element %+v", got[0], want)
+	}
+	three, ok := got[1].(intake.PlanGiven)
+	if !ok || len(three.Plan.Tasks) != 2 || three.Plan.Tasks[1].ID != "b" || three.Plan.Tasks[1].PartOf != "" || len(three.Plan.Elements) != 0 {
+		t.Fatalf("the fact of version 3 = %#v, want the tasks a and b at the top and no element", got[1])
 	}
 }
 
@@ -563,7 +568,7 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 // read through the real client (servedVersion), is a plan of one task: register_plan answers 200
 // with the task default alone, and records it with the three blocks as its elements. The fault is
 // an element read as a task, which Legion would carry out. The control is a FromBlocks with Places
-// taken out: the version is then refused as a plan of four tasks that no task needs.
+// taken out: the version is then answered with four tasks that no task needs, each merging.
 func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 	const acmeDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	document, err := servedVersion(t, "plan-with-parent.json", http.StatusOK, acmeDoc)
@@ -601,8 +606,8 @@ func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock 
 // register_plan reads each need as the task it names (plan.FromBlocks) before either check, so a
 // task a reference names is needed and the plan recorded and answered names it by its id: the
 // first plan, b needing a by a reference, is taken, b alone ending it, and both its fact and its
-// answer say b needs ["a"]. A word that names no task gets the reason no release lifts, beside a
-// and b as two tasks that no task needs, and records nothing. The fault is a route that checks,
+// answer say b needs ["a"]. A word that names no task gets the reason no release lifts, and records
+// nothing. The fault is a route that checks,
 // and records, the words as the blocks write them; the control is a FromBlocks that keeps each
 // word whole, under which the first plan is refused, its need of
 // a, written as a reference, naming no task of the plan.
@@ -622,8 +627,6 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 		t.Fatalf("register version 1 = %d %s, want 200 with %s: b needs a, and b alone ends the plan", taken.Code, taken.Body, answered)
 	}
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
-		PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."},
 		PlanReason{Task: "b", Reason: "task b needs x, which names no task of this plan."})
 	got := facts.recorded()
 	if len(got) != 1 {
@@ -819,14 +822,17 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	// step acceptance:k is refused for its key.
 	steps := mib / len("acceptance:k ")
 	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
-	// The ring: t00000 to t39999, each needing the next and the last the first; and the same 40,000
-	// tasks needing none.
+	// The ring: t00000 to t39999, each needing the next and the last the first; and a, which merges
+	// by itself, b needing a, and the same 40,000 tasks each running `tester` alone and needing a
+	// and b, so each attests a while it needs b, which waits for a's merge (R14).
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
-	free := make([]dispatch.DocumentBlock, ringSize)
+	aMerges := taskBlock("a", "implementer reviewer")
+	aMerges.Attributes["merges"] = "true"
+	attesters := []dispatch.DocumentBlock{aMerges, needing(taskBlock("b", "implementer reviewer"), "a")}
 	for i := range ring {
 		ring[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), fmt.Sprintf("t%05d", (i+1)%ringSize))
-		free[i] = taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer")
+		attesters = append(attesters, needing(taskBlock(fmt.Sprintf("t%05d", i), "tester"), "a b"))
 	}
 	longID := strings.Repeat("a", 900<<10)
 	longNeed := strings.Repeat("x", mib)
@@ -846,8 +852,9 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			4 * perKind, []int{steps - plan.MostReasons}, ""},
 		// The cycle's chain is bounded.
 		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
-		// The tasks that no task needs and the tasks that merge are each listed within the bound.
-		{"40,000 tasks that no task needs", free, 2 * perLongKind, []int{ringSize - plan.MostReasons}, ""},
+		// The steps that attest a task that merges by itself while their task needs a task that
+		// waits for that merge are listed within the bound.
+		{"40,000 testers of a task that merges by itself", attesters, 2 * perLongKind, []int{ringSize - plan.MostReasons}, ""},
 		// A long id must be quoted in part, even beside steps that would name it in their reasons.
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
 			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},

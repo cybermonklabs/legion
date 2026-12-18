@@ -283,7 +283,8 @@ func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *te
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if got, want := rowsAsText(t, store, `select row(issue, generation, retro_started_at is not null)::text from run_retros order by issue`), []string{"(LEGION-5101,1,f)"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, `select row(r.issue, r.generation, exists (select 1 from task_retros t where t.issue = r.issue and t.generation = r.generation))::text
+		from run_retros r order by r.issue`), []string{"(LEGION-5101,1,f)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("run_retros after the roll-forward = %v, want %v: the file applied again, filled from the issues as they stand", got, want)
 	}
 }

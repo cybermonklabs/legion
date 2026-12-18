@@ -262,22 +262,37 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	podFree := len(retro) == 0
-	var checking claim.Token
+	var checking []claim.Token
 	checked := slices.ContainsFunc(paths, func(path stackedCheckPath) bool { return path.carrier != nil || path.waitFor != "" })
 	if checked && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
+		// Each merge's check is worked by the checking role's worker of the task whose merge it is
+		// (checkTask), so each such worker holds the pod while that check is to open or open; a
+		// stacked merge's check, which a later merge carries, is the issue's merging task's.
+		var merges []record.Merge
+		for _, path := range paths {
+			if path.carrier != nil {
+				merges = append(merges, e.carriedMerge(issue, *path.carrier))
+			}
 		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
+		if len(merges) == 0 {
+			merges = []record.Merge{{}}
 		}
-		if checking != "" {
+		for _, merge := range merges {
+			task, err := e.checkTask(ctx, tx, issue, merge)
+			if err != nil {
+				return err
+			}
+			worker, err := checkWorker(ctx, e.store, tx, issue, record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task})
+			if err != nil {
+				return err
+			}
+			checking = spareClaim(checking, worker)
+		}
+		if len(checking) > 0 {
 			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 			for _, path := range paths {
 				if path.carrier == nil {
@@ -291,9 +306,10 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			}
 		}
 	}
-	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
-	// and the pod only while a check of the issue is open, whatever the recorded merges say, and
-	// that claim is the checking one the kept turns are told of (tellKeptTurns). A child is merged
+	// A park of a merged child keeps the checks that still run: it spares the checking role's worker
+	// of each open check of the issue (checkWorker, one for each task whose merge it checks) and the
+	// pod, whatever the recorded merges say, and those claims are the checking ones the kept turns are
+	// told of (tellKeptTurns). A child is merged
 	// where a pull request of its set merged, its task's own (pr) or one it links (pullRequestSet),
 	// since each merge of the set opens a check of its own. It reads no path the check takes
 	// (checkPathsAtClose), so it follows no stacked merge. As at a close, only a checking claim
@@ -309,25 +325,29 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
 		}
 		if merged {
-			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			if open != nil {
-				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
+			for _, open := range checks {
+				worker, err := checkWorker(ctx, e.store, tx, issue, open)
+				if err != nil {
 					return err
 				}
-				if checking != "" {
-					podFree = false
+				if worker != "" {
+					checking, podFree = spareClaim(checking, worker), false
 				}
 			}
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := slices.Clone(retro)
+	for _, worker := range checking {
+		spared = spareClaim(spared, worker)
+	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -590,8 +610,9 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
 // (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
+// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's, but the own pull
+// request of another task that merges by itself (ownMergeOfTask, R12). Where none counts, the merge
+// the snapshot names, while the record holds its row merged, is the run's one merge
 // (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
 // production check of its own (the leave, openChecksInVerifying), and the newest of them is the
 // merge snapshot (newestMergeOfRun).
@@ -608,6 +629,10 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, nil, err
+	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
 	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
@@ -616,9 +641,18 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	for at := range set {
 		pr := &set[at]
 		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
+		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || own != nil && e.samePullRequest(*own, *pr) ||
 			!madeInRun(pr, false, issue, run) {
 			continue
+		}
+		if otherTask {
+			mergesItself, err := e.ownMergeOfTask(ctx, tx, stored, *pr)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !mergesItself {
+				continue
+			}
 		}
 		merges = append(merges, pr)
 	}
@@ -1271,7 +1305,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	var closing []record.Issue
 	var kept []string
 	for _, member := range members {
-		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
+		if slices.ContainsFunc(retros, func(retro record.TaskRetro) bool { return retro.Issue == member.Key }) {
 			kept = append(kept, member.Key)
 			continue
 		}

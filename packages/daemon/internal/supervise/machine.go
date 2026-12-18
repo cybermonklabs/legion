@@ -1644,17 +1644,18 @@ type Deps struct {
 	// sends it. It is asked only about the task of a retro's wake. nil holds every delivery.
 	RetroWakeHolds func(ctx context.Context, issue string) (bool, error)
 	// RetroAfterCloseHolds says whether the retro Legion runs as a task of no phase, after the
-	// close of issue or beside its merge, on the run the claim's held task names
-	// (Delivery.RetroRun), is still open (no report, no bound, no `todo`, no return out of merging
-	// and no next change's start has ended it) and issue takes its task (record.RetroTaskHolds).
-	// Such a task names no phase, so no phase drops it, and its text says whether the issue is
-	// closed and that the retro moves it nowhere, which is false once a todo takes the issue into a
-	// new run or a next change takes it into a new generation (workflow's EndOpenRetro, with its
-	// cause) or the merger's return sends it back into its steps (workflow's endRetroAtReturn);
-	// once the retro has ended any way, nothing of it is owed: false drops it
-	// rather than sends it. It is asked only about the task of such a retro. nil holds every
-	// delivery.
-	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	// close of issue or beside a task's merge, on the run the claim's held task names
+	// (Delivery.RetroRun), whose agent is agent, the claim's token, is still open (no report, no
+	// bound, no `todo`, no return out of merging and no next change's start has ended it) and issue
+	// takes its task (record.RetroTaskHolds). Each task that merges by itself has its own retro, so
+	// the claim's agent names which. Such a task names no phase, so no phase drops it, and its text
+	// says whether the issue is closed and that the retro moves it nowhere, which is false once a
+	// todo takes the issue into a new run or a next change takes it into a new generation
+	// (workflow's EndOpenRetro, with its cause) or the merger's return sends it back into its steps
+	// (workflow's endRetroAtReturn); once the retro has ended any way, nothing of it is owed: false
+	// drops it rather than sends it. It is asked only about the task of such a retro. nil holds
+	// every delivery.
+	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun, agent claim.Token) (bool, error)
 	// RootHears says whether the root of c's tree has an architect to hear d now: it runs, it does
 	// not linger and it does not wait in `todo` for an admission slot. A root architect's task of
 	// a run names no phase, so no phase ever drops it, and it waits on the claim until that claim

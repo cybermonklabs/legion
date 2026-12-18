@@ -99,7 +99,7 @@ type completionRecords struct {
 	issues map[string]record.Issue
 	rows   []record.PhaseRow
 	plan   *record.StoredPlan
-	retro  *record.RunRetro
+	retro  *record.TaskRetro
 	run    record.Run
 	fail   string
 }
@@ -134,7 +134,14 @@ func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
-func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
+func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.TaskRetro, error) {
+	return f.retro, f.reading("retro")
+}
+
+func (f *completionRecords) NewestRetroOfAgent(_ context.Context, _ pgx.Tx, _ string, agent claim.Token) (*record.TaskRetro, error) {
+	if f.retro == nil || f.retro.Agent != agent {
+		return nil, f.reading("retro")
+	}
 	return f.retro, f.reading("retro")
 }
 
@@ -398,19 +405,19 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 		name        string
 		role        claim.Role
 		change      func(*supervise.Claim)
-		retro       *record.RunRetro
+		retro       *record.TaskRetro
 		plan        *record.StoredPlan
 		wantPhase   string
 		wantReports string
 	}{
 		{name: "a served marker with no phase selected", change: marked, wantReports: "true"},
 		{name: "the retained turn on an open retro", change: func(c *supervise.Claim) { c.ServingGeneration, c.ServedEntry = 1, 2 },
-			retro: &record.RunRetro{Issue: "LEGION-208", Generation: 1, Agent: token, Entry: 2, OpenedAt: &opened}, wantReports: "true"},
+			retro: &record.TaskRetro{Issue: "LEGION-208", Generation: 1, Task: "default", Agent: token, Entry: 2, OpenedAt: &opened}, wantReports: "true"},
 		{name: "the retained turn once its retro closed", change: func(c *supervise.Claim) { c.ServingGeneration, c.ServedEntry = 1, 2 },
-			retro:       &record.RunRetro{Issue: "LEGION-208", Generation: 1, Agent: token, Entry: 2, OpenedAt: &opened, EndedAt: &ended, EndedBy: record.RetroEndReport},
+			retro:       &record.TaskRetro{Issue: "LEGION-208", Generation: 1, Task: "default", Agent: token, Entry: 2, OpenedAt: &opened, EndedAt: &ended, EndedBy: record.RetroEndReport},
 			wantReports: "false"},
 		{name: "another agent's open retro", change: func(c *supervise.Claim) { c.ServingGeneration, c.ServedEntry = 1, 2 },
-			retro: &record.RunRetro{Issue: "LEGION-208", Generation: 1, Agent: "legion-legion-legion-208-merger", Entry: 2, OpenedAt: &opened}, wantReports: "false"},
+			retro: &record.TaskRetro{Issue: "LEGION-208", Generation: 1, Task: "default", Agent: "legion-legion-legion-208-merger", Entry: 2, OpenedAt: &opened}, wantReports: "false"},
 		{name: "no retro served", wantReports: "false"},
 		{name: "an architect's served marker keeps its standing phase", role: claim.RoleArchitect, change: marked, wantPhase: "merging", wantReports: "true"},
 		{name: "an architect serving none", role: claim.RoleArchitect, wantPhase: "merging", wantReports: "false"},

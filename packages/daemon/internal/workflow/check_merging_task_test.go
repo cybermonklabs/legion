@@ -157,7 +157,7 @@ func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return rig.engine.stopIssueAfterRetro(ctx, tx, *issue, *issue, record.RunRetro{Agent: tester2, Outcome: record.RetroOutcomeStopped})
+		return rig.engine.stopIssueAfterRetro(ctx, tx, *issue, *issue, record.TaskRetro{Agent: tester2, Outcome: record.RetroOutcomeStopped})
 	})
 	slot, _ := tester2.Slot()
 	for _, row := range supervisesSince(t, rig.pool, waitRoot, mark) {

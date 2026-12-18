@@ -1345,12 +1345,14 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
 // transaction, so they bring the same claims back.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return 0, false, err
 	}
-	if open != nil && open.Agent == token {
-		return open.Generation, false, nil
+	for _, retro := range open {
+		if retro.Agent == token {
+			return retro.Generation, false, nil
+		}
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return 0, false, nil

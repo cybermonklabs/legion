@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -160,7 +161,8 @@ func (r *retroOutboxRig) openRetroAfterClose(issue record.Issue, agent claim.Tok
 }
 
 // openRetroOnEntry is openRetroAfterClose for a retro that was running at the close, on the phase
-// entry its agent's task carries (record.RunRetro.Entry), or 0 for a retro the close started.
+// entry its agent's task carries (record.TaskRetro.Entry), or 0 for a retro the close started, on
+// the task default.
 func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token, entry int64) uint64 {
 	r.t.Helper()
 	run := issue.Generation
@@ -169,10 +171,10 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, stepplan.DefaultTask, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
+		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, stepplan.DefaultTask, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
 	}); err != nil {
 		r.t.Fatalf("open the retro after the close of %s: %v", issue.Key, err)
 	}
@@ -189,7 +191,7 @@ func (r *retroOutboxRig) endRetroAfterClose(issue record.Issue, run uint64, outc
 func (r *retroOutboxRig) endRetroAfterCloseAt(issue record.Issue, run uint64, at time.Time, outcome record.RetroOutcome, cause record.RetroEndCause) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, ended, err := r.records.EndRetroAfterClose(ctx, tx, issue.Key, run, at.UTC().Truncate(time.Microsecond), outcome, cause)
+		_, ended, err := r.records.EndRetroAfterClose(ctx, tx, issue.Key, run, stepplan.DefaultTask, at.UTC().Truncate(time.Microsecond), outcome, cause)
 		if err == nil && !ended {
 			return fmt.Errorf("the retro of run %d was not open", run)
 		}
@@ -250,18 +252,29 @@ func (r *retroOutboxRig) promptsOf(token claim.Token) []fake.Prompt {
 	return conn.(*fake.Conn).Prompts()
 }
 
-// runRetro is issue's record of run as the store holds it now, nil for none.
-func (r *retroOutboxRig) runRetro(issue record.Issue, run uint64) *record.RunRetro {
+// runRetro is the retro of issue's run's one task that merges as the store holds it now, nil for
+// none (runTaskRetro).
+func (r *retroOutboxRig) runRetro(issue record.Issue, run uint64) *record.TaskRetro {
 	r.t.Helper()
-	var got *record.RunRetro
+	var got *record.TaskRetro
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		got, err = r.records.RunRetro(ctx, tx, issue.Key, run)
+		got, err = runTaskRetro(ctx, tx, r.records, issue.Key, run)
 		return err
 	}); err != nil {
-		r.t.Fatalf("read the record of run %d of %s: %v", run, issue.Key, err)
+		r.t.Fatalf("read the retro of run %d of %s: %v", run, issue.Key, err)
 	}
 	return got
+}
+
+// runTaskRetro is the retro of the one task that merges of issue's run (record.TaskRetro), nil for
+// none: the daemon's tests run a plan with one such task, or a run with no plan rows.
+func runTaskRetro(ctx context.Context, tx pgx.Tx, records record.Store, issue string, run uint64) (*record.TaskRetro, error) {
+	retros, err := records.RetrosOfRun(ctx, tx, issue, run)
+	if err != nil || len(retros) == 0 {
+		return nil, err
+	}
+	return &retros[0], nil
 }
 
 // lifecycle is the tree's lifecycle as the table holds it now.
@@ -621,7 +634,7 @@ func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
 				t.Fatalf("the retro_bound row = %v", err)
 			}
 		}
-		want := intake.RetroBoundEnded{Issue: closed.Key, Generation: run}
+		want := intake.RetroBoundEnded{Issue: closed.Key, Generation: run, Task: stepplan.DefaultTask}
 		if got := r.facts.facts(); len(got) != 1 || got[0] != want {
 			t.Fatalf("facts applied = %+v, want %+v once: the row run again is the same event", got, want)
 		}
@@ -695,7 +708,7 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	if status, body := complete(again, retroReport()); status != http.StatusOK {
 		t.Fatalf("the retro's report after the restart = %d %s, want 200", status, body)
 	}
-	want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
+	want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run, Task: stepplan.DefaultTask,
 		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 	if got := r.facts.facts(); len(got) != 1 || got[0] != want {
 		t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
@@ -1475,10 +1488,10 @@ func newRetroIdleRig(t *testing.T) (*idleRig, record.Issue, uint64) {
 		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, started); err != nil {
+		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, stepplan.DefaultTask, started); err != nil {
 			return err
 		}
-		return rig.issues.OpenRetroAfterClose(ctx, tx, closed.Key, run, closed.Tree, started, started.Add(workflow.RetroAfterCloseBound), rig.token, 0)
+		return rig.issues.OpenRetroAfterClose(ctx, tx, closed.Key, run, stepplan.DefaultTask, closed.Tree, started, started.Add(workflow.RetroAfterCloseBound), rig.token, 0)
 	}); err != nil {
 		t.Fatalf("open the retro after the close of %s: %v", closed.Key, err)
 	}
@@ -1611,10 +1624,10 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 		Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 		t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
 	}
-	var retro *record.RunRetro
+	var retro *record.TaskRetro
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		retro, err = rig.issues.RunRetro(ctx, tx, closed.Key, run)
+		retro, err = runTaskRetro(ctx, tx, rig.issues, closed.Key, run)
 		return err
 	}); err != nil {
 		t.Fatalf("read the record of run %d of %s: %v", run, closed.Key, err)
@@ -1828,7 +1841,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			if status, body := r.completionRoute()(machine, retroReport()); status != http.StatusOK {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
-			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
+			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run, Task: stepplan.DefaultTask,
 				PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 			if got := r.facts.facts(); len(got) != 1 || got[0] != want {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)

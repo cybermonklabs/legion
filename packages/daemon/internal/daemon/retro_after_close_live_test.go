@@ -1905,15 +1905,15 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	r.t.Helper()
 	ctx := context.Background()
 	var table bool
-	if err := r.st.Pool().QueryRow(ctx, "select to_regclass('run_retros') is not null").Scan(&table); err != nil {
+	if err := r.st.Pool().QueryRow(ctx, "select to_regclass('task_retros') is not null").Scan(&table); err != nil {
 		r.fail("look for the run_retros table: %v", err)
 	}
 	if !table {
 		return 0, 0
 	}
 	if err := r.st.Pool().QueryRow(ctx, `select count(*) filter (where opened_at is not null),
-		count(*) filter (where opened_at is not null and ended_at is null) from run_retros where issue = $1`, issue).Scan(&opened, &open); err != nil {
-		r.fail("read the run_retros rows of %s: %v", issue, err)
+		count(*) filter (where opened_at is not null and ended_at is null) from task_retros where issue = $1`, issue).Scan(&opened, &open); err != nil {
+		r.fail("read the task_retros rows of %s: %v", issue, err)
 	}
 	return opened, open
 }
@@ -2232,7 +2232,7 @@ func (r *retroLive) retrosEndedRows(root string) int {
 func (r *retroLive) passHourAfterRetros(root string) {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := r.st.Pool().Exec(ctx, `update run_retros set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
+	if _, err := r.st.Pool().Exec(ctx, `update task_retros set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
 		r.fail("move the retro ends of %s's tree back an hour: %v", root, err)
 	}
 	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now(), payload = jsonb_set(payload, '{retrosEnded}',

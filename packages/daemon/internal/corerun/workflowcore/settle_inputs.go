@@ -16,14 +16,21 @@ import (
 )
 
 // openRunReads is what the reads of an issue's open runs share: the lines of each generation's
-// plan, and whether that generation's retro of no phase is open (record.RunRetro.Open).
+// plan, and whether each task's retro of no phase of each generation is open
+// (record.TaskRetro.Open).
 type openRunReads struct {
 	lines  map[uint64][]line
-	retros map[uint64]bool
+	retros map[taskRun]bool
+}
+
+// taskRun names a task of a run: its generation and its task.
+type taskRun struct {
+	generation uint64
+	task       string
 }
 
 func newOpenRunReads() openRunReads {
-	return openRunReads{lines: map[uint64][]line{}, retros: map[uint64]bool{}}
+	return openRunReads{lines: map[uint64][]line{}, retros: map[taskRun]bool{}}
 }
 
 // openRuns is each open run of issue (record.Store.OpenRuns: opened by a start, or by the boot for a
@@ -72,14 +79,15 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
-		open, ok := reads.retros[generation]
+		key := taskRun{generation: generation, task: run.Ref.Task().String()}
+		open, ok := reads.retros[key]
 		if !ok {
-			retro, err := c.store.RunRetro(ctx, tx, issue.Key, generation)
+			retro, err := c.store.TaskRetro(ctx, tx, issue.Key, generation, key.task)
 			if err != nil {
 				return workflow.OpenRun{}, err
 			}
 			open = retro != nil && retro.Open()
-			reads.retros[generation] = open
+			reads.retros[key] = open
 		}
 		read.RetroOpen = open
 	}

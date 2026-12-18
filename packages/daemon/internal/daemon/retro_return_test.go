@@ -87,9 +87,9 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
-			`select ended_at, outcome, ended_by from run_retros where issue = $1 and generation = 1`,
+			`select ended_at, outcome, ended_by from task_retros where issue = $1 and generation = 1`,
 			r.key).Scan(&endedAt, &outcome, &endedBy); err != nil {
-			t.Fatalf("read run_retros of %s run 1: %v", r.key, err)
+			t.Fatalf("read task_retros of %s run 1: %v", r.key, err)
 		}
 		return endedAt, outcome, endedBy
 	}

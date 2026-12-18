@@ -366,14 +366,14 @@ func retroEndSparesSecondClaim(t *testing.T) {
 		if err := records.MarkRunStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, false); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
+		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, plan.DefaultTask, checkOpened); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
+		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, plan.DefaultTask, child.Tree, checkOpened,
 			checkOpened.Add(RetroAfterCloseBound), want, 0)
 	})
 	mark := lastOutboxID(t, rig.pool)
-	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
+	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation, Task: plan.DefaultTask,
 		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
 		t.Fatalf("the retro's report = %+v, want it taken", res.Refusal)
 	}

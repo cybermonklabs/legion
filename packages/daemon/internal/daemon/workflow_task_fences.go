@@ -173,7 +173,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
 // (outbox's supervise).
 //
-// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
+// The retro of no phase of a task, after the close or beside its merge, of run generation (record.TaskRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its
 // own: such a task stands where that retro was running at the close (its Entry set). The close
 // keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so
@@ -187,11 +187,11 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // not handed the retro twice.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	if at == phase.Retro {
-		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		retro, err := records.OpenRetroOfAgent(ctx, tx, issue, generation, token)
 		if err != nil {
 			return false, err
 		}
-		if retro != nil && retro.Open() {
+		if retro != nil {
 			return retro.Entry > 0, nil
 		}
 	}
@@ -249,25 +249,29 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 
 // retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
 // read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
-// key or beside its merge, on the run the claim's held task names, is still open
-// (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
-// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
-// the merger's return out of merging (workflow's endRetroAtReturn) each end the retro as stopped
-// and stop no claim of the issue, so a
-// retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
-// report or its bound ended has nothing left to ask either. A run of which the record holds no
-// retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
+// key or beside a task's merge, on the run the claim's held task names, whose agent is agent, is
+// still open (record.Store.OpenRetroOfAgent), and the issue takes its task
+// (record.RetroTaskHolds). A todo that takes the issue into a new run and a next change's start
+// (workflow's EndOpenRetro, with its cause) and the merger's return out of merging (workflow's
+// endRetroAtReturn) each end the retro as stopped and stop no claim of the issue, so a retro task
+// still waiting on the retro's agent is dropped here rather than sent; a retro its report or its
+// bound ended has nothing left to ask either. A run of which the record holds no open retro of
+// agent is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
 // the record does not hold holds the task, as stepStands holds a task of an issue it does not
 // record.
-func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
+func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun, agent claim.Token) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
 		}
-		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
+		retro, err := w.records.OpenRetroOfAgent(ctx, tx, key, uint64(run), agent)
+		if err != nil || retro == nil {
+			open = false
+			return err
+		}
+		open, err = record.TaskRetroHolds(ctx, tx, w.records, *issue, *retro)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)

@@ -642,10 +642,10 @@ func (r *rigDaemon) wantMomentNotice(token claim.Token, name string, matches fun
 func (r *rigDaemon) wantOpenRetroAfterClose() {
 	r.t.Helper()
 	issue := r.issueRow(r.key)
-	var run *record.RunRetro
+	var run *record.TaskRetro
 	err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(ctx, tx, issue.Key, issue.Generation)
+		run, err = runTaskRetro(ctx, tx, r.records, issue.Key, issue.Generation)
 		return err
 	})
 	if err != nil || issue.Status != "done" || run == nil || !run.Open() {

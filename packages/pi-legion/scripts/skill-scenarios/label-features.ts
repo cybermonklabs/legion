@@ -136,9 +136,10 @@ const CAPABILITY_REFUSALS = {
 /** Names attestation, in a plan-check's reason or a prompt's sentence, in any of its words,
  * unattested included. */
 const NAMES_ATTESTATION = /\b(?:un)?attest/i;
-/** Supported's own limits on two tasks that no task needs (manySinks) and on two that merge
- * (manyMerges). The two-task probe has no needs, so a head that takes several chained tasks still
- * refuses it with these alone: they limit independent tasks, never the count of tasks. */
+/** The limits of a head of the release before INFRA-3570's several merges on two tasks that no
+ * task needs (manySinks) and on two that merge (manyMerges). A later head takes the two-task probe;
+ * an earlier one, which may still serve a label while releases roll out, refuses it with these
+ * alone: they limit independent tasks, never the count of tasks. */
 const INDEPENDENT_TASK_LIMITS = [
   /^the plan has 2 tasks that no task needs \(rig-a, rig-b\), and this release allows only one such task\./,
   /^the plan has 2 tasks that merge \(rig-a, rig-b\), and this release merges one task of an issue\./,

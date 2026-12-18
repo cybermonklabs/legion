@@ -39,6 +39,13 @@ func (s taskRecords) EntryRuns(ctx context.Context, _ pgx.Tx, issues []string) (
 	return s.Store.EntryRuns(ctx, s.tx, issues)
 }
 
+// PullRequestLinksOf reads the links of the fixture's issue through its own transaction: the task
+// that works the issue's links (worksLinks, the first task that merges and is not done) reads them
+// beside its own pull request.
+func (s taskRecords) PullRequestLinksOf(ctx context.Context, _ pgx.Tx, issue string) ([]record.PullRequestLink, error) {
+	return s.Store.PullRequestLinksOf(ctx, s.tx, issue)
+}
+
 func (s taskRecords) OpenRuns(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
 	return s.Store.OpenRuns(ctx, s.tx, issues)
 }

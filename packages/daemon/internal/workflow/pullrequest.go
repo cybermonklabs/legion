@@ -1079,11 +1079,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
-	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
-	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
-	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
-	// another task needs is no merge of the issue, and the architect is told of it below as of a
+	// The issue's merge is the pull request of a task that merges (Walk.Merges: the task of a run
+	// with no plan rows, and each task of a plan whose block says it merges or that no task needs),
+	// which the scope reads (pullRequestScope). This handler writes the issue's merge snapshot only
+	// for the merge of such a task, and takes only that merge (closeMerged): a merge before the last
+	// ends its task and not the issue (takeMerge). A merged pull request of a task that merges by
+	// nothing of its own is no merge of the issue, and the architect is told of it below as of a
 	// merge outside merging. Pull requests are keyed by repository and number, so a second pull
 	// request on a branch replaces no row. A generation's clear saves deleted merge evidence in
 	// the issue's snapshot (clearPullRequests); that evidence alone opens no production check.
@@ -1138,19 +1139,16 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
-// that a task of its plan holds. Only the pull request of the task that merges closes the others:
-// the one that task's run names where its place has one, ended or not, and before it the one the
-// record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
-// left as they are. The close GitHub reports for each is no close without a merge, and tells
-// nobody (closed, closedAfterMerge).
+// closeOtherTaskPullRequests queues the close of each open pull request of merged's issue whose
+// work merged's merge carries (carriedByMerge): merged is the own pull request of a task that merges
+// by itself, and each task whose pull request it closes is one that task builds on and that merges
+// by nothing of its own. A task that merges by itself keeps its pull request open for its own merge
+// (R12), and pull requests that no current task holds are left as they are. The close GitHub
+// reports for each is no close without a merge, and tells nobody (closed, closedAfterMerge).
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
-	if err != nil {
-		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
-	}
-	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
-		return nil
+	carried, err := e.carriedByMerge(ctx, tx, issue, merged)
+	if err != nil || len(carried) == 0 {
+		return err
 	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
 	if err != nil {
@@ -1158,7 +1156,7 @@ func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merg
 	}
 	var open []int
 	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && (pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
+		if pr.State == record.PullRequestOpen && carried[pr.Task] && !e.samePullRequest(pr, merged) {
 			open = append(open, pr.Number)
 		}
 	}
@@ -1167,6 +1165,76 @@ func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merg
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Numbers: open,
 		Comment: fmt.Sprintf("Merged in #%d.", merged.Number)})
+}
+
+// carriedByMerge is, where merged is the own pull request of a task of issue's plan that merges by
+// itself (record.StoredPlan.Merges, taskOwnRow), each task whose work that merge carries and that
+// merges by nothing of its own: each task it builds on, directly or through other tasks, but those
+// that merge by themselves. None where merged is no such pull request, and for a run with no plan
+// rows, whose one task merges.
+func (e *Engine) carriedByMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, merged record.PullRequest) (map[string]bool, error) {
+	if merged.Task == "" {
+		return nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	merging := stored.MergingSet()
+	if !merging[merged.Task] {
+		return nil, nil
+	}
+	own, err := e.taskOwnRow(ctx, tx, stored, merged.Task)
+	if err != nil || own == nil || !e.samePullRequest(*own, merged) {
+		return nil, err
+	}
+	carried := map[string]bool{}
+	seen := map[string]bool{}
+	row, _ := stored.TaskOf(merged.Task)
+	stack := slices.Clone(row.Needs)
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if !merging[id] {
+			carried[id] = true
+		}
+		if need, ok := stored.TaskOf(id); ok {
+			stack = append(stack, need.Needs...)
+		}
+	}
+	return carried, nil
+}
+
+// taskOwnRow is the row of the own pull request of task of stored: the one the latest run of the
+// task's place names, ended or not, where that place has a run, and otherwise the one the record
+// ranks (record.Store.PullRequestRowOfTask), as record.Store.MergeRunPullRequestRow reads it for the
+// issue's merge. Nil for none.
+func (e *Engine) taskOwnRow(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return nil, nil
+	}
+	pr, ran, err := e.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
+	if err != nil || ran {
+		return pr, err
+	}
+	return e.store.PullRequestRowOfTask(ctx, tx, row.ID)
+}
+
+// ownMergeOfTask says whether pr, a pull request of the plan stored's issue, is the own pull request
+// of its task (taskOwnRow) and that task merges by itself (record.StoredPlan.Merges): its merge is
+// one of the issue's merges, with a production check of its own (R12, R22). False for a run with no
+// plan rows and a pull request of no task.
+func (e *Engine) ownMergeOfTask(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, pr record.PullRequest) (bool, error) {
+	if stored == nil || pr.Task == "" || !stored.Merges(pr.Task) {
+		return false, nil
+	}
+	own, err := e.taskOwnRow(ctx, tx, stored, pr.Task)
+	return err == nil && own != nil && e.samePullRequest(*own, pr), err
 }
 
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
@@ -1508,7 +1576,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // of its set, the wait for this process's boot, the merge the close reads, and the move into
 // verifying or done. It first completes an incomplete merge snapshot from pr
 // (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
-// will read.
+// will read. A merge before the last of its plan's merges ends its task and not the issue
+// (endTaskAtMerge, R12, R22): only the last enters the close.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
 	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
@@ -1517,6 +1586,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
+	}
+	if otherMergesLeft(s) {
+		return nil, e.endTaskAtMerge(ctx, tx, s, pr)
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
 	if err != nil {
@@ -1613,6 +1685,85 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	return nil, e.waitEntered(ctx, tx, issue, view, pr)
 }
 
+// otherMergesLeft says whether a task of s's plan other than s's own merges by itself
+// (record.StoredPlan.MergingSet) and is neither done nor left: s's merge then is not the last of
+// the plan's merges, and ends s's task and not the issue (R12, R22).
+func otherMergesLeft(s TaskScope) bool {
+	if s.plan == nil {
+		return false
+	}
+	merging := s.plan.MergingSet()
+	return slices.ContainsFunc(s.plan.Tasks, func(row record.PlanTask) bool {
+		return merging[row.Task] && row.Task != s.walk.Task && row.State != record.TaskDone && row.State != record.TaskLeft
+	})
+}
+
+// endTaskAtMerge takes pr, the merge of s's task, where another task of its plan still has a merge
+// to make (otherMergesLeft): the merge ends the merge step, passed, and the task is done at it,
+// the merge row's own place, as the move into verifying makes it done (transition); the issue is
+// written where its tasks put it (putScope), so it stands at the steps of the tasks that still run
+// and enters neither verifying nor done, whose close waits for the last merge; and each task that
+// waited for this merge, or for this task's done, starts (startReady, R7). It keeps the slot
+// binding and the merge forward of the issue, whose work goes on.
+func (e *Engine) endTaskAtMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	row, ok := s.walk.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging})
+	if !ok {
+		return fmt.Errorf("end task %s of %s at its merge: its line holds no move out of merging", s.walk.Task, s.issue.Key)
+	}
+	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
+		return err
+	}
+	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
+		return err
+	}
+	issue, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if err := e.moveDependentsOntoBase(ctx, tx, issue, stored, s.walk.Task); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a task's merge before the last of its plan's merges ends the task and not the issue", "issue", issue.Key,
+		"task", s.walk.Task, "pullRequest", pr.Number, "phase", issue.Phase)
+	return e.startReady(ctx, tx, issue, stored, TriggerPullRequestMerged, fmt.Sprintf("task %s merged", s.walk.Task))
+}
+
+// moveDependentsOntoBase queues, for each task of stored that needs merged, a task that merges by
+// itself and whose merge just landed, and is neither done nor left, the move of its own open pull
+// request (taskOwnRow) onto the base it reads now (record.StoredPlan.BaseOf), where the pull request
+// stands on another (record.TaskPullRequestBase): while merged was unmerged, the task was based on
+// its branch, and now on the default branch, so its pull request shows its own work (R12).
+func (e *Engine) moveDependentsOntoBase(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, merged string) error {
+	for _, task := range stored.Tasks {
+		if task.State == record.TaskDone || task.State == record.TaskLeft || !slices.Contains(task.Needs, merged) {
+			continue
+		}
+		own, err := e.taskOwnRow(ctx, tx, stored, task.Task)
+		if err != nil {
+			return err
+		}
+		if own == nil || own.State != record.PullRequestOpen {
+			continue
+		}
+		base, err := stored.BaseOf(issue, task.Task)
+		if err != nil {
+			return err
+		}
+		if own.Base == base {
+			continue
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestBase{Generation: issue.Generation, Task: task.Task, Number: own.Number,
+			Base: base}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // closed records the pull request closed unmerged, which a re-admitted generation drops, and tells
 // the architect, whose decision it is whether the work is reopened, reassigned, or cancelled, as the
 // shipped daemon routes it. It records the head the close carries, which every synchronize before
@@ -1674,7 +1825,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	merging, err := e.closingMerge(ctx, tx, *pr)
+	merging, err := e.closingMerge(ctx, tx, issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1687,19 +1838,39 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-// closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
-// merge queued the close of closed, the pull request of another task of the plan
-// (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, belongs to the merging task itself, or that pull request has not merged.
-func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
+// closingMerge is the merged own pull request of a task of issue's plan that merges by itself and
+// whose merge carries closed's task (carriedByMerge), whose merge queued the close of closed
+// (closeOtherTaskPullRequests), the first such task in id order: nil where closed is no task's or
+// no merge of such a task has landed.
+func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil
 	}
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task || e.samePullRequest(*own, closed) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
 		return nil, err
 	}
-	return own, nil
+	merging := stored.MergingSet()
+	for _, row := range stored.Tasks {
+		if !merging[row.Task] || row.Task == closed.Task {
+			continue
+		}
+		own, err := e.taskOwnRow(ctx, tx, stored, row.Task)
+		if err != nil {
+			return nil, err
+		}
+		if own == nil || own.State != record.PullRequestMerged || e.samePullRequest(*own, closed) {
+			continue
+		}
+		carried, err := e.carriedByMerge(ctx, tx, issue, *own)
+		if err != nil {
+			return nil, err
+		}
+		if carried[closed.Task] {
+			return own, nil
+		}
+	}
+	return nil, nil
 }
 
 // closedAfterMerge applies the close of closed, the pull request of another task of issue's plan,

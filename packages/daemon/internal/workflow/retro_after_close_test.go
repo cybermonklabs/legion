@@ -567,8 +567,9 @@ func retroStartedAt(t *testing.T, pool *pgxpool.Pool, key string) time.Time {
 	return *starts[len(starts)-1].StartedAt
 }
 
-// runRetroRow is one row of run_retros as SQL reads it: the record of one run of an issue, the one
-// source of whether the run started, whether it had its retro, and of the retro after its close.
+// runRetroRow is one run of an issue as SQL reads it: its row of run_retros, the one source of
+// whether the run started, and the row of task_retros of its task's retro, the source of whether
+// it had its retro and of the retro after its close (none for a run whose retro never started).
 type runRetroRow struct {
 	generation                               uint64
 	tree                                     string
@@ -583,12 +584,15 @@ type runRetroRow struct {
 // open is whether the row holds a retro after a close that has not ended.
 func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
 
-// runRetrosOf reads issue's rows of run_retros, newest run first. It reads the table through SQL,
-// not through the record's methods, so a row is judged by what the database holds.
+// runRetrosOf reads issue's runs, newest run first, each with its task's retro (these tests run
+// one task that merges). It reads the tables through SQL, not through the record's methods, so a
+// row is judged by what the database holds.
 func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by
-		from run_retros where issue = $1 order by generation desc`, issue)
+	rows, err := pool.Query(t.Context(), `select r.generation, coalesce(tr.tree, r.tree), r.started_at, tr.retro_started_at, tr.opened_at,
+		tr.bound_at, coalesce(tr.agent, ''), coalesce(tr.entry, 0), tr.ended_at, coalesce(tr.outcome, ''), coalesce(tr.ended_by, '')
+		from run_retros r left join task_retros tr on tr.issue = r.issue and tr.generation = r.generation
+		where r.issue = $1 order by r.generation desc, tr.task`, issue)
 	if err != nil {
 		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
 	}

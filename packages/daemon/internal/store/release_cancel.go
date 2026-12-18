@@ -673,9 +673,9 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
-		left join lateral (select generation, agent from run_retros
+		left join lateral (select generation, agent from task_retros
 			where issue = i.key and opened_at is not null and ended_at is null
-			order by generation desc limit 1) open_retro on true
+			order by generation desc, opened_at, task limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
 		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
 		&retroHolds, &checkOpen, &retroRun, &retroAgent)

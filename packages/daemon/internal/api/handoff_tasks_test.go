@@ -348,8 +348,8 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 // of its claim's latest stored run at this generation (record.Store.RunOfClaim).
 //   - A tester whose task moved back to its implementer's step. The late completion of a plan of
 //     one task (`one`) is taken as before, keyed by the phase it is of, its run's testing, and
-//     its task's pass, and now names its task; that of a plan of two tasks that no task needs, so
-//     that none merges (`several`), is taken as task a's, keyed by testing and a's pass.
+//     its task's pass, and now names its task; that of a plan of two tasks that no task needs, each
+//     merging by itself (`several`), is taken as task a's, keyed by testing and a's pass.
 //   - A reviewer, whose report comes after its review moved its task: it records its handoff,
 //     submits its review, then completes. Task a of `reviewed` and `reviewedTwice` is `implementer
 //     reviewer`, its review the reviewer's own claim's, and task m, which needs a, merges
