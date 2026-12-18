@@ -54,12 +54,15 @@ func AskEventsAtCut(ids, cut string) string {
 // supply the candidates. Earlier matching events are a superset: the caller must
 // still test the newest state and approval from the asks shadow.
 //
-// events_approval_documents indexes this expression over the ask state types.
-// Each matching event names its ask once, so callers deduplicate the IDs before
-// reading each candidate through the asks shadow.
+// events_approval_documents indexes this expression over the ask state types whose payload has an
+// approval key, the one event a match can come from, and the read states that key as the index's
+// predicate does: a read of ask events that does not state it, such as the metrics' ask turns,
+// cannot take the index as a scan with no condition. Each matching event names its ask once, so
+// callers deduplicate the IDs before reading each candidate through the asks shadow.
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `
+		  and e.payload ? 'approval'
 		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
 		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
 }

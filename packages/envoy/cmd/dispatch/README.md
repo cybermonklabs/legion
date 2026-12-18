@@ -8010,7 +8010,8 @@ The final state, document membership, versions and turn still come from the hist
 A request can be closed now, or no longer name a secondary document, and still match at an earlier cut.
 Legacy approvals without a documents array still match their first document and report the missing array as absent.
 
-Migration `20261208205451_events_approval_documents` adds the event index for both membership shapes.
+Migration `20261208205451_events_approval_documents` adds the event index for both membership shapes, over the ask state events whose payload has an `approval` key.
+The candidate read states that key too, so no other read of ask events, such as the metrics' ask turns, can scan the index with no condition.
 It builds concurrently without blocking ordinary event reads or writes, and an earlier release remains compatible.
 An interrupted build's invalid index is removed and rebuilt by the existing migration runner.
 The index uses `fastupdate = off` so a lookup does not scan a pending list of unrelated event writes.
