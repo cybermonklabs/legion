@@ -166,7 +166,8 @@ func TestAHeadGitHubAnswersNothingForIsStampedUntilItsRecordWouldHaveExpired(t *
 // Beside a listener that marks records, of four heads whose records no webhook marked, each with
 // one completed check run, the pass stamps from its read only those whose answer shows the
 // listener's webhook route of the repository it read naming their pull request: a run that lists
-// the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head (#10).
+// the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head with
+// its run in it (#10).
 // A fork's head, whose run and suite list no pull request (#8), and a head whose run lists another
 // pull request of the repository (#9) are left unread, read again after the wait, and a rerun of
 // the fork's head reaches its record at that read. The controls are a rule that stamps every head
@@ -191,7 +192,10 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	branchSuite := atHead(gitHubRepository, branch.sha, checkSuite(910, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	branchSuite["pull_requests"] = []any{}
 	branchSuite["head_branch"] = "refs/pull/10/head"
-	h.github.setCheckRuns(gitHubRepository, branch.sha, runAt(branch, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	// The run is in that suite, which GitHub's listing names by its id alone.
+	branchRun := runAt(branch, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+	branchRun["check_suite"] = object{"id": 910}
+	h.github.setCheckRuns(gitHubRepository, branch.sha, branchRun)
 	h.github.setCheckSuites(gitHubRepository, branch.sha, branchSuite)
 
 	h.pass()
@@ -396,9 +400,11 @@ func TestAHeadStampedFromItsReadIsNotReadAgainAfterARestart(t *testing.T) {
 // HasRecord that fails, a pause after each HasRecord answers, a failure of the first ReadHead
 // after a RecordRuns, the read of the record after the read's writes (takeUpHead), and a hook
 // that runs once after the first CarriesHead that follows a RecordRuns, the look after the read's
-// writes, before that read of the record. created keeps the put time each HasRecord answered, by
-// pull request number, and clears counts the verify-stop clears asked. The pass runs on the test's
-// own goroutine, so nothing here is shared.
+// writes, before that read of the record. With lagging, ReadHead answers as a copy of the bucket
+// one write behind its leader would: after the first RecordRuns, the record as the first ReadHead
+// before it found it (takeUpHead's read before its writes). created keeps the put time each
+// HasRecord answered, by pull request number, and clears counts the verify-stop clears asked. The
+// pass runs on the test's own goroutine, so nothing here is shared.
 type answerWriter struct {
 	Writer
 	maxAge             func() (time.Duration, error)
@@ -411,6 +417,10 @@ type answerWriter struct {
 	afterLook          func()
 	lookArmed          bool
 	clears             int
+	lagging            bool
+	beforeWrites       *cistore.HeadRecord
+	written            bool
+	laggedReads        int
 }
 
 // bindAnswerWriter makes the pass bind an answerWriter around the writer it binds.
@@ -460,6 +470,7 @@ func (w *answerWriter) RecordRuns(ctx context.Context, observations []contracts.
 	if w.afterLook != nil {
 		w.lookArmed = true
 	}
+	w.written = true
 	return changed, err
 }
 
@@ -482,7 +493,25 @@ func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRe
 		w.failNextRead = false
 		return cistore.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
 	}
-	return w.Writer.ReadHead(owner, repo, number, sha)
+	if w.lagging && w.written && w.beforeWrites != nil {
+		w.laggedReads++
+		return *w.beforeWrites, nil
+	}
+	record, err := w.Writer.ReadHead(owner, repo, number, sha)
+	if w.lagging && !w.written && err == nil {
+		w.beforeWrites = &record
+	}
+	return record, err
+}
+
+// ReadHeadFromLeader is the record read that decides a stamp from the answer (takeUpHead), so the
+// fault armed after a RecordRuns fails it as it fails ReadHead; a lagging copy does not reach it.
+func (w *answerWriter) ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+	if w.failNextRead {
+		w.failNextRead = false
+		return cistore.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
+	}
+	return w.Writer.ReadHeadFromLeader(owner, repo, number, sha)
 }
 
 // markAnotherHead has the listener's webhook route write a marked record of a head no row holds
@@ -642,15 +671,58 @@ func TestAHeadAVerifyStopReachesAfterItsLastLookIsNotStampedFromIt(t *testing.T)
 	}
 }
 
+// A copy of the bucket can answer a direct get up to one write behind its leader, and production
+// keeps three copies. A head whose run still runs, which no record held before the pass read it,
+// is not stamped from its read where such a copy answers the record as it was before the pass's
+// writes: the record that decides the stamp is read from the leader, as the look before it is,
+// and it holds the running run. The controls in the same pass are the read before the writes,
+// which found no record, the bucket's record, which holds the run in progress, and the pass line's
+// listener_marks=true. The control for the rule is a stamp rule that reads that record from a
+// copy, under which the head is stamped while its run still runs.
+func TestAStampFromItsReadReadsTheRecordFromTheBucketsLeader(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	h.listHead()
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		listsPulls(unfinished(checkRun(2, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")), gitHubRepository, 7))
+	writer := h.bindAnswerWriter()
+	writer.lagging = true
+	h.reconciler.startRead = true
+
+	h.pass()
+
+	if !writer.written || writer.beforeWrites == nil || writer.beforeWrites.Found {
+		t.Fatalf("the pass read %+v before its writes (wrote %t), want no record read before it wrote the head's runs", writer.beforeWrites, writer.written)
+	}
+	if state, _, ok := h.record(); !ok || state.Checks["deploy"].Status != "in_progress" {
+		t.Fatalf("the bucket's record after the read is %+v (held %t), want the run in progress", state, ok)
+	}
+	line := h.passLine()
+	if marks, _ := line["listener_marks"].(bool); !marks {
+		t.Fatalf("the pass line is %v, want listener_marks=true: no stamp from an answer happens beside the older listener", line)
+	}
+	if lines := h.lines(stampedLine); len(lines) != 0 {
+		t.Errorf("a head whose run still runs is stamped from a record a copy answered as it was before the writes: %v", lines)
+	}
+	if number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
+		t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
+	}
+	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+		t.Errorf("the head whose run still runs is stamped at %q, want it unread", read)
+	}
+}
+
 // A pull request GitHub lists on a run or a suite counts only with the base repository's API URL
 // naming the repository the pass read: one listed with no base (#8), a base with no repository
 // (#9), a repository with an empty URL (#10) or a URL that does not parse though its text ends
 // with the repository's path (#11) names no head, each listed on both a run and a suite on an
 // ordinary branch, so those heads are read again after their wait. A head whose run lists its pull
-// request properly (#7) is stamped, and so is one whose run lists nothing and whose suite alone
-// lists it (#12). The controls are a rule that counts a pull request with no base URL by its
-// number, which stamps #8, #9 and #10; one that compares a URL that does not parse as text, which
-// stamps #11; and one that reads no suite's list, which leaves #12 unread.
+// request properly (#7) is stamped, and so is one whose run and suite, the suite on an ordinary
+// branch, each list it (#12). The controls are a rule that counts a pull request with no base URL
+// by its number, which stamps #8, #9 and #10; one that compares a URL that does not parse as text,
+// which stamps #11; and one that reads no suite's list, under which #12's suite names nothing and
+// #12 stays unread.
 func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -683,7 +755,8 @@ func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	}
 	suite := atHead(gitHubRepository, suiteOnly.sha, checkSuite(912, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	suite["head_branch"] = "topic-12"
-	h.github.setCheckRuns(gitHubRepository, suiteOnly.sha, runAt(suiteOnly, 12, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	h.github.setCheckRuns(gitHubRepository, suiteOnly.sha,
+		listsPulls(runAt(suiteOnly, 12, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), gitHubRepository, 12))
 	h.github.setCheckSuites(gitHubRepository, suiteOnly.sha, listsPulls(suite, gitHubRepository, 12))
 
 	h.pass()
@@ -763,11 +836,13 @@ func TestAHeadIsNotStampedFromItsReadWhileTheBucketsMaxAgeIsUnread(t *testing.T)
 }
 
 // Beside a bucket that keeps records for ever (a MaxAge of zero), a head stamped from its read
-// holds the deadline infinity, with a record (#7) or with none (#8), and its stamp line names
-// `expires=infinity`: no pass reads it again, the process restarted or not. The control is a
-// stamp of a head with no record that writes the database's now() plus that MaxAge of zero, under
-// which the head is due at once.
-func TestABucketThatKeepsRecordsForEverStampsAHeadFromItsReadUntilInfinity(t *testing.T) {
+// with a record (#7) holds the deadline infinity, the record's own expiry, and its stamp line names
+// `expires=infinity`; a head with no record (#8), whose deadline is when the pass reads it again,
+// holds one seven days on, so a run that starts on it later with no push is read then. No pass
+// reads either inside that time, the process restarted or not. The controls are a stamp of a head
+// with no record that writes the database's now() plus that MaxAge of zero, under which the head
+// is due at once, and one that writes infinity, under which it is never read again at that commit.
+func TestABucketThatKeepsRecordsForEverStampsARecordUntilInfinityAndAHeadWithNoneForSevenDays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
@@ -780,10 +855,12 @@ func TestABucketThatKeepsRecordsForEverStampsAHeadFromItsReadUntilInfinity(t *te
 
 	h.pass()
 
-	for _, pull := range []fakePull{{number: 7, sha: headSHA}, head(8)} {
-		if row := h.ciRow(gitHubRepository, pull.number); row.read != pull.sha || row.expires.InfinityModifier != pgtype.Infinity {
-			t.Errorf("the head of #%d beside a bucket that keeps records for ever is %+v, want it stamped until infinity", pull.number, row)
-		}
+	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA || row.expires.InfinityModifier != pgtype.Infinity {
+		t.Errorf("the head with a record beside a bucket that keeps records for ever is %+v, want it stamped until infinity", row)
+	}
+	const week = 7 * 24 * time.Hour
+	if row := h.ciRow(gitHubRepository, 8); row.read != head(8).sha || !row.expiresWithin(week-10*time.Minute, week+10*time.Minute) {
+		t.Errorf("the head with no record beside a bucket that keeps records for ever is %+v, want it stamped with a deadline seven days on", row)
 	}
 	wantStampLines(t, h, map[int64]string{7: "names_pull_request", 8: "empty"})
 
@@ -794,7 +871,7 @@ func TestABucketThatKeepsRecordsForEverStampsAHeadFromItsReadUntilInfinity(t *te
 	h.pass()
 	for _, pull := range []fakePull{{number: 7, sha: headSHA}, head(8)} {
 		if asked := len(h.github.sincePath(sent, runsOf(pull))); asked != 0 {
-			t.Errorf("the head of #%d stamped until infinity was read %d times by later passes and a restarted process, want none", pull.number, asked)
+			t.Errorf("the stamped head of #%d was read %d times by later passes and a restarted process, want none", pull.number, asked)
 		}
 	}
 }

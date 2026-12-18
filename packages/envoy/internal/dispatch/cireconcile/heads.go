@@ -51,6 +51,7 @@ type Writer interface {
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
+	ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error)
 	MaxAge() (time.Duration, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
@@ -131,28 +132,48 @@ type headAnswer struct {
 }
 
 // namesPull reports whether GitHub's answer shows the listener's webhook route of repository
-// owner/repo attributing this head's later check deliveries to its pull request number: a check run
-// or a check suite that lists a pull request of that number whose base repository is owner/repo, or
-// a check suite whose head branch is refs/pull/<number>/head, a ref only the pull request's own base
-// repository holds. That is the listener's attribution rule (contracts' githubCIPullRequests and
-// githubCIHeadBranchPullRequest), narrowed to the repository read: on a fork GitHub lists the
-// parent repository's pull request on the fork's suites, and no delivery of the parent reaches the
-// listener, so only a pull request whose base is the repository the pass read counts. owner/repo is
-// the name GitHub gives the repository (learnGitHubName); a base is compared with it without
-// letter case, and a pull request with no base repository URL does not count.
+// owner/repo attributing every one of this head's later check deliveries to its pull request
+// number: the answer holds a check run or a check suite, and each of them names that pull request.
+// A check suite names it where it lists a pull request of that number whose base repository is
+// owner/repo, or where its head branch is refs/pull/<number>/head, a ref only the pull request's
+// own base repository holds; a check run names it where it lists such a pull request, or where its
+// own suite, found by id among the answer's suites, is on that ref (GitHub's listing of check runs
+// names a run's suite by its id alone). That is the listener's attribution rule (contracts'
+// githubCIPullRequests and githubCIHeadBranchPullRequest), narrowed to the repository read: on a
+// fork GitHub lists the parent repository's pull request on the fork's suites, and no delivery of
+// the parent reaches the listener, so only a pull request whose base is the repository the pass
+// read counts. It asks every run and suite, not one: a fork's head can hold a suite on
+// refs/pull/<number>/head beside GitHub Actions' suite on the fork's branch, which names no pull
+// request, so a rerun there reaches the listener attributed to nothing. owner/repo is the name
+// GitHub gives the repository (learnGitHubName); a base is compared with it without letter case,
+// and a pull request with no base repository URL does not count.
 func (a headAnswer) namesPull(owner, repo string, number int) bool {
-	for i := range a.runs {
-		if listsPullOf(a.runs[i].PullRequests, owner, repo, number) {
-			return true
-		}
-	}
 	branch := "refs/pull/" + strconv.Itoa(number) + "/head"
+	// onBranch reports whether the answer's suite of that id is on the pull request's ref.
+	onBranch := func(id int64) bool {
+		for i := range a.suites {
+			if a.suites[i].GetID() == id {
+				return a.suites[i].GetHeadBranch() == branch
+			}
+		}
+		return false
+	}
+	named, unnamed := 0, 0
 	for i := range a.suites {
 		if a.suites[i].GetHeadBranch() == branch || listsPullOf(a.suites[i].PullRequests, owner, repo, number) {
-			return true
+			named++
+		} else {
+			unnamed++
 		}
 	}
-	return false
+	for i := range a.runs {
+		if listsPullOf(a.runs[i].PullRequests, owner, repo, number) || onBranch(a.runs[i].GetCheckSuite().GetID()) {
+			named++
+		} else {
+			unnamed++
+		}
+	}
+	return named > 0 && unnamed == 0
 }
 
 // listsPullOf reports whether pulls, the pull requests GitHub listed on a check run or a check

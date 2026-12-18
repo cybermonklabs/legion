@@ -2,22 +2,25 @@ package cireconcile
 
 import "testing"
 
-// A fork's head carries two check suites, as a fork's pull request does where an App posts a check
-// by the head's commit (cybermonklabs/legion#2784: `ci-ok` and `pr-title` are posted by head SHA,
-// each in a suite on refs/pull/<n>/head): GitHub Actions' suite 901 of the fork's own workflow, on
+// A fork's head carries two check suites: GitHub Actions' suite 901 of the fork's own workflow, on
 // the fork's branch `fork-topic`, which lists no pull request since GitHub resolves none for a
-// fork's push, and suite 902 of another App on refs/pull/7/head, holding that App's `pr-title`. The
-// first read records GitHub Actions' `test` failing. A person reruns the job and GitHub then holds
+// fork's push, and suite 902 of another App on refs/pull/7/head, holding that App's `pr-title`.
+// A suite on a pull request's ref is real: cybermonklabs/legion#2784, a same-repository pull
+// request, shows GitHub Actions' own suite on refs/pull/<n>/head; the case here holds for any App's
+// suite on that ref beside a suite that names nothing. GitHub's listing names each run's suite by
+// its id alone; a webhook's run carries its suite's head branch. The first read records GitHub
+// Actions' `test` failing. A person reruns the job and GitHub then holds
 // it green; the rerun's webhook reaches the listener, which records nothing, since neither its
 // pull_requests nor its suite's head branch names a pull request (contracts'
 // githubCIHeadBranchPullRequest). Only Dispatch's own read can bring the rerun into the record, as
 // for any fork head (plan-md W2-C, C3: a fork head keeps the wait, ledger row 2), so the pass must
 // read the head again after its wait and record the green rerun. The refs/pull suite names the pull
-// request, but only for its own App's later runs, not for GitHub Actions' runs on the fork's branch.
-// The control is main, which leaves this head on its wait and records the rerun at the pass after
-// UnrecordedRetry; at the head of cybermonklabs/legion#10373 the read stamps the head from its
-// answer (names_pull_request, by suite 902's head branch) and no pass reads it again before the
-// bucket's MaxAge, so the record keeps the red run.
+// request, but only for its own App's later runs, not for GitHub Actions' runs on the fork's branch,
+// so the answer does not name the pull request (namesPull asks every run and suite). The control is
+// a rule that counts one suite on refs/pull/<n>/head as naming the pull request, under which the
+// read stamps the head from its answer (names_pull_request, by suite 902's head branch) and no pass
+// reads it again before the bucket's MaxAge, so the record keeps the red run; main, which stamps no
+// head from its answer, leaves it on its wait.
 func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullRef(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -25,12 +28,12 @@ func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullR
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	onForkBranch := func(run object) object {
-		run["check_suite"] = object{"id": 901, "head_branch": "fork-topic"}
+		run["check_suite"] = object{"id": 901}
 		run["pull_requests"] = []any{}
 		return run
 	}
 	posted := checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:02:00Z")
-	posted["check_suite"] = object{"id": 902, "head_branch": "refs/pull/7/head"}
+	posted["check_suite"] = object{"id": 902}
 	posted["pull_requests"] = []any{}
 	suites := func(conclusion, at string) []object {
 		actions := checkSuite(901, "completed", conclusion, githubActionsApp, at)
@@ -60,7 +63,9 @@ func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullR
 	rerun := onForkBranch(checkRun(3, "test", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun, posted)
 	h.github.setCheckSuites(gitHubRepository, headSHA, suites("success", "2026-11-05T04:01:00Z")...)
-	h.post("check_run", webhookBody("check_run", rerun), "fork-rerun")
+	delivered := onForkBranch(checkRun(3, "test", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"))
+	delivered["check_suite"] = object{"id": 901, "head_branch": "fork-topic"}
+	h.post("check_run", webhookBody("check_run", delivered), "fork-rerun")
 	if state, _, ok := h.record(); !ok || state.Checks["test"].Conclusion != "failure" {
 		t.Fatalf("the listener wrote the fork's rerun into the record (%+v, held %t), want it to record nothing: the test's premise is that no webhook names the head's rerun", state, ok)
 	}

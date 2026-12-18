@@ -22,13 +22,13 @@ import (
 //     records, folded as the check states settler folds them, wait on an end and none of those
 //     records is both webhook-marked and itself waiting on an end. A read written into an unmarked
 //     record can leave that state. A read never marks a record. Beside a listener that marks
-//     records, a whole read whose answer names the head's pull request in the repository read, or
-//     holds nothing at all, stamps a head whose record then waits on no end, whose answer holds no
-//     pending status and on which no verify stop was read. So the heads whose record no webhook
-//     marks that stay unread after every read are: a fork's head whose answer holds CI and no
-//     suite on refs/pull/<number>/head, since its check runs' webhooks name no pull request, so the
-//     listener makes it no record, never holds it or asks for a read of it; a head named only by
-//     another repository's pull request, as a parent's pull request a fork's suites list; a head
+//     records, a whole read whose answer names the head's pull request in the repository read in
+//     every run and suite, or holds nothing at all, stamps a head whose record then waits on no end
+//     and holds no verify stop, and whose answer holds no pending status. So the heads whose record
+//     no webhook marks that stay unread after every read are: a fork's head whose answer holds a
+//     run or a suite that names no pull request, since those runs' webhooks name none, so the
+//     listener makes them no record, never holds them or asks for a read of them; a head named only
+//     by another repository's pull request, as a parent's pull request a fork's suites list; a head
 //     whose CI still runs, whose answer holds a pending status, or whose CI posts commit statuses
 //     alone, which no webhook carries; a head whose status listing failed; and a head whose record
 //     a listener that does not mark records wrote last, until a webhook of the head marks it. A
