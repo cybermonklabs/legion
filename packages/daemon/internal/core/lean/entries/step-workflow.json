@@ -5556,6 +5556,11 @@
       "name": "Workflow.LackingOnce.returnLacking_again",
       "module": "Cores.Workflow.LackingOnce",
       "test": "TestLean_LackingOnce_returnLacking_again"
+    },
+    {
+      "name": "Workflow.Witnesses.SiblingTesters.route_stalls",
+      "module": "Cores.Workflow.Witnesses.SiblingTesters",
+      "test": "TestLean_Witnesses_SiblingTesters_route_stalls"
     }
   ],
   "faults": [

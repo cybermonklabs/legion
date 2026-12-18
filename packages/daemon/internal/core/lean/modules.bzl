@@ -598,6 +598,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.SettleAgain",
+        "Cores.Workflow.Witnesses.SiblingTesters",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
@@ -1203,6 +1204,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.SettleAgain": [
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.Witnesses.SiblingTesters": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",

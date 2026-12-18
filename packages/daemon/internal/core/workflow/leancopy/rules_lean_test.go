@@ -2134,3 +2134,10 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
+
+var witnessesSiblingTesters = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SiblingTesters",
+	"Workflow.Witnesses.SiblingTesters.route_stalls")
+
+func TestLean_Witnesses_SiblingTesters_route_stalls(t *testing.T) {
+	witnessesSiblingTesters.Check(t, "Workflow.Witnesses.SiblingTesters.route_stalls")
+}
