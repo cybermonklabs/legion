@@ -151,8 +151,15 @@ re-send the write to the repository the old name now names. It then reads the on
 that requires `merge-bot` (`scratchNoQueueRuleset`). That ruleset must be `active` and hold
 `required_linear_history`, a `pull_request` rule whose allowed merge methods are `squash`
 alone, no `merge_queue` rule, and `merge-bot` required from App 5341240 alone. No other
-ruleset may hold a `merge_queue` rule. A ruleset that does not hold all of these gives UNKNOWN
-before any write, and its record replays as FAIL or UNKNOWN.
+ruleset may hold a `merge_queue` rule. The bot's token must read `current_user_can_bypass`
+`never` on that ruleset, since a token that may bypass merges past every rule; GitHub answers
+that field to an installation token (`never` on merge-queue-spike's ruleset 28951581, read on
+2026-12-18). The rules GitHub applies to `main` (`/rules/branches/main`) must hold, from that
+ruleset, `required_linear_history`, a `pull_request` rule with `squash` alone and `merge-bot`
+required from App 5341240, with no `merge_queue` rule from any ruleset: a ruleset that targets
+another branch or a tag holds `main` to none of its rules. A ruleset that does not hold all of
+these gives UNKNOWN before any write, and its record, which keeps the bypass value and `main`'s
+rules, replays as FAIL or UNKNOWN.
 
 The run:
 
@@ -198,10 +205,14 @@ member head, or workflow-run list, or a run list that does not hold the staging 
 staging ref that started no workflow run, or no run of the staging workflow, gives UNKNOWN
 too, since the route's own test is then missing.
 
-`--fault` plants one arm of `c-github-groups`, run alone, and the check must fail naming it:
+`--fault` plants one arm of `c-github-groups` in a live run, run alone, and the check must fail
+naming it. A replay takes the fault from its record, so `--fault` with `--from-file` is a usage
+error:
 
 - `other-app-success` (a): the first member's head carries `merge-bot` from GitHub Actions and
-  none from the bot. GitHub must refuse its merge with 405, and the member stays open.
+  none from the bot. GitHub must refuse its merge with a 405 that names `merge-bot`, and the
+  member stays open. A merge of the planted head reads UNKNOWN: the arm then measured nothing
+  GitHub enforced.
 - `merge-commit` (b): the last member's call sends `merge_method` `merge`, and the
   squash-only ruleset refuses it. A recorded merge that leaves a commit of two parents on
   `main`, or no squash commit for a member, fails too (`two-parents.json`,
@@ -361,8 +372,12 @@ scratch guard (`scratch_repository.go`) with each token before any write. The re
 ruleset that requires `merge-bot` must be legion's after the cutover (`scratchNoQueueRuleset`):
 `active`, `required_linear_history`, squash as the one merge method,
 `strict_required_status_checks_policy` false and `merge-bot` required from App 5341240 alone,
-with no `merge_queue` rule in it or in any other ruleset. Anything else gives UNKNOWN before any
-write.
+with no `merge_queue` rule in it or in any other ruleset. As for `github-groups`
+(`scratchNoQueueMain`), the bot's token must read `current_user_can_bypass` `never` on that
+ruleset, and the rules GitHub applies to `main` must hold, from it, `required_linear_history`, a
+`pull_request` rule with `squash` alone and `merge-bot` required from App 5341240, with no
+`merge_queue` rule from any ruleset. Anything else gives UNKNOWN before any write, and the record
+keeps the bypass value and `main`'s rules, which the replay judges again.
 
 ```sh
 go run ./cmd/merge-bot-check success-window --repo owner/scratch --record window.json
@@ -384,10 +399,12 @@ and pushes:
   `main` before its post, so the bot counts it found done and goes on.
 - `stack`: after the bot's success on both layers of a two-layer GitHub stack and its
   `merge-async` call on the upper layer (`merge_method` squash, `sha` pinned), the agent merges the
-  lower layer before the call resolves, and the bot counts it found done. If the call then reads
-  `merged`, the upper layer must land on the lower layer's commit; if it reads `failed`, the bot
-  posts failure on the upper layer alone, and the lower layer keeps its success. The output names
-  the outcome GitHub gave.
+  lower layer before the call resolves, and the bot counts it found done. The record shows the call
+  in flight: the bot reads it `pending` just before the agent's merge (at or before the merge's
+  call time), and reads its result only after GitHub answers that merge; anything else is UNKNOWN.
+  If the call then reads `merged`, the upper layer must land on the lower layer's commit; if it
+  reads `failed`, the bot posts failure on the upper layer alone, and the lower layer keeps its
+  success. The output names the outcome GitHub gave.
 - `after-stop`: after the bot's success and then its stop with a failure, the agent's merge is
   refused.
 - `new-head`: after the bot's success the author pushes a new head, and the bot posts failure on

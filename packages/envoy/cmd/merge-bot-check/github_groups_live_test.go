@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -100,6 +102,9 @@ func TestGithubGroupsLiveGuardsTheScratchRepository(t *testing.T) {
 			s.rule("required_status_checks")["parameters"].(map[string]any)["strict_required_status_checks_policy"] = true
 		}, "strict_required_status_checks_policy is true"},
 		{"a workflow whose sha is not its blob's", func(s *groupsStandIn) { s.workflowSHAWrong = true }, "git blob hash"},
+		{"a ruleset that does not apply to main", func(s *groupsStandIn) { s.notMain = true }, "ruleset 12331919 does not apply to main as the route needs"},
+		{"a token that may bypass the ruleset", func(s *groupsStandIn) { s.bypass = "always" }, `reads current_user_can_bypass "always" on ruleset 12331919, not "never"`},
+		{"a bypass the token cannot read", func(s *groupsStandIn) { s.bypass = "" }, `reads current_user_can_bypass ""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fastGroupsBounds(t, 30*time.Second)
@@ -117,8 +122,9 @@ func TestGithubGroupsLiveGuardsTheScratchRepository(t *testing.T) {
 	}
 }
 
-// --fault takes one of the five planted faults, and --members runs from 1 through 50, at least 2
-// for untested-order; anything else is a usage error. --members defaults to the check's 8.
+// --fault takes one of the five planted faults, for a live run alone, and --members runs from 1
+// through 50, at least 2 for untested-order; anything else is a usage error. --members defaults to
+// the check's 8.
 func TestGithubGroupsRefusesBadFlags(t *testing.T) {
 	for _, tc := range []struct {
 		args    []string
@@ -128,6 +134,7 @@ func TestGithubGroupsRefusesBadFlags(t *testing.T) {
 		{[]string{"--members", "0"}, "--members must be from 1 through 50"},
 		{[]string{"--members", "51"}, "--members must be from 1 through 50"},
 		{[]string{"--members", "1", "--fault", "untested-order"}, "at least 2 for untested-order"},
+		{[]string{"--fault", "wrong-staging", "--from-file", "testdata/github-groups/pass.json"}, "a fault applies to a live run, not to --from-file"},
 		{[]string{"--help"}, "(default 8)"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -297,6 +304,28 @@ func TestGithubGroupsStandIn(t *testing.T) {
 		code, out, _ := runGroupsAgainst(t, s, "--fault", "other-app-success")
 		if code != 3 || len(s.stagingPushes) != 0 || len(s.merged()) != 0 || !strings.Contains(out, "so other-app-success planted nothing") {
 			t.Fatalf("exit %d, staging pushes %d, merged %v; want UNKNOWN naming the plant before any staging: %s", code, len(s.stagingPushes), s.merged(), out)
+		}
+	})
+
+	// A ruleset that targets another ref leaves main with no rules. The guard's record keeps
+	// GitHub's empty answer as an empty list, read and empty, not as null, which reads as unread.
+	t.Run("a ruleset that does not apply to main records main's empty rules", func(t *testing.T) {
+		fastGroupsBounds(t, 30*time.Second)
+		s := newGroupsStandIn(t)
+		s.notMain = true
+		server := httptest.NewServer(s.handler())
+		defer server.Close()
+		t.Setenv("GH_TOKEN", "test-installation-token")
+		record := filepath.Join(t.TempDir(), "groups.json")
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"github-groups", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+		var fields map[string]json.RawMessage
+		b, err := os.ReadFile(record)
+		if err == nil {
+			err = json.Unmarshal(b, &fields)
+		}
+		if code != 3 || err != nil || string(fields["main_rules"]) != "[]" || s.writes != 0 {
+			t.Fatalf("exit %d after %d writes, record error %v, main_rules %s; want UNKNOWN with main's rules recorded as []: %s%s", code, s.writes, err, fields["main_rules"], &stdout, &stderr)
 		}
 	})
 

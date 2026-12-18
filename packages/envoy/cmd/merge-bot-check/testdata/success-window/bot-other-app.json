@@ -5,6 +5,37 @@
     "id": 15368,
     "slug": "github-actions"
   },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "ruleset_id": 1,
+      "parameters": {
+        "allowed_merge_methods": ["squash"],
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 1,
+      "parameters": {
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 1,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ],
+        "strict_required_status_checks_policy": false
+      }
+    }
+  ],
   "new_head": null,
   "no_success": null,
   "plain_limit": null,
@@ -18,28 +49,14 @@
       {
         "type": "pull_request",
         "parameters": {
-          "required_status_checks": null,
           "allowed_merge_methods": ["squash"],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
         "type": "required_linear_history",
         "parameters": {
-          "required_status_checks": null,
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
@@ -51,13 +68,7 @@
               "integration_id": 5341240
             }
           ],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       }
     ]

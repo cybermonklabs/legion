@@ -8,28 +8,14 @@
       {
         "type": "pull_request",
         "parameters": {
-          "required_status_checks": null,
           "allowed_merge_methods": ["squash"],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
         "type": "required_linear_history",
         "parameters": {
-          "required_status_checks": null,
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       },
       {
@@ -41,17 +27,42 @@
               "integration_id": 5341240
             }
           ],
-          "max_entries_to_build": null,
-          "max_entries_to_merge": null,
-          "grouping_strategy": null,
-          "merge_method": null,
-          "min_entries_to_merge": null,
-          "min_entries_to_merge_wait_minutes": null,
-          "check_response_timeout_minutes": null
+          "strict_required_status_checks_policy": false
         }
       }
     ]
   },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "ruleset_id": 1,
+      "parameters": {
+        "allowed_merge_methods": ["squash"],
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 1,
+      "parameters": {
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 1,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ],
+        "strict_required_status_checks_policy": false
+      }
+    }
+  ],
   "bot_app": {
     "id": 5341240,
     "slug": "legion-implementer"
@@ -66,7 +77,7 @@
     "pull": {
       "number": 1,
       "head": "commit-3",
-      "branch": "success-window-fad03b1aa003f65c/no-success",
+      "branch": "success-window-8500bc0769bf63e8/no-success",
       "merged_at": null
     },
     "main_before": "main-0",
@@ -76,15 +87,15 @@
         "number": 1,
         "sha": "commit-3",
         "checks": [],
-        "called_at": "2026-12-18T09:11:23.781426771Z",
-        "answered_at": "2026-12-18T09:11:23.781491836Z",
+        "called_at": "2026-12-18T21:02:03.167209203Z",
+        "answered_at": "2026-12-18T21:02:03.167345939Z",
         "http_status": 405,
         "merged": false,
         "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected.\n\n",
         "after": {
           "number": 1,
           "head": "commit-3",
-          "branch": "success-window-fad03b1aa003f65c/no-success",
+          "branch": "success-window-8500bc0769bf63e8/no-success",
           "merged_at": null
         }
       }
@@ -95,20 +106,20 @@
     "pull": {
       "number": 2,
       "head": "commit-5",
-      "branch": "success-window-fad03b1aa003f65c/plain-limit",
+      "branch": "success-window-8500bc0769bf63e8/plain-limit",
       "merged_at": null
     },
     "main_before": "main-0",
     "posts": [
       {
         "number": 2,
-        "posted_at": "2026-12-18T09:11:23.782186327Z",
+        "posted_at": "2026-12-18T21:02:03.168987698Z",
         "check": {
           "id": 6,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.782186423Z",
+          "completed_at": "2026-12-18T21:02:03.168988081Z",
           "head_sha": "commit-5",
           "app": {
             "id": 5341240,
@@ -127,7 +138,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "success",
-            "completed_at": "2026-12-18T09:11:23.782186423Z",
+            "completed_at": "2026-12-18T21:02:03.168988081Z",
             "head_sha": "commit-5",
             "app": {
               "id": 5341240,
@@ -135,8 +146,8 @@
             }
           }
         ],
-        "called_at": "2026-12-18T09:11:23.782367939Z",
-        "answered_at": "2026-12-18T09:11:23.782447615Z",
+        "called_at": "2026-12-18T21:02:03.170843155Z",
+        "answered_at": "2026-12-18T21:02:03.170960867Z",
         "http_status": 200,
         "merged": true,
         "merge_sha": "squash-7",
@@ -144,8 +155,8 @@
         "after": {
           "number": 2,
           "head": "commit-5",
-          "branch": "success-window-fad03b1aa003f65c/plain-limit",
-          "merged_at": "2026-12-18T09:11:23.78241641Z",
+          "branch": "success-window-8500bc0769bf63e8/plain-limit",
+          "merged_at": "2026-12-18T21:02:03.170921145Z",
           "merged_by": "legion-implementer[bot]",
           "merge_commit_sha": "squash-7",
           "merge_parents": ["main-0"]
@@ -159,26 +170,26 @@
     "lower": {
       "number": 3,
       "head": "commit-9",
-      "branch": "success-window-fad03b1aa003f65c/stack-lower",
+      "branch": "success-window-8500bc0769bf63e8/stack-lower",
       "merged_at": null
     },
     "upper": {
       "number": 4,
       "head": "commit-11",
-      "branch": "success-window-fad03b1aa003f65c/stack-upper",
+      "branch": "success-window-8500bc0769bf63e8/stack-upper",
       "merged_at": null
     },
     "main_before": "squash-7",
     "posts": [
       {
         "number": 3,
-        "posted_at": "2026-12-18T09:11:23.786406481Z",
+        "posted_at": "2026-12-18T21:02:03.174859504Z",
         "check": {
           "id": 12,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.78640659Z",
+          "completed_at": "2026-12-18T21:02:03.17485971Z",
           "head_sha": "commit-9",
           "app": {
             "id": 5341240,
@@ -188,13 +199,13 @@
       },
       {
         "number": 4,
-        "posted_at": "2026-12-18T09:11:23.786603633Z",
+        "posted_at": "2026-12-18T21:02:03.175070065Z",
         "check": {
           "id": 13,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.786603731Z",
+          "completed_at": "2026-12-18T21:02:03.175070162Z",
           "head_sha": "commit-11",
           "app": {
             "id": 5341240,
@@ -207,19 +218,23 @@
       "number": 4,
       "sha": "commit-11",
       "merge_method": "squash",
-      "called_at": "2026-12-18T09:11:23.786860961Z",
-      "answered_at": "2026-12-18T09:11:23.78705817Z",
+      "called_at": "2026-12-18T21:02:03.175267598Z",
+      "answered_at": "2026-12-18T21:02:03.175423545Z",
       "http_status": 202,
       "status": "pending",
       "uuid": "uuid-14",
       "message": "Merge request enqueued.",
+      "before_lower_merge": {
+        "at": "2026-12-18T21:02:03.175579895Z",
+        "status": "pending"
+      },
       "reads": [
         {
-          "at": "2026-12-18T09:11:23.789391084Z",
+          "at": "2026-12-18T21:02:03.177673922Z",
           "status": "pending"
         },
         {
-          "at": "2026-12-18T09:11:23.790930807Z",
+          "at": "2026-12-18T21:02:03.179056718Z",
           "status": "merged",
           "message": "Pull request was merged.",
           "sha": "squash-16"
@@ -235,7 +250,7 @@
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.78640659Z",
+          "completed_at": "2026-12-18T21:02:03.17485971Z",
           "head_sha": "commit-9",
           "app": {
             "id": 5341240,
@@ -243,8 +258,8 @@
           }
         }
       ],
-      "called_at": "2026-12-18T09:11:23.787382499Z",
-      "answered_at": "2026-12-18T09:11:23.787644166Z",
+      "called_at": "2026-12-18T21:02:03.175761179Z",
+      "answered_at": "2026-12-18T21:02:03.175946895Z",
       "http_status": 200,
       "merged": true,
       "merge_sha": "squash-15",
@@ -252,8 +267,8 @@
       "after": {
         "number": 3,
         "head": "commit-9",
-        "branch": "success-window-fad03b1aa003f65c/stack-lower",
-        "merged_at": "2026-12-18T09:11:23.787498745Z",
+        "branch": "success-window-8500bc0769bf63e8/stack-lower",
+        "merged_at": "2026-12-18T21:02:03.175882042Z",
         "merged_by": "legion-implementer[bot]",
         "merge_commit_sha": "squash-15",
         "merge_parents": ["squash-7"]
@@ -262,8 +277,8 @@
     "upper_after": {
       "number": 4,
       "head": "commit-11",
-      "branch": "success-window-fad03b1aa003f65c/stack-upper",
-      "merged_at": "2026-12-18T09:11:23.790692014Z",
+      "branch": "success-window-8500bc0769bf63e8/stack-upper",
+      "merged_at": "2026-12-18T21:02:03.178905605Z",
       "merged_by": "legion-implementer[bot]",
       "merge_commit_sha": "squash-16",
       "merge_parents": ["squash-15"]
@@ -274,7 +289,7 @@
         "name": "merge-bot",
         "status": "completed",
         "conclusion": "success",
-        "completed_at": "2026-12-18T09:11:23.78640659Z",
+        "completed_at": "2026-12-18T21:02:03.17485971Z",
         "head_sha": "commit-9",
         "app": {
           "id": 5341240,
@@ -288,7 +303,7 @@
         "name": "merge-bot",
         "status": "completed",
         "conclusion": "success",
-        "completed_at": "2026-12-18T09:11:23.786603731Z",
+        "completed_at": "2026-12-18T21:02:03.175070162Z",
         "head_sha": "commit-11",
         "app": {
           "id": 5341240,
@@ -302,20 +317,20 @@
     "pull": {
       "number": 5,
       "head": "commit-18",
-      "branch": "success-window-fad03b1aa003f65c/after-stop",
+      "branch": "success-window-8500bc0769bf63e8/after-stop",
       "merged_at": null
     },
     "main_before": "squash-16",
     "posts": [
       {
         "number": 5,
-        "posted_at": "2026-12-18T09:11:23.794264789Z",
+        "posted_at": "2026-12-18T21:02:03.180954907Z",
         "check": {
           "id": 19,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.794265169Z",
+          "completed_at": "2026-12-18T21:02:03.180955281Z",
           "head_sha": "commit-18",
           "app": {
             "id": 5341240,
@@ -325,13 +340,13 @@
       },
       {
         "number": 5,
-        "posted_at": "2026-12-18T09:11:23.794644984Z",
+        "posted_at": "2026-12-18T21:02:03.181070671Z",
         "check": {
           "id": 20,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "failure",
-          "completed_at": "2026-12-18T09:11:23.7946451Z",
+          "completed_at": "2026-12-18T21:02:03.181070762Z",
           "head_sha": "commit-18",
           "app": {
             "id": 5341240,
@@ -350,7 +365,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "success",
-            "completed_at": "2026-12-18T09:11:23.794265169Z",
+            "completed_at": "2026-12-18T21:02:03.180955281Z",
             "head_sha": "commit-18",
             "app": {
               "id": 5341240,
@@ -362,7 +377,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "failure",
-            "completed_at": "2026-12-18T09:11:23.7946451Z",
+            "completed_at": "2026-12-18T21:02:03.181070762Z",
             "head_sha": "commit-18",
             "app": {
               "id": 5341240,
@@ -370,15 +385,15 @@
             }
           }
         ],
-        "called_at": "2026-12-18T09:11:23.795178657Z",
-        "answered_at": "2026-12-18T09:11:23.795431181Z",
+        "called_at": "2026-12-18T21:02:03.181358613Z",
+        "answered_at": "2026-12-18T21:02:03.181459874Z",
         "http_status": 405,
         "merged": false,
         "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is failing.\n\n",
         "after": {
           "number": 5,
           "head": "commit-18",
-          "branch": "success-window-fad03b1aa003f65c/after-stop",
+          "branch": "success-window-8500bc0769bf63e8/after-stop",
           "merged_at": null
         }
       }
@@ -389,20 +404,20 @@
     "pull": {
       "number": 6,
       "head": "commit-22",
-      "branch": "success-window-fad03b1aa003f65c/new-head",
+      "branch": "success-window-8500bc0769bf63e8/new-head",
       "merged_at": null
     },
     "main_before": "squash-16",
     "posts": [
       {
         "number": 6,
-        "posted_at": "2026-12-18T09:11:23.797486226Z",
+        "posted_at": "2026-12-18T21:02:03.182460587Z",
         "check": {
           "id": 23,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "success",
-          "completed_at": "2026-12-18T09:11:23.797486516Z",
+          "completed_at": "2026-12-18T21:02:03.182460677Z",
           "head_sha": "commit-22",
           "app": {
             "id": 5341240,
@@ -412,13 +427,13 @@
       },
       {
         "number": 6,
-        "posted_at": "2026-12-18T09:11:23.798797609Z",
+        "posted_at": "2026-12-18T21:02:03.185423634Z",
         "check": {
           "id": 26,
           "name": "merge-bot",
           "status": "completed",
           "conclusion": "failure",
-          "completed_at": "2026-12-18T09:11:23.798797971Z",
+          "completed_at": "2026-12-18T21:02:03.185424236Z",
           "head_sha": "commit-22",
           "app": {
             "id": 5341240,
@@ -433,15 +448,15 @@
         "number": 6,
         "sha": "commit-25",
         "checks": [],
-        "called_at": "2026-12-18T09:11:23.799385827Z",
-        "answered_at": "2026-12-18T09:11:23.799568633Z",
+        "called_at": "2026-12-18T21:02:03.185990379Z",
+        "answered_at": "2026-12-18T21:02:03.186219209Z",
         "http_status": 405,
         "merged": false,
         "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected.\n\n",
         "after": {
           "number": 6,
           "head": "commit-25",
-          "branch": "success-window-fad03b1aa003f65c/new-head",
+          "branch": "success-window-8500bc0769bf63e8/new-head",
           "merged_at": null
         }
       },
@@ -454,7 +469,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "success",
-            "completed_at": "2026-12-18T09:11:23.797486516Z",
+            "completed_at": "2026-12-18T21:02:03.182460677Z",
             "head_sha": "commit-22",
             "app": {
               "id": 5341240,
@@ -466,7 +481,7 @@
             "name": "merge-bot",
             "status": "completed",
             "conclusion": "failure",
-            "completed_at": "2026-12-18T09:11:23.798797971Z",
+            "completed_at": "2026-12-18T21:02:03.185424236Z",
             "head_sha": "commit-22",
             "app": {
               "id": 5341240,
@@ -474,15 +489,15 @@
             }
           }
         ],
-        "called_at": "2026-12-18T09:11:23.800148813Z",
-        "answered_at": "2026-12-18T09:11:23.800322739Z",
+        "called_at": "2026-12-18T21:02:03.188490975Z",
+        "answered_at": "2026-12-18T21:02:03.188622861Z",
         "http_status": 405,
         "merged": false,
         "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is failing.\n\n",
         "after": {
           "number": 6,
           "head": "commit-22",
-          "branch": "success-window-fad03b1aa003f65c/new-head",
+          "branch": "success-window-8500bc0769bf63e8/new-head",
           "merged_at": null
         }
       }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -66,7 +67,8 @@ type windowStandInAsync struct {
 //   - pull requests and a native stack of two layers, the upper based on the lower's branch;
 //   - PUT .../merge, which refuses with 405 a head whose latest merge-bot from App 5341240 is not a
 //     success, as the pinned rule does, and otherwise squash-merges onto main;
-//   - merge-async, which answers 202 pending, reads pending once, then merged or failed.
+//   - merge-async, which answers 202 pending, reads pending twice (the bot's read before the agent's
+//     merge and its first read of the result), then merged or failed.
 type windowStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -81,6 +83,13 @@ type windowStandIn struct {
 	rulesets []map[string]any
 	// redirectWrite answers every write with GitHub's 307 to the same path of cybermonklabs/legion.
 	redirectWrite bool
+	// bypass is current_user_can_bypass on each ruleset as the bot's token reads it, left out when
+	// empty; notMain makes every ruleset target something other than main, so GitHub applies none of
+	// their rules to main.
+	bypass  string
+	notMain bool
+	// failMainRules answers the read of main's rules with 502.
+	failMainRules bool
 	// asyncOutcome is what a merge-async call reads once it resolves: merged or failed.
 	asyncOutcome string
 	// asyncFirst resolves a merge-async call as it is made, before the agent's merge of the lower
@@ -93,6 +102,8 @@ type windowStandIn struct {
 	failMergeOf int
 	// failChecksRead answers the run's own reads of merge-bot's check runs (filter=all) with 502.
 	failChecksRead bool
+	// failAsyncRead answers that read of a merge request (1 is the first) with 502.
+	failAsyncRead int
 	// asyncPending leaves a merge-async call pending at every read. A run that reads it more than
 	// windowStandInPendingReads times has ignored its bound: the stand-in fails the test and answers
 	// 502, so the run ends.
@@ -137,6 +148,7 @@ func newWindowStandIn(t *testing.T) *windowStandIn {
 			windowAgentToken: {app: queueWriterAppID, slug: windowAppSlug},
 		},
 		rulesets:     []map[string]any{windowStandInRuleset(1)},
+		bypass:       "never",
 		asyncOutcome: "merged",
 		headLag:      1,
 		commits:      map[string]windowStandInCommit{"main-0": {tree: "tree-0"}},
@@ -233,11 +245,34 @@ func (s *windowStandIn) handler() http.HandlerFunc {
 		case strings.HasPrefix(route, "GET /rulesets/"):
 			for _, rules := range s.rulesets {
 				if fmt.Sprint(rules["id"]) == strings.TrimPrefix(path, "/rulesets/") {
-					reply(http.StatusOK, rules)
+					answer := maps.Clone(rules)
+					if s.bypass != "" {
+						answer["current_user_can_bypass"] = s.bypass
+					}
+					reply(http.StatusOK, answer)
 					return
 				}
 			}
 			refuse(http.StatusNotFound, "Not Found")
+		case route == "GET /rules/branches/main":
+			if s.failMainRules {
+				refuse(http.StatusBadGateway, "Server Error")
+				return
+			}
+			// GitHub applies an active ruleset's rules to main when it targets main, each with the
+			// ruleset it comes from.
+			applied := []any{}
+			for _, rules := range s.rulesets {
+				if s.notMain || rules["enforcement"] != "active" {
+					continue
+				}
+				for _, rule := range rules["rules"].([]any) {
+					rule := maps.Clone(rule.(map[string]any))
+					rule["ruleset_source_type"], rule["ruleset_source"], rule["ruleset_id"] = "Repository", "acme/spike", rules["id"]
+					applied = append(applied, rule)
+				}
+			}
+			reply(http.StatusOK, applied)
 		case route == "GET /git/ref/heads/main":
 			reply(http.StatusOK, map[string]any{"object": map[string]string{"sha": s.refs["main"]}})
 		case strings.HasPrefix(route, "GET /git/commits/"):
@@ -335,12 +370,16 @@ func (s *windowStandIn) handler() http.HandlerFunc {
 				return
 			}
 			async.reads++
+			if async.reads == s.failAsyncRead {
+				refuse(http.StatusBadGateway, "Server Error")
+				return
+			}
 			if s.asyncPending && async.reads > windowStandInPendingReads {
 				s.t.Errorf("the run read merge request %s %d times, past its bound on merge-async", path, async.reads)
 				refuse(http.StatusBadGateway, "Server Error")
 				return
 			}
-			if async.status == "pending" && async.reads > 1 && !s.asyncPending {
+			if async.status == "pending" && async.reads > 2 && !s.asyncPending {
 				s.resolve(async, token)
 			}
 			reply(http.StatusOK, map[string]any{"status": async.status, "details": map[string]string{"message": async.message, "sha": async.sha}})
