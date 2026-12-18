@@ -924,10 +924,9 @@ test("an update refusal that changed nothing but cost an edit says the edit was 
   }
 });
 
-// A refusal on a store it could not read, a connection the browser closed, keeps the refused edit
-// in this tab's memory: the page reads the document again at once and says the edit is kept in
-// this tab.
-test("an update refusal on a store that cannot be read reads the document again at once and says the edit is kept in this tab", async () => {
+// A refusal that changed what the page sends and kept its edit only in this tab's memory: the host
+// reads the document again at once and passes `keptInTab` into the notice.
+test("an update refusal whose edit is kept in this tab reads the document again at once and passes keptInTab into the notice", async () => {
   const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument();
   try {
     await sync();
