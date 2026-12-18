@@ -6,8 +6,8 @@
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
 // staging, required-set, writer and goal only read. github-groups creates pull
 // requests and check runs, and enters the queue, only in an explicitly named
-// scratch repository; github-stack, there too, creates pull requests, a stack and
-// check runs, and merges with no queue. Both refuse cybermonklabs/legion.
+// scratch repository; github-stack, there too, creates pull requests, stacks and
+// check runs, and merges them. Both refuse cybermonklabs/legion.
 package main
 
 import (
@@ -33,7 +33,7 @@ type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head string
 	run, self                                                     int64
 	entries, days, layers                                         int
-	lastGroupDiffers, staging, topLayerOnly, mainMoves            bool
+	lastGroupDiffers, staging                                     bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -77,7 +77,7 @@ var subcommands = []subcommand{
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail, at most 5 minutes after its last entry.\nEvidence: scratch queue settings, merge-group trees, checks, timeline entry times and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
-	newSubcommand("github-stack", "Checks that one merge-async call lands a GitHub stack on a main with no merge queue: merge-bot from App 5341240 posted on each layer's head just after a read of main found the tested main, then, after one more such read, merge-async on the top layer with merge_method squash and sha at its tested head. It passes when the request reads merged, every layer merged, main gained one squash commit per layer in stack order, each with one parent and the first on the tested main, and main's tree is the tested tree. --top-layer-only posts merge-bot on the top layer alone and passes when GitHub refuses the stack and nothing merges; --main-moves merges another pull request after the posts and passes when the guard makes no call and nothing merges.\nEvidence: the repository's name as GitHub answers it, the rules GitHub applies to main, each layer's stack object, every read of main and every merge-bot post with their times, the merge-async answer and its last result, each layer at the end with its merge commit's parents, and main's head and tree at the end.\nWrites to the scratch repository.",
+	newSubcommand("github-stack", "Checks that the bot lands a group of one plain pull request and a native GitHub stack: after a read of main, merge-bot from App 5341240 on the plain pull request's head and its squash merge at that head; then merge-bot on every layer's head and one merge-async call on the top layer with merge_method squash and sha at its tested head. It passes when main took the plain pull request's squash commit, then one squash commit per layer in stack order, each with one parent and the first on the tested main, every pull request reads merged by the App, GitHub closed the stack, and main's tree is the staging tree, and when GitHub refuses each negative case, each on its own two-layer stack: a call with no merge_method (or one that leaves no merge commit), a lower layer without merge-bot, the merge_queue action, and a top head moved after its test.\nEvidence: the repository's name as GitHub answers it, the rules GitHub applies to main, the App's login from its own check run, each layer's stack object, the staging commit, every read of main and every post, the merge answers and results, each pull request's merge with its commit's parents, the stack's open, main's head and tree at the end, and every write the run sent.\nWrites to the scratch repository.",
 		collectGithubStack, checkGithubStack),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
@@ -139,8 +139,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
 	case "github-stack":
 		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 2 through 30")
-		fs.BoolVar(&o.topLayerOnly, "top-layer-only", false, "post merge-bot on the top layer only; passes when GitHub refuses the stack (negative control)")
-		fs.BoolVar(&o.mainMoves, "main-moves", false, "merge another pull request on main after the posts; passes when the guard makes no merge-async call (negative control)")
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
@@ -173,10 +171,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if command.name == "github-stack" && (o.layers < 2 || o.layers > 30) {
 		_, _ = fmt.Fprintln(stderr, "--layers must be from 2 through 30: a stack has two layers or more, and the merge window walks at most 30 (mergewindow.maxChain)")
-		return 2
-	}
-	if o.topLayerOnly && o.mainMoves {
-		_, _ = fmt.Fprintln(stderr, "--top-layer-only and --main-moves are separate controls: run each alone")
 		return 2
 	}
 	if command.name == "goal" && o.days < 1 {
