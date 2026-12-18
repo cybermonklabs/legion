@@ -10,13 +10,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // verdictRig is the window end to end (mergewindowtest.Harness) with the merge bot's view of it in
@@ -35,10 +38,12 @@ type verdictRig struct {
 }
 
 // issueResults stands in for the bot's read of an issue's results (api.GateReader.ResultsAt): each
-// issue's read passes unless failing names it.
+// issue's read passes unless failing names it, or rejected names it, whose acceptance:owner run
+// did not pass.
 type issueResults struct {
-	mu      sync.Mutex
-	failing map[string]bool
+	mu       sync.Mutex
+	failing  map[string]bool
+	rejected map[string]bool
 }
 
 func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
@@ -47,7 +52,7 @@ func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (merg
 	if r.failing[issue] {
 		return mergebot.IssueResults{Read: true, Failing: []string{"b-check"}}, nil
 	}
-	return mergebot.IssueResults{Read: true}, nil
+	return mergebot.IssueResults{Read: true, AcceptanceRequired: r.rejected[issue]}, nil
 }
 
 func (r *issueResults) fail(issue string) {
@@ -56,11 +61,17 @@ func (r *issueResults) fail(issue string) {
 	r.failing[issue] = true
 }
 
+func (r *issueResults) reject(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rejected[issue] = true
+}
+
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}}, base: h.Origin.SHA("main")}
+	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
 	attributor := delivery.NewAttributor()
@@ -369,6 +380,26 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.pass(false)
 		r.requireFree(t, "after #1's result failed", 2)
 		requireJournalled(t, r, "result", fmt.Sprint(event), 1)
+	})
+
+	t.Run("only an acceptance step's result changes", func(t *testing.T) {
+		t.Parallel()
+		r, _ := holderAndHeld(t)
+		r.results.reject("ACME-1")
+		step := uuid.NewString()
+		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
+			_, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+				ID: step, Issue: "ACME-1", Project: new("ACME"), Task: new("default"), Place: new(4),
+				Kind: new(workflowstore.StepKindStep), Role: new("acceptance"), Generation: new(int64(1)),
+				Result: new(workflowstore.ResultFailed), EndedAt: new(r.h.Clock.Now()),
+			}, model.Actor{Kind: "session", ID: "legion-daemon:ACME"}, r.h.Clock.Now())
+			return err
+		}); err != nil {
+			t.Fatalf("write ACME-1's acceptance run: %v", err)
+		}
+		r.pass(false)
+		r.requireFree(t, "after #1's acceptance run failed", 2)
+		requireJournalled(t, r, "result", step, 1)
 	})
 
 	t.Run("only a design gate changes", func(t *testing.T) {
