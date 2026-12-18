@@ -68,7 +68,8 @@ export const TEXT_REWRITE_BY = ["person"] as const;
 
 /** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
  *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
- *  wording before it (`original`), `reason`, which the card shows only as the badge's tooltip -
+ *  wording before it (`original`), `reason`, which the card shows as the badge's tooltip and,
+ *  below 1280 px, on a line under the badge -
  *  why a failed one failed, or, on a written one, the sentence of each rule of what a rewrite
  *  keeps that the person's instructions asked it to change and it kept - and the instructions
  *  the person gave the run (`instructions`, absent for none), which the card's box reopens with

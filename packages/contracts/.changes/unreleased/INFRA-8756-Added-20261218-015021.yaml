@@ -2,7 +2,8 @@ kind: Added
 body: |-
   `POST /api/v1/asks/{id}/instructed-rewrites` and its `/api/v2` twin are a Rewrite with the
   person's own instructions, body `{"instructions": …}`, which the rewrite follows within the rules
-  of what a rewrite keeps; they answer as `POST /asks/{id}/rewrites` does, which takes no body. More
+  of what a rewrite keeps; they answer as `POST /asks/{id}/rewrites` does, which takes no body: a
+  body there that carries `instructions` is `400 INVALID_JSON`, naming the instructed route. More
   than 2,000 characters, counted as code points once trimmed, is
   `400 REWRITE_INSTRUCTIONS_TOO_LONG`. An ask read's `rewrite` gains optional `instructions`, and
   the `reason` of a rewrite's `ask.edited` holds them. `DispatchReadingSurface` and

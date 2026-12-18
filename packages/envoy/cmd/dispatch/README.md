@@ -2738,7 +2738,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/kubernetes.md`, "Rolling back the release that records each task's needs").
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
-  `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header, and `instructions` on `POST /asks/{id}/rewrites`, whose instructions go to `POST /asks/{id}/instructed-rewrites`.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**

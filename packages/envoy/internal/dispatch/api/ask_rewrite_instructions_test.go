@@ -110,6 +110,39 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	}
 }
 
+// POST /asks/{id}/rewrites takes no instructions: a body that carries them is refused by name,
+// naming the route they go to, before the ask is read, so no run starts without them and no
+// model is asked; an empty body is still today's Rewrite.
+func TestARewriteBodyThatCarriesInstructionsIsRefusedByName(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	id := rig.ask(rewriteQuestion)
+	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites",
+		map[string]any{"instructions": "Make it shorter."}, "alice")
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("instructions sent to /rewrites: %d %s, want 400", refused.Code, refused.Body.String())
+	}
+	wantCode(t, refused, "INVALID_JSON")
+	if !strings.Contains(refused.Body.String(), "/asks/{id}/instructed-rewrites") {
+		t.Fatalf("the refusal %s does not name POST /asks/{id}/instructed-rewrites", refused.Body.String())
+	}
+	if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
+		t.Fatalf("%d runs after the refused Rewrite, want none", runs)
+	}
+	if asked := len(rig.rewriteRequests()); asked != 0 {
+		t.Fatalf("the refused Rewrite asked the model %d times, want none", asked)
+	}
+
+	started := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", map[string]any{}, "alice")
+	if started.Code != http.StatusAccepted {
+		t.Fatalf("an empty body: %d %s, want 202", started.Code, started.Body.String())
+	}
+	if answer := decodeBody[askRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
+		t.Fatalf("an empty body answered %+v, want a run started with no instructions", answer)
+	}
+	rig.waitRewrite(id, model.RewriteRewritten)
+}
+
 // countContaining is how many of requests hold text.
 func countContaining(requests []modeltest.Request, text string) int {
 	count := 0
