@@ -40,14 +40,17 @@ type AirlockCall struct {
 	// Cache is what the GitHub conditional cache did for the call (none, stored, revalidated or
 	// changed), "" for a call it did not read, and left out of the line then.
 	Cache string
+	// Aborted is whether the copy of the service's answer to the command was cut part way, so the
+	// proxy wrote the line as ReverseProxy aborted its handler; false is left out of the line.
+	Aborted bool
 }
 
 // Attrs is the line's attributes in the order the line writes them, as slog takes them: answer_id,
 // enrollment, grant, secret, issue, host, method, path, status and allowed, each always, then
-// ci_check_run_id, slot, way, reason, upstream_status and cache, each where it is set. status and
-// upstream_status are numbers and allowed is a boolean.
+// ci_check_run_id, slot, way, reason, upstream_status, cache and aborted, each where it is set.
+// status and upstream_status are numbers, and allowed and aborted are booleans.
 func (c AirlockCall) Attrs() []any {
-	attrs := make([]any, 0, 32)
+	attrs := make([]any, 0, 34)
 	attrs = append(attrs,
 		"answer_id", c.AnswerID,
 		"enrollment", c.EnrollmentID,
@@ -79,6 +82,9 @@ func (c AirlockCall) Attrs() []any {
 	}
 	if c.Cache != "" {
 		attrs = append(attrs, "cache", c.Cache)
+	}
+	if c.Aborted {
+		attrs = append(attrs, "aborted", true)
 	}
 	return attrs
 }

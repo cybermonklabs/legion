@@ -10,7 +10,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 for name in test_verdict property_status head_property_status aggregate_status group_properties declaration_valid control_verdict patch_headers failure_sites \
-	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit \
+	image_revision inventory_unknown inventory_file inventory_entry main_history fetch_commit release_inventory fill_capture_slot capture_exit \
 	binary_matches capacity_required capacity_broker control_capacity_broker \
 	reader_groups reader_parts reader_part_groups reader_part_controls reader_declarations reader_parts_refusal reader_build_refusal; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
@@ -351,9 +351,6 @@ mentioned_text=$'// everyAuditRow arrives in a later commit.\npackage store\n\nv
 git init -q -b main "$work/origin"
 git -C "$work/origin" config uploadpack.allowFilter true
 git -C "$work/origin" config uploadpack.allowReachableSHA1InWant true
-mkdir -p "$work/origin/.github/scripts"
-cp -- "$script_dir/../../../.github/scripts/fetch-depth-if-shallow.sh" "$work/origin/.github/scripts/"
-git -C "$work/origin" add -- .github/scripts/fetch-depth-if-shallow.sh
 predates="$(commit_file "$work/origin" README 'one' 'before any inventory file')"
 without="$(commit_file "$work/origin" "$inventory_path" "$without_text" 'the file, naming no inventory')"
 mentioned="$(commit_file "$work/origin" "$inventory_path" "$mentioned_text" 'the file, naming the inventory only in a comment and a string')"
@@ -410,7 +407,7 @@ git clone -q --depth 1 --single-branch --branch release "file://$work/origin" "$
 check 'the missing-release fixture is shallow' test "$(git -C "$work/shallow-missing" rev-parse --is-shallow-repository)" = true
 check 'the fixture origin holds the missing release commit' git -C "$work/origin" rev-parse --verify -q "$earliest^{commit}"
 check 'the shallow fixture cannot read the release commit before its fetch' refused git -C "$work/shallow-missing" rev-parse --verify -q "$earliest^{commit}"
-check 'the build fetches a missing release commit through the repository helper' release_inventory "$work/shallow-missing" "$earliest" "$work/head-catalog.go" head-fixture "$work/inventory-fetched"
+check 'the build fetches a missing release commit one commit deep' release_inventory "$work/shallow-missing" "$earliest" "$work/head-catalog.go" head-fixture "$work/inventory-fetched"
 check 'the fetched release'"'"'s own inventory file precedes main'"'"'s files and the head'"'"'s' recorded "$work/inventory-fetched/inventory.json" \
 	"$(jq -cn --arg release "$earliest" --arg sha "$(sha_of "$inventory_text")" --argjson main "$main_files" --argjson head "$head_file" '[{origin:"own",commit:$release,sha256:$sha}] + $main + [$head]')"
 check 'the fetched record names its release commit' jq -e --arg release "$earliest" '.release_commit == $release' "$work/inventory-fetched/inventory.json"

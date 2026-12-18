@@ -4,10 +4,7 @@ go_library(
     name = "gcstest",
     srcs = ["gcs.go"],
     importpath = "github.com/sjawhar/envoy/internal/gcstest",
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy:__subpackages__",
-    ],  # keep
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = ["@org_golang_google_api//option"],
 )
 

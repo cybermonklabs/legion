@@ -52,6 +52,14 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		if repository.Handler(w, r) {
 			return
 		}
+		// The architect that admission launches reads its repository's role file, which this
+		// repository does not hold. The answer is written here rather than by answerRoleFileRead,
+		// which the pinned producer's archive, where this file also compiles, does not have.
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/contents/.legion/roles/") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 			return

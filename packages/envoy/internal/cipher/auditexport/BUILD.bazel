@@ -11,10 +11,7 @@ go_library(
         "verify.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/auditexport",
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy:__subpackages__",
-    ],  # keep
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/store",
@@ -35,7 +32,11 @@ go_test(
         "gcs_for_test_test.go",
         "gcs_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":auditexport"],
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/store",

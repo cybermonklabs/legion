@@ -178,6 +178,10 @@ func runAuditScenario(t *testing.T, mode string) {
 	}
 	evidence := os.Getenv(auditEvidenceEnv)
 	if evidence == "" {
+		// Under Bazel, the test's undeclared outputs, which a CI leg keeps beside its test.log.
+		evidence = os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	if evidence == "" {
 		var err error
 		evidence, err = os.MkdirTemp("", "audit-evidence-")
 		if err != nil {
@@ -232,7 +236,7 @@ func runAuditBuild(t *testing.T, script, root, mode, part string) map[string]str
 	t.Helper()
 	baseline := ""
 	if mode == "writer" || mode == "backfill" {
-		baseline = testbaseline.Commit(t)
+		baseline = auditIntegrationBase(t)
 	}
 	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline+":"+part, &auditBuild{})
 	build := entry.(*auditBuild)
@@ -268,6 +272,18 @@ func runAuditBuild(t *testing.T, script, root, mode, part string) map[string]str
 		t.Fatal("audit build incomplete")
 	}
 	return build.inputs
+}
+
+// auditIntegrationBase is the commit writer and backfill build as the integration base: the one
+// BASELINE_SHA names (testbaseline.Commit), or, where BASELINE_SHA is unset, the change base a CI
+// leg exports as LEGION_BASE_SHA, which audit-check.sh's scenario modes take as BASELINE_SHA too.
+// The build resolves either to a full commit id of the checkout, and refuses one it lacks.
+func auditIntegrationBase(t *testing.T) string {
+	t.Helper()
+	if base := os.Getenv("LEGION_BASE_SHA"); os.Getenv(testbaseline.Variable) == "" && base != "" {
+		return base
+	}
+	return testbaseline.Commit(t)
 }
 func runAuditScript(t *testing.T, args []string, env ...string) (string, int) {
 	t.Helper()
