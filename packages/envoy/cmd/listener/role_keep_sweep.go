@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // roleKeepSweepHandovers is how many handovers one listener's sweep runs at once. A pass reads
