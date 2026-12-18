@@ -9,6 +9,7 @@
 import type { StubHttpAnswer } from "./answer";
 import { inventoryById } from "./inventory";
 import type { GuardRequest, ReadbackGuard } from "./readback";
+import { READS_ROUTE, readsBatchedAnotherWay, requestedReads, sameReads } from "./reference-reads";
 import { rowEntryIds, rowKey, rowsByKey } from "./rows";
 import { type RegisteredState, statesById } from "./states";
 import type {
@@ -187,14 +188,28 @@ interface Slot {
   readonly refusal: string | undefined;
   next: number;
   released: boolean;
-  waiting: number[];
+  /** The requests a held entry holds, in order, each with the answer it gets on release. */
+  waiting: { readonly ticket: number; readonly match: AnsweredMatch }[];
 }
 
-function fits(served: ServedHttp, method: string, url: URL): boolean {
-  if (served.method !== method.toUpperCase()) return false;
+/** What `served` answers a request of `method` to `url`, or undefined where it answers none: the
+ *  request must name its route and path parameters, and its query where the entry names one. An
+ *  entry of the read of several records answers any batch of the reads it names, in any order,
+ *  regrouped from its members (`readsBatchedAnotherWay` in `reference-reads.ts`). */
+function answerFor(served: ServedHttp, method: string, url: URL): AnsweredMatch | undefined {
+  if (served.method !== method.toUpperCase()) return undefined;
   const params = matchRouteTemplate(served.template, url.pathname);
-  if (params === undefined || !sameParams(params, served.params)) return false;
-  return served.query === undefined || served.query === canonicalQuery(url.searchParams);
+  if (params === undefined || !sameParams(params, served.params)) return undefined;
+  if (served.template === READS_ROUTE) {
+    const reads = requestedReads(url);
+    const answer =
+      reads === undefined ? undefined : readsBatchedAnotherWay(served.match.answer, reads);
+    return answer === undefined ? undefined : { ...served.match, answer };
+  }
+  if (served.query !== undefined && served.query !== canonicalQuery(url.searchParams)) {
+    return undefined;
+  }
+  return served.match;
 }
 
 function sameRequest(a: ServedHttp, b: ServedHttp): boolean {
@@ -202,7 +217,7 @@ function sameRequest(a: ServedHttp, b: ServedHttp): boolean {
     a.method === b.method &&
     a.template === b.template &&
     sameParams(a.params, b.params) &&
-    a.query === b.query
+    (a.template === READS_ROUTE ? sameReads(a.match.answer, b.match.answer) : a.query === b.query)
   );
 }
 
@@ -216,7 +231,8 @@ export function servedItemEntries(item: FixtureServeItem): {
 }
 
 /** The matcher of one row: the first entry served for a request's method, route template and path
- *  parameters answers it, and its query too where the entry names one; the entries of a list
+ *  parameters answers it, and its query too where the entry names one; an entry of the read of
+ *  several records answers any batch of the reads it names (`answerFor`); the entries of a list
  *  answer one request in order and the last repeats; a held entry answers once the row releases
  *  it. Built once per row; it never throws while matching, and what it refuses it records for the
  *  row's teardown. */
@@ -358,18 +374,20 @@ export function createRowMatcher(input: RowMatcherInput): RowMatcher {
       if (noList !== undefined) return { kind: "refused", failure: noList };
       const url = requestUrl(request.url);
       for (const slot of slots) {
-        if (!fits(slot.entries[0], request.method, url)) continue;
+        if (answerFor(slot.entries[0], request.method, url) === undefined) continue;
         if (slot.refusal !== undefined) return { kind: "refused", failure: slot.refusal };
         const index = Math.min(slot.next, slot.entries.length - 1);
         const served = slot.entries[index] ?? slot.entries[0];
         if (served.refusal !== undefined) return { kind: "refused", failure: served.refusal };
+        const match = answerFor(served, request.method, url);
+        if (match === undefined) continue;
         if (slot.kind === "sequence") slot.next += 1;
         if (slot.kind === "hold" && !slot.released) {
           tickets += 1;
-          slot.waiting.push(tickets);
+          slot.waiting.push({ ticket: tickets, match });
           return { kind: "held", entry: served.match.entry, ticket: tickets };
         }
-        return served.match;
+        return match;
       }
       for (const declared of unanswered) {
         const space = declared.indexOf(" ");
@@ -399,7 +417,7 @@ export function createRowMatcher(input: RowMatcherInput): RowMatcher {
       const released: HeldRelease[] = [];
       for (const slot of held) {
         slot.released = true;
-        for (const ticket of slot.waiting) released.push({ ...slot.entries[0].match, ticket });
+        for (const { ticket, match } of slot.waiting) released.push({ ...match, ticket });
         slot.waiting = [];
       }
       return released;

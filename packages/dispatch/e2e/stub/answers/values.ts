@@ -132,11 +132,12 @@ async function loadHarness(): Promise<StateHarness> {
   };
 }
 
-/** Clears both server fault points (which survive database resets) and truncates/resets the DB. */
+/** Clears both server fault points (which survive database resets) and truncates/resets the DB.
+ *  `e2e/reset.ts` is imported here, after `startStacks`, for the reason `loadHarness` gives. */
 async function resetForState(harness: StateHarness): Promise<void> {
-  const { api, seed } = harness;
-  await Promise.all(FAULT_POINTS.map((point) => writeFaultPoint(api, "DELETE", point)));
-  await seed.resetDatabase();
+  await Promise.all(FAULT_POINTS.map((point) => writeFaultPoint(harness.api, "DELETE", point)));
+  const { resetDatabase } = await import("../../reset");
+  await resetDatabase();
 }
 
 /** Runs one unit of the value test (a state, an entry, a write, a row). An error it throws is one

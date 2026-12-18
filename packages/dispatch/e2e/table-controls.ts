@@ -28,8 +28,8 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
+import { navigateInApp } from "./navigate";
 import { isPhone } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";
 import {

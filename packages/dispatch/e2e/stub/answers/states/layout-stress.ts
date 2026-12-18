@@ -358,6 +358,8 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     agentSession: ids.agentSession,
     broadcast: ids.broadcast,
     deliveryQuery: ids.deliveryQuery,
+    // Done's answered ask of 160-character options: the reader's newest answer (`me/answers`).
+    doneAnswered: ids.askCore6221,
     inboxApproval: ids.inboxApproval,
     issue: ids.issue,
     issueArtifactSlug: ids.issueArtifactSlug,

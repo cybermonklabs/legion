@@ -1,4 +1,6 @@
 /** Builders for the reference graph's reads. */
+import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+
 import { defineBuilder, defineTextBuilder } from "../answer";
 
 /** `GET /api/v1/references`: one node and its edges; by default an issue's spec with no edge. */
@@ -49,4 +51,18 @@ export const referenceQuestions = defineBuilder(
     status: 200,
   },
   { document: "00000000-0000-4000-8000-000000000201", questions: [] }
+);
+
+/** `GET /api/v1/reference-reads`: one member per single read the request names, each the status
+ *  and JSON body that read's own route answers; by default none, in a page of the route's default
+ *  limit (`REFERENCE_TARGETS_MAX`), which a page's request, naming no limit, is answered at. A
+ *  row's members come from its entries of each single read (`reference-reads.ts`). */
+export const referenceReads = defineBuilder(
+  {
+    name: "referenceReads",
+    route: "/api/v1/reference-reads",
+    method: "GET",
+    status: 200,
+  },
+  { items: [], limit: REFERENCE_TARGETS_MAX, offset: 0, total: 0 }
 );

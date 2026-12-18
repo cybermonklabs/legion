@@ -114,7 +114,8 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
