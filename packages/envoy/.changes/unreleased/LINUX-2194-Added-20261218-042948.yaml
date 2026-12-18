@@ -2,13 +2,15 @@ kind: Added
 body: |-
   `envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>]` prints, as one JSON
   object a line, the records a timeline of each issue of the named projects is derived from: each
-  project's key and visibility, every event of each issue as `GET /api/v1/issues/{key}/events`
-  answers it, every hand-off of each issue with its body as stored, and every run of each issue's
-  Legion steps as `GET /api/v1/issues/{key}/steps` answers it. With no `--project` it reads every
-  public project, so a private project's issues are read only when an operator names its key. It
-  reads in one read-only transaction, and the same records print the same bytes. It prints
-  records, not rows derived from them, so a reader outside Dispatch keeps the one derivation of
-  what it shows.
+  project's key and visibility, every event of each issue as the event log stores it, with the
+  marks every read of the log puts on the events of an edited or deleted comment or issue message,
+  so a deleted post's words are in no line, every hand-off of each issue with every column of its
+  row, and every run of each issue's Legion steps as `GET /api/v1/issues/{key}/steps` answers it.
+  With no `--project` it reads every public project, so a private project's issues are read only
+  when an operator names its key. `--since` keeps the issues updated, given a hand-off or given a
+  run at or after that time. It reads in one read-only transaction, and the same records print the
+  same bytes. It prints records, not rows derived from them, so a reader outside Dispatch keeps
+  the one derivation of what it shows.
 time: 2026-12-18T04:29:48Z
 custom:
     Issue: LINUX-2194

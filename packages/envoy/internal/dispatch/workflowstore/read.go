@@ -112,6 +112,20 @@ func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	return readSteps(ctx, q, keys, true)
 }
 
+// StepRanSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
+// issue has a run of a step that started or ended at or after since, the SQL of a timestamptz. It
+// reads the `part_of` tuples into the issue as IssuesSteps does. A run's write appends no event,
+// so it moves no issues.updated_at, and a read of the issues changed since a time asks this beside
+// that column.
+func StepRanSince(issueKey, since string) string {
+	return `exists (select 1 from workflow_tuples t
+			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
+				and t.from_kind = '` + KindStep + `' and t.asserted
+				and ((n.attributes->>'` + AttributeStartedAt + `')::timestamptz >= ` + since + `
+					or (n.attributes->>'` + AttributeEndedAt + `')::timestamptz >= ` + since + `))`
+}
+
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
 // the count of the tuples of each run in the same statement, so the count sees the snapshot the
 // runs are read in: a run write that commits while the statement runs is in both or in neither.

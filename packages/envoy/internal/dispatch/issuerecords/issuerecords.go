@@ -1,6 +1,7 @@
 // Package issuerecords reads the records a timeline of each issue of some projects is derived
-// from, the issues' events and their Legion steps and the projects' visibility, and writes them as
-// JSON lines, one record a line, for a reader outside Dispatch that derives the timeline itself.
+// from, the issues' events, hand-offs and Legion steps and the projects' visibility, and writes
+// them as JSON lines, one record a line, for a reader outside Dispatch that derives the timeline
+// itself.
 package issuerecords
 
 import (
@@ -9,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -27,7 +30,9 @@ type Options struct {
 	// Projects are the keys of the projects whose issues are read. With none, the read takes every
 	// public project: a private project's issues are read only for a caller that names its key.
 	Projects []string
-	// Since, where it is not zero, keeps the issues updated at or after it.
+	// Since, where it is not zero, keeps the issues updated at or after it, and those with a
+	// hand-off written, or a run of a Legion step started or ended, at or after it: a run's write
+	// appends no event, so it moves no issue's updated_at.
 	Since time.Time
 }
 
@@ -44,7 +49,9 @@ type Project struct {
 }
 
 // Event is the line of one event of an issue, with the members GET /api/v1/issues/{key}/events
-// answers it with, its actor and payload as the event log stores them.
+// answers it with: its actor as the event log stores it, and its payload as stored but for the
+// marks every read of the log puts on an event of an edited or a deleted comment or issue message
+// (refs.MarkEventPayload), so a deleted post's own events carry none of its words.
 type Event struct {
 	Record     string          `json:"record"`
 	ID         int64           `json:"id"`
@@ -66,18 +73,22 @@ type Step struct {
 	model.StepRecord
 }
 
-// Handoff is the line of one hand-off of an issue: its id, which the issue's handoff.recorded event
-// names, and its body as stored, which the reader parses for what it needs, such as what a stage
-// waits for.
+// Handoff is the line of one hand-off of an issue, every column its row holds: its id, which the
+// issue's handoff.recorded event names, its body as stored, which the reader parses for what it
+// needs, such as what a stage waits for, and, as every hand-off read of the API carries them where
+// the row holds them, its check_states_serial and its step_session, the session of the step a
+// hand-off the Legion daemon wrote as itself reports.
 type Handoff struct {
-	Record    string          `json:"record"`
-	ID        string          `json:"id"`
-	IssueKey  string          `json:"issue_key"`
-	Phase     string          `json:"phase"`
-	Version   int             `json:"version"`
-	CreatedAt time.Time       `json:"created_at"`
-	Author    json.RawMessage `json:"author"`
-	Body      string          `json:"body"`
+	Record            string          `json:"record"`
+	ID                string          `json:"id"`
+	IssueKey          string          `json:"issue_key"`
+	Phase             string          `json:"phase"`
+	Version           int             `json:"version"`
+	CreatedAt         time.Time       `json:"created_at"`
+	Author            json.RawMessage `json:"author"`
+	CheckStatesSerial *int64          `json:"check_states_serial,omitempty"`
+	StepSession       *string         `json:"step_session,omitempty"`
+	Body              string          `json:"body"`
 }
 
 // Write reads, in one read-only transaction that sees one snapshot, the projects opts names, the
@@ -119,6 +130,17 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	}
 	counts.Issues = len(issues)
 
+	// The marks are read before the events, since the transaction's one connection reads no other
+	// statement while the events' rows stream.
+	posts, err := eventPosts(ctx, tx, issues)
+	if err != nil {
+		return counts, err
+	}
+	marks, err := refs.ReadEventPostMarks(ctx, tx, posts)
+	if err != nil {
+		return counts, err
+	}
+
 	events, err := tx.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, i.project_key, e.seq, e.type, e.actor, e.notify,
 			e.created_at, e.payload
@@ -136,6 +158,15 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			return counts, fmt.Errorf("read an event: %w", err)
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
+		if len(marks) > 0 {
+			if post, named := refs.EventPostOf(line.Type, line.Payload); named {
+				if mark, found := marks[post]; found {
+					if line.Payload, err = refs.MarkEventPayload(line.Type, line.Payload, mark); err != nil {
+						return counts, err
+					}
+				}
+			}
+		}
 		if err := encoder.Encode(line); err != nil {
 			return counts, err
 		}
@@ -146,7 +177,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	}
 
 	handoffs, err := tx.Query(ctx, `
-		select id::text, issue_key, phase, version, created_at, author, body
+		select id::text, issue_key, phase, version, created_at, author, check_states_serial, step_session, body
 		from handoffs
 		where issue_key = any($1)
 		order by issue_key, phase, version`, issues)
@@ -157,7 +188,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	for handoffs.Next() {
 		line := Handoff{Record: "handoff"}
 		if err := handoffs.Scan(&line.ID, &line.IssueKey, &line.Phase, &line.Version, &line.CreatedAt,
-			&line.Author, &line.Body); err != nil {
+			&line.Author, &line.CheckStatesSerial, &line.StepSession, &line.Body); err != nil {
 			return counts, fmt.Errorf("read a hand-off: %w", err)
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
@@ -212,9 +243,11 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 
 func readIssues(ctx context.Context, q store.Queryer, projects []string, since *time.Time) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select key from issues
-		where project_key = any($1) and ($2::timestamptz is null or updated_at >= $2)
-		order by key`, projects, since)
+		select i.key from issues i
+		where i.project_key = any($1) and ($2::timestamptz is null or i.updated_at >= $2
+			or exists (select 1 from handoffs h where h.issue_key = i.key and h.created_at >= $2)
+			or `+workflowstore.StepRanSince("i.key", "$2")+`)
+		order by i.key`, projects, since)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues: %w", err)
 	}
@@ -223,4 +256,35 @@ func readIssues(ctx context.Context, q store.Queryer, projects []string, since *
 		return nil, fmt.Errorf("read the issues: %w", err)
 	}
 	return issues, nil
+}
+
+// eventPosts are the posts the issues' events name, by the kind of post, as refs.EventPostOf reads
+// a post from a payload: its `id`, a non-empty string, of an event of a kind of
+// refs.EventPostKinds.
+func eventPosts(ctx context.Context, q store.Queryer, issues []string) (map[refs.ItemKind][]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct type, payload->>'id' from events
+		where issue_key = any($1) and type = any($2) and jsonb_typeof(payload->'id') = 'string' and payload->>'id' <> ''`,
+		issues, slices.Sorted(maps.Keys(refs.EventPostKinds)))
+	if err != nil {
+		return nil, fmt.Errorf("read the posts the issues' events name: %w", err)
+	}
+	defer rows.Close()
+	posts := map[refs.ItemKind][]string{}
+	seen := map[refs.EventPost]bool{}
+	for rows.Next() {
+		var eventType, id string
+		if err := rows.Scan(&eventType, &id); err != nil {
+			return nil, fmt.Errorf("read the posts the issues' events name: %w", err)
+		}
+		post := refs.EventPost{Kind: refs.EventPostKinds[eventType], ID: id}
+		if !seen[post] {
+			seen[post] = true
+			posts[post.Kind] = append(posts[post.Kind], id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the posts the issues' events name: %w", err)
+	}
+	return posts, nil
 }

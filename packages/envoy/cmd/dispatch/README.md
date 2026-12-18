@@ -6168,15 +6168,15 @@ It prints one JSON object a line, whose `record` member says what it is (`issuer
 
 - `project`: a project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so that a private project's rows stay private there.
 
-- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` and `payload` as the event log stores them.
+- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` as the event log stores it and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`), so a deleted post's own events carry none of its words.
 
-- `handoff`: one hand-off of an issue, with its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `issue_key`, `phase`, `version`, `created_at` and `author`, and its `body` as stored, where the reader finds what the stage waits for.
+- `handoff`: one hand-off of an issue, with every column of its row: its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `issue_key`, `phase`, `version`, `created_at` and `author`, its `check_states_serial` and `step_session` where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
 
 - `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
 
 The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, issue by issue, then each issue's runs in the order they ran.
 `--project` names a project whose issues it reads, once a flag; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
-`--since` keeps the issues updated at or after that time, each with all its events, hand-offs and runs.
+`--since` keeps the issues updated at or after that time, and those given a hand-off, or a run of a step that started or ended, at or after it, since a run's write appends no event and so updates no issue; each kept issue comes with all its events, hand-offs and runs.
 It reads `DATABASE_URL`, as every other subcommand does, in one read-only transaction that sees one snapshot, and writes nothing.
 The same records print the same bytes, so a reader keyed by issue and `seq`, by a hand-off's `id` and by a run's `id` stores no record twice from a second run.
 

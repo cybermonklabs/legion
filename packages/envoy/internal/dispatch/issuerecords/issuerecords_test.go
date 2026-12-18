@@ -74,6 +74,46 @@ func newFixture(t *testing.T) *store.Store {
 // openHandoff is the id of OPEN-1's hand-off, which its handoff.recorded event names.
 const openHandoff = "3f1d6a52-8f6e-4b39-a1c3-5b2d7e0c9a41"
 
+// The ids of the rows tests add to the fixture.
+const (
+	daemonHandoff   = "9c2e4f60-1a3b-4c5d-8e7f-0a1b2c3d4e5f"
+	lateHandoff     = "4b5c6d7e-8f90-4a1b-9c2d-3e4f5a6b7c8d"
+	deletedComment  = "0f1e2d3c-4b5a-4968-8776-655443322110"
+	standingComment = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+	deletedMessage  = "7e6d5c4b-3a29-4180-9f8e-7d6c5b4a3928"
+)
+
+// seed runs each statement on database, to add rows to the fixture.
+func seed(t *testing.T, database *store.Store, statements ...string) {
+	t.Helper()
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("add to the fixture: %v", err)
+		}
+	}
+}
+
+// putStep writes a run of a planner step of issue, of session, started at started.
+func putStep(t *testing.T, database *store.Store, issue, session string, started time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
+		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-planner"), Generation: new(int64(1)),
+		Session: new(session), StartedAt: new(started),
+	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, started); err != nil {
+		t.Fatalf("write %s's step: %v", issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // line is one line Write wrote, with the members the tests read.
 type line struct {
 	Record     string `json:"record"`
@@ -190,8 +230,25 @@ func TestAHandOffIsPrintedWholeBetweenTheEventsAndTheSteps(t *testing.T) {
 	}
 }
 
-// Since keeps the issues updated at or after it: OPEN-3, last updated in November, drops out with
-// all its events, and the others keep all of theirs, the older ones too.
+// A hand-off the Legion daemon wrote as itself carries the session of the step it reports, its one
+// link to the worker's session, and its check_states_serial, as every hand-off read of the API
+// carries them; a hand-off whose row holds neither, OPEN-1's, carries neither member.
+func TestADaemonHandOffCarriesItsStepSessionAndCheckStatesSerial(t *testing.T) {
+	database := newFixture(t)
+	seed(t, database, `insert into handoffs (id, issue_key, phase, version, body, author, created_at, check_states_serial, step_session)
+		values ('`+daemonHandoff+`', 'OPEN-2', 'implementer', 1, 'Done.', '{"kind":"session","id":"legion-daemon:OPEN"}', '2026-12-17T12:30:00Z', 7, 's-7')`)
+	out, _, _ := write(t, database, Options{Projects: []string{"OPEN"}})
+	want := `{"record":"handoff","id":"` + daemonHandoff + `","issue_key":"OPEN-2","phase":"implementer","version":1,` +
+		`"created_at":"2026-12-17T12:30:00Z","author":{"id":"legion-daemon:OPEN","kind":"session"},` +
+		`"check_states_serial":7,"step_session":"s-7","body":"Done."}`
+	if !strings.Contains(out, want+"\n") {
+		t.Errorf("the read of OPEN printed\n%s\nwant the line\n%s", out, want)
+	}
+}
+
+// Since keeps the issues updated at or after it: OPEN-3, last updated in November and with no
+// hand-off or run since, drops out with all its events, and the others keep all of theirs, the
+// older ones too.
 func TestSinceKeepsTheIssuesUpdatedSinceAndAllTheirEvents(t *testing.T) {
 	_, lines, _ := write(t, newFixture(t), Options{Projects: []string{"OPEN"}, Since: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)})
 	if got := issuesOf(lines); !slices.Equal(got, []string{"OPEN-1", "OPEN-2"}) {
@@ -211,6 +268,37 @@ func TestSinceKeepsTheEventsOfAKeptIssueFromBeforeIt(t *testing.T) {
 	want := []string{"OPEN-1/1", "OPEN-1/2", "OPEN-1/3", "OPEN-2/1", "OPEN-2/2"}
 	if !slices.Equal(events, want) {
 		t.Errorf("the event lines are %v, want every event of OPEN-1 and OPEN-2, those from before the cut too: %v", events, want)
+	}
+}
+
+// Since also keeps an issue no event updated since it that has a run of a step, or a hand-off, at
+// or after it: a run's write appends no event and so updates no issue. OPEN-3, last updated in
+// November, is kept with all its records.
+func TestSinceKeepsAnIssueWithARunOrAHandOffSinceIt(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		add  func(t *testing.T, database *store.Store)
+		want string
+	}{
+		{"a run of a step that started after it", func(t *testing.T, database *store.Store) {
+			putStep(t, database, "OPEN-3", "s-late", time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+		}, `"issue":"OPEN-3"`},
+		{"a hand-off written after it", func(t *testing.T, database *store.Store) {
+			seed(t, database, `insert into handoffs (id, issue_key, phase, version, body, author, created_at)
+				values ('`+lateHandoff+`', 'OPEN-3', 'implementer', 1, 'Late.', '{"kind":"session","id":"s-late"}', '2026-12-17T09:30:00Z')`)
+		}, `"id":"` + lateHandoff + `","issue_key":"OPEN-3"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := newFixture(t)
+			test.add(t, database)
+			out, lines, _ := write(t, database, Options{Projects: []string{"OPEN"}, Since: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)})
+			if got := issuesOf(lines); !slices.Equal(got, []string{"OPEN-1", "OPEN-2", "OPEN-3"}) {
+				t.Errorf("issues with event lines %v, want OPEN-1, OPEN-2 and OPEN-3", got)
+			}
+			if !strings.Contains(out, test.want) {
+				t.Errorf("the read printed\n%s\nwant a line holding %s", out, test.want)
+			}
+		})
 	}
 }
 
@@ -236,6 +324,54 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 	}
 	if !slices.ContainsFunc(named, func(l line) bool { return l.Record == "handoff" && l.IssueKey == "SHUT-1" }) {
 		t.Errorf("the read of SHUT wrote %+v, want SHUT-1's hand-off", named)
+	}
+}
+
+// A deleted comment's and a deleted issue message's own events carry none of their words and carry
+// the mark of the delete, as every read of the event log gives them (refs.MarkEventPayload); an
+// event of a comment that stands is printed as stored.
+func TestADeletedPostsWordsAreInNoLine(t *testing.T) {
+	database := newFixture(t)
+	seed(t, database,
+		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by) values
+			('`+deletedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:30:00Z', '{"kind":"user","id":"alice"}'),
+			('`+standingComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Standing words.', null, null)`,
+		`insert into messages (id, issue_key, author, body, deleted_at, deleted_by) values
+			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedComment+`","body":"pasted by mistake: zarquon-comment","body_truncated":false,"deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:00:00Z'),
+			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedMessage+`","body":"pasted by mistake: zarquon-message","deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:10:00Z'),
+			('OPEN-2', 5, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+standingComment+`","body":"Standing words.","deleted_at":null}', false, '2026-12-17T10:20:00Z')`)
+	out, lines, _ := write(t, database, Options{Projects: []string{"OPEN"}})
+	if strings.Contains(out, "zarquon") {
+		t.Errorf("the read of OPEN printed a deleted post's words:\n%s", out)
+	}
+	marked := 0
+	for _, text := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		var event struct {
+			Seq      int            `json:"seq"`
+			IssueKey string         `json:"issue_key"`
+			Payload  map[string]any `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(text), &event); err != nil {
+			t.Fatalf("line %q is not JSON: %v", text, err)
+		}
+		if event.IssueKey != "OPEN-2" || (event.Seq != 3 && event.Seq != 4) {
+			continue
+		}
+		if _, held := event.Payload["body"]; held || event.Payload["deleted_at"] == nil || event.Payload["deleted_by"] == nil {
+			t.Errorf("OPEN-2's event %d has the payload %v, want no body and the delete's deleted_at and deleted_by", event.Seq, event.Payload)
+		}
+		marked++
+	}
+	if marked != 2 {
+		t.Errorf("%d lines are the events of the deleted comment and message, want 2:\n%s", marked, out)
+	}
+	if want := `"payload":{"id":"` + standingComment + `","body":"Standing words.","deleted_at":null}}`; !strings.Contains(out, want) {
+		t.Errorf("the standing comment's event is not printed as stored, want %s in:\n%s", want, out)
+	}
+	if issues := issuesOf(lines); !slices.Contains(issues, "OPEN-2") {
+		t.Errorf("issues with event lines %v, want OPEN-2's", issues)
 	}
 }
 

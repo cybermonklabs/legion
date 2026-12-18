@@ -18,6 +18,7 @@ go_library(
         "decision_nodes.go",
         "decisions_document.go",
         "documents.go",
+        "event_post_marks.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",
