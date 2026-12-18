@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -350,10 +349,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 // reaches every reader on the server it names: a plain URL carries no pool key, so pgx.Connect
 // connects with it, and a pool URL keeps the size the DSN set.
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	sized, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("LEGION_TEST_PG_DSN: net/url refuses it")
