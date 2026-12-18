@@ -31,7 +31,7 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 		}
 		return seen
 	}
-	for _, run := range []runtimeRun{{ID: 101, Event: "push", Push: 1}, {ID: 102, Event: "push", Tree: true}} {
+	for _, run := range []runtimeRun{{ID: 101, Event: "push", Push: 1}, {ID: 102, Event: "push", Push: 2}} {
 		got := named(run)
 		for _, name := range []string{"ci-ok", "private-names", "test-browser (2)"} {
 			if !got[name] {
