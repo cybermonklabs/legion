@@ -432,11 +432,12 @@ local macro "inv_decide" : tactic => `(tactic| (
 /-- A fact's close leaves an issue that wants agents with an open task that has no next move: `FactKeepsProgress`
 fails for the step. -/
 theorem refute_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act} {at_ : Core.Time}
-    (hI : Inv s) (hA : FactActs stepFn at_ s [] acts) (hout : (factOf stepFn s acts at_).outOfWorkflow = false)
-    {t : Task} (hm : t ∈ (factOf stepFn s acts at_).tasks) (hf : Finished t = false)
-    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_) t) : ¬ FactKeepsProgress stepFn := by
+    {mid : List Act} (hI : Inv s) (hA : FactActs stepFn at_ mid s [] acts)
+    (hout : (factOf stepFn s acts at_ mid).outOfWorkflow = false)
+    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
+    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
 
 /-! ## The state of row8-check.md's case (b1) -/
 
@@ -514,17 +515,17 @@ def readOf (s : State) : State := withTask s 1 { (s.tasks.getD 1 default) with j
 def acts2 (s : State) : List Act := [.write (readOf s)]
 
 /-- The state the first fact leaves with the plant. -/
-def planted1 : State := factOf stepWith b1 acts1 210
+def planted1 : State := factOf stepWith b1 acts1 210 []
 
 /-- The state the second fact leaves with the plant. -/
-def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300
+def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300 []
 
 /-- The first fact with the copy's step. -/
-def copied1 : State := factOf step b1 acts1 210
+def copied1 : State := factOf step b1 acts1 210 []
 
 /-- The copy asks no read of `c`'s head (`c` does not wait for attestation, `copied1_unread`), so no answer comes: the
 copy's next fact is its close alone. -/
-def copied2 : State := factOf step copied1 [] 300
+def copied2 : State := factOf step copied1 [] 300 []
 
 /-- The plan's needs: `a` below `c`. -/
 def rank (id : String) : Nat := if id == "c" then 1 else 0
@@ -536,13 +537,11 @@ theorem b1_inv : Inv b1 := by
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=
   .report (by decide +kernel) (by decide +kernel)
 
-theorem acts1_plant : FactActs stepWith 210 b1 [] acts1 := by
-  simp only [acts1, FactActs]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem acts1_plant : FactActs stepWith 210 [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
-theorem acts1_copy : FactActs step 210 b1 [] acts1 := by
-  simp only [acts1, FactActs]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem acts1_copy : FactActs step 210 [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 /-- s2's rule on the first fact: the report writes a fail of `a`, whose own pull request merged to main, from `c`'s
 own row's approval; `a` is not returned (`revocable`), `c` waits for attestation, its reviewer's run ends failed, and
@@ -557,18 +556,16 @@ theorem planted1_waits (reaches : Notice → Prop) :
     .read (by decide +kernel) (by decide +kernel)⟩
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-theorem acts2_plant : FactActs stepWith 300 planted1 [] (acts2 planted1) := by
-  simp only [acts2, FactActs]
-  refine ⟨[], [], .readAnswer planted1 1 answer (by decide +kernel) (by decide +kernel) (by decide +kernel),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_⟩⟩ <;> inv_decide
+theorem acts2_plant : FactActs stepWith 300 [] planted1 [] (acts2 planted1) := by
+  refine ⟨trivial, [], [], .readAnswer planted1 1 answer (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 /-- With the copy's step, after the first fact `c` neither passed nor waits for attestation, so no read of its head is
 asked and none can be answered (`EngineWrite.readAnswer` needs one due): the next fact is the close alone. -/
 theorem copied1_unread : ¬ Attesting (copied1.tasks.getD 1 default) := by decide +kernel
 
-theorem acts2_copy : FactActs step 300 copied1 [] [] := by
-  simp only [FactActs]
-  refine ⟨?_, ?_, ?_⟩ <;> inv_decide
+theorem acts2_copy : FactActs step 300 [] copied1 [] [] := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 /-- With the plant, after the read's answer `c` is open and has no next move, whatever notices reach: it waits for
 attestation, so it is neither idle nor waiting for its agent or a join; the read of its head stands, so none is due;
@@ -594,7 +591,8 @@ answer. -/
 theorem run_refutes : ¬ RunKeepsProgress stepWith := by
   intro h
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact hn (h (fun _ => True) b1 [(acts1, 210), (acts2 planted1, 300)] b1_inv ⟨acts1_plant, acts2_plant, trivial⟩ 2
+  exact hn (h (fun _ => True) b1 [(acts1, 210, []), (acts2 planted1, 300, [])] b1_inv
+    ⟨acts1_plant, acts2_plant, trivial⟩ 2
     (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
 
 /-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix` 5b3f7bdd) meets the first fact's contract;
@@ -604,10 +602,10 @@ the next one (the close alone: no read is asked) the round's notice is its next 
 reach. -/
 theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t n → reaches n)
     (h2 : ∀ t n, NoticeOwed copied2 t n → reaches n) :
-    FactActs step 210 b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage] ∧
+    FactActs step 210 [] b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       NextMove reaches copied1 (copied1.tasks.getD 1 default) ∧
-      FactActs step 300 copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
+      FactActs step 300 [] copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
   have n1 : NoticeOwed copied1 (copied1.tasks.getD 1 default) _ :=
     .reviewRound (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have n2 : NoticeOwed copied2 (copied2.tasks.getD 1 default) _ :=
