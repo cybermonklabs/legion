@@ -723,8 +723,8 @@ theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
   ok_unfold [Workflow.enter]
   repeat' keeps_step
 
-theorem KeepsStarts.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (waitAttestation x ti) := by
+theorem KeepsStarts.waitAttestation {a x : Stepping} {ti : Nat} {w : String} (h : KeepsStarts a x) :
+    KeepsStarts a (waitAttestation x ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' keeps_step
 
@@ -859,7 +859,22 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     unfold lackingStep
     split
     · exact KeepsStarts.returnMoved hp
-    · exact hp
+    · split
+      · exact KeepsStarts.rejoinAttester hp
+      · exact hp
+
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2, and of 2026-12-18 agreed with the
+coordinator): a `start_task`, the moots of the starts still owed to the task, and its join. -/
+theorem KeepsStarts.startReady {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (startReady x) := by
+  unfold Workflow.startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (KeepsStarts a) h fun t _ b hb => ?_
+  unfold startOne startedTask startJoin
+  dsimp only
+  split
+  · exact hb
+  · repeat' keeps_step
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
@@ -940,7 +955,7 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     unfold takenWith
     exact KeepsStarts.closeOwed (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
   | keep _ _ _ ih => exact KeepsStarts.keepAttestations ih
-  | merger _ _ ih => exact KeepsStarts.mergerCompleted (KeepsStarts.mk ih rfl rfl rfl)
+  | merger _ _ _ ih => exact KeepsStarts.mergerCompleted (KeepsStarts.mk ih rfl rfl rfl)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | rows _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
   | lateReview _ _ _ _ _ ih => exact KeepsStarts.tellLateReview ih
@@ -988,7 +1003,8 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    exact keptBy_refuse (keeps_ite (KeepsStarts.emit (KeepsStarts.refl _)) (KeepsStarts.owe (KeepsStarts.refl _))) rfl
+    exact keptBy_refuse (keeps_ite (keeps_ite (KeepsStarts.emit (KeepsStarts.refl _))
+      (KeepsStarts.owe (KeepsStarts.refl _))) (KeepsStarts.refl _)) rfl
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
@@ -1008,15 +1024,6 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
     | exact keptBy_same rfl
     | (refine keptBy_of (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
-
-theorem keptBy_agentWaitsWithdrawn (s : State) (at_ : Core.Time) (g : Int64) (by_ : Core.Withdrawal) :
-    KeptBy s (agentWaitsWithdrawn s at_ g by_) := by
-  unfold agentWaitsWithdrawn
-  split
-  · exact keptBy_same rfl
-  · simp only [Id.run_bind]
-    refine keptBy_of (a := { s, effects := [], «at» := at_ }) ?_ rfl
-    repeat' keeps_step
 
 theorem keptBy_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
     KeptBy s (agentAvailable s at_ g point) := by
@@ -1068,25 +1075,23 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  by_cases h5 : (e.kind == EventAgentWaitsWithdrawn) = true
-  · simp only [h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte]
-    exact keptBy_agentWaitsWithdrawn _ _ _ _
   by_cases h7 : (e.kind == EventAwaitAgent) = true
-  · simp only [h1, h2, h3, h4, h5, h7, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_awaitAgent _ _ _
   by_cases h8 : (e.kind == EventSettle) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+    exact keptBy_of (KeepsStarts.startReady (KeepsStarts.returnLacking (KeepsStarts.joinCarried
+      (KeepsStarts.releaseHeldRetro (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))))
+      rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
     exact keptBy_of (KeepsStarts.endOverRuns (KeepsStarts.refl _)) rfl
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
@@ -1111,10 +1116,13 @@ theorem not_heldStartsKept_of_empties {stepFn : State → Event → State × Lis
 namespace C5Witness
 
 /-- Task `a`'s implementer start at place 2, held after an `AwaitAgent` (episode 1). -/
-def heldImpl : State := (step (at_ 2) (NewAwaitAgent 300 implStart)).1
+def heldImpl : State := (step busyAt2 (NewAwaitAgent 300 implStart)).1
 
 /-- An agent-available fact of `heldImpl`'s generation. -/
 def agentFree : Event := NewAgentAvailable 400 3
+
+/-- `heldImpl` once the claim that held its agent has ended: the record's snapshot holds it no longer. -/
+def heldFreed : State := { heldImpl with runningAgents := [] }
 
 /-- `freed` with a task `c`, a copy of task `a` at place 2 that waits for nothing, and a wait of no episode of `c`'s
 implementer start, of generation 3, since 100: the engine's legacy wait, before `a`'s held start (since 200). -/
@@ -1134,11 +1142,15 @@ def queued : State := (step legacyC heldC).1
 end C5Witness
 
 open C5Witness in
-/-- The statement's case occurs on a reachable state: `heldImpl` holds one start, episode 1; at `agentFree` its agent
-is free, so the step leaves no held start and closes that start, `started`. -/
+/-- The statement's case occurs on a reachable state: `heldImpl` holds one start, episode 1, for an agent another
+task's claim runs; at `agentFree` that claim still runs, so the start stays held, and once the record's snapshot
+holds it no longer (`heldFreed`) the same fact leaves no held start and closes that start, `started`. That is the
+hand-on of a start held against a running claim: it waits while the claim runs and starts when it ends. -/
 theorem held_starts_kept_coverage :
-    heldImpl.agentWaiters.map (·.episode) = [1] ∧ (step heldImpl agentFree).1.agentWaiters = [] ∧
-    (step heldImpl agentFree).2.any (fun f => f.kind == EffectClose && f.close.kind == "start" &&
+    heldImpl.agentWaiters.map (·.episode) = [1] ∧
+    (step heldImpl agentFree).1.agentWaiters.map (·.episode) = [1] ∧
+    (step heldFreed agentFree).1.agentWaiters = [] ∧
+    (step heldFreed agentFree).2.any (fun f => f.kind == EffectClose && f.close.kind == "start" &&
       f.close.episode == 1 && f.close.outcome == Core.Started) = true := by
   decide +kernel
 

@@ -79,19 +79,19 @@ def step (s : State) (e : Event) : State × List Effect :=
 
 /-- The control: the copy opens the start obligation once, the fault twice, on the same hand-off. -/
 theorem unchanged :
-    (Workflow.step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
+    (Workflow.step (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
       [EffectAwaitAgent, EffectOpen] ∧
-    (step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
+    (step (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
       [EffectAwaitAgent, EffectOpen, EffectOpen] := by
   decide +kernel
 
 theorem refutes : ¬ OpenOnce step := by
   intro h
   obtain ⟨j, hj, o, hji, he, -⟩ :=
-    (h (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.1 2 (by decide +kernel) (by decide +kernel)
+    (h (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.1 2 (by decide +kernel) (by decide +kernel)
   obtain rfl : j = 1 := by omega
-  have hn : expects (C5Witness.at_ 2)
-      ((step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.getD 1 default) = none := by
+  have hn : expects (C5Witness.busyAt2)
+      ((step (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.getD 1 default) = none := by
     decide +kernel
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at hn
   rw [hn] at he

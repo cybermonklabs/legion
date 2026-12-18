@@ -133,10 +133,10 @@ def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) :
     OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
-/-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, the task waiting. -/
+/-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, then the task waiting (the
+wait withdraws the starts still owed at its place, LEGION 2026-12-16 17:05Z, so the wait is no frame of the rounds). -/
 def OldHeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
-  RoundsFrame X Y ∧
-    Y.s.tasks = (finishedTasks X.s).set k { (finishedTasks X.s).getD k default with wait := WaitAttestation }
+  ∃ M, RoundsFrame X M ∧ M.s.tasks = finishedTasks X.s ∧ Y = waitAttestation M k
 
 /-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame. -/
 def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
@@ -147,7 +147,7 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
       OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
   (GateRead T → ¬ GateOpensAt X k →
-    AttestFrame X Y ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
+    (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
 /-- `SettleStep` before the restatement. -/
@@ -187,7 +187,8 @@ def OldMovesBody (st out : Stepping) : Prop :=
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
            out.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-           (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+           ((waitsAttestation (st.s.tasks.getD j default) = true ∨
+             implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
@@ -229,10 +230,7 @@ theorem oldMovesFrom_of {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : 
 /-- The whole held move is a held move of the old statement. -/
 theorem oldHeld_of {X Y : Stepping} {k : Nat} (h : HeldMove X k Y) : OldHeldMove X k Y := by
   have e : Y = waitAttestation (gateRead X k) k := h
-  subst e
-  obtain ⟨h1, h2⟩ := roundsFrame_waitAttestation (gateRead X k) k
-  refine ⟨(roundsFrame_gateRead X k).1.trans h1, ?_⟩
-  rw [h2, (roundsFrame_gateRead X k).2]
+  exact ⟨gateRead X k, (roundsFrame_gateRead X k).1, (roundsFrame_gateRead X k).2, e⟩
 
 theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedStep st k X Y)
     (hX : X.s.attests = st.s.attests) : OldMovedStep st k X Y := by
@@ -310,7 +308,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
         have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
         subst e
-        exact keeps4_attests ((roundsFrame_gateRead X k).1.trans (roundsFrame_waitAttestation _ k).1).1
+        exact (waitAttestation_attests _ k).trans (keeps4_attests (roundsFrame_gateRead X k).1.1)
     · have e := h.2.2 hr hm
       subst e
       rfl
@@ -415,7 +413,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
+      exact Or.inr (Or.inr ⟨Or.inl (by unfold waitsAttestation; rw [hw]; rfl),
+        Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega
@@ -586,9 +585,9 @@ theorem free_owner :
 
 /-- MergerOwed: doc.go:33; only a merging place's entry writes it (doc.go:635-637). -/
 theorem free_mergerOwed :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := true }) ∧
-      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := true }).s.mergerOwed ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := true }) :=
+    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := ["x"] }) ∧
+      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := ["x"] }).s.mergerOwed ∧
+      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := ["x"] }) :=
   settled_pair (fun A => A.s.mergerOwed) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 

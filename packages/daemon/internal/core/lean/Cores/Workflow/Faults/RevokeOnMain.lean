@@ -59,7 +59,7 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
-  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
+  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, O, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
   rw [hfailed] at hIR
   unfold InputReturns at hIR
   obtain ⟨s', effs, hI, hrest⟩ := hIR
@@ -80,7 +80,8 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs1]
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel
   have himpA : implements (pre.s.tasks.getD 0 default) = true := by rw [hpt, h0]; dsimp only; decide +kernel
-  have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by rw [hpt, h0]; dsimp only; decide +kernel
+  have hwA : waitsAttestation (pre.s.tasks.getD 0 default) = false := by
+    unfold waitsAttestation; rw [hpt, h0]; dsimp only; decide +kernel
   have hkeep := settle_keeps_pass pre hN 0 himpA hwA
   have hout : (skipOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS

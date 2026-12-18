@@ -29,23 +29,23 @@ def s1 : State := { twoTasks with attests := true }
 def e1 : Event := NewReport 200 stillB
 
 def broken (s : State) (e : Event) : State × List Effect :=
-  if s = s1 ∧ e = e1 then ({ (step s e).1 with mergerOwed := false }, (step s e).2) else step s e
+  if s = s1 ∧ e = e1 then ({ (step s e).1 with mergerOwed := [] }, (step s e).2) else step s e
 
 /-- The stepping before the settle that `broken`'s answer settles from. -/
-def pre' : Stepping := { afterTaken s1 200 stillB with s.mergerOwed := false }
+def pre' : Stepping := { afterTaken s1 200 stillB with s.mergerOwed := [] }
 
 theorem case_facts : Valid s1 stillB ∧ s1.attests = true ∧ ¬ LateReviewed s1 stillB ∧ Still s1 200 stillB ∧
-    StillAttest s1 200 stillB ∧ s1.mergerOwed = true ∧ (step s1 e1).1.mergerOwed = true ∧
+    StillAttest s1 200 stillB ∧ s1.mergerOwed = ["a"] ∧ (step s1 e1).1.mergerOwed = ["a"] ∧
     (step s1 e1).1.applied ≠ s1.applied := by
   decide +kernel
 
 theorem broken_other {s : State} {e : Event} (h : ¬ (s = s1 ∧ e = e1)) : broken s e = step s e := by
   simp only [broken, h, ↓reduceIte]
 
-theorem planted : broken s1 (NewReport 200 stillB) = ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) := by
+theorem planted : broken s1 (NewReport 200 stillB) = ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) := by
   simp only [broken, e1, and_self, ↓reduceIte]
 
-theorem pre_settles : Settles pre' ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) := by
+theorem pre_settles : Settles pre' ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) := by
   unfold Settles; decide +kernel
 
 /-! The copy's settle of the attestations writes MergerOwed only where it moves a task on, and it moves on only a task
@@ -74,9 +74,9 @@ theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.merger
   rw [h]
 
 /-- Where no task waits for its attestation, the copy's settle moves no task on, so MergerOwed stays. -/
-theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
+theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, waitsAttestation u = false) :
     (settleAttestations st).s.mergerOwed = st.s.mergerOwed := by
-  have hW : ∀ u ∈ (finishAttested st).s.tasks, u.wait ≠ WaitAttestation := by
+  have hW : ∀ u ∈ (finishAttested st).s.tasks, waitsAttestation u = false := by
     intro u hu
     obtain ⟨hlen, -, hd⟩ := finishAttested_tasks st
     obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hu
@@ -88,7 +88,7 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
     rcases hd i with e | e <;> rw [e]
     · exact h _ hmem
-    · simp [WaitAttestation]
+    · simp [waitsAttestation, WaitAttestation, WaitReturned]
   unfold settleAttestations
   dsimp only [Id.run, pure, bind]
   split
@@ -106,22 +106,22 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
 waiting for its attestation, so its settle keeps MergerOwed, which the planted answer clears. -/
 theorem stays_refuted :
-    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) [] := by
+    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) [] := by
   rintro ⟨pre, hS, ⟨L, ev, hpre⟩, -, -, -, -, -, -⟩
   have hT : pre.s.tasks = s1.tasks := by
     rw [hpre]
     show joinedTasks s1 stillB = s1.tasks
     decide +kernel
-  have hW : ∀ u ∈ pre.s.tasks, u.wait ≠ WaitAttestation := by
+  have hW : ∀ u ∈ pre.s.tasks, waitsAttestation u = false := by
     rw [hT]
     decide +kernel
-  have hm : pre.s.mergerOwed = true := by
+  have hm : pre.s.mergerOwed = ["a"] := by
     rw [hpre]
     exact case_facts.2.2.2.2.2.1
   have h1 := congrArg (fun o : State × List Effect => o.1.mergerOwed) hS
   simp only at h1
   rw [settle_keeps_mergerOwed pre hW, hm] at h1
-  exact Bool.false_ne_true h1
+  exact absurd h1 (by simp)
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h

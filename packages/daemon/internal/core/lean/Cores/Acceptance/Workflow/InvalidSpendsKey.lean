@@ -101,7 +101,7 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
@@ -150,9 +150,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk f hf
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hf
     exact settle_start_only_ends s e hk f hf
-  · intro s e hk g hg hend hpos o ho
+  · intro s e hk g hg hend hpos hnr o ho
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hg ho
-    exact settle_start_leaves_nothing_owed s e hk g hg hend hpos o ho
+    exact settle_start_leaves_nothing_owed s e hk g hg hend hpos hnr o ho
   · intro s e hk
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
     exact await_agent_opens_one_start s e hk
@@ -172,9 +172,6 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk
     rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hk))))))]
     exact delivered_closes s e hk
-  · intro s e hk hw w hm hep hg
-    rw [broken_kind (by rw [hk]; decide)]
-    exact withdrawal_moots_starts s e hk hw w hm hep hg
   · intro s e hk hg
     rw [broken_kind (by rw [hk]; decide)]
     exact stale_agent_available_is_quiet s e hk hg

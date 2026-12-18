@@ -89,7 +89,8 @@ def AttestationsSettled (st A : Stepping) : Prop :=
   ∃ m, A.effects = st.effects ++ m ∧
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-         (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+         ((waitsAttestation (st.s.tasks.getD j default) = true ∨
+           implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
@@ -396,6 +397,18 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   show B.s.attests = A.s.attests
   rw [hB]
 
+/-- Where nothing is held at its retro, the later passes change the tasks only by the carried joins' marks. -/
+theorem later_tasks {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
+    (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
+    (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
+    D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask := by
+  have hBt : B.s.tasks = A.s.tasks := by rw [hB]
+  have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
+  have hCl := lingers_released hK hl hB hC
+  rw [hD.2 hCl, hCB]
+  show B.s.tasks.map SettleKeeps.joinedTask = _
+  rw [hBt]
+
 /-! ### Fixtures -/
 
 /-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
@@ -417,6 +430,30 @@ end SettlePasses
 
 open SettleRules SettleKeeps SettlePasses
 
+/-- The start pass changes nothing where no task of the pass may start. -/
+theorem startReady_of_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, startsReady st.s t = false) :
+    startReady st = st := by
+  unfold startReady
+  split
+  · rfl
+  · have : ∀ (l : List Task), (∀ t ∈ l, t ∈ st.s.tasks) → l.foldl (startOne st.s) st = st := by
+      intro l
+      induction l with
+      | nil => intro _; rfl
+      | cons t l ih =>
+        intro hl
+        rw [List.foldl_cons]
+        have hb : startOne st.s st t = st := by unfold startOne; simp [h t (hl t List.mem_cons_self)]
+        rw [hb]
+        exact ih fun u hu => hl u (List.mem_cons_of_mem _ hu)
+    exact this _ fun _ hm => hm
+
+/-- The start pass changes nothing where no task waits for its needs before its first step. -/
+theorem startReady_read {st : Stepping} (h : ∀ t ∈ st.s.tasks, t.«at» ≠ 0 ∨ t.needs = []) : startReady st = st :=
+  startReady_of_none fun t ht => by
+    unfold startsReady
+    rcases h t ht with h0 | h0 <;> simp [h0]
+
 /-! ## A `Settle` -/
 
 /--
@@ -424,16 +461,20 @@ doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: wha
 event's time, `OpenRuns` and the settings); then each open run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input returns to
-its last implementation step (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states). Each pass works
-on the stepping the pass before it left, and the `Settle`'s state and effects are the last one's.
+is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
+task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
+(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
+task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
+states); then each task that waits for its needs and may start starts at its first step (`startReady`, LEGION's rule of
+2026-12-17 23:11Z, item 2, the spec's R7). Each pass works on the stepping the pass before it left, and the
+`Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ settle s t = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
@@ -446,30 +487,29 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ f s e = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧ f s (NewSettle t) = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
   simp [step, NewSettle, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+    EventAwaitAgent]
 
 /-- The copy's `step` answers every event of kind `Settle` with `settle` at the event's time, reading no other field. -/
 theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
-  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
@@ -481,21 +521,46 @@ theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : r
   rw [returnLacking_eq]
   simp [h]
 
-/-- The return pass takes no task that neither passed nor runs. -/
+/-- The return pass takes no task that neither passed nor runs, and rejoins none. -/
 theorem returnsLacking_state {s : State} {t : Task} (hp : t.state ≠ TaskPassed) (hr : t.state ≠ TaskRunning) :
-    returnsLacking s t = false := by
+    returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have h1 : (t.state == TaskPassed) = false := by simpa using hp
   have h2 : (t.state == TaskRunning) = false := by simpa using hr
-  unfold returnsLacking
+  unfold returnsLacking rejoinsUnread
   simp [h1, h2]
 
-/-- The return pass takes no task no read of whose own current head stands. -/
-theorem returnsLacking_unread {s : State} {t : Task} (h : ownHeadCovered t = false) : returnsLacking s t = false := by
-  unfold returnsLacking readLacksInput
-  simp [h]
+/-- A task that reads no implementation input holds every attestation head its read must hold. -/
+theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :
+    containsAttestationHeads s t = true := by
+  have hfold : ∀ l : List Attestation,
+      List.foldl (fun (_ : Option Bool × Unit) (_ : Attestation) => ((none : Option Bool), ())) (none, ()) l =
+        (none, ()) := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons _ _ ih => simpa using ih
+  unfold containsAttestationHeads
+  simp [h, hfold]
 
-/-- The return pass changes nothing where it returns no task. -/
-theorem returnLacking_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, returnsLacking st.s t = false) :
+/-- The return pass takes a task whose own current head is read, whose join is current and that reads no
+implementation input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's
+decisions of 2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read
+is due and cannot be asked. -/
+theorem returnsLacking_read {s : State} {t : Task} (hc : ownHeadCovered t = true)
+    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
+    returnsLacking s t = false ∧ rejoinsUnread s t = false := by
+  have hl : readLacksInput s t = false := by
+    unfold readLacksInput
+    simp [hj, containsAttestationHeads_of_noInputs hi]
+  have hu : unreadable s t = false := by
+    unfold unreadable
+    simp [hc]
+  unfold returnsLacking rejoinsUnread
+  simp [hl, hu]
+
+/-- The return pass changes nothing where it returns and rejoins no task. -/
+theorem returnLacking_none {st : Stepping}
+    (h : ∀ t ∈ st.s.tasks, returnsLacking st.s t = false ∧ rejoinsUnread st.s t = false) :
     returnLacking st = st := by
   rw [returnLacking_eq]
   split
@@ -503,13 +568,31 @@ theorem returnLacking_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, returnsLac
   · refine forIn_invariant_mem st.s.tasks st _ (fun p => p = st) rfl ?_
     intro t ht p hp
     subst hp
-    simp only [lackingStep, h t ht, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    simp only [lackingStep, (h t ht).1, (h t ht).2, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     rfl
 
-/-- The return pass changes nothing where no read of a task's own current head stands. -/
-theorem returnLacking_unread {st : Stepping} (h : ∀ t ∈ st.s.tasks, ownHeadCovered t = false) :
-    returnLacking st = st :=
-  returnLacking_none fun t ht => returnsLacking_unread (h t ht)
+/-- The return pass changes nothing where each task's own current head is read, its join current and it reads no
+implementation input, or it neither passed nor waits for attestation. -/
+theorem returnLacking_read {st : Stepping}
+    (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ joinedCurrent st.s.tasks t = true ∧
+      implementationInputs st.s.tasks t = []) ∨
+      t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ waitsAttestation t ≠ true)) :
+    returnLacking st = st := by
+  refine returnLacking_none fun t ht => ?_
+  rcases h t ht with ⟨hc, hj, hi⟩ | ⟨hp, hw⟩
+  · exact returnsLacking_read hc hj hi
+  · have h1 : (t.state == TaskPassed) = false := by simpa using hp
+    have h2 : (t.state == TaskRunning && waitsAttestation t) = false := by
+      rcases hw with hw | hw
+      · simp [show (t.state == TaskRunning) = false by simpa using hw]
+      · simp [show (waitsAttestation t) = false by simpa using hw]
+    have h3 : (t.state == TaskRunning && waitsAttestation t && merges t) = false := by
+      rw [h2, Bool.false_and]
+    constructor
+    · unfold returnsLacking
+      simp [h1, h3]
+    · unfold rejoinsUnread
+      simp [h1]
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

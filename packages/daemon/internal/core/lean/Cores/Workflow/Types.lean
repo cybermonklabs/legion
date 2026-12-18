@@ -219,7 +219,17 @@ structure Task where
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
+  pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task's last passed head is an ancestor of the head of the issue's base branch, from the ancestry read the
+  engine makes for attestation (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7: "a task whose work is already on
+  main"). With the task's own pull request merged to main, the facts `onMain` reads. -/
+  passedHeadOnMain : Bool := false
+  /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`):
+  the pull request a merge of this task takes (LEGION, 2026-12-17 23:11Z: each merging task merges on its own pull
+  request, and the core decides each merge from it). -/
+  pullRepo : String := ""
+  pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -314,8 +324,13 @@ structure Owe where
   fromAgentWait : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
+agents that step holds. The place is read where a start asks under which agent its own open run works
+(`startIdentity`, `Step.lean`): a run admitted before the upgrade that moved a cross-role step onto its own role's
+claim keeps the agent-named claim it was stored with. -/
 structure AgentOccupant where
   task : String
+  place : Int64
   agent : String
   claimAgent : String
   childrenHeld : Bool
@@ -364,7 +379,9 @@ structure State where
   generation : Int64
   owner : String
   lingers : Bool
-  mergerOwed : Bool
+  /-- The tasks whose merge waits for its merger's completion, sorted: one per merging task (LEGION, 2026-12-17
+  23:11Z: each merging task has its own merge). -/
+  mergerOwed : List String
   receipts : List MergerReceipt
   attests : Bool
   evidence : List Attestation
@@ -405,15 +422,19 @@ def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
 def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
-def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
 
-/-- `workflow.StartPlace`: the task and place a start runs again. -/
+/-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
+more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
+`entry` and `role`, that run's entry and role; `entry` 0 and `role` "" for a start of an entry no run of the place
+holds. -/
 structure StartPlace where
   task : String
   place : Int64
+  entry : Int64 := 0
+  role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Write`. -/
@@ -484,7 +505,6 @@ structure Event where
   point : WorkPoint
   pullRequest : PullRequestEvent
   agentGeneration : Int64 := 0
-  agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
   deriving DecidableEq, Repr, Inhabited
@@ -520,10 +540,6 @@ def NewAgentAvailable (at_ : Core.Time) (generation : Int64) : Event :=
   { kind := EventAgentAvailable, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, agentGeneration := generation }
 
-def NewAgentWaitsWithdrawn (at_ : Core.Time) (generation : Int64) (by_ : Core.Withdrawal) : Event :=
-  { kind := EventAgentWaitsWithdrawn, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default, agentGeneration := generation, agentWithdrawal := by_ }
-
 /-- `workflow.NewSettle`. -/
 def NewSettle (at_ : Core.Time) : Event :=
   { kind := EventSettle, «at» := at_, report := default, effect := 0, point := default,
@@ -538,6 +554,11 @@ def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
 def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
+
+/-- `workflow.NewSettleStartAgain`: the settle before a start that runs `entry` again at `place`, in `role`. -/
+def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
+  { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place, entry, role } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
@@ -635,7 +656,9 @@ structure ReadInputs where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Join` (`attest.go`). -/
+/-- `workflow.Join` (`attest.go`). `movedBack` is the start's move back that the join holds until it is made
+(`record.WaitedStart`'s `StartMovedBack`, which the engine's join end writes to the step's run entry): a core start of
+a task that ran before (a restart, Pass above 0) moves it back (LEGION's rule of 2026-12-18 on the restart). -/
 structure Join where
   task : String
   attempt : Int64
@@ -645,6 +668,7 @@ structure Join where
   «from» : Phase
   reason : String
   carried : Bool := false
+  movedBack : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Message` (`review.go`). -/

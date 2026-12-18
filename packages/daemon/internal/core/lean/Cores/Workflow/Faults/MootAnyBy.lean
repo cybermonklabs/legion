@@ -39,18 +39,37 @@ theorem unchanged :
     ((step heldAndOwed heldAgain).2.getD 0 default).moot.kind = ObligationStep := by
   decide +kernel
 
+/-- The hand-off enters task `a` only at the place of the start it hands over, never at the place after the owed
+task's: so no attestation wait answers for the moot. -/
+theorem not_entered_after (o : Owed) (ho : o ∈ heldAndOwed.owed) :
+    ¬ C5Frames.EnteredByEvent heldAndOwed heldAgain o.task (o.place + 1) := by
+  have hl : heldAndOwed.owed = [owedAt 2 Implementer "i"] := by decide +kernel
+  rw [hl, List.mem_singleton] at ho
+  subst ho
+  have hk : heldAgain.kind = EventAwaitAgent := by decide +kernel
+  rintro (⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, -, hp, -⟩ | ⟨h, -⟩)
+  · rw [hk] at h; exact absurd h (by decide)
+  · rw [hk] at h; exact absurd h (by decide)
+  · rcases h with h | ⟨h, -⟩ <;> rw [hk] at h <;> exact absurd h (by decide)
+  · exact absurd hp (by decide +kernel)
+  · rw [hk] at h; exact absurd h (by decide)
+
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hno : ∀ g ∈ (step heldAndOwed heldAgain).2,
       ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin ∨
          g.kind = EffectTakeMerge) := by decide +kernel
-  obtain ⟨-, ⟨o, -, -, ⟨-, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
+  obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
     h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
       (by decide +kernel)
-  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hbase, -⟩, -⟩ | ⟨hen, -⟩
     · exact hno g hg ((hk.imp (fun h => h.1) (fun h => h.1)).imp id Or.inl)
     · exact hno g hg (Or.inr (Or.inr hk))
-    · exact absurd hbase.1 (by decide +kernel)
+    · exact absurd hbase ((by decide +kernel : ∀ t ∈ heldAndOwed.tasks, t.pullState ≠ PullRequestMerged) t ht)
+    · rcases hoo with hoo | ⟨g, hg, hk, -⟩
+      · exact not_entered_after o hoo (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
+      · have hks : ∀ g ∈ (step heldAndOwed heldAgain).2, g.kind = EffectMoot := by decide +kernel
+        rcases hk with hk | hk <;> rw [hks g hg] at hk <;> exact absurd hk (by decide)
   · exact absurd hb (by decide +kernel)
   · exact absurd hs (by decide +kernel)
 

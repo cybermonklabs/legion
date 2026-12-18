@@ -4,10 +4,14 @@ namespace Workflow.Faults.MootUnentered
 
 open C5Witness
 
+/-- `a` at its merge place, its own pull request merged into another issue's branch (the merge reads the task's own
+pull request since LEGION's rule of 2026-12-17 23:11Z). -/
 def auditTask : Task :=
   { (default : Task) with
     id := "a"
     «at» := 1
+    pullState := PullRequestMerged
+    pullMergedIntoIssueBase := true
     line := [{ (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 
 def auditOwed : Owed := owedAt 1 Merger "m" "a"
@@ -36,7 +40,9 @@ def step (s : State) (e : Event) : State × List Effect :=
 def auditMoot : Effect := fabricated auditState auditOwed ((Workflow.step auditState auditEvent).1.lastEffect + 1)
 
 def auditStateTake : State :=
-  { auditState with pullRequest.mergedIntoIssueBase := false }
+  { auditState with
+    pullRequest.mergedIntoIssueBase := false
+    tasks := auditing.tasks ++ [{ auditTask with pullMergedIntoIssueBase := false }] }
 
 def fabricatedTake (o : Owed) (id : Core.EffectID) : Effect :=
   { (default : Effect) with
@@ -143,7 +149,8 @@ theorem take_mutant_appends :
 /-- The take-merge cause the statement accepted alone before it asked the event to enter the task: a take-merge of
 `a`'s merging step, of that step's role. -/
 theorem old_accepts_take : MergeTakeCause auditStateTake (stepWithTake auditStateTake auditEvent).2 auditOwed := by
-  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, auditTask, ?_, ?_, ?_, ?_⟩ <;> decide
+  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, { auditTask with pullMergedIntoIssueBase := false }, ?_, ?_, ?_, ?_⟩ <;>
+    decide
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
@@ -155,11 +162,11 @@ theorem mutant_appends :
 
 /-- The merged-into-base cause the statement accepted alone before it asked the event to enter the task. -/
 theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
-  ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
+  ⟨auditTask, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
-theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a") :
-    ¬ C5Frames.EnteredByEvent s auditEvent "a" 1 := by
+theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
+    (place : Int64 := 1) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
   rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact hb h.symm
   · rw [ha] at h; contradiction
@@ -185,10 +192,11 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · rw [hs] at ho; exact List.mem_singleton.mp ho
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
-    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩⟩ | ⟨h1, -⟩
+    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
-    · exact not_entered st ha hb (hen hd)
-    · exact not_entered st ha hb (hen hd)
+    · exact not_entered st ha hb _ (hen hd)
+    · exact not_entered st ha hb _ (hen hd)
+    · exact not_entered st ha hb _ (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
 

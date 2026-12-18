@@ -30,7 +30,7 @@ the copy refuses it again. -/
 theorem refusal_changes_a_later_report :
     ¬ RepeatsReceipt verifying refusedMerger ∧
     RepeatsReceipt (poisonReceipt verifying (NewReport 200 refusedMerger)).1 refusedMerger ∧
-    (poisonReceipt verifying (NewReport 200 refusedMerger)).1.mergerOwed = true ∧
+    (poisonReceipt verifying (NewReport 200 refusedMerger)).1.mergerOwed = ["a"] ∧
     step (poisonReceipt verifying (NewReport 200 refusedMerger)).1 (NewReport 300 refusedMerger) =
       ((poisonReceipt verifying (NewReport 200 refusedMerger)).1, []) ∧
     (step (step verifying (NewReport 200 refusedMerger)).1 (NewReport 300 refusedMerger)).2 ≠ [] := by

@@ -125,8 +125,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
+    if r.role == Merger && (stands == Verifying || stands == Done) && s.mergerOwed.contains t.id then
+      st := { st with s.mergerOwed := s.mergerOwed.erase t.id }
       st := mergerCompleted st r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
@@ -198,9 +198,9 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  if step.phase == Merging && takesMergeAtMove st.s then
+  if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -212,10 +212,10 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     report := carried, reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     let effect : Effect := { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+      merge := { repo := t.pullRepo, number := t.pullNumber } }
     st := (emit st effect).2
   return st
 
@@ -242,7 +242,7 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
 def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
     Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (held, st) := passAttested st ti
   if held then
     if !waited then
@@ -298,7 +298,7 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
 
 def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let waited := waitsAttestation (st.s.tasks.getD ti default)
   let (returned, st) := returnAttestedMovedBack st ti carried
   if returned then
     if !waited then
@@ -371,11 +371,11 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
-    if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
@@ -532,8 +532,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
+    if r.role == Merger && (stands == Verifying || stands == Done) && s.mergerOwed.contains t.id then
+      st := { st with s.mergerOwed := s.mergerOwed.erase t.id }
       st := mergerCompleted st r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with

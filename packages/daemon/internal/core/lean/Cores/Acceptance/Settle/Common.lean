@@ -32,14 +32,15 @@ def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ f s t = ((startReady (returnLacking D)).s, (startReady (returnLacking D)).effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
 theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_passes s t hN
 
 /-- The copy's `settle` (Step.lean) with its first pass `p`. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none)))
+  let st := startReady
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none))))
   (st.s, st.effects)
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
@@ -90,8 +91,8 @@ theorem patched_passes {bad out : Stepping} (hb : AttestationsSettled bad out) :
 /-- At `bad` (an input with no effects yet), the planted `settle` runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
+      ((startReady (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (startReady (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) := by
   unfold settleWith
   rw [← hb, patched_bad]
 
@@ -113,7 +114,8 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
     (hF : ∀ j, j < st.s.tasks.length →
       (A.s.tasks.getD j default = st.s.tasks.getD j default ∨
        A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-       (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+       ((waitsAttestation (st.s.tasks.getD j default) = true ∨
+         implements (st.s.tasks.getD j default) = false) ∧
         ((A.s.tasks.getD j default).wait = WaitAttestation ∨
          ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                   (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))))

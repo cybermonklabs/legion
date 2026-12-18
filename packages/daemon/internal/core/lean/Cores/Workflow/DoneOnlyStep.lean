@@ -149,7 +149,7 @@ theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [closeOwed_eq]
     exact NoNew.same (NoNew.refl hN [] t) rfl rfl
   | keep _ _ _ ih => exact NoNew.keepAttestations ih
-  | merger _ _ ih =>
+  | merger _ _ _ ih =>
     unfold mergerCompleted
     dsimp only
     rw [emit_eq]
@@ -284,7 +284,7 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     exact doneOut_refuse ha hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    exact doneOut_refuse ha (kd_ite (KeepsDone.emit hk) (KeepsDone.owe hk))
+    exact doneOut_refuse ha (kd_ite (kd_ite (KeepsDone.emit hk) (KeepsDone.owe hk)) hk)
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact doneOut_refuseSpent ha hk
@@ -312,15 +312,6 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step)
 
-theorem doneOut_agentWaitsWithdrawn (s : State) (at_ : Core.Time) (g : Int64) (by_ : Core.Withdrawal)
-    (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (agentWaitsWithdrawn s at_ g by_) := by
-  unfold agentWaitsWithdrawn
-  split
-  · exact doneOut_same hN []
-  · simp only [Id.run_bind]
-    refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
-    repeat' kd_step
-
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -333,29 +324,20 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
          repeat' kd_step)
 
+/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
+three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
 theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (awaitAgent s t start) := by
-  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-        Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
-      (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
-      (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), t) f)).1 = some r → r = (s, []) := by
-    intro f r hf hr
-    rcases forIn_none_or s.agentWaiters t (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
-  unfold awaitAgent
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact doneOut_same hN []
-    | (rename_i r hr
-       have hrs := key _ r (fun w b => by
-         dsimp only [Id.run, pure, bind]
-         repeat' split
-         all_goals dsimp only [ForInStep.value]
-         all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
-       subst hrs
-       exact doneOut_same hN [])
-    | (refine doneOut_keeps (a := { s, effects := [], «at» := t }) (NoNew.refl hN [] t) ?_
-       repeat' kd_step)
+  have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
+      EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
+    have h := EnterOK.fresh_ref (E := []) (t := t) hN start.task
+    rwa [hti] at h
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
+    rw [h]
+  · exact doneOut_same hN []
+  · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1))
+  · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
+      (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
@@ -372,25 +354,22 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
-  by_cases h5 : (e.kind == EventAgentWaitsWithdrawn) = true
-  · simp only [h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte]
-    exact doneOut_agentWaitsWithdrawn _ _ _ _ hN
   by_cases h7 : (e.kind == EventAwaitAgent) = true
-  · simp only [h1, h2, h3, h4, h5, h7, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_awaitAgent _ _ _ hN
   by_cases h8 : (e.kind == EventSettle) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
+    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.startReady (KeepsDone.returnLacking (KeepsDone.joinCarried
+      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.endOverRuns (KeepsDone.refl _ hN))
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_same hN []
 
 /-! ## The statement -/

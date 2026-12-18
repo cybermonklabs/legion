@@ -4,8 +4,8 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance (B3, the taken half): a valid report that moves nothing and clears `MergerOwed` is refused
 
-doc.go rule 17 changes MergerOwed only at the merger's completion in verifying. `Stays` (clause 16's outcome for a
-valid report that moves nothing) states the whole output state as rule 17's taken state (`TakenState`), so
+doc.go rule 17 changes MergerOwed only at the merger's completion in verifying or done. `Stays` (clause 16's outcome for
+a valid report that moves nothing) states the whole output state as rule 17's taken state (`TakenState`), so
 `mergerOwed` and `receipts` keep their values.
 
 `twoTasks`: task `a` verifies, its merger owed (`Witness.verifying`); task `b` is at its tester's step. `broken` is
@@ -30,12 +30,12 @@ def stillB : Report := { tester "" with key := "tester-b", task := "b", entry :=
 def e0 : Event := NewReport 200 stillB
 
 def broken (s : State) (e : Event) : State × List Effect :=
-  if s = twoTasks ∧ e = e0 then ({ (step s e).1 with mergerOwed := false }, (step s e).2) else step s e
+  if s = twoTasks ∧ e = e0 then ({ (step s e).1 with mergerOwed := [] }, (step s e).2) else step s e
 
 /-- The case: `b`'s tester's report is valid and moves nothing; the plan does not attest; the issue waits for its
 merger; the report spends its key. -/
 theorem case_facts : Valid twoTasks stillB ∧ Still twoTasks 200 stillB ∧ twoTasks.attests = false ∧
-    twoTasks.mergerOwed = true ∧ (step twoTasks e0).1.applied ≠ twoTasks.applied := by
+    twoTasks.mergerOwed = ["a"] ∧ (step twoTasks e0).1.applied ≠ twoTasks.applied := by
   decide +kernel
 
 theorem broken_other {s : State} {e : Event} (h : ¬ (s = twoTasks ∧ e = e0)) : broken s e = step s e := by
@@ -45,15 +45,15 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
   have hc := h.at twoTasks 200 stillB
   have hb : broken twoTasks (NewReport 200 stillB) =
-      ({ (step twoTasks e0).1 with mergerOwed := false }, (step twoTasks e0).2) := by
+      ({ (step twoTasks e0).1 with mergerOwed := [] }, (step twoTasks e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
-  have hm : false = twoTasks.mergerOwed := congrArg State.mergerOwed hs
+  have hm : [] = twoTasks.mergerOwed := congrArg State.mergerOwed hs
   rw [case_facts.2.2.2.1] at hm
-  exact Bool.false_ne_true hm
+  exact absurd hm (by simp)
 
 theorem satisfies_c5 : Transport.AllC5 broken := by
   refine Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))

@@ -20,8 +20,10 @@ the key then names the older head; the copy's writer of a report's read, `keepAt
 `finishAttested_reads_own_head` states it over every stepping, for `finishAttested`, the settle's finish and the only
 maker of done tasks that do not merge in any step (`done_only_through_attestation`, DoneOnlyStep.lean):
 every task it makes done reads `ReadFound` in its output. `gate_opens_on_own_head_read` states it for the merge's gate,
-which attests the task that merges. `Faults/MergedHeadProves.lean` plants the copy before the fix, which takes a merged
-pull request for the read, and `Witnesses/OwnHeadRead.lean` holds #9982's table on the copy's step.
+which attests the task that merges, but for a task whose own pull request merged to main, which stands as merged at its
+gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). `Faults/MergedHeadProves.lean`
+plants the copy before the fix, which takes a merged pull request for the read, and `Witnesses/OwnHeadRead.lean` holds
+#9982's table on the copy's step.
 -/
 
 namespace Workflow
@@ -275,10 +277,14 @@ theorem finishAttested_reads_own_head : FinishesOnOwnHeadRead finishAttested := 
 
 /-- The merge's gate (doc.go lines 562-569), which attests the task that merges: where the copy's `mergeAttested` lets
 the task at `ti` through, that task, as the gate reads it after the finish, has a read of its own current head
-standing, which found every input its attesters need. -/
+standing, which found every input its attesters need, or its work is on main (`onMain`: its own pull request merged to
+main, or its last passed head an ancestor of the base branch's head): it stands as merged at its gate (LEGION's
+decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105; "on main" as LEGION's decisions of 23:45Z and
+2026-12-18 00:51Z have it), the one case in which work on main lets a task through the gate. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
-    ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
-  readFound_of_complete ((gate_iff st ti).1 h).2
+    onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
+      ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
+  ((gate_iff st ti).1 h).2.imp id readFound_of_complete
 
 /-- #9982's third case as the finish's input: the read of `head-c` found `a`. -/
 def holdingCase : Stepping :=

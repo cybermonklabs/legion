@@ -303,7 +303,8 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
   obtain ⟨entry, ran⟩ := er
   dsimp only
   refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
-  exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
+  exact frame_of_set { t with state := if othersMerged st.s.tasks t then TaskVerifying else TaskDone } rfl hid rfl
+    rfl ⟨[], by simp⟩
 
 theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
@@ -509,7 +510,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+  if st.s.attests && isStepPlace t t.«at» && !waitsAttestation t && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
@@ -549,7 +550,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+  if st.s.attests && isStepPlace t t.«at» && !waitsAttestation t && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
@@ -567,9 +568,8 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
     recordThen st ti k = k (passRecorded st ti).1 (passRecorded st ti).2 := by
   unfold recordThen passRecorded
   dsimp only
-  split
-  · split <;> split <;> split <;> rfl
-  · rfl
+  repeat' split
+  all_goals rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
     passAttested st ti = recordThen st ti (passGate st ti (lastStepOf (st.s.tasks.getD ti default))) := by
@@ -612,12 +612,16 @@ theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
   generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M
   rfl
 
-theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttestation st j) := by
+theorem frame_waitAttestation (st : Stepping) (j : Nat) (w : String := WaitAttestation) :
+    Frame j st (waitAttestation st j w) := by
   unfold waitAttestation
   dsimp only
   split
-  · exact ((same_forgetRunningAgent st (st.s.tasks.getD j default).id).whole.frame j).trans
-      (frame_set _ _ _ (by rw [forgetRunningAgent_tasks]))
+  · have hS := (same_mootOwed st (fun o => o.task == (st.s.tasks.getD j default).id &&
+      o.place == (st.s.tasks.getD j default).«at» &&
+      o.role == (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.role)
+      Core.EntrySuperseded).trans (same_forgetRunningAgent _ (st.s.tasks.getD j default).id)
+    exact (hS.whole.frame j).trans (frame_set _ _ _ (by rw [hS.1]))
   · exact Frame.refl _ _
 
 theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
@@ -655,7 +659,7 @@ theorem passGate_held {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Boo
       unfold waitAttestation
       dsimp only
       split
-      · simp only [putTask, forgetRunningAgent_tasks, getD_set_self hl]
+      · simp only [putTask, forgetRunningAgent_tasks, mootOwed_tasks, getD_set_self hl]
         refine ⟨?_, fun hs => ?_⟩
         · first | trivial | rfl
         · rw [hMj.of_ne hs]; exact hs
@@ -884,7 +888,7 @@ passed, so no later pass makes it done), or ended its step or asked it to rejoin
 def Moved (st0 x : Stepping) (m : List Effect) (j : Nat) : Prop :=
   x.s.tasks.getD j default = st0.s.tasks.getD j default ∨
   x.s.tasks.getD j default = { st0.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-  (((st0.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st0.s.tasks.getD j default) = false) ∧
+  ((waitsAttestation (st0.s.tasks.getD j default) = true ∨ implements (st0.s.tasks.getD j default) = false) ∧
    (((x.s.tasks.getD j default).wait = WaitAttestation ∧ (x.s.tasks.getD j default).state ≠ TaskPassed) ∨
     ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st0.s.tasks.getD j default).id) ∨
              (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id)))
@@ -958,7 +962,7 @@ theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S 
 theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
     (hS : ∀ k, DoneOrSame (st0.s.tasks.getD k default) (S.getD k default))
     (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hr : (S.getD n default).state = TaskRunning) (hw : (S.getD n default).wait = WaitAttestation)
+    (hr : (S.getD n default).state = TaskRunning) (hw : waitsAttestation (S.getD n default) = true)
     (c : Handoff) (e : Notice) (w : StepRecord) (hwt : w.task = (S.getD n default).id) :
     Inv st0 S (n + 1) (moveOn x n c e w) := by
   obtain ⟨hF, hm⟩ := moveOn_frame x n c e w hn hN
@@ -966,9 +970,8 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     rcases hS n with h0 | ⟨-, h0⟩
     · exact h0
     · rw [h0] at hw
-      have hne : ("" : String) ≠ WaitAttestation := by decide
-      exact absurd hw hne
-  have hpre : (st0.s.tasks.getD n default).wait = WaitAttestation := by rw [← hT]; exact hw
+      simp [waitsAttestation, WaitAttestation, WaitReturned] at hw
+  have hpre : waitsAttestation (st0.s.tasks.getD n default) = true := by rw [← hT]; exact hw
   have hx : x.s.tasks.getD n default = S.getD n default :=
     (h.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
   refine h.step hF fun m l hl _ => Or.inr (Or.inr ⟨Or.inl hpre, ?_⟩)
@@ -979,10 +982,11 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     subst hll
     exact Or.inr ⟨f, List.mem_append_right _ hf, Or.inl ⟨hk, by rw [ht, hwt, hT]⟩⟩
 
-theorem guard_bools {s w : String} {c d : Bool}
-    (h : ¬ (s != TaskRunning || w != WaitAttestation || c || d) = true) : s = TaskRunning ∧ w = WaitAttestation := by
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-  exact ⟨h.1.1.1, h.1.1.2⟩
+theorem guard_bools {s : String} {t : Task} {c d : Bool}
+    (h : ¬ (s != TaskRunning || !waitsAttestation t || c || d) = true) :
+    s = TaskRunning ∧ waitsAttestation t = true := by
+  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1, by simpa using h.1.1.2⟩
 
 theorem endingOf_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
     (endingOf s t p row entry).2.task = t.id := by
@@ -1036,7 +1040,7 @@ theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers =
 theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved st0 x m j) :
     x.s.tasks.getD j default = st0.s.tasks.getD j default ∨
     x.s.tasks.getD j default = { st0.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-    (((st0.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st0.s.tasks.getD j default) = false) ∧
+    ((waitsAttestation (st0.s.tasks.getD j default) = true ∨ implements (st0.s.tasks.getD j default) = false) ∧
      ((x.s.tasks.getD j default).wait = WaitAttestation ∨
       ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st0.s.tasks.getD j default).id) ∨
                (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id))) := by
@@ -1089,7 +1093,7 @@ theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     ∃ m, out.effects = st.effects ++ m ∧
       ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
            out.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-           (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+           ((waitsAttestation (st.s.tasks.getD j default) = true ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) := by
@@ -1109,7 +1113,7 @@ theorem settle_moves_false_dup :
       ∃ m, out.effects = st.effects ++ m ∧
         ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
              out.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-             (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+             ((waitsAttestation (st.s.tasks.getD j default) = true ∨ implements (st.s.tasks.getD j default) = false) ∧
               ((out.s.tasks.getD j default).wait = WaitAttestation ∨
                ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                         (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) := by

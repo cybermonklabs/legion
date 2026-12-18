@@ -195,7 +195,7 @@ theorem forIn_bad {α : Type} [Inhabited α] (l : List α) (bad : α → Bool) :
 /-- What `attesterCovered`'s inner loop refuses an input for. -/
 def coverBad (s : State) (X : Task) (p : Int64) (id : String) : Bool :=
   !(evidenceOf s.evidence id X.id p).snd || (taskOf s.tasks id).fst.passedHead == "" ||
-    id != X.id && !stepsPassed (taskOf s.tasks id).fst ||
+    id != X.id && !inputPassed (taskOf s.tasks id).fst ||
     (evidenceOf s.evidence id X.id p).fst.sourceHead != (taskOf s.tasks id).fst.passedHead ||
     (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass ||
     (evidenceOf s.evidence id X.id p).fst.readHead == ""

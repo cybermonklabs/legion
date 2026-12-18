@@ -81,7 +81,9 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
     record := row.record, commit := row.commit }
 
 /-- doc.go:670-672: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:555-566) from the state where
-PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. -/
+PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. The
+move into T's merge reads T's own pull request, which the loader reads with T (the event's pull request is T's own,
+`Own`, and the event's fact wrote its row first). -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
   let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row)

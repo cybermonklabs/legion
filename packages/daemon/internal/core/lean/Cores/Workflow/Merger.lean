@@ -21,10 +21,15 @@ def newestReceipt (receipts : List MergerReceipt) (claim commit : String) : Merg
       newest := receipt
   return newest
 
+/-- A merger's repeat of a completion taken in this generation. The task stands verifying, or done at the merge that
+ended it where another merging task had not merged (LEGION's rule of 2026-12-17 23:11Z: a merge ends its task, not the
+issue). -/
 def recoversByReceipt (s : State) (r : Report) : Bool :=
   let (ti, found) := taskIndex s.tasks r.task
+  let t := s.tasks.getD ti default
   let g := (newestReceipt s.receipts r.claim r.commit).generation
-  r.serving == 0 && r.role == Merger && found && standing (s.tasks.getD ti default) == Verifying && g != 0 &&
+  r.serving == 0 && r.role == Merger && found &&
+    (standing t == Verifying || standing t == Done && t.line.any (fun step => step.phase == Merging)) && g != 0 &&
     g == s.generation
 
 def noRunWords (issue : String) (generation : Int64) (p : Phase) (holds : String) : String :=

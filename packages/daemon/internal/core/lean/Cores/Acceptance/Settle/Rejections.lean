@@ -80,8 +80,10 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=
     returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
+  have hD1 : startReady D = D :=
+    startReady_of_none fun t ht => by unfold startsReady; simp [hts t ht, TaskDone, TaskRunning]
   have hT : ((settleWith id completeCase.s 0).1.tasks.getD 0 default).state = TaskPassed := by decide +kernel
-  rw [hS, hD0] at hT
+  rw [hS, hD0, hD1] at hT
   have := hDt.symm.trans hT
   exact absurd this (by decide)
 

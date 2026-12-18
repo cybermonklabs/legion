@@ -102,7 +102,7 @@ theorem w1_revokes_its_done_input :
     failedOf (failBase w1 200 w1Report) (Case.index w1 w1Report) = ["a"] ∧
     revocable (taskIn w1 "a") = true ∧
     (taskIn w1Out.1 "b").«at» = 2 ∧ (taskIn w1Out.1 "b").state = TaskRunning ∧
-    (taskIn w1Out.1 "b").wait = WaitAttestation ∧ (taskIn w1Out.1 "b").pass = 0 ∧
+    (taskIn w1Out.1 "b").wait = WaitReturned ∧ (taskIn w1Out.1 "b").pass = 0 ∧
     owedAt w1Out.2 "b" 2 = (false, false) ∧ owedAt w1Out.2 "a" 1 = (true, false) ∧
     (taskIn w1Out.1 "a").state = TaskRunning ∧ (taskIn w1Out.1 "a").«at» = 1 ∧ (taskIn w1Out.1 "a").pass = 1 ∧
     w1Out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
@@ -151,7 +151,7 @@ theorem w2_revokes_both_done_inputs :
     failedOf (failBase (integrationOverDone TaskDone) 200 tReport) (Case.index (integrationOverDone TaskDone) tReport) =
       ["a", "c"] ∧
     (taskIn w2Out.1 "t").«at» = 1 ∧ (taskIn w2Out.1 "t").state = TaskRunning ∧
-    (taskIn w2Out.1 "t").wait = WaitAttestation ∧ (taskIn w2Out.1 "t").pass = 0 ∧ owedAt w2Out.2 "t" 1 = (false, false) ∧
+    (taskIn w2Out.1 "t").wait = WaitReturned ∧ (taskIn w2Out.1 "t").pass = 0 ∧ owedAt w2Out.2 "t" 1 = (false, false) ∧
     (taskIn w2Out.1 "a").state = TaskRunning ∧ (taskIn w2Out.1 "a").pass = 1 ∧
     (taskIn w2Out.1 "c").state = TaskRunning ∧ (taskIn w2Out.1 "c").pass = 1 ∧
     owedAt w2Out.2 "a" 1 = (true, false) ∧ owedAt w2Out.2 "c" 1 = (true, false) ∧
@@ -169,7 +169,7 @@ theorem passed_and_done_inputs_return :
       (failTask (integrationOverDone TaskPassed) 200 tReport).«at» ≠ [] ∧
     failedOf (failBase (integrationOverDone TaskPassed) 200 tReport)
       (Case.index (integrationOverDone TaskPassed) tReport) = ["a", "c"] ∧
-    (taskIn controlOut.1 "t").wait = WaitAttestation ∧
+    (taskIn controlOut.1 "t").wait = WaitReturned ∧
     (taskIn controlOut.1 "c").state = TaskRunning ∧ (taskIn controlOut.1 "c").«at» = 1 ∧
     (taskIn controlOut.1 "a").state = TaskRunning ∧ (taskIn controlOut.1 "a").«at» = 1 ∧
     controlOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep] ∧

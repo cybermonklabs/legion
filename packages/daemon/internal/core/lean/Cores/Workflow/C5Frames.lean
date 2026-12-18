@@ -29,17 +29,20 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- A task's identity and line come from the input, unless it is the empty task a lookup that finds nothing
-answers (`List.getD _ _ default`): empty line, empty id. -/
+/-- A task's identity, line and own pull request's merge come from the input, unless it is the empty task a lookup
+that finds nothing answers (`List.getD _ _ default`): empty line, empty id. No step writes a task's own pull request;
+a merge reads it (LEGION's rule of 2026-12-17 23:11Z). -/
 def Linked (s : State) (t : Task) : Prop :=
-  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
+  t.line = [] ∧ t.id = "" ∨
+    ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ original.pullState = t.pullState ∧
+      original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
 theorem lines_refl (s : State) : LinesFrom s s.tasks := by
   intro t ht
-  exact Or.inr ⟨t, ht, rfl, rfl⟩
+  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl⟩
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
     Linked s (tasks.getD i default) := by
@@ -57,10 +60,11 @@ theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
   · exact ht
 
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
-    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
-  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl⟩
+    (hid : u.id = t.id) (hline : u.line = t.line) (hps : u.pullState = t.pullState := by rfl)
+    (hpb : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp, hb⟩
   · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
-  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp.trans hps.symm, hb.trans hpb.symm⟩
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -75,11 +79,23 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, -, -⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+
+/-- `linked_merging` with the merge of the task's own pull request, which the input task holds. -/
+theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s t)
+    (hm : (stepAt t place).1.phase = Merging) :
+    ∃ original ∈ s.tasks, original.id = t.id ∧
+      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
+      original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp, hb⟩
+  · unfold stepAt at hm
+    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
+  · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
+    exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs], hp, hb⟩
 
 /-- Two tasks of a list with distinct ids and one id are one task. -/
 theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
@@ -97,7 +113,7 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
-  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl⟩
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl, -, -⟩
   · exact absurd (hid.trans h0) (hn.2 T hT)
   · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
     subst hTo
@@ -135,7 +151,7 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      target.wait = WaitAttestation ∧ place = target.«at» + 1
+      waitsAttestation target = true ∧ place = target.«at» + 1
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
@@ -148,8 +164,9 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
     (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at»)
 
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
-head's read lacks an input (`returnLacking`, LEGION's decision of 2026-12-16 22:36Z): any task of the input there,
-where the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
+head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
+(`returnLacking`, LEGION's decisions of 2026-12-16 22:36Z and 2026-12-17 06:33Z): any task of the input there, where
+the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
 statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
 `Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
@@ -179,8 +196,9 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks and its returns of passed tasks
+whose own head's read lacks an input. A `Settle`'s start of a task enters no place: it asks the task's join
+(`StartJoinedByEvent`, LEGION's rule of 2026-12-18 agreed with the coordinator). -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -190,6 +208,12 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place)
+
+/-- A `Settle` can start a task of the input (`startReady`, LEGION's rule of 2026-12-17 23:11Z, item 2, the spec's R7):
+its start asks the task's join and withdraws the starts still owed to it. It reads no need, so it is exact only
+together with the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` starts. -/
+def StartJoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
+  e.kind = EventSettle ∧ ∃ t ∈ s.tasks, t.id = task
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

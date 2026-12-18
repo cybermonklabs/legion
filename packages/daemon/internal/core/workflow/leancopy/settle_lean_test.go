@@ -13,7 +13,7 @@ var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
 	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns", "Workflow.Ok.releaseHeldRetro",
 	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
-	"Workflow.run_end_coverage")
+	"Workflow.run_end_coverage", "Workflow.await_agent_opens_at_most_one", "Workflow.await_agent_free_coverage")
 
 func TestLean_endOverRuns_pass(t *testing.T) { c5Settle.Check(t, "Workflow.endOverRuns_pass") }
 func TestLean_settle_start_only_ends(t *testing.T) {
@@ -39,6 +39,141 @@ func TestLean_await_agent_again_coverage(t *testing.T) {
 	c5Settle.Check(t, "Workflow.await_agent_again_coverage")
 }
 func TestLean_run_end_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.run_end_coverage") }
+func TestLean_await_agent_opens_at_most_one(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_opens_at_most_one")
+}
+func TestLean_await_agent_free_coverage(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_free_coverage")
+}
+
+var startHandedOff = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartHandedOff",
+	"Workflow.StartHandedOff.free_starts", "Workflow.StartHandedOff.busy_waits",
+	"Workflow.StartHandedOff.busy_twice_opens_one_wait", "Workflow.StartHandedOff.owed_not_checked_again",
+	"Workflow.StartHandedOff.one_live_start", "Workflow.StartHandedOff.stored_claim_waits",
+	"Workflow.StartHandedOff.line_claim_starts")
+
+func TestLean_StartHandedOff_free_starts(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.free_starts")
+}
+func TestLean_StartHandedOff_busy_waits(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.busy_waits")
+}
+func TestLean_StartHandedOff_busy_twice_opens_one_wait(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.busy_twice_opens_one_wait")
+}
+func TestLean_StartHandedOff_owed_not_checked_again(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.owed_not_checked_again")
+}
+func TestLean_StartHandedOff_one_live_start(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.one_live_start")
+}
+func TestLean_StartHandedOff_stored_claim_waits(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.stored_claim_waits")
+}
+func TestLean_StartHandedOff_line_claim_starts(t *testing.T) {
+	startHandedOff.Check(t, "Workflow.StartHandedOff.line_claim_starts")
+}
+
+var startOneDecider = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartOneDecider",
+	"Workflow.no_double_start", "Workflow.no_lost_start", "Workflow.owed_start_not_checked_again")
+
+func TestLean_no_double_start(t *testing.T) { startOneDecider.Check(t, "Workflow.no_double_start") }
+func TestLean_no_lost_start(t *testing.T)   { startOneDecider.Check(t, "Workflow.no_lost_start") }
+func TestLean_owed_start_not_checked_again(t *testing.T) {
+	startOneDecider.Check(t, "Workflow.owed_start_not_checked_again")
+}
+
+var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
+	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
+	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
+	"Workflow.SnapshotFault.snapshot_without_y_breaks")
+
+func TestLean_handoff_decides_one_live_start(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
+}
+func TestLean_handoff_keeps_one_live_start(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.handoff_keeps_one_live_start")
+}
+func TestLean_oneLiveStart_of(t *testing.T) { startAgentExclusive.Check(t, "Workflow.oneLiveStart_of") }
+func TestLean_SnapshotFault_snapshot_with_y_holds(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_with_y_holds")
+}
+func TestLean_SnapshotFault_snapshot_with_y_by_theorem(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_with_y_by_theorem")
+}
+func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
+}
+
+var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
+	"Workflow.StartAgentStep.entered_quiet", "Workflow.StartAgentStep.entered_started",
+	"Workflow.StartAgentStep.move_entry_keeps", "Workflow.StaleEntry.stale_entry_waiting_refused",
+	"Workflow.StaleEntry.stale_entry_attestation_refused", "Workflow.StaleEntry.stale_entry_children_refused",
+	"Workflow.StaleEntry.stale_entry_running_reowes")
+
+func TestLean_StartAgentStep_entered_quiet(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.entered_quiet")
+}
+func TestLean_StartAgentStep_entered_started(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.entered_started")
+}
+func TestLean_StartAgentStep_move_entry_keeps(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StartAgentStep.move_entry_keeps")
+}
+func TestLean_StaleEntry_stale_entry_waiting_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_waiting_refused")
+}
+func TestLean_StaleEntry_stale_entry_attestation_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_attestation_refused")
+}
+func TestLean_StaleEntry_stale_entry_children_refused(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_children_refused")
+}
+func TestLean_StaleEntry_stale_entry_running_reowes(t *testing.T) {
+	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_running_reowes")
+}
+
+var staleEntryReowes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleEntryReowes",
+	"Workflow.Faults.StaleEntryReowes.fires", "Workflow.Faults.StaleEntryReowes.refutes",
+	"Workflow.Faults.StaleEntryReowes.control")
+
+func TestLean_Faults_StaleEntryReowes_fires(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.fires")
+}
+func TestLean_Faults_StaleEntryReowes_refutes(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.refutes")
+}
+func TestLean_Faults_StaleEntryReowes_control(t *testing.T) {
+	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.control")
+}
+
+var startAlwaysWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartAlwaysWaits",
+	"Workflow.Faults.StartAlwaysWaits.fires", "Workflow.Faults.StartAlwaysWaits.control",
+	"Workflow.Faults.StartAlwaysWaits.refutes")
+
+func TestLean_Faults_StartAlwaysWaits_fires(t *testing.T) {
+	startAlwaysWaits.Check(t, "Workflow.Faults.StartAlwaysWaits.fires")
+}
+func TestLean_Faults_StartAlwaysWaits_control(t *testing.T) {
+	startAlwaysWaits.Check(t, "Workflow.Faults.StartAlwaysWaits.control")
+}
+func TestLean_Faults_StartAlwaysWaits_refutes(t *testing.T) {
+	startAlwaysWaits.Check(t, "Workflow.Faults.StartAlwaysWaits.refutes")
+}
+
+var startWhileBusy = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartWhileBusy",
+	"Workflow.Faults.StartWhileBusy.fires", "Workflow.Faults.StartWhileBusy.control",
+	"Workflow.Faults.StartWhileBusy.refutes")
+
+func TestLean_Faults_StartWhileBusy_fires(t *testing.T) {
+	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.fires")
+}
+func TestLean_Faults_StartWhileBusy_control(t *testing.T) {
+	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.control")
+}
+func TestLean_Faults_StartWhileBusy_refutes(t *testing.T) {
+	startWhileBusy.Check(t, "Workflow.Faults.StartWhileBusy.refutes")
+}
 
 var settleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
 	"Workflow.settle_start_runs_end", "Workflow.settle_start_no_other_pass", "Workflow.settle_start_coverage",
@@ -175,13 +310,20 @@ func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 
 var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
 	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
-	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other")
+	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other",
+	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step")
 
 func TestLean_SettleAttest_settle_chain(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
 }
 func TestLean_SettleAttest_chain_left(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.chain_left")
+}
+func TestLean_SettleAttest_before_first_step_not_rejoined(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.before_first_step_not_rejoined")
+}
+func TestLean_SettleAttest_step_before_first_step(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.step_before_first_step")
 }
 func TestLean_SettleAttest_gateOpensAt_iff(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.gateOpensAt_iff")
@@ -290,4 +432,228 @@ func TestLean_Faults_RoundStuckOpened_refutes(t *testing.T) {
 }
 func TestLean_Faults_RoundStuckOpened_controls(t *testing.T) {
 	roundStuckOpened.Check(t, "Workflow.Faults.RoundStuckOpened.controls")
+}
+
+var saStartAgentMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentMove",
+	"Workflow.waitAttestation_keeps", "Workflow.moveOn_keeps", "Workflow.returnInput_keeps", "Workflow.returnInputs_keeps", "Workflow.returnAttested_keeps", "Workflow.returnWork_keeps", "Workflow.settleRound_keeps")
+
+func TestLean_waitAttestation_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.waitAttestation_keeps")
+}
+
+func TestLean_moveOn_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.moveOn_keeps")
+}
+
+func TestLean_returnInput_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnInput_keeps")
+}
+
+func TestLean_returnInputs_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnInputs_keeps")
+}
+
+func TestLean_returnAttested_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnAttested_keeps")
+}
+
+func TestLean_returnWork_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnWork_keeps")
+}
+
+func TestLean_settleRound_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.settleRound_keeps")
+}
+
+var saStartAgentSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentSettle",
+	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps")
+
+func TestLean_settleAttestations_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settleAttestations_keeps")
+}
+
+func TestLean_settle_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settle_keeps")
+}
+
+func TestLean_settleStart_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settleStart_keeps")
+}
+
+var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",
+	"Workflow.delivered_keeps", "Workflow.agentAvailable_keeps", "Workflow.pullRequest_keeps")
+
+func TestLean_delivered_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.delivered_keeps")
+}
+
+func TestLean_agentAvailable_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.agentAvailable_keeps")
+}
+
+func TestLean_pullRequest_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.pullRequest_keeps")
+}
+
+var saStartAgentReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentReport",
+	"Workflow.report_keeps")
+
+func TestLean_report_keeps(t *testing.T) {
+	saStartAgentReport.Check(t, "Workflow.report_keeps")
+}
+
+var saStartAgentWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentWhole",
+	"Workflow.step_keeps_inv", "Workflow.step_keeps_one_live_start", "Workflow.run_keeps_one_live_start", "Workflow.awaitAgent_keeps")
+
+func TestLean_step_keeps_inv(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.step_keeps_inv")
+}
+
+func TestLean_step_keeps_one_live_start(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.step_keeps_one_live_start")
+}
+
+func TestLean_run_keeps_one_live_start(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.run_keeps_one_live_start")
+}
+
+func TestLean_awaitAgent_keeps(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.awaitAgent_keeps")
+}
+
+var saAttestWaitKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+	"Workflow.Faults.AttestWaitKeepsOwed.wait_refutes", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes", "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait", "Workflow.Faults.AttestWaitKeepsOwed.wait_control", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control", "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control")
+
+func TestLean_Faults_AttestWaitKeepsOwed_wait_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.wait_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_report_reaches_wait(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_wait_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.wait_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_report_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control")
+}
+
+var saStartRunFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunFrame",
+	"Workflow.step_runs_sublist", "Workflow.step_keeps_open_runs_apart", "Workflow.run_keeps_open_runs_apart")
+
+func TestLean_step_runs_sublist(t *testing.T) { saStartRunFrame.Check(t, "Workflow.step_runs_sublist") }
+func TestLean_step_keeps_open_runs_apart(t *testing.T) {
+	saStartRunFrame.Check(t, "Workflow.step_keeps_open_runs_apart")
+}
+func TestLean_run_keeps_open_runs_apart(t *testing.T) {
+	saStartRunFrame.Check(t, "Workflow.run_keeps_open_runs_apart")
+}
+
+var saStartRunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunOnce",
+	"Workflow.handoff_opens_one_run", "Workflow.settle_start_clears", "Workflow.settle_start_ends_none",
+	"Workflow.handoff_one_run", "Workflow.PromotionStart.starts_once", "Workflow.CallerRunFault.caller_run_breaks",
+	"Workflow.CallerRunFault.handoff_needs_the_contract", "Workflow.CallerRunFault.unopened_holds",
+	"Workflow.CallerRunFault.unopened_by_theorem")
+
+func TestLean_handoff_opens_one_run(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.handoff_opens_one_run")
+}
+func TestLean_settle_start_clears(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.settle_start_clears")
+}
+func TestLean_settle_start_ends_none(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.settle_start_ends_none")
+}
+func TestLean_handoff_one_run(t *testing.T) { saStartRunOnce.Check(t, "Workflow.handoff_one_run") }
+func TestLean_PromotionStart_starts_once(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.PromotionStart.starts_once")
+}
+func TestLean_CallerRunFault_caller_run_breaks(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.caller_run_breaks")
+}
+func TestLean_CallerRunFault_handoff_needs_the_contract(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.handoff_needs_the_contract")
+}
+func TestLean_CallerRunFault_unopened_holds(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.unopened_holds")
+}
+func TestLean_CallerRunFault_unopened_by_theorem(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.unopened_by_theorem")
+}
+
+var saHandOffOpensRun = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HandOffOpensRun",
+	"Workflow.Faults.HandOffOpensRun.fires", "Workflow.Faults.HandOffOpensRun.refutes",
+	"Workflow.Faults.HandOffOpensRun.control", "Workflow.Faults.HandOffOpensRun.control_here")
+
+func TestLean_Faults_HandOffOpensRun_fires(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.fires")
+}
+func TestLean_Faults_HandOffOpensRun_refutes(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.refutes")
+}
+func TestLean_Faults_HandOffOpensRun_control(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.control")
+}
+func TestLean_Faults_HandOffOpensRun_control_here(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.control_here")
+}
+
+var saSettleRerun = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRerun",
+	"Workflow.settle_start_keeps_rerun_owed", "Workflow.settle_rerun_keeps_owe", "Workflow.RelaunchSplit.contract",
+	"Workflow.RelaunchSplit.keeps_the_owed_start")
+
+func TestLean_settle_start_keeps_rerun_owed(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.settle_start_keeps_rerun_owed")
+}
+func TestLean_settle_rerun_keeps_owe(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.settle_rerun_keeps_owe")
+}
+func TestLean_RelaunchSplit_contract(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.RelaunchSplit.contract")
+}
+func TestLean_RelaunchSplit_keeps_the_owed_start(t *testing.T) {
+	saSettleRerun.Check(t, "Workflow.RelaunchSplit.keeps_the_owed_start")
+}
+
+var saRerunWithdrawsOwe = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunWithdrawsOwe",
+	"Workflow.Faults.RerunWithdrawsOwe.fires", "Workflow.Faults.RerunWithdrawsOwe.refutes",
+	"Workflow.Faults.RerunWithdrawsOwe.control", "Workflow.Faults.RerunWithdrawsOwe.control_here")
+
+func TestLean_Faults_RerunWithdrawsOwe_fires(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.fires")
+}
+func TestLean_Faults_RerunWithdrawsOwe_refutes(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.refutes")
+}
+func TestLean_Faults_RerunWithdrawsOwe_control(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control")
+}
+func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
+	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control_here")
 }

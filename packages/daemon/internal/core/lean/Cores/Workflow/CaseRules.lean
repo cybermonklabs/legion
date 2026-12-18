@@ -775,7 +775,8 @@ instance (s : State) : Decidable (NoPlanRows s) := by unfold NoPlanRows; infer_i
 no task. On an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r that names
 none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first running task whose step is
 r.Role's; else the first held task (held for its children too) whose step is r.Role's, and else, where OwnClaim, the
-first task whose line holds the merge. -/
+task whose line holds the merge where one task alone merges: with several merging tasks (LEGION's rule of 2026-12-17
+23:11Z) a report that names no task names none of them. -/
 def scopeOf (s : State) (r : Report) : Option String :=
   if NoPlanRows s then some ""
   else if r.task ≠ "" then some r.task
@@ -790,8 +791,9 @@ def scopeOf (s : State) (r : Report) : Option String :=
           (stepOf t t.«at»).any fun step : LineStep => step.role == r.role) with
       | some t => some t.id
       | none =>
-        if r.ownClaim = true then
-          (s.tasks.find? fun t => t.line.any fun step : LineStep => step.phase == Merging).map (·.id)
+        if r.ownClaim = true ∧
+            (s.tasks.filter fun t => t.line.any fun step : LineStep => step.phase == Merging).length = 1 then
+          some ((s.tasks.filter fun t => t.line.any fun step : LineStep => step.phase == Merging).getD 0 default).id
         else none
 
 theorem noPlanRows_eq (s : State) :
@@ -850,9 +852,11 @@ theorem scopeTask_rule (s : State) (r : Report) : scopeTask s r = (scopeOf s r).
           simp only [Option.map_none]
           cases r.ownClaim
           · rfl
-          · simp only [↓reduceIte, Id.run_bind]
-            rw [forIn_find _ (fun t : Task => t.id)]
-            cases s.tasks.find? _ <;> rfl
+          · simp only [↓reduceIte, true_and]
+            dsimp only [Id.run]
+            by_cases hl : (List.filter (fun t => t.line.any fun step => step.phase == Merging) s.tasks).length = 1
+            · simp [hl] <;> rfl
+            · simp [hl] <;> rfl
   · have h1' : (r.task != "") = true := by simpa using h1
     rw [h1', ite_t h1]
     rfl
@@ -890,11 +894,12 @@ instance (tasks : List Task) (p : Phase) (role : String) : Decidable (WorksAt ta
 instance (tasks : List Task) (p : Phase) : Decidable (SomeWorks tasks p) := by
   unfold SomeWorks; infer_instance
 
-/-- doc.go:463-467, rule 10: r left its phase, at' being stoodAt(T): where the merger reports at verifying while
-MergerOwed, or else at' is not admitted, some role works at' and r.Role is none of them; and in both cases r ran
-unreported. -/
+/-- doc.go:463-467, rule 10: r left its phase, at' being stoodAt(T): where the merger reports at verifying, or at done,
+while its merge's completion is owed for T (`MergerOwed` holds T: LEGION's rule of 2026-12-17 23:11Z, one merge per
+merging task, which ends its task), or else at' is not admitted, some role works at' and r.Role is none of them; and in
+both cases r ran unreported. -/
 def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
-  (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
+  (r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧ t.id ∈ s.mergerOwed ∨
     stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
   RanUnreported row entry r.claim
 
@@ -988,13 +993,19 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
   unfold LeftItsPhase
   simp only [Id.run]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
-      simp [hA.1, hA.2.1, hA.2.2]
+  by_cases hA : r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧ t.id ∈ s.mergerOwed
+  · have hA' : (r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done) &&
+        s.mergerOwed.contains t.id) = true := by
+      rcases hA with ⟨h1, h2 | h2, h3⟩ <;> simp [h1, h2, h3]
     rw [hA', ite_t rfl]
     exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
-      simpa [and_assoc] using hA
+  · have hA' : (r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done) &&
+        s.mergerOwed.contains t.id) = false := by
+      cases h : (r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done) &&
+          s.mergerOwed.contains t.id)
+      · rfl
+      · simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+        exact absurd ⟨h.1.1, h.1.2, h.2⟩ hA
     rw [hA', ite_f (by simp)]
     by_cases hB : stoodPhase t = Admitted
     · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
@@ -1098,12 +1109,13 @@ a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that re
 were not there. -/
 
 /-- doc.go:490-494, rule 14b beside `current`: Attests, T implements nothing, entry is the reviewer's run of T's place,
-given, a step place, T waits for attestation, row is of that place, not completed, and its Decision is
-changes_requested at the Head r.Commit, which is named. -/
+given, a step place, T waits for attestation, at its merge's gate or for the inputs it returned (`waitsAttestation`,
+LEGION's decision of 2026-12-18 03:18Z), row is of that place, not completed, and its Decision is changes_requested at
+the Head r.Commit, which is named. -/
 def LateReview (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
   s.attests = true ∧ (∀ step ∈ t.line, step.implements = false) ∧
     entry.role = Reviewer ∧ entry.task = t.id ∧ entry.place = t.«at» ∧ entry.given = true ∧ IsStepPlace t t.«at» ∧
-    t.wait = WaitAttestation ∧ row.task = t.id ∧ row.place = t.«at» ∧ row.completed = 0 ∧
+    waitsAttestation t = true ∧ row.task = t.id ∧ row.place = t.«at» ∧ row.completed = 0 ∧
     row.decision.state = DecisionChangesRequested ∧ row.decision.head = r.commit ∧ r.commit ≠ ""
 
 instance (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Decidable (LateReview s t row entry r) := by

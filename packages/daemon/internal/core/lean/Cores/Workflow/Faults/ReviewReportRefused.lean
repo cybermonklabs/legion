@@ -111,7 +111,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
-  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
+  obtain ⟨pre, hS, -, -, hids, -, -, -, -, F, R, -, ⟨told, ra, last, O, hF⟩, -, hIR, ⟨L, hpre⟩, -⟩ := hR
   rw [hfailed] at hIR
   unfold InputReturns at hIR
   obtain ⟨s', effs, hI, hnil⟩ := hIR
@@ -124,7 +124,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   have hk : (taskIndex ((failBase returnInputsCase 200 inputsFailReport).s.tasks.set
       (Case.index returnInputsCase inputsFailReport)
       { (failBase returnInputsCase 200 inputsFailReport).s.tasks.getD (Case.index returnInputsCase inputsFailReport)
-          default with wait := WaitAttestation }) "a").1 = 0 := by
+          default with wait := WaitReturned }) "a").1 = 0 := by
     decide +kernel
   have hkept := entry_task_kept hE (by rw [hF, hk]; dsimp only; decide +kernel)
   rw [hk] at hkept
@@ -144,7 +144,8 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
     rw [hneeds] at hout
     exact absurd hout (by decide +kernel)
   · rcases hp with hp | hp
-    · rcases hwait with hw | hw
+    · unfold waitsAttestation at hp
+      rcases hwait with hw | hw
       · rw [hw] at hp
         exact absurd hp (by decide +kernel)
       · rw [hw] at hp

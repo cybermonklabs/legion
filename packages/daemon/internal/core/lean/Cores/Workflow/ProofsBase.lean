@@ -654,8 +654,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Reach s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Reach s t r st →
       Reach s t r (keepAttestations st ti r kept)
-  | merger {st : Stepping} (entry : Run) : Reach s t r st →
-      Reach s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | merger {st : Stepping} (entry : Run) (owed : List String) : Reach s t r st →
+      Reach s t r (mergerCompleted { st with s.mergerOwed := owed } r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Reach s t r st → Reach s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →
@@ -924,10 +924,12 @@ def staleOwe (s : State) (r : Report) : Owe :=
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if owes s.owed r.claim (Case.entry s r) then
-          (emit { s, effects := [], «at» := t } { (default : Effect) with
-            kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-        else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409 "HANDOFF_STALE_ENTRY" w := by
+      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+          if owes s.owed r.claim (Case.entry s r) then
+            (emit { s, effects := [], «at» := t } { (default : Effect) with
+              kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+          else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
+        else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by
   obtain ⟨hd, hra, hgt, hans⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hd.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
@@ -1130,6 +1132,15 @@ def ForInStep.run {β : Type} : ForInStep β → β
 /-- A step that writes only the state's attestations, and emits nothing. -/
 def EvidenceOnly (st p : Stepping) : Prop :=
   p.effects = st.effects ∧ p.s = { st.s with evidence := p.s.evidence }
+
+/-- A fold's invariant, where each pass reads that its element is one of the list's. -/
+theorem foldl_mem_inv {α β : Type} (l : List α) (init : β) (f : β → α → β) (P : β → Prop)
+    (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (f b a)) : P (l.foldl f init) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.foldl_cons]
+    exact ih (f init a) (hs a List.mem_cons_self init h0) fun b hb => hs b (List.mem_cons_of_mem _ hb)
 
 theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
     (h0 : P init)

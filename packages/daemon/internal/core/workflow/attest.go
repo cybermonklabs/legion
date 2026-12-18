@@ -169,9 +169,9 @@ type Join struct {
 	Place     int64
 	Phase     Phase
 	From      Phase
-	MovedBack bool
 	Reason    string
 	Carried   bool
+	MovedBack bool
 }
 
 func implements(t Task) bool {

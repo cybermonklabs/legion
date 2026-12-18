@@ -26,13 +26,13 @@ def HoldingPhase (p : Phase) : Prop :=
   p = Planning ∨ p = Implementing ∨ p = Testing ∨ p = Reviewing ∨ p = StepPhase ∨ p = Accepting
 
 /-- doc.go 636-650, the second case of a move that holds the start of its place: `from` and the place's phase are
-each one of planning, implementing, testing, reviewing, step and accepting (647-648); PullRequest has not merged as
-the issue's own, merged and not MergedIntoIssueBase (648-649); ChildrenWait holds no start, its Start "" (649, 163);
-Tasks holds one task (649); OpenChildren is not empty (649-650). `from` is the phase `t` stood at (636-637), the phase
-of the move's phase-finished notice. -/
+each one of planning, implementing, testing, reviewing, step and accepting (647-648); the task's own pull request has
+not merged to main, merged and not into another issue's branch (648-649; the task's own since LEGION's rule of
+2026-12-17 23:11Z); ChildrenWait holds no start, its Start "" (649, 163); Tasks holds one task (649); OpenChildren is
+not empty (649-650). `from` is the phase `t` stood at (636-637), the phase of the move's phase-finished notice. -/
 def ChildrenHold (s : State) (t : Task) («from» : Phase) : Prop :=
   HoldingPhase «from» ∧ HoldingPhase (stepAt t t.«at»).1.phase ∧
-    ¬(s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = false) ∧
+    ¬(t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = false) ∧
     s.childrenWait.start = "" ∧ s.tasks.length = 1 ∧ s.openChildren ≠ []
 
 /-- doc.go 84-85: the agents a step runs under, under `claim`: the plan's logical agent, and the agent of the claim
@@ -87,7 +87,6 @@ def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
     ∃ u ∈ s.tasks, (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
       OneAgent a (agentOn (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
 
 /-- doc.go 604 and 106-111, 385-386: a task other than `except` already waits for the agent `a`: where `s` knows
@@ -102,11 +101,11 @@ def WaitsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
       u.agentHeldByChildren = false ∧ OneAgent a (agentOn (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
 /-- doc.go 602-604: the agent of the claim of `t`'s step is busy: the step, a step place (602, 90), is not the owner's
-(602) and not the merge (602), of a task of a plan (602; 91: its ID is not ""), and names a claim (no doc.go words);
-and another task runs under either the same logical agent or the same claim agent (602-603, `RunsAs`), or already
-waits for one (604, `WaitsAs`). -/
+(602), of a task of a plan (602; 91: its ID is not ""), and names a claim (no doc.go words); and another task runs
+under either the same logical agent or the same claim agent (602-603, `RunsAs`), or already waits for one (604,
+`WaitsAs`). A merge waits for its merger's agent as any step does (LEGION's rule of 2026-12-18, agreed 03:02Z). -/
 def Busy (s : State) (t : Task) : Prop :=
-  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧ (stepAt t t.«at»).1.phase ≠ Merging ∧
+  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧
     (stepAt t t.«at»).1.owner = false ∧
     (RunsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim) ∨
       WaitsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim))
@@ -205,7 +204,7 @@ theorem childrenHold_iff (st : Stepping) (t : Task) («from» : Phase) (hl : 0 <
       | nil => exact absurd h h6
       | cons _ _ => simp
     · intro hm
-      by_cases hb : st.s.pullRequest.mergedIntoIssueBase = false
+      by_cases hb : t.pullMergedIntoIssueBase = false
       · exact absurd ⟨hm, hb⟩ h3
       · simpa using hb
   · rintro ⟨⟨⟨⟨⟨h6, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩
@@ -395,7 +394,6 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
     let P := fun u : Task => (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
       OneAgent a (agentOfStep (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
@@ -430,24 +428,24 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
 theorem busy_iff (s : State) (t : Task) :
     Busy s t ↔ agentBusy s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true := by
   generalize hstep : (stepAt t t.«at»).1 = step
-  unfold Busy agentBusy
+  unfold Busy agentBusy agentBusyUnder
   rw [hstep]
   simp only [agentOn_eq]
   generalize step.claim = claim
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
+  by_cases hg : (t.id == "" || claim == "" || step.owner) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
+    rintro ⟨h1, h2, h3, -⟩
+    simp [h1, h2, h3] at hg
   · have hg' := hg
     simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
+    obtain ⟨⟨h1, h2⟩, h3⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     by_cases hr : agentRunning s t.id (agentOfStep step claim) = true
     · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
+      exact iff_of_true ⟨h1, h2, h3, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
     · have hnr : ¬ RunsAs s t.id (agentOfStep step claim) := fun h => hr ((runsAs_iff _ _ _).1 h)
-      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
+      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsAs
       simp only [agentOn_eq]

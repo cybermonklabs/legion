@@ -105,7 +105,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	PutPullRequest(w, s.PullRequest)
 	w.String(s.Implementer)
 	w.Int64(int64(s.MovedAt))
-	leancodec.List(w, s.Tasks, PutTask)
+	leancodec.List(w, s.Tasks, func(w *leancodec.Writer, t workflow.Task) { putTaskIn(w, s.PullRequest, t) })
 	leancodec.List(w, s.Runs, PutRun)
 	leancodec.List(w, s.Rows, PutRow)
 	leancodec.List(w, s.Applied, PutApplied)
@@ -479,6 +479,15 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 }
 
 func PutTask(w *leancodec.Writer, t workflow.Task) {
+	putTaskIn(w, workflow.PullRequest{}, t)
+}
+
+// putTaskIn writes t as the copy reads it, where pr is the state's pull request. The copy's Task.passedHeadOnMain,
+// Task.pullRepo and Task.pullNumber (INFRA-6532, several merges: LEGION's rule of 2026-12-17 23:11Z and decisions of
+// 23:45Z and 00:51Z) are not in the Go core yet (local/several-merges-for-go.md). The wire carries, for the first,
+// false: the copy's onMain reads t's own pull request merged to main beside it, the case the Go core reads as on main
+// today; for the other two, pr's repository and number where pr is t's own (its Task is t's id), else none.
+func putTaskIn(w *leancodec.Writer, pr workflow.PullRequest, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
 	w.Int64(t.At)
@@ -497,18 +506,31 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullState)
 	w.String(t.PullHead)
 	PutMergeForward(w, t.PullMergeForward)
+	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	w.Bool(false)
+	repo, number := "", int64(0)
+	if pr.State != "" && pr.Task == t.ID {
+		repo, number = pr.Repo, pr.Number
+	}
+	w.String(repo)
+	w.Int64(number)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
-	return workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		AgentHeldByChildren: r.Bool()}
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
+	// Task.passedHeadOnMain, Task.pullRepo and Task.pullNumber, which the Go core does not carry yet (putTaskIn).
+	_ = r.Bool()
+	_ = r.String()
+	_ = r.Int64()
+	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -523,8 +545,9 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		JoinAttempt:  leancodec.MarkInt64(at+12, t.JoinAttempt), Wait: leancodec.MarkString(at+13, t.Wait),
 		JoinBlocked: leancodec.MarkBool(at+14, t.JoinBlocked), JoinUnqueued: leancodec.MarkBool(at+15, t.JoinUnqueued),
 		PullState: leancodec.MarkString(at+16, t.PullState), PullHead: leancodec.MarkString(at+17, t.PullHead),
-		PullMergeForward:    MarkMergeForward(at+18, t.PullMergeForward),
-		AgentHeldByChildren: leancodec.MarkBool(at+19, t.AgentHeldByChildren)}
+		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
+		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
+		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -694,17 +717,18 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutWorkPoint(w, e.Point)
 	PutPullRequestEvent(w, e.PullRequest)
 	w.Int64(e.AgentGeneration)
-	w.String(string(e.AgentWithdrawal))
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
+	w.Int64(e.Starting.Entry)
+	w.String(e.Starting.Role)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
-		AgentGeneration: r.Int64(), AgentWithdrawal: core.Withdrawal(r.String()), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
+		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
+		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()}}
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -712,10 +736,10 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		At: core.Time(leancodec.MarkInt64(at+2, int64(e.At))), Report: MarkReport(at+3, e.Report),
 		Effect: core.EffectID(leancodec.MarkInt64(at+4, int64(e.Effect))), Point: MarkWorkPoint(at+5, e.Point),
 		PullRequest: MarkPullRequestEvent(at+6, e.PullRequest), AgentGeneration: leancodec.MarkInt64(at+7, e.AgentGeneration),
-		AgentWithdrawal: core.Withdrawal(leancodec.MarkString(at+8, string(e.AgentWithdrawal))),
-		AgentStart:      MarkOwe(at+9, e.AgentStart),
-		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+11, e.Starting.Task),
-			Place: leancodec.MarkInt64(at+12, e.Starting.Place)}}
+		AgentStart: MarkOwe(at+8, e.AgentStart),
+		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+10, e.Starting.Task),
+			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
+			Role: leancodec.MarkString(at+13, e.Starting.Role)}}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {
@@ -968,11 +992,13 @@ func PutJoin(w *leancodec.Writer, j workflow.Join) {
 	w.String(string(j.From))
 	w.String(j.Reason)
 	w.Bool(j.Carried)
+	w.Bool(j.MovedBack)
 }
 
 func GetJoin(r *leancodec.Reader) workflow.Join {
 	return workflow.Join{Task: r.String(), Attempt: r.Int64(), Role: r.String(), Place: r.Int64(),
-		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool()}
+		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool(),
+		MovedBack: r.Bool()}
 }
 
 func MarkJoin(at int64, j workflow.Join) workflow.Join {
@@ -980,7 +1006,7 @@ func MarkJoin(at int64, j workflow.Join) workflow.Join {
 		Role: leancodec.MarkString(at+3, j.Role), Place: leancodec.MarkInt64(at+4, j.Place),
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(j.Phase))),
 		From:  workflow.Phase(leancodec.MarkString(at+6, string(j.From))), Reason: leancodec.MarkString(at+7, j.Reason),
-		Carried: leancodec.MarkBool(at+8, j.Carried)}
+		Carried: leancodec.MarkBool(at+8, j.Carried), MovedBack: leancodec.MarkBool(at+9, j.MovedBack)}
 }
 
 func PutMessage(w *leancodec.Writer, m workflow.Message) {
@@ -1113,20 +1139,27 @@ func MarkRefusal(at int64, f workflow.Refusal) workflow.Refusal {
 		Words: leancodec.MarkString(at+3, f.Words)}
 }
 
+// The copy's AgentOccupant carries the place of the running step (S2, INFRA-6532: the busy read of a handed start
+// asks under which agent the task's own open run at that place works). The Go core's struct gains the field with
+// the Go half of that slice; until then this writes a zero in its place and reads it away, so the two sides stay
+// one wire and the comparison keeps answering for every rule the slice does not change.
 func PutAgentOccupant(w *leancodec.Writer, a workflow.AgentOccupant) {
 	w.String(a.Task)
+	w.Int64(0)
 	w.String(a.Agent)
 	w.String(a.ClaimAgent)
 	w.Bool(a.ChildrenHeld)
 }
 
 func GetAgentOccupant(r *leancodec.Reader) workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: r.String(), Agent: r.String(), ClaimAgent: r.String(), ChildrenHeld: r.Bool()}
+	task := r.String()
+	_ = r.Int64()
+	return workflow.AgentOccupant{Task: task, Agent: r.String(), ClaimAgent: r.String(), ChildrenHeld: r.Bool()}
 }
 
 func MarkAgentOccupant(p int64, a workflow.AgentOccupant) workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: leancodec.MarkString(p+1, a.Task), Agent: leancodec.MarkString(p+2, a.Agent),
-		ClaimAgent: leancodec.MarkString(p+3, a.ClaimAgent), ChildrenHeld: leancodec.MarkBool(p+4, a.ChildrenHeld)}
+	return workflow.AgentOccupant{Task: leancodec.MarkString(p+1, a.Task), Agent: leancodec.MarkString(p+3, a.Agent),
+		ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent), ChildrenHeld: leancodec.MarkBool(p+5, a.ChildrenHeld)}
 }
 
 func PutAgentWaiter(w *leancodec.Writer, a workflow.AgentWaiter) {

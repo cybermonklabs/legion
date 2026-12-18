@@ -539,8 +539,8 @@ theorem KeepsDone.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kd_step
 
-theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
-    KeepsDone a (waitAttestation x ti) := by
+theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} {w : String} (h : KeepsDone a x) :
+    KeepsDone a (waitAttestation x ti w) := by
   ok_unfold [Workflow.waitAttestation]
   repeat' kd_step
 
@@ -592,12 +592,24 @@ theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact hti
     | exact TaskOK.congr hti rfl rfl
 
+/-- A take writes its task done only where it merges (`othersMerged`), else verifying. -/
+theorem TaskOK.take {a : State} {i : Nat} {t : Task} (ts : List Task) (hti : TaskOK a i t) :
+    TaskOK a i { t with state := if othersMerged ts t then TaskVerifying else TaskDone } := by
+  refine ⟨hti.1, fun hd => Or.inr (Or.inl ?_)⟩
+  dsimp only at hd
+  split at hd
+  · exact absurd hd (by decide)
+  · rename_i ho
+    cases hm : merges t
+    · simp [othersMerged, hm] at ho
+    · exact hm
+
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kd_step
-  all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide)
+  all_goals exact TaskOK.take _ hti
 
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
@@ -764,7 +776,7 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
     (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns tasks, and makes none done. -/
+/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -774,7 +786,23 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       unfold lackingStep
       split
       · exact KeepsDone.returnMoved hp
-      · exact hp
+      · split
+        · exact KeepsDone.rejoinAttester hp
+        · exact hp
+
+/-- The settle's start pass (LEGION's rule of 2026-12-17 23:11Z, item 2, and of 2026-12-18 agreed with the
+coordinator) puts each started task, running and so not done, at its first place waiting for its join, and makes none
+done. -/
+theorem KeepsDone.startReady {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (startReady x) := by
+  unfold Workflow.startReady
+  split
+  · exact h
+  refine foldl_mem_inv _ _ _ (KeepsDone a) h fun t _ b hb => ?_
+  unfold startOne startedTask startJoin
+  dsimp only
+  split
+  · exact hb
+  · repeat' kd_step
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
