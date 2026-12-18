@@ -2663,13 +2663,16 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // a released architect. An upgrade notice (noticeKindOf) never goes to the controller: where its
 // architect cannot take it, it is written on its issue with one alert.
 //
-// What the core withdraws nothing of is checked before the raise alone (deliverNotice): a row
+// What makes a notice no longer owed is read at each attempt (deliverNotice, noticeStale): a row
 // deleted under its lease before it was raised (a catch-up a newer ready dropped, a changes
 // request a clear of its generation dropped, errNoticeRowGone; a row the core raised is never
 // dropped, record.LockNoticeRaises), a changes request the person's approval followed
 // (changesSuperseded), a catch-up a newer one superseded (catchUpSuperseded) or whose child is out
 // of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended,
-// and a close-wait notice no longer true of its issue. A catch-up that publishes records the telling
+// and a close-wait notice no longer true of its issue. Before the core raised it, such a row
+// finishes with nothing published; once raised, the core withdraws nothing, so the notice is held,
+// never published to its architect, and reaches the controller at the end of Envoy's keep. A
+// catch-up that publishes records the telling
 // and forgets the decisions it named (toldKept, settleTold), but for a kept approval that the told
 // standing alone withheld from a text published under its key before that telling, which the
 // delivery marks before each such publish (withheldKept), and whose row it leaves kept; one a newer
@@ -2815,45 +2818,58 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
-	if !raised {
-		if stale, err := r.noticeStale(ctx, row, payload, issue, tree, architect); stale || err != nil {
-			return err
-		}
+	stale, err := r.noticeStale(ctx, row, payload, issue, tree, architect, raised)
+	if err != nil || (stale && !raised) {
+		return err
 	}
-	return r.runNotice(ctx, row, r.architectNoticeJob(row, payload, notice.RoleTarget(string(architect)), tree, recomposed))
+	job := r.architectNoticeJob(row, payload, notice.RoleTarget(string(architect)), tree, recomposed)
+	if stale {
+		// The core withdraws no notice it raised: a notice no longer owed is not published to its
+		// architect, nor its architect started for it, and reaches the controller at the end of
+		// Envoy's keep.
+		held := wait.Errorf("the %s notice of %s is no longer owed: it is not published, and reaches the controller at the end of Envoy's keep",
+			payload.Kind, row.Issue)
+		job.deliver = func(context.Context, string) (deliveryAnswer, error) { return deliveryAnswer{}, held }
+		job.startHold = func(context.Context) error { return held }
+	}
+	return r.runNotice(ctx, row, job)
 }
 
-// noticeStale says whether row's notice is no longer to be raised, and logs why, before the raise:
-// a catch-up a newer one superseded (handing what it named to a fresh catch-up where it named kept
-// decisions and never published), or whose child is out of the workflow by its status or its phase
-// (record.InWorkflow), whose next launch writes a fresh one; a task-stopped notice whose architect
-// stopped the task itself, which its own call answered (record.Notice.StoppedBy); an owner-step
-// whose run ended, or whose issue a hold or a move took off its acceptance (ownerStepRuns); and a
-// close-wait notice no longer true of its issue (closeWaitHolds).
-func (r *outbox) noticeStale(ctx context.Context, row record.OutboxRow, payload record.Notice, issue record.Issue, tree treeSnapshot, architect claim.Token) (bool, error) {
+// noticeStale says whether row's notice is no longer owed: a catch-up a newer one superseded, or
+// whose child is out of the workflow by its status or its phase (record.InWorkflow), whose next
+// launch writes a fresh one; a task-stopped notice whose architect stopped the task itself, which
+// its own call answered (record.Notice.StoppedBy); an owner-step whose run ended, or whose issue a
+// hold or a move took off its acceptance (ownerStepRuns); and a close-wait notice no longer true of
+// its issue (closeWaitHolds). Before the core raised it (raised false) it logs why the row
+// finishes, and a superseded catch-up that named kept decisions and never published hands them to
+// a fresh catch-up; once raised it only answers.
+func (r *outbox) noticeStale(ctx context.Context, row record.OutboxRow, payload record.Notice, issue record.Issue, tree treeSnapshot, architect claim.Token, raised bool) (bool, error) {
+	finished := func(line string, fields ...any) (bool, error) {
+		if !raised {
+			r.log.Info(line, fields...)
+		}
+		return true, nil
+	}
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
-			if payload.CatchUp.Kept != nil {
+			if payload.CatchUp.Kept != nil && !raised {
 				_, told := payload.Published(row.ID)
 				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
 					return true, err
 				}
 			}
-			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
+			return finished("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return true, nil
 		}
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
-			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
+			return finished("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return true, nil
 		}
 	}
 	if payload.StoppedBy == architect {
-		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
+		return finished("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		return true, nil
 	}
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
@@ -2861,15 +2877,13 @@ func (r *outbox) noticeStale(ctx context.Context, row record.OutboxRow, payload 
 			return true, err
 		}
 		if !runs {
-			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+			return finished(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
-			return true, nil
 		}
 	}
 	if read := tree.phaseRead; read != nil && !read.holds {
-		r.log.Info("outbox notice finished without publishing: its issue left verifying",
+		return finished("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
-		return true, nil
 	}
 	return false, nil
 }

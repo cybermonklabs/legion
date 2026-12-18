@@ -91,6 +91,24 @@ func TestTheNoticeCoreReadsEveryCapturedAnswerOfThePublishRoute(t *testing.T) {
 			t.Fatalf("the notice core reads a kept publish's 202 as %+v, want held", got)
 		}
 	})
+	// A kept publish whose answer was lost is held: the listener may have kept the message, so the
+	// core waits for Envoy's keep rather than publishing it again (rule 3 of the notice-delivery
+	// model, cybermonklabs/legion#10368).
+	t.Run("lost-answer", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}))
+		defer server.Close()
+		delivery, err := notify.New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-acme-acme-9001-architect",
+			"a notice", "a notice", "legion-outbox:1", time.Hour)
+		if got := noticeOutcome(delivery, err); got != (notice.Outcome{Kind: notice.Held}) {
+			t.Fatalf("the notice core reads a kept publish whose answer was lost (%v) as %+v, want held", err, got)
+		}
+	})
 }
 
 // capturedFixtureIDs is the id of each captured fixture in dir, sorted.

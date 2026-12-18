@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -505,6 +506,65 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			if !ok || string(handoff) != "false" {
 				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
 					tc.name, handoff, ok)
+			}
+		})
+	}
+}
+
+// A kept publish whose answer is lost, its connection closed before any answer or an answer cut off
+// before its end, says so (ErrAnswerLost): the listener may have taken it and kept it, so the
+// notice core reads it as held, never as a failure it publishes again. A publish that asked to keep
+// nothing, and a kept publish the listener answered, is no lost answer.
+func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
+	t.Parallel()
+	hangUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer hangUp.Close()
+	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"cut`)
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer cutOff.Close()
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":"envoy: the message bus did not answer"}`)
+	}))
+	defer refused.Close()
+	const topic = "notifications.role.legion-demo-implementer"
+	for _, tc := range []struct {
+		name string
+		url  string
+		kept bool
+		lost bool
+	}{
+		{"a kept publish whose connection closed before any answer", hangUp.URL, true, true},
+		{"a kept publish whose answer was cut off", cutOff.URL, true, true},
+		{"a publish that kept nothing, whose connection closed", hangUp.URL, false, false},
+		{"a kept publish the listener answered 503", refused.URL, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.kept {
+				_, err = New(tc.url, "").PublishKept(context.Background(), topic, "a notice", "a notice", "legion-outbox:14", time.Hour)
+			} else {
+				_, err = New(tc.url, "").Publish(context.Background(), topic, "a notice", "a notice", "legion-outbox:14")
+			}
+			if err == nil {
+				t.Fatal("the publish answered no error, want one")
+			}
+			if got := errors.Is(err, ErrAnswerLost); got != tc.lost {
+				t.Fatalf("errors.Is(%v, ErrAnswerLost) = %t, want %t", err, got, tc.lost)
 			}
 		})
 	}

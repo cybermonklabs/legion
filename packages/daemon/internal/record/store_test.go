@@ -2837,6 +2837,18 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 			r.told(row)
 			return []int64{row}, row
 		}},
+		// A catch-up the daemon's notice core raised is the core's to decide, and it withdraws
+		// nothing it raised: a drop that took it would leave the core holding a notice no row
+		// carries, whose effects nobody would run.
+		{name: "raised by the notice core: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
+			row := r.catchUp(false, 0)
+			inTx(r.t, r.st, func(tx pgx.Tx) {
+				_, err := tx.Exec(context.Background(), `insert into core_obligation_tables (core, project, state)
+					values ('notice', 'LEGION', jsonb_build_object('raised', jsonb_build_array('outbox/' || $1::bigint)))`, row)
+				must(r.t, err)
+			})
+			return []int64{row}, 0
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

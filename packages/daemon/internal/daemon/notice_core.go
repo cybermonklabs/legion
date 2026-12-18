@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -147,6 +148,22 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	}
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		raise := !slices.Contains(run.Raised, id)
+		if raise && coreHolds(run.State, id) {
+			// The core's step answers a raise of a held id with nothing, so the runner refuses it:
+			// a core that holds an id this runner never raised has state it cannot account for.
+			return nil, fmt.Errorf("%s: the notice core holds %s, which this runner never raised: a raise of a held id is refused", job.what, id)
+		}
+		if raise {
+			// Under the core's lock no drop runs (record.LockNoticeRaises): a row a drop took
+			// before this raise is not raised, so the core holds no notice its row cannot carry.
+			var queued bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, row.ID).Scan(&queued); err != nil {
+				return nil, fmt.Errorf("read whether row %d is still queued: %w", row.ID, err)
+			}
+			if !queued {
+				return nil, errNoticeRowGone
+			}
+		}
 		target := job.target
 		if x, held := heldNotice(run.State, id); held {
 			target = x.Target()
@@ -170,6 +187,10 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 		return append(events, notice.TickEvent(at)), nil
 	})
+	if errors.Is(err, errNoticeRowGone) {
+		r.log.Info("outbox notice finished without being raised: its row was dropped before the raise", "row", row.ID, "issue", row.Issue, "what", job.what)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -224,9 +245,15 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				continue
 			}
 		case notice.Issue:
-			if err := r.noticeOnIssue(ctx, row, job); err != nil {
+			// The message's row is queued in the transaction that settles the effect, so the
+			// write is neither lost nor queued twice; the row's own executor posts it, retried
+			// until Dispatch takes it (record.MessagePost).
+			if run, err = r.settleOwedWith(ctx, id, f, nil, func(ctx context.Context, tx pgx.Tx) error {
+				return r.noticeOnIssue(ctx, tx, row, job)
+			}); err != nil {
 				return err
 			}
+			continue
 		case notice.Alert:
 			if err := r.noticeAlert(ctx, row, job); err != nil {
 				return err
@@ -324,10 +351,11 @@ func firstOwed(run noticeRun, id string, failed bool, skipped map[notice.Effect]
 }
 
 // noticeOutcome is what the core reads from a publish's answer: a session took it; the listener
-// kept it for the role's next session (Envoy's keep); the holder's delivery mode, the listener's
-// grant or the listener itself refused it; or it failed, which is every other answer, a role with
-// no live holder and nothing kept, a holder the listener calls unresponsive and a forward the
-// holder did not confirm among them.
+// kept it for the role's next session (Envoy's keep), or its answer to a kept publish was lost, so
+// it may have kept it (notify.ErrAnswerLost); the holder's delivery mode, the listener's grant or
+// the listener itself refused it; or it failed, which is every other answer, a role with no live
+// holder and nothing kept, a holder the listener calls unresponsive and a forward the holder did
+// not confirm among them.
 func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -337,6 +365,10 @@ func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
 		return notice.Outcome{Kind: notice.Held}
 	case err == nil:
 		return notice.Outcome{Kind: notice.Reached}
+	case errors.Is(err, notify.ErrAnswerLost):
+		// The listener may have kept the message, so the core waits for Envoy's keep rather than
+		// publish it again (rule 3 of the notice-delivery model, cybermonklabs/legion#10368).
+		return notice.Outcome{Kind: notice.Held}
 	case errors.As(err, &refused):
 		return notice.Outcome{Kind: notice.Refused, Why: notice.RefusedMode}
 	case errors.As(err, &denied):
@@ -414,10 +446,24 @@ func applyNotice(run *noticeRun, e notice.Event) {
 // settleOwed records that f was carried out: it leaves the owed effects, and outcome, a publish's
 // answer, goes to the core as its result.
 func (r *outbox) settleOwed(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome) (noticeRun, error) {
-	return r.stepNotice(ctx, func(_ context.Context, _ pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
-		if i := slices.Index(run.Owed, f); i >= 0 {
-			run.Owed = slices.Delete(run.Owed, i, i+1)
+	return r.settleOwedWith(ctx, id, f, outcome, nil)
+}
+
+// settleOwedWith is settleOwed with also, where it is not nil, run in the same transaction: the
+// write that carries f out, which commits with f's settle or not at all.
+func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome, also func(context.Context, pgx.Tx) error) (noticeRun, error) {
+	return r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
+		i := slices.Index(run.Owed, f)
+		if i < 0 {
+			// Another attempt carried f out and settled it already: nothing more is written.
+			return nil, nil
 		}
+		if also != nil {
+			if err := also(ctx, tx); err != nil {
+				return nil, err
+			}
+		}
+		run.Owed = slices.Delete(run.Owed, i, i+1)
 		if outcome == nil {
 			return nil, nil
 		}
@@ -710,20 +756,20 @@ func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob
 	return err
 }
 
-// noticeOnIssue writes row's message on its issue as a Dispatch message, which an outbox row of its
-// own posts (record.MessagePost).
-func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job noticeJob) error {
+// noticeOnIssue queues in tx row's message on its issue as a Dispatch message, which an outbox row
+// of its own posts (record.MessagePost).
+func (r *outbox) noticeOnIssue(ctx context.Context, tx pgx.Tx, row record.OutboxRow, job noticeJob) error {
 	post, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.escalation)}, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("%s: the message on its issue is a row the outbox refuses: %w", job.what, err)
 	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.Enqueue(ctx, tx, post)
-	}); err != nil {
+	if err := r.records.Enqueue(ctx, tx, post); err != nil {
 		return fmt.Errorf("%s: write it on its issue: %w", job.what, err)
 	}
-	r.log.Info("outbox notice written on its issue: its recipient cannot take it, and the controller gets no copy of an upgrade notice",
-		"row", row.ID, "kind", job.escalation.Kind, "issue", row.Issue)
+	pg.OnCommit(ctx, func() {
+		r.log.Info("outbox notice written on its issue: its recipient cannot take it, and the controller gets no copy of an upgrade notice",
+			"row", row.ID, "kind", job.escalation.Kind, "issue", row.Issue)
+	})
 	return nil
 }
 
