@@ -147,6 +147,10 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
+        # The root manifest and each workspace manifest, which
+        # e2e/__tests__/catalog-inventory.test.ts reads (a Bun test holds only the manifest of the
+        # directory it runs in, bazel/bun/defs.bzl).
+        "//:bun_install_inputs",
         # Workflow files and scripts the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
@@ -1348,14 +1352,15 @@ filegroup(
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package: this one's and that of
-# @legion/dispatch-e2e, the workspace e2e/ is.
+# @legion/dispatch-e2e, the workspace e2e/ is; a Bun test that runs in either directory holds its
+# own (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
