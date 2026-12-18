@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // priorityIDMax is the longest priority id, in characters (code points), which for the ASCII the
@@ -139,6 +140,122 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 	reader.resolve()
 }
 
+// readPriorityReferences gives each listed row the references its description cites
+// (descriptionReferences), each as GET /api/v1/reference-targets answers it (referenceTargets),
+// for a caller that sent `Dispatch-Trees: 1`: the dashboard, which draws each reference of a
+// description as the title the description's editor draws over it (PriorityDescription), and so
+// draws that title from the read it already makes, with no read of its own. Every row's
+// references are resolved together, the distinct ones once, in one call of the resolver, which
+// costs a statement per kind of target however many rows and references the listing holds (one
+// call per referenceTargetsMax distinct references, which a deployment's priorities do not
+// reach). A caller that sent no such header is given none, and the listing then costs no
+// statement for them. The listing of either version calls it on the rows it answers.
+func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) error {
+	if !wantsDisplayTrees(r) {
+		return nil
+	}
+	cited := make([][]string, len(rows))
+	at := make(map[string]int)
+	var distinct []string
+	for index := range rows {
+		references, err := descriptionReferences(rows[index].Description, s.deps.Origins)
+		if err != nil {
+			return err
+		}
+		cited[index] = references
+		for _, reference := range references {
+			if _, seen := at[reference]; !seen {
+				at[reference] = len(distinct)
+				distinct = append(distinct, reference)
+			}
+		}
+	}
+	if len(distinct) == 0 {
+		return nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return err
+	}
+	answers := make([]displaymodel.ReferenceTarget, 0, len(distinct))
+	for batch := range slices.Chunk(distinct, referenceTargetsMax) {
+		named, err := s.referenceTargets(r.Context(), actor, actor.Recorded(), batch, nil)
+		if err != nil {
+			return err
+		}
+		answers = append(answers, named...)
+	}
+	for index, references := range cited {
+		if len(references) == 0 {
+			continue
+		}
+		members := make([]displaymodel.ReferenceTarget, len(references))
+		for place, reference := range references {
+			members[place] = answers[at[reference]]
+		}
+		rows[index].DescriptionReferences = members
+	}
+	return nil
+}
+
+// descriptionReferences is each distinct reference description cites, in the order it first cites
+// each, read as the description's editor reads its references (the one reader, mentions.Mentions
+// here): each `dispatch://` address and dashboard address as the description writes it
+// (text.ReferenceAt), and each issue key written bare as the reference `dispatch://<KEY>`, whether
+// an issue holds it or not, which the resolver answers (everyKeyIsAnIssue). A reference written in
+// code is left out, since the editor draws no title over code, and so is every value the batched
+// read refuses (parseRequestRef): a party - a person, a session or a role, which the page names
+// from the people and the agent registry it holds - and an external URL, which names no target.
+func descriptionReferences(description string, origins text.Origins) ([]string, error) {
+	located, err := mentions.Mentions(description, origins, everyKeyIsAnIssue{})
+	if err != nil {
+		return nil, err
+	}
+	var references []string
+	seen := make(map[string]bool)
+	for _, mention := range located {
+		if mention.InCode {
+			continue
+		}
+		reference := text.ReferenceAt(description, mention.Offset)
+		if reference == "" {
+			if mention.Kind != "issue" {
+				continue
+			}
+			reference = "dispatch://" + mention.IssueKey
+		}
+		if seen[reference] {
+			continue
+		}
+		seen[reference] = true
+		if _, err := parseRequestRef(reference, origins); err != nil {
+			continue
+		}
+		references = append(references, reference)
+	}
+	return references, nil
+}
+
+// everyKeyIsAnIssue is the mentions.Resolver a priority's description is read with
+// (descriptionReferences). Every issue key it writes bare is read as the issue it would name, and
+// the resolver of the references' names answers one no issue holds as gone (refs.TargetNames), so
+// the keys cost no statement of their own. A description belongs to no document, so it holds no
+// `#id`; and the names read writes each short id whole itself (wholeReferences), so a short id
+// stays as the description writes it here.
+type everyKeyIsAnIssue struct{}
+
+func (everyKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
+	issues := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		issues[key] = true
+	}
+	return issues, nil
+}
+
+func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
+
 // listPriorities is GET /api/v1/priorities: every live priority in rank order, the work that
 // advances each, and the two faults — work in flight under no priority, and priority work parked
 // in `backlog` or `icebox`. The reads are priority_queries.go's, which says what each one costs.
@@ -155,7 +272,8 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 //
 // Every description carries its display tree for a caller that sent `Dispatch-Trees: 1`, and
 // whether Parse takes the description whole, which says whether a writer's editor may take the
-// markdown in (readPriorityTrees).
+// markdown in (readPriorityTrees), and each reference it cites as the batched read of references
+// answers it, which the page draws each reference's title from (readPriorityReferences).
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -173,6 +291,10 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
+	if err := s.readPriorityReferences(r, body.Priorities); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, body)
 }
 

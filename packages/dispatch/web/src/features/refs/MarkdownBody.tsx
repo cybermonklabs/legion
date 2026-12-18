@@ -1,11 +1,22 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef } from "react";
+import {
+  drawReferenceTitle,
+  type ReferenceTarget,
+  type ReferenceTitles,
+  serializeWithTitles,
+} from "@legion/proof-editor/reference-titles";
+import { type ReactNode, useCallback, useMemo, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  markdownClassName,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -62,6 +73,43 @@ const paintAsEditor: PaintMarkdown = (element, parsed, serializer, taskComments,
   element.replaceChildren(fragment);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
+
+/**
+ * `paintAsEditor` with each reference `titles` resolves drawn as the editor draws its title over
+ * the same text (`@legion/proof-editor/reference-titles`'s `serializeWithTitles`): the title in
+ * place, the stored words hidden beside it. A title is put in after the pass over the fragment
+ * (`beforeAttach`), which takes every `dispatch://` link of a body whose references are not
+ * linked out and would take the title's link with it. The engine that drew the tree is the one
+ * loaded (`loadedEngine`), whose `renderSpec` opens a node that holds a title.
+ */
+function paintAsEditorWith(titles: ReferenceTitles): PaintMarkdown {
+  return (element, parsed, serializer, taskComments, beforeAttach) => {
+    const engine = loadedEngine();
+    if (engine === undefined) {
+      paintAsEditor(element, parsed, serializer, taskComments, beforeAttach);
+      return;
+    }
+    const slots: [HTMLElement, ReferenceTarget][] = [];
+    const fragment = serializeWithTitles(
+      drawnTree(parsed, taskComments),
+      serializer,
+      engine.renderSpec,
+      titles,
+      document,
+      (target) => {
+        const slot = document.createElement("span");
+        slots.push([slot, target]);
+        return slot;
+      }
+    );
+    beforeAttach?.(fragment);
+    for (const [slot, target] of slots) {
+      slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
+    }
+    element.replaceChildren(fragment);
+    markFirstTextBlock(element, element.getAttribute("elementtiming"));
+  };
+}
 
 /**
  * One node into `parent`, yielding where the work can be cut: a node holding several block
@@ -238,6 +286,13 @@ interface MarkdownBodyProps {
    *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
+  /** The titles the documents' editor will draw over this text's references, which the `editor`
+   *  variant draws in their place from its first paint (`paintAsEditorWith`): a host that holds
+   *  them before its editor is built - a priority's description, whose read carries them - draws
+   *  each reference as the editor will, so nothing rewraps when the editor takes over. Read by
+   *  the `editor` variant alone; without them it draws each reference as its words, as the
+   *  editor does until its titles are read. */
+  titles?: ReferenceTitles | undefined;
   /** `block` (the default) and `inline` are described on `MarkdownBody`. `editor` draws the block
    *  body as the documents' editor draws it, for a host that shows the text until its editor is
    *  built in the same place: in the editor's own three boxes (`EDITOR_BOXES`), each node as the
@@ -332,6 +387,7 @@ function PaintedBody({
   source,
   taskComments,
   tree,
+  titles,
   variant = "block",
   wholeText = false,
 }: MarkdownBodyProps): ReactNode {
@@ -341,6 +397,11 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  // The editor's paint, with the titles its host holds for the text's references.
+  const editorPaint = useMemo(
+    () => (titles === undefined ? paintAsEditor : paintAsEditorWith(titles)),
+    [titles]
+  );
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
@@ -370,7 +431,7 @@ function PaintedBody({
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : asEditor ? paintAsEditor : paintBlock,
+    inline ? paintInlineMarkdown : asEditor ? editorPaint : paintBlock,
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: inline ? "inline" : "block",

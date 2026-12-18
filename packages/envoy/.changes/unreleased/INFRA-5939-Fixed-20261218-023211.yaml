@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A priority's page, and an open row of the priorities table, draw each reference in the
+  description as its title from the first frame, as the editor draws it, so the description no
+  longer rewraps and moves the work table when the editor takes over. The priorities read now
+  carries the title and status of each reference a description cites, read in one batch, so the
+  page makes no read of its own for them. The status bar above a priority's work keeps one height
+  while the rest of the work loads.
+time: 2026-12-18T02:32:11Z
+custom:
+    Issue: INFRA-5939

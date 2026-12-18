@@ -11,16 +11,18 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
+import { referenceSeed } from "../doc/drawn-titles";
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
@@ -262,14 +264,18 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * An editor the reader writes in hosts the reference picker every box has, as a document's body
  * does (`DocumentRefPicker`), under the writing list's row of a priority's description
  * (`DISPATCH_WRITING_BOXES`, `priority-description`); the references the text holds are drawn
- * over it as a document's are (`DocumentReferences`).
+ * over it as a document's are (`DocumentReferences`), each the read answered (`references`, the
+ * priority's `description_references`) with the title that read gives it, which it reads no more
+ * (`referenceSeed`).
  *
  * Until the editor is built - its library loads with the first editor a tab draws - the box
  * holds the server's text drawn by the renderer as the editor will draw it, in the editor's own
- * boxes and under its stylesheet (`MarkdownBody`'s `editor` variant), with each reference as its
- * words, as the editor draws one until its title is read. So the box stands at the editor's height
- * from its first frame, and nothing under it moves as the editor takes its place: the editor is
- * shown in the commit that takes the drawn text away.
+ * boxes and under its stylesheet (`MarkdownBody`'s `editor` variant), with each reference the
+ * read answered drawn as the title the editor draws over it, from the same answers, and each
+ * other as its words, as the editor draws one until its title is read. So the box stands at the
+ * editor's height from its first frame, and nothing under it moves as the editor takes its
+ * place: the editor is shown in the commit that takes the drawn text away, with the read's
+ * titles already drawn over it (`DocumentReferences`).
  *
  * The stored description a reader who may not write it reads is drawn from the tree the server
  * read it into (`descriptionTree`), as every other stored text is, so no such reader's browser
@@ -313,6 +319,7 @@ export function PriorityDescription({
   label,
   onKeptChange,
   onSave,
+  references,
 }: {
   /** Whether the editor draws a box of its own; a page that draws it in a card draws none. */
   boxed?: boolean;
@@ -347,6 +354,12 @@ export function PriorityDescription({
    *  may land still. Until it is refused, or comes back, the editor counts the write as its own
    *  (`sent`). */
   onSave: (next: string, from: string, on: string) => Promise<WriteAnswer>;
+  /** Each reference `description` cites, as the read of the priorities answers it (the
+   *  priority's `description_references`): the titles the text and its editor draw from the
+   *  first frame, with no read of their own. Absent where the read carries none - a description
+   *  that cites nothing, or the answer of a pod of the build before this one - when each
+   *  reference is drawn as its words until the editor reads its title. */
+  references?: readonly ReferenceTarget[] | undefined;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const held = useRef<Held | undefined>(undefined);
@@ -397,6 +410,9 @@ export function PriorityDescription({
   const why = useId();
 
   const none = description.trim() === "";
+  // The titles the read answered for the references the description cites, drawn before the
+  // editor is built and over it alike.
+  const seed = useMemo(() => referenceSeed(references), [references]);
   const failed = failure?.text === description ? failure.reason : undefined;
   // A reader who may not write it has nothing to read in an empty editor.
   const drawn = failed === undefined && (canWrite || !none);
@@ -614,19 +630,21 @@ export function PriorityDescription({
           <div ref={root} />
           {editor === undefined ? (
             // The server's text as the editor will draw it, until the editor is built here
-            // (`priority-description`): a reference is drawn as its words, as the editor draws
-            // one until its title is read, so no reference is read for this.
+            // (`priority-description`): each reference the read answered as the title the editor
+            // draws over it, and each other as its words, as the editor draws one until its title
+            // is read, so no reference is read for this.
             <MarkdownBody
               markdown={description}
               resolveReferences={false}
               surface="priority-description"
               taskComments={WHOLE_TEXT}
+              titles={seed?.titles}
               tree={descriptionTree}
               variant="editor"
             />
           ) : null}
           <ReadTogether waiting={!unreadable}>
-            <DocumentReferences editor={editor} source={undefined} />
+            <DocumentReferences editor={editor} seed={seed} source={undefined} />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>

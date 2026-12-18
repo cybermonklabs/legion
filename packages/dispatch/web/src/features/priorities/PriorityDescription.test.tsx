@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,7 +8,8 @@ import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
-import type { DisplayTree } from "../../api/types";
+import { api } from "../../api/client";
+import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -53,15 +54,18 @@ afterEach(() => {
  * (`e2e/parse-counting.ts`). A text a test puts in `undrawable` is one the editor cannot take in:
  * `setMarkdown` throws for it, as for a text holding what it may not create yet. `beforeEffects`
  * runs a step in the next commit `rerender` makes, before the editor's effects take in what it
- * drew. A test that gives `built` holds every editor's build until it settles. Queries are scoped
- * to this render's container, since bun runs every test file in one document.
+ * drew. A test that gives `built` holds every editor's build until it settles, and one that gives
+ * `references` hands the page what the priorities read answered for the description's references
+ * (`description_references`). Queries are scoped to this render's container, since bun runs
+ * every test file in one document.
  */
 function described(
   description: string,
   canWrite = true,
   tree?: DisplayTree,
   exact?: boolean,
-  built?: Promise<void>
+  built?: Promise<void>,
+  references?: readonly ReferenceTarget[]
 ) {
   const editors = recordedEditors();
   const imports: number[] = [];
@@ -109,6 +113,7 @@ function described(
             descriptionTree={reading}
             descriptionTreeExact={readingExact}
             label="Description of P1"
+            references={references}
             onSave={(next, from, on) => {
               madeOn.push(on);
               return onSave(next, from);
@@ -616,6 +621,91 @@ test("until its editor is built the description is drawn in the editor's boxes, 
   expect([...handle.view.dom.querySelectorAll("*")].map((element) => element.tagName)).toEqual(
     drawnTags
   );
+});
+
+/** A description of production's shape: prose holding references, an issue written as its
+ *  address and as its bare key, an ask and a document, each as its address. */
+const CITING =
+  "Ship dispatch://CORE-2 first, then CORE-2 again, as dispatch://CORE-1/ask/ask-1 asks and " +
+  "dispatch://CORE-1/artifact/design writes down.";
+
+/** What the priorities read answers for `CITING`'s references (`description_references`). */
+const CITED: readonly ReferenceTarget[] = [
+  {
+    gone: false,
+    kind: "issue",
+    name: "Fix the thing",
+    ref: "dispatch://CORE-2",
+    status: "in_progress",
+  },
+  {
+    author: { id: "alice", kind: "user" },
+    gone: false,
+    kind: "ask",
+    name: "Which way round?",
+    ref: "dispatch://CORE-1/ask/ask-1",
+  },
+  { gone: false, kind: "artifact", name: "design.md", ref: "dispatch://CORE-1/artifact/design" },
+];
+
+/** Each title `element` draws: what it opens, how it is named, and its words. */
+function titlesIn(element: Element): string[] {
+  return Array.from(
+    element.querySelectorAll(".dispatch-reference"),
+    (title) =>
+      `${title.getAttribute("data-dispatch-href")} | ${title.getAttribute("aria-label")} | ${title.textContent}`
+  );
+}
+
+// The titles the priorities read answered stand in the text drawn before the editor is built, and
+// the editor holds the same titles in the first commit that shows it: the line never draws a
+// reference as its words and then as its title, which rewraps it and moves everything under it.
+// The read answered them, so neither the drawn text nor the editor reads one of them.
+test("the titles the priorities read answers stand in the drawn text and in the first commit that shows the editor, and no reference is read", async () => {
+  const targetsRead = spyOn(api, "getReferenceTargets");
+  const readsRead = spyOn(api, "getReferenceReads");
+  try {
+    const build = Promise.withResolvers<void>();
+    const { editor, view } = described(CITING, true, undefined, undefined, build.promise, CITED);
+    const box = view.container.querySelector<HTMLElement>(".dispatch-description");
+    if (box === null) throw new Error("the description drew no box");
+    const root = box.firstElementChild;
+    if (!(root instanceof HTMLElement)) throw new Error("the description's box holds no root");
+    const drawn = await waitFor(() => {
+      const found = [...box.querySelectorAll<HTMLElement>(`.${EDITOR_BOXES.root}`)].find(
+        (candidate) => candidate !== root && candidate.querySelector("[contenteditable]") === null
+      );
+      if (found === undefined) throw new Error("no text is drawn in the editor's boxes");
+      return found;
+    });
+    const titles = titlesIn(drawn);
+    expect(titles).toEqual([
+      "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
+      "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
+      "dispatch://CORE-1/ask/ask-1 | null | CORE-1 · question by alice",
+      "dispatch://CORE-1/artifact/design | null | design.md",
+    ]);
+
+    // The editor's titles in each change of the box that shows it.
+    const shown: string[][] = [];
+    const watch = new MutationObserver(() => {
+      if (root.querySelector("[contenteditable]") !== null && root.style.display !== "none") {
+        shown.push(titlesIn(root));
+      }
+    });
+    watch.observe(box, { attributes: true, childList: true, subtree: true });
+    build.resolve();
+    await editor();
+    watch.disconnect();
+    expect(shown.length, "no change of the box showed the editor").toBeGreaterThan(0);
+    expect(shown[0], "the first commit that shows the editor draws other titles").toEqual(titles);
+    expect(shown.filter((each) => each.join() !== titles.join())).toEqual([]);
+    expect(targetsRead).not.toHaveBeenCalled();
+    expect(readsRead).not.toHaveBeenCalled();
+  } finally {
+    targetsRead.mockRestore();
+    readsRead.mockRestore();
+  }
 });
 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {
