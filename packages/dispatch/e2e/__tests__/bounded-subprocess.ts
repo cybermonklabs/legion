@@ -420,16 +420,16 @@ async function listedAtYielding(entry: string): Promise<Listed | undefined> {
  *
  *  Each name the read of `/proc` gives is read once, here and in `processTableYielding`. gVisor's
  *  `/proc` gives one pid name several times when a read of it takes several `getdents64` calls
- *  and the pids have gaps (google/gvisor#15504, closed upstream on 2026-10-13). Bun's `readdir`
- *  and `readdirSync` of `/proc` do so once the machine runs a few hundred processes, where
- *  coreutils' `ls -f` in the same sandbox gave each name once. Measured in gVisor pods of 7 CPUs
- *  (`4.19.0-gvisor`, bun 1.4.4) on 2026-12-18: with 307 processes no read repeated a name; the
- *  worst of five reads listed 2 235 pid names for 407 processes, 2 767 for 507, 3 506 for 707 and
- *  4 558 for 1 007, and each of 50 reads in a row with 1 007 processes repeated names. A table
- *  read from such a listing holds a process several times: a stuck child's failure counted one
- *  process five times ("it had 5 processes still running", every line the same pid), and each
- *  process's files were read as many times over, on the path of every bounded child's end
- *  (`runBounded`).
+ *  and the pids have gaps (google/gvisor#15504, closed upstream on 2026-10-13), so a reader
+ *  repeats names once the listing outgrows its buffer. Measured in gVisor pods of 7 CPUs
+ *  (`4.19.0-gvisor`) on 2026-12-18, one read each: Bun 1.4.4's `readdirSync` repeated names
+ *  between 307 and 407 processes, Node 22's `readdirSync` and coreutils' `ls -f` between about
+ *  1 200 and 1 400. With Bun the worst of five reads listed 2 235 pid names for 407 processes,
+ *  2 767 for 507, 3 506 for 707 and 4 558 for 1 007, and each of 50 reads in a row with 1 007
+ *  processes repeated names. A table read from such a listing holds a process several times: a
+ *  stuck child's failure counted one process five times ("it had 5 processes still running",
+ *  every line the same pid), and each process's files were read as many times over, on the path
+ *  of every bounded child's end (`runBounded`).
  *
  *  Without `/proc`, one `ps` lists them, run by `Bun.spawnSync` with no bound: a `ps` that never
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
