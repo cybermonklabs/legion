@@ -93,7 +93,9 @@ Its wrapper bullets do not describe evidence produced by current `ci.yaml` jobs;
   Stores without `artifacts.json` cannot recover the names of artifacts an older reader failed to save.
 
 - The reader reads a Bazel leg run by run.
-  It reads the artifact's root as a run where the artifact holds a `bep.json` or a `targets.txt` there, as the older layout does, or holds no run directory, and it reads each of `ordinary/` and `fresh/` that the artifact holds.
+  It reads the artifact's root as a run where the artifact holds a `bep.json` or a `targets.txt` there, as the older layout does, or holds no run directory and no `empty-part`, and it reads each of `ordinary/` and `fresh/` that the artifact holds.
+  An artifact whose root holds `empty-part`, and no `bep.json`, `targets.txt` or run directory, is the leg of a validated empty part, and the reader prints no row and no `unknown` line for it.
+  `.github/scripts/ci-leg.sh validate` writes that file, the selection manifest's SHA-256, where the selection gave the leg no target, and such a leg runs no test; a file `--require-file` names still needs its entries in another record.
   A run's build events are `bep.json` at the root or `<run>/bep.json`; the reader never reads the copy of them in the run's Go ledger.
   A run's targets file is `targets.txt` at the root, or `<run>/go-test-events/bazel/<job>-<leg>/targets.txt`, where `<job>-<leg>` is the artifact's name after `bazel-bep-`.
   For each run, the reader takes each `testResult` event of a `bun_test` target from its `bep.json`, and the `test.xml` that result names, which the leg keeps under `testlogs/` beside that `bep.json`.
@@ -142,7 +144,8 @@ Its wrapper bullets do not describe evidence produced by current `ci.yaml` jobs;
   Before extracting any member it refuses an archive with more than 10,000 zip members.
   It bounds the sum of extracted file sizes to 64 MiB per artifact.
   For a wrapper artifact this includes every member.
-  For a Bazel artifact it first extracts the bounded `bep.json` and targets file of the root and of each run directory, then only the reports that the results of targets named `bun_test` or `bun_test_<lane>` name in each `bep.json`, found beside that `bep.json`, and any `<report>.t` pattern sidecars, using the report reader's testlogs-path and sidecar rules.
+  For a Bazel artifact it first extracts the bounded `bep.json` and targets file of the root and of each run directory, and the root's `empty-part` where the archive holds no entry under `ordinary/` or `fresh/`, then only the reports that the results of targets named `bun_test` or `bun_test_<lane>` name in each `bep.json`, found beside that `bep.json`, and any `<report>.t` pattern sidecars, using the report reader's testlogs-path and sidecar rules.
+  An `empty-part` beside an entry under a run directory stays packed, so a store never reads as the leg of an empty part when its archive held files of a run directory.
   It chooses those reports by the target's name alone, never by a BUILD file under `--root`, so a store kept under one `--root` reads the same under another.
   The bound includes those metadata files, all selected reports and their pattern sidecars together.
   Unrelated Go logs, Go reports, the Go ledger's copy of a run's build events and other test outputs are neither extracted nor read.

@@ -1542,6 +1542,28 @@ read_bazel "$work/s-bazel-matrix"
 check "bz (2) alone in the job list: exits 1, naming the leg with no job that its name names, and prints its rows with no job" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-1 holds a bun_test target in ordinary/bep.json, and no job of the run that it names (bazel-bep-<job>-<leg> names the job <job> (<leg>)) ran when its Bazel command started (2026-11-27T10:01:00.000+00:00), so its tests are printed with no job"}$'):$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-1/ordinary //' <<<"$out" || true)" 1:1:true:6)"
 
+echo "case: a bazel-bep artifact that holds only empty-part is the leg of a validated empty part, which gives no line"
+# .github/scripts/ci-leg.sh validate writes empty-part, the selection manifest's SHA-256, at the root
+# of a leg whose part the selection gave no target, and that leg runs no test: its artifact holds
+# that file alone. The store holds such a leg, bazel-bep-bz-2, beside the current leg bazel-bep-bz-1.
+run_store "$work/s-bazel-empty-part" ordinary //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+mkdir -p "$work/s-bazel-empty-part/bazel-bep-bz-2"
+printf '%064x\n' 0 > "$work/s-bazel-empty-part/bazel-bep-bz-2/empty-part"
+read_bazel "$work/s-bazel-empty-part" --require-file scripts/bz/c.test.ts
+check "beside a current leg: exits 0 with no unknown line, printing the leg's six rows and no line of bazel-bep-bz-2 (a reader that reads its root as a run with no bep.json names it unknown)" \
+  "$(is "$status:$(unknowns):$(contains "$out" bazel-bep-bz-2):$(grep -c '"report": "bazel-bep-bz-1/ordinary //' <<<"$out" || true)" 0:0:false:6)"
+read_bazel "$work/s-bazel-empty-part" --require-file packages/bz/src/absent.test.ts
+check "with a required file no record holds: exits 1 on that file's run line alone, none of bazel-bep-bz-2 (an empty part's leg holds no entry, and is no unknown leg)" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file packages/bz/src/absent.test.ts, so whether its tests ran is unknown"}$'):$(contains "$out" bazel-bep-bz-2)" 1:1:true:false)"
+# A guard: empty-part beside a run directory leaves that run read as before, so its missing
+# bep.json stays unknown.
+cp -r "$work/s-bazel-empty-part" "$work/s-bazel-empty-part-run"
+cp "$work/s-bazel-empty-part/bazel-bep-bz-2/empty-part" "$work/s-bazel-empty-part-run/bazel-bep-bz-1/"
+rm "$work/s-bazel-empty-part-run/bazel-bep-bz-1/ordinary/bep.json"
+read_bazel "$work/s-bazel-empty-part-run"
+check "empty-part beside a run with no bep.json: exits 1 naming ordinary/bep.json (a reader that takes any empty-part for an empty part's leg hides the run)" \
+  "$(is "$status:$(contains "$out" '"unknown": "the artifact bazel-bep-bz-1 holds no ordinary/bep.json, so the bun_test targets its leg ran are unknown')" 1:true)"
+
 echo "case: negative control: the expected target's test.xml removed is UNKNOWN and fails, not an empty read"
 bazel_store "$work/s-bazel-no-xml" //packages/bz:bun_test=FAILED
 rm "$work/s-bazel-no-xml/$bz_xml"
@@ -2958,6 +2980,27 @@ archive_with_go_log "$archive_source/no-report/bazel-bep-bz-bz-1" "$archive_zip"
 read_run_of 9 --store "$work/s-archive-no-bep" --root "$ws"
 check "selected BEP absent: exits 1 naming the artifact" \
   "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-bz-1 holds no bep.json')" 1:true)"
+
+echo "case: a live read keeps an empty part's empty-part, so its leg gives no line, live or offline"
+# The archive of a leg that ran no test holds empty-part alone. Beside an entry under a run
+# directory, which holds no bep.json, empty-part stays packed, and the leg stays unknown.
+mkdir -p "$archive_source/empty-part"
+printf '%064x\n' 0 > "$archive_source/empty-part/empty-part"
+zipped "$archive_source/empty-part" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-2\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-empty-part" --root "$ws"
+check "empty-part alone: the live read keeps it, exits 0 and prints nothing (a reader that leaves it packed, or reads the root as a run, names the leg unknown)" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true):$([ -f "$work/s-archive-empty-part/bazel-bep-bz-2/empty-part" ] && echo kept || echo packed)" 0:0:kept)"
+read_bazel "$work/s-archive-empty-part"
+check "the offline read of that store: exits 0 and prints nothing (a store that kept no empty-part reads as a leg with no bep.json)" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+mkdir -p "$archive_source/empty-part/ordinary/testlogs/packages/bz/bun_test"
+printf 'log\n' > "$archive_source/empty-part/ordinary/testlogs/packages/bz/bun_test/test.log"
+zipped "$archive_source/empty-part" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-2\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-empty-part-run" --root "$ws"
+check "empty-part beside an entry under ordinary/: the live read leaves it packed and exits 1 naming the missing bep.json (a reader that unpacks it there reads a leg that ran as an empty part's)" \
+  "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-2 holds no bep.json'):$([ -e "$work/s-archive-empty-part-run/bazel-bep-bz-2/empty-part" ] && echo kept || echo packed)" 1:true:packed)"
 
 echo "case: Bazel metadata and selected reports share the extraction bound"
 metadata_zip="$(answer_file actions/artifacts/21/zip)"

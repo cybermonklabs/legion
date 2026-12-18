@@ -35,8 +35,11 @@ A wrapper's record is read job by job: `report` is the report's path in the arti
 directory bun ran in is the report's directory.
 
 A Bazel leg is read run by run. Its artifact's root is a run where it holds a bep.json or a
-targets.txt there, as the older layout does, or holds no run directory; each of ordinary/ and
-fresh/ that it holds is a run too. A run is read from its bep.json (<run>/bep.json in a run
+targets.txt there, as the older layout does, or holds no run directory and no empty-part; each
+of ordinary/ and fresh/ that it holds is a run too. An artifact whose root holds empty-part, and
+no bep.json, targets.txt or run directory, is the leg of a validated empty part, which ran no test
+(.github/scripts/ci-leg.sh validate writes the file, and the selection gave the leg no target): it
+gives no line. A run is read from its bep.json (<run>/bep.json in a run
 directory, never the copy of it under go-test-events/) and from its targets file, the labels it
 requests: targets.txt at the root, and <run>/go-test-events/bazel/<the artifact's name after
 bazel-bep->/targets.txt in a run directory. Each testResult event of a bun_test target names the
@@ -130,9 +133,10 @@ These are every such line:
       offline store or cannot be looked up there; holds no bep.json this reader can look up at its
       root (a directory it may not search); or, for a run it holds (its root, ordinary/ or fresh/,
       each line naming the run's files from the artifact's root): holds no bep.json, but for a run
-      that took no target (its targets file is empty), or one that does not parse or has no
-      started event; holds no run directory, or no bep.json in one, that this reader can look up (a
-      link whose target it may not reach, a directory it may not search); holds a targets file that
+      that took no target (its targets file is empty) or the leg of a validated empty part (above),
+      or one that does not parse or has no started event; holds no run directory, or no bep.json in
+      one, that this reader can look up (a link whose target it may not reach, a directory it may
+      not search); holds a targets file that
       cannot be read; or holds a bep.json with no buildFinished event (Bazel was stopped before its
       build ended) and no targets file it can read, which would name the targets Bazel had not
       reached;
@@ -173,10 +177,13 @@ Once the inventory cannot be published, the read writes nothing more to the stor
 
 Each compressed artifact is bounded to 64 MiB and 10,000 zip members. A wrapper artifact's entire
 unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only each run's bep.json
-and targets file, the reports of the results of targets named as defs.bzl names a bun_test target,
-and their .t pattern sidecars if present: unrelated logs and outputs, and the copy of a run's
-build events under go-test-events/, are not unpacked. The name alone chooses those reports, not a
-BUILD file under --root, so a store reads the same under any root.
+and targets file, the empty-part of an archive that holds nothing under ordinary/ or fresh/, the
+reports of the results of targets named as defs.bzl names a bun_test target, and their .t pattern
+sidecars if present: unrelated logs and outputs, and the copy of a run's build events under
+go-test-events/, are not unpacked. The name alone chooses those reports, not a BUILD file under
+--root, so a store reads the same under any root. An empty-part beside an entry under a run
+directory is not unpacked, so a store never reads as the leg of an empty part that its archive
+was not.
 """
 import argparse
 import ast
@@ -222,6 +229,10 @@ TARGETS = "targets.txt"
 # ordinary run, and fresh/ for its run from nothing on a run that owes the daily pair. The older
 # layout holds its one run at the artifact's root.
 BAZEL_RUNS = ("ordinary", "fresh")
+# The file .github/scripts/ci-leg.sh validate writes at a leg's root, the selection manifest's
+# SHA-256, where the selection gave the leg no target: the leg then runs no test, so its artifact
+# holds this file alone and no Bazel run.
+EMPTY_PART = "empty-part"
 # What follows the caller of a leg's job in the name of its artifact of the older layout, after
 # BAZEL_PREFIX: `-<unit>-<leg>`.
 ROOT_LEG = r"-.+-[0-9]+"
@@ -434,12 +445,15 @@ def download(repo: str, artifact: dict, into: Path):
     """Unpacks the files this reader needs, or gives the reason it could not. The compressed
     download and the sum of extracted file sizes are each bounded to ARTIFACT_LIMIT. A Bazel leg
     needs only the bep.json and targets file of the run at its root and of each run directory
-    (run_members), and the reports and pattern sidecars of the results of the targets bun_target
-    names in each bep.json, kept beside it: the label alone chooses them, never a BUILD file under
-    --root, so the store reads the same under any root. Wrapper artifacts keep the whole archive's
-    bound. Every zip is held to MEMBER_LIMIT before any extraction. It unpacks into the artifact's
-    .partial directory, which it makes anew: one already there, made after replace() cleared it, is
-    refused, never unpacked over."""
+    (run_members), its EMPTY_PART where the archive holds no entry under a run directory, and the
+    reports and pattern sidecars of the results of the targets bun_target names in each bep.json,
+    kept beside it: the label alone chooses them, never a BUILD file under --root, so the store
+    reads the same under any root. An EMPTY_PART beside such an entry stays packed: a run
+    directory's other files are not all unpacked, so the store would read as an empty part's leg
+    that the archive is not. Wrapper artifacts keep the whole archive's bound. Every zip is held to
+    MEMBER_LIMIT before any extraction. It unpacks into the artifact's .partial directory, which it
+    makes anew: one already there, made after replace() cleared it, is refused, never unpacked
+    over."""
     bound = f"the bound of {ARTIFACT_LIMIT:,} bytes"
     listed = artifact.get("size_in_bytes")
     if not isinstance(listed, int):
@@ -475,6 +489,9 @@ def download(repo: str, artifact: dict, into: Path):
             if bazel:
                 parts = [run_members(into.name, bazel_run) for bazel_run in (None, *BAZEL_RUNS)]
                 metadata = {member for part in parts for member in part}
+                under_runs = tuple(f"{bazel_run}/" for bazel_run in BAZEL_RUNS)
+                if not any(member.filename.startswith(under_runs) for member in members):
+                    metadata.add(EMPTY_PART)
                 needed = [member for member in members if member.filename in metadata]
             else:
                 needed = members
@@ -811,9 +828,10 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     """Each line of the bazel-bep artifact `name`, unpacked at `where`: for each Bazel run it holds, a
     row for each test of its bun_test targets, and each unknown line. The artifact's root is such a
     run where it holds a bep.json or targets.txt, as the older layout does, or holds no run
-    directory; each of BAZEL_RUNS is one where the artifact holds that directory. Each line of a run
-    directory names the run's own files from the artifact's root, and its report
-    `<artifact>/<run> <label>`."""
+    directory and no EMPTY_PART, which marks the leg of a validated empty part: such a leg ran no
+    Bazel run, and gives no line. Each of BAZEL_RUNS is a run where the artifact holds that
+    directory. Each line of a run directory names the run's own files from the artifact's root, and
+    its report `<artifact>/<run> <label>`."""
     def leg_unknown(why: str) -> dict:
         return {"run": run, "unknown": f"the artifact {name} {why}"}
 
@@ -942,8 +960,11 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         return
     listed, unread = leg_targets(where / TARGETS)
     runs = [(bazel_run, *held(where / bazel_run, stat.S_ISDIR)) for bazel_run in BAZEL_RUNS]
-    if found or listed is not None or unread is not None \
-            or not any(is_run or refused is not None for _, is_run, refused in runs):
+    at_root = found or listed is not None or unread is not None
+    no_run = not any(is_run or refused is not None for _, is_run, refused in runs)
+    if not at_root and no_run and held(where / EMPTY_PART)[0]:
+        return
+    if at_root or no_run:
         yield from run_lines(None, found, listed, unread)
     for bazel_run, is_run, error in runs:
         if error is not None:
