@@ -162,15 +162,23 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 	}
 	held := func(job int64) bool {
 		return slices.ContainsFunc(intervals, func(iv loadedInterval) bool {
-			return slices.ContainsFunc(iv.held(), func(h heldSource) bool { return h.Job == job })
+			return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Job == job && iv.readHeld(h) })
 		})
 	}
-	pending := func(run int64) bool {
-		return slices.ContainsFunc(intervals, func(iv loadedInterval) bool {
-			return slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool {
+	// pending is why a run's owed legs cannot be settled yet: a day whose discovery is unfinished
+	// may hold a report of it, and a report of it some day left unread may hold one of its legs.
+	pending := func(run int64) string {
+		for _, iv := range intervals {
+			if iv.Catalog != nil && !iv.Catalog.Discovery {
+				return fmt.Sprintf("the discovery of the day ending %s is unfinished, and a report it has not found may hold a leg the run owes", stamp(iv.Record.Until))
+			}
+			if slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool {
 				return !u.Final && u.Run == run && strings.HasPrefix(u.Source, kindReport+":")
-			})
-		})
+			}) {
+				return "a report of its run is unread, so the legs it owes wait for the reading that reads it"
+			}
+		}
+		return ""
 	}
 	admitted := map[int][]catalogSource{}
 	for _, i := range slices.Backward(own) {
@@ -484,17 +492,18 @@ func (iv *loadedInterval) stopped(ctx context.Context, s catalogSource) bool {
 
 // settle resolves each run the interval admitted with the legs it owes (settleRun), after every
 // interval of the collection read its sources, so held, a report read in any of them, can hold
-// one. A run with a report that some interval left unread and a later reading can read, pending,
-// is left unread itself: the next reading settles it with that report.
-func (co *collector) settle(ctx context.Context, iv *loadedInterval, admitted []catalogSource, held func(job int64) bool, pending func(run int64) bool) {
+// one. A run that pending gives a reason for (an unfinished discovery, or a report of it left
+// unread that a later reading can read) is left unread itself: the next reading settles it.
+func (co *collector) settle(ctx context.Context, iv *loadedInterval, admitted []catalogSource, held func(job int64) bool, pending func(run int64) string) {
 	for _, s := range admitted {
-		switch {
-		case iv.stopped(ctx, s):
-		case pending(s.Run):
-			iv.unread(s, false, "a report of its run is unread, so the legs it owes wait for the reading that reads it")
-		default:
-			co.settleRun(iv, s, held)
+		if iv.stopped(ctx, s) {
+			continue
 		}
+		if reason := pending(s.Run); reason != "" {
+			iv.unread(s, false, reason)
+			continue
+		}
+		co.settleRun(iv, s, held)
 	}
 }
 

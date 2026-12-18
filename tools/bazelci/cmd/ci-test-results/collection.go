@@ -169,16 +169,16 @@ func (iv loadedInterval) processed() map[string]bool {
 	return done
 }
 
-// held are the interval's held legs whose report it read; faults names any other.
-func (iv loadedInterval) held() []heldSource {
-	return slices.DeleteFunc(slices.Clone(iv.Record.Held), func(h heldSource) bool {
-		return !slices.ContainsFunc(iv.Record.Reports, func(r artifactIdentity) bool { return r.ID == h.Report })
-	})
+// readHeld says the held leg's report is one the interval read; faults names any other.
+func (iv *loadedInterval) readHeld(h heldSource) bool {
+	return slices.ContainsFunc(iv.Record.Reports, func(r artifactIdentity) bool { return r.ID == h.Report })
 }
 
 // holds says a report the interval read holds the leg, with its id and digest.
-func (iv loadedInterval) holds(a gh.Artifact) bool {
-	return slices.ContainsFunc(iv.held(), func(h heldSource) bool { return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest })
+func (iv *loadedInterval) holds(a gh.Artifact) bool {
+	return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool {
+		return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest && iv.readHeld(h)
+	})
 }
 
 // complete says the interval's discovery was whole and it left no source and no invocation unread.

@@ -1141,30 +1141,40 @@ func TestAReportOfTheDayAfterAPageOlderThanItsStartIsFound(t *testing.T) {
 	}
 }
 
-// A run whose only report of a replaced leg cannot be downloaded yet is not settled: its owed legs
-// wait, unread, for the reading that reads the report, which settles the run complete.
+// A run whose only report of a replaced leg the reading cannot read yet is not settled: when the
+// report's download fails, or a listing fails before discovery reaches the report's name, the
+// run's owed legs wait, unread and not for good, for the reading that reads the report, which
+// settles the run complete.
 func TestARunWaitsToSettleUntilItsReportsAreRead(t *testing.T) {
 	t.Parallel()
-	f, client := newFake(t)
-	legs, _ := legsFixture(t)
-	f.runs[1] = attempts(ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-21*time.Hour)), 2)
-	f.leg(11, "bazel-bep-test-arm64-1", 1, 1, cutoff.Add(-20*time.Hour), nil)
-	f.report(501, 1, 1, cutoff.Add(-19*time.Hour), mk("//:t", keyA, "FAILED", 1))
-	f.replace(11)
-	f.leg(13, "bazel-bep-test-arm64-1", 1, 2, cutoff.Add(-10*time.Hour), legFiles(t, legs, "bazel-bep-test-arm64-1"))
-	f.onZip = func(id int64) bool { return id == 501 }
-	c, _, out := collectInto(t, context.Background(), client, nil)
-	iv := newest(c)
-	if !slices.Equal(unreadIDs(iv), []string{"report:501", "run:1"}) || slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool { return u.Final }) {
-		t.Fatalf("unread %+v; want report 501 and its run unread, and nothing unread for good", iv.Record.Unread)
-	}
-	f.runs[40] = ghRun(40, "workflow_dispatch", "main", onMain, "failure", cutoff.Add(2*time.Hour))
-	f.add(640, earlierName, 40, cutoff.Add(3*time.Hour), false, treeFiles(t, out, collectionDir+"/"))
-	f.onZip = nil
-	c, rec, _ := collectInto(t, context.Background(), client, nil)
-	if iv := newest(c); !iv.Record.Complete || len(iv.Record.Reports) != 1 || len(collectionFaults(c, rec)) != 0 {
-		t.Errorf("the next reading: complete %v, reports %v, unread %+v, faults %v; want report 501 read, holding the replaced leg, and the day complete",
-			iv.Record.Complete, iv.Record.Reports, iv.Record.Unread, collectionFaults(c, rec))
+	for name, block := range map[string]func(f *fakeGitHub){
+		"the report's download fails":     func(f *fakeGitHub) { f.onZip = func(id int64) bool { return id == 501 } },
+		"the report's listing is refused": func(f *fakeGitHub) { f.onList = func(name string) bool { return name == "ci-results-1" } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, client := newFake(t)
+			legs, _ := legsFixture(t)
+			f.runs[1] = attempts(ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-21*time.Hour)), 2)
+			f.leg(11, "bazel-bep-test-arm64-1", 1, 1, cutoff.Add(-20*time.Hour), nil)
+			f.report(501, 1, 1, cutoff.Add(-19*time.Hour), mk("//:t", keyA, "FAILED", 1))
+			f.replace(11)
+			f.leg(13, "bazel-bep-test-arm64-1", 1, 2, cutoff.Add(-10*time.Hour), legFiles(t, legs, "bazel-bep-test-arm64-1"))
+			block(f)
+			c, _, out := collectInto(t, context.Background(), client, nil)
+			iv := newest(c)
+			if !slices.Contains(unreadIDs(iv), "run:1") || slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool { return u.Final }) {
+				t.Fatalf("unread %+v; want run 1 unread, and nothing unread for good", iv.Record.Unread)
+			}
+			f.runs[40] = ghRun(40, "workflow_dispatch", "main", onMain, "failure", cutoff.Add(2*time.Hour))
+			f.add(640, earlierName, 40, cutoff.Add(3*time.Hour), false, treeFiles(t, out, collectionDir+"/"))
+			f.onZip, f.onList = nil, nil
+			c, rec, _ := collectInto(t, context.Background(), client, nil)
+			if iv := newest(c); !iv.Record.Complete || len(iv.Record.Reports) != 1 || len(collectionFaults(c, rec)) != 0 {
+				t.Errorf("the next reading: complete %v, reports %v, unread %+v, faults %v; want report 501 read, holding the replaced leg, and the day complete",
+					iv.Record.Complete, iv.Record.Reports, iv.Record.Unread, collectionFaults(c, rec))
+			}
+		})
 	}
 }
 
