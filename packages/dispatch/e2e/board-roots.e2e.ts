@@ -181,8 +181,7 @@ test("Roots only draws only the issues with no parent, and the address keeps it 
 
 // SLOW(>=2s): the move waits for the server's answer and the board's read after it, then reads
 // the order from another session.
-// @pr: a move under Roots only writes the one board order, and must keep the hidden children's place in it.
-test("a Shift+K move under Roots only lands between the shown roots and keeps the hidden children's order @pr", async ({
+test("a Shift+K move under Roots only lands between the shown roots and keeps the hidden children's order", async ({
   browser,
 }, testInfo) => {
   const sent: SentRequest[] = [];
