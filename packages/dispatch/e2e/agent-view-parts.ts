@@ -187,6 +187,7 @@ export async function openPartsPane(page: Page): Promise<void> {
   await page.goto(`/agents/${BESIDE_SESSION_ID}/live?beside=${PARTS_SESSION_ID}`);
   const divider = page.getByTestId("agent-pane-divider");
   await expect(divider).toBeVisible();
+  // The wait above drew the element, and a drawn element has a box, so the box is there.
   const box = await divider.boundingBox();
   if (box === null) throw new Error("the line between the panes has no box");
   const y = box.y + box.height / 2;
