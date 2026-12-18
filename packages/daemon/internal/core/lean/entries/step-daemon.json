@@ -72,7 +72,10 @@
       "Cores.Acceptance.Daemon.RouteEffectIds",
       "Cores.Acceptance.Daemon.RouteReuseItem",
       "Cores.Acceptance.Daemon.RouteTellAgain",
-      "Cores.Acceptance.Daemon.ControllerUnfaulted"
+      "Cores.Acceptance.Daemon.ControllerUnfaulted",
+      "Cores.Daemon.WorkflowAsked",
+      "Cores.Daemon.Faults.RouteNoReadObligation",
+      "Cores.Daemon.Faults.RouteAskedAtWorkPointOnly"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -487,6 +490,71 @@
       "name": "Daemon.WorkflowWitness.workflow_outage_new_item_coverage",
       "module": "Cores.Daemon.WorkflowWitnesses",
       "test": "TestLean_workflow_outage_new_item_coverage"
+    },
+    {
+      "name": "Daemon.workflow_asked_closed",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_asked_closed"
+    },
+    {
+      "name": "Daemon.workflow_read_join_deadline_met",
+      "module": "Cores.Daemon.WorkflowRun",
+      "test": "TestLean_workflow_read_join_deadline_met"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.read_opened_routed",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_read_opened_routed"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.read_answered_at_work_point",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_read_answered_at_work_point"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.read_answered_after_step",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_read_answered_after_step"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.read_unanswered_reaches_outage",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_read_unanswered_reaches_outage"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.join_opened_routed",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_join_opened_routed"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.join_made_at_work_point",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_join_made_at_work_point"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.join_made_after_step",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_join_made_after_step"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.join_unmade_reaches_outage",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_join_unmade_reaches_outage"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_opened_routed",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_opened_routed"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.rounds_ended_after_step",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_rounds_ended_after_step"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_unanswered_reaches_outage",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_unanswered_reaches_outage"
     }
   ],
   "faults": [
@@ -1141,6 +1209,26 @@
       "test": "TestLean_tell_twice_breaks_workflow_acts_once",
       "valid": "Daemon.Faults.RouteTellTwice.tell_twice_control",
       "valid_test": "TestLean_tell_twice_control"
+    },
+    {
+      "id": "route-no-read-obligation",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteNoReadObligation",
+      "refutes": "Daemon.workflow_read_join_deadline_met",
+      "witness": "Daemon.Faults.RouteNoReadObligation.no_read_obligation_breaks_workflow_read_join_deadline_met",
+      "test": "TestLean_no_read_obligation_breaks_workflow_read_join_deadline_met",
+      "valid": "Daemon.Faults.RouteNoReadObligation.no_read_obligation_control",
+      "valid_test": "TestLean_no_read_obligation_control"
+    },
+    {
+      "id": "route-asked-at-work-point-only",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteAskedAtWorkPointOnly",
+      "refutes": "Daemon.workflow_asked_closed",
+      "witness": "Daemon.Faults.RouteAskedAtWorkPointOnly.at_work_point_only_breaks_workflow_asked_closed",
+      "test": "TestLean_at_work_point_only_breaks_workflow_asked_closed",
+      "valid": "Daemon.Faults.RouteAskedAtWorkPointOnly.at_work_point_only_control",
+      "valid_test": "TestLean_at_work_point_only_control"
     }
   ]
 }

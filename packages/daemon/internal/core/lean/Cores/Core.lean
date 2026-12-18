@@ -39,12 +39,20 @@ abbrev Outcome := String
 def Started : Outcome := "started"
 def Delivered : Outcome := "delivered"
 def Advanced : Outcome := "advanced"
+def Answered : Outcome := "answered"
+def Joined : Outcome := "joined"
 
-/-- `core.ValidOutcome`: the kinds the workflow core opens, `start` and `step`; notice, `deliver`,
-`wait` and unknown kinds have no Close outcome. -/
+/-- `core.ValidOutcome`: the kinds the workflow core opens, `start` and `step`, and the kinds the
+composed step opens for the workflow core's asks: `read` (the asked read of a task's own head was
+answered) and `join` (the asked join was made), LEGION 2026-12-17 22:45Z, and `round` (the review
+round's reviewer reported), LEGION 2026-12-17 23:07Z; notice, `deliver`, `wait` and unknown kinds
+have no Close outcome. -/
 def validOutcome (kind : String) (outcome : Outcome) : Bool :=
   if kind == "start" then outcome == Started
   else if kind == "step" then outcome == Delivered || outcome == Advanced
+  else if kind == "read" then outcome == Answered
+  else if kind == "join" then outcome == Joined
+  else if kind == "round" then outcome == Answered
   else false
 
 /-- `core.Close`: ends the obligation (kind, subject, episode) at its work outcome. -/

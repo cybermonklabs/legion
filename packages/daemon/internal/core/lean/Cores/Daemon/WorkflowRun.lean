@@ -161,7 +161,8 @@ theorem route_ask_outage (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
     simp only at ht
     rw [ht, runOf_split l s.table _ k ev hk']
     have hinvk : Inv (runOf stepTable l s.table
-        ((pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post).take k)) := run_inv l _ _ hinv
+        ((pre ++ answerEvents l (answeredIssue e) (answerOwner s e) (answerAt e) (runOf stepTable l s.table pre)
+          (answer s e) ++ post).take k)) := run_inv l _ _ hinv
     obtain ⟨x0, hx0, hpt0, hdl⟩ := ask_outage l _ ev a.table hinvk ha' hk hpt
     rcases run_keep l a.table.ref _ _ x0 (inv_step l _ ev hinvk) hx0 with
       ⟨x', hx', hfix, -⟩ | ⟨hg, -⟩
@@ -251,6 +252,125 @@ theorem workflow_deadline_met_int64 : WorkflowDeadlineMetInt64 stepWorkflow := b
   intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hb hlo hhi
   obtain ⟨h1, h2⟩ := allowance_int64 a.table.at_ l.runner ev.table.at_ hb hlo hhi
   exact workflow_deadline_met l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt h1 h2
+
+/-! ## The reads, joins and rounds the core asks -/
+
+/-- R9's `deadline_met` for the reads, joins and rounds the workflow core asks. LEGION 2026-12-17
+22:45Z, part (c): every open task has a next move after each full engine fact, and "Every wait has a
+time limit. Each limit ends with the work starting or a named owner being told"
+(dispatch://INFRA-9097/ask/340ee00a-87c0-448d-95bc-70a9244846ad); the round, LEGION 2026-12-17
+23:07Z. Over a run of a routed step from the empty table: a read of a task's own head
+(`read_attestations`), a join (`join`) or a round (`round`) that the answer at event `i` asks
+(`askedOpen`), above the Highest of its kind and subject, where the table held no entry of them and
+it is the only Open of them in the answer, has after event `i` an obligation that step made
+(`MadeBy`: created at the core step's runner time, owed by the issue's owner, its work point the
+deliver limit after it for a read or a join and the start limit for a round, with R7's deadline
+and points), unless the same answer ends it. When the runner sends that obligation's outage point
+event within its allowance r, at event `j` after `i`, that event comes by the deadline, and at every
+later state the obligation is in an outage item with its fixed fields, or has left the table at an
+end R7 permits (`EndedByCore`: its work outcome or a withdrawal) at a step after `i` that found it
+there.
+
+Hypotheses: as `WorkflowDeadlineMet`'s, the runner allowance (R9's one assumption) and the empty
+start table. -/
+def WorkflowReadJoinDeadlineMet (R : RouteFn) : Prop :=
+  ∀ l s0 evs i e g o, s0.table = Table.empty → evs[i]? = some e →
+    g ∈ answer (wfStateAt R l s0 evs i) e →
+    askedOpen (answeredIssue e) (answerOwner (wfStateAt R l s0 evs i) e) g = some o →
+    above (wfStateAt R l s0 evs i).table.highest (openID o) = true →
+    holds (wfStateAt R l s0 evs i).table o.kind o.subject = false →
+    (answer (wfStateAt R l s0 evs i) e).countP (opensOf (answeredIssue e) o.kind o.subject) = 1 →
+    EndedByCore (wfStateAt R l s0 evs i) e (openID o) ∨
+    ∃ x, find? (openID o) (wfStateAt R l s0 evs (i + 1)).table.entries = some x ∧
+      MadeBy l (wfStateAt R l s0 evs i) e (openID o) x ∧
+      ∀ j ev, i < j → evs[j]? = some ev → ev.part = partTable → ev.table.kind = "point" →
+        ev.table.ref = openID o → ev.table.point = pointOutage →
+        x.outagePoint ≤ ev.table.at_ → ev.table.at_ ≤ x.outagePoint + l.runner →
+        ev.table.at_ ≤ x.deadline ∧
+        ∀ k, j < k →
+          (∃ x', find? (openID o) (wfStateAt R l s0 evs k).table.entries = some x' ∧
+            x'.fixed = x.fixed ∧ x'.outage ≠ 0) ∨
+          (find? (openID o) (wfStateAt R l s0 evs k).table.entries = none ∧
+            ∃ m em, i < m ∧ m < k ∧ evs[m]? = some em ∧
+              find? (openID o) (wfStateAt R l s0 evs m).table.entries ≠ none ∧
+              EndedByCore (wfStateAt R l s0 evs m) em (openID o))
+
+/-- At state `k` of a run, the entry of `id` is there with `x`'s fixed fields and `P`, or it is gone
+for good, having left at an end R7 permits at a step from `b` that found it. -/
+def TrackEnd (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (id : ID) (x : Entry)
+    (b k : Nat) (P : Entry → Prop) : Prop :=
+  (∃ y, find? id (wfStateAt stepWorkflow l s0 evs k).table.entries = some y ∧ y.fixed = x.fixed ∧ P y) ∨
+  (Gone (wfStateAt stepWorkflow l s0 evs k).table id ∧ ∃ m em, b ≤ m ∧ m < k ∧ evs[m]? = some em ∧
+    find? id (wfStateAt stepWorkflow l s0 evs m).table.entries ≠ none ∧
+    EndedByCore (wfStateAt stepWorkflow l s0 evs m) em id)
+
+/-- `TrackEnd` holds on from event `m`, for a property `P` routed steps keep. -/
+theorem wf_track_end (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) (id : ID) (x : Entry) (b m : Nat) (hbm : b ≤ m) (P : Entry → Prop)
+    (hP : ∀ y y', y'.fixed = y.fixed → (y.outage ≠ 0 → y'.outage = y.outage) → P y → P y')
+    (hstart : TrackEnd l s0 evs id x b m P) : ∀ n, TrackEnd l s0 evs id x b (m + n) P
+  | 0 => hstart
+  | n + 1 => by
+    rw [← Nat.add_assoc]
+    have ih := wf_track_end l s0 h0 evs id x b m hbm P hP hstart n
+    cases hk : evs[m + n]? with
+    | none =>
+      have hs := wfStateAt_none stepWorkflow l s0 evs (m + n) hk
+      rcases ih with ⟨y, hy, hfix, hPy⟩ | ⟨hg, m', em, hb, hlt, hem, hpres, hend⟩
+      · exact Or.inl ⟨y, by rw [hs]; exact hy, hfix, hPy⟩
+      · exact Or.inr ⟨by rw [hs]; exact hg, m', em, hb, by omega, hem, hpres, hend⟩
+    | some e' =>
+      have hs := wfStateAt_succ stepWorkflow l s0 evs (m + n) e' hk
+      have hinv := wf_inv l s0 h0 evs (m + n)
+      rcases ih with ⟨y, hy, hfix, hPy⟩ | ⟨hg, m', em, hb, hlt, hem, hpres, hend⟩
+      · obtain ⟨hgone, hkeep⟩ := workflow_obligation_kept l _ e' hinv id y hy
+        rcases hkeep with ⟨y', hy', hfix', hout⟩ | hendk
+        · exact Or.inl ⟨y', by rw [hs]; exact hy', hfix'.trans hfix, hP y y' hfix' hout hPy⟩
+        · exact Or.inr ⟨by rw [hs]; exact hgone hendk, m + n, e', by omega, by omega, hk,
+            by rw [hy]; simp, hendk⟩
+      · exact Or.inr ⟨by rw [hs]; exact route_gone l _ e' id hg, m', em, hb, by omega, hem, hpres, hend⟩
+
+/-- R9's `deadline_met` for the reads, joins and rounds the workflow core asks, for `stepWorkflow`
+(LEGION 2026-12-17 22:45Z, part (c); the round, 23:07Z): from `workflow_obligation_created` (the
+route opens the obligation), `workflow_obligation_kept` (it leaves only at an end R7 permits) and the
+outage point's step. -/
+theorem workflow_read_join_deadline_met : WorkflowReadJoinDeadlineMet stepWorkflow := by
+  intro l s0 evs i e g o h0 hei hg ho habove hheld hone
+  have hinv := wf_inv l s0 h0 evs i
+  have hro : routedOpen (answeredIssue e) (answerOwner (wfStateAt stepWorkflow l s0 evs i) e) g = some o := by
+    simp [routedOpen, (askedOpen_effect ho).1, ho]
+  rcases (workflow_obligation_created l _ e).2.2.2.1 hinv g hg o hro habove (Or.inr hheld) hone with
+    ⟨x, hx, hmade⟩ | hend
+  · right
+    rw [← wfStateAt_succ _ _ _ _ _ e hei] at hx
+    refine ⟨x, hx, hmade, fun j ev hij hj hevp hevk hevref hevpt hlo hhi => ⟨?_, fun k hjk => ?_⟩⟩
+    · have hop : x.outagePoint = x.deadline - l.runner := hmade.2.2.2.2.2.2
+      rw [hop, Int64.sub_add_cancel] at hhi
+      exact hhi
+    · have htoj := wf_track_end l s0 h0 evs (openID o) x (i + 1) (i + 1) (Nat.le_refl _) (fun _ => True)
+        (fun _ _ _ _ _ => trivial) (Or.inl ⟨x, hx, rfl, trivial⟩) (j - (i + 1))
+      rw [show i + 1 + (j - (i + 1)) = j by omega] at htoj
+      have hj1 : TrackEnd l s0 evs (openID o) x (i + 1) (j + 1) (fun y => y.outage ≠ 0) := by
+        have hs := wfStateAt_succ stepWorkflow l s0 evs j ev hj
+        rcases htoj with ⟨y, hy, hfix, -⟩ | ⟨hg', m', em, hb, hlt, hem, hpres, hend'⟩
+        · have hat : y.outagePoint ≤ ev.table.at_ := by
+            have hyo : y.outagePoint = x.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
+            rw [hyo]; exact hlo
+          rw [← hevref] at hy
+          obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l _ ev y hevp hevk hevpt hy hat
+          rw [hevref] at hy'
+          exact Or.inl ⟨y', by rw [hs]; exact hy', hfix'.trans hfix, hout⟩
+        · exact Or.inr ⟨by rw [hs]; exact route_gone l _ ev _ hg', m', em, hb, by omega, hem, hpres, hend'⟩
+      have htok := wf_track_end l s0 h0 evs (openID o) x (i + 1) (j + 1) (by omega) (fun y => y.outage ≠ 0)
+        (fun y y' _ hout hy => by show y'.outage ≠ 0; rw [hout hy]; exact hy) hj1 (k - (j + 1))
+      rw [show j + 1 + (k - (j + 1)) = k by omega] at htok
+      rcases htok with ⟨y, hy, hfix, hout⟩ | ⟨hg', m', em, hb, hlt, hem, hpres, hend'⟩
+      · exact Or.inl ⟨y, hy, hfix, hout⟩
+      · exact Or.inr ⟨hg'.1, m', em, by omega, hlt, hem, hpres, hend'⟩
+  · exact Or.inl hend
+
+/-- info: 'Daemon.workflow_read_join_deadline_met' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_read_join_deadline_met
 
 /-! ## Witnesses -/
 

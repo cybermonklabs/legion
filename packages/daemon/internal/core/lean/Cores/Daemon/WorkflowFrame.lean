@@ -242,21 +242,36 @@ def WorkflowStateFrame (R : RouteFn) : Prop :=
 theorem give_issues (l : Limits) (st : WorkflowRouting) (e : TableEvent) :
     (give l st e).s.issues = st.s.issues := rfl
 
-theorem coreEffect_issues (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) : (coreEffect l issue at_ st f).s.issues = st.s.issues := by
+theorem coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) (st : WorkflowRouting)
+    (f : Workflow.Effect) : (coreEffect l issue owner at_ st f).s.issues = st.s.issues := by
   unfold coreEffect
   split
   · rfl
   · split
     · rfl
-    · split <;> rfl
+    · split
+      · rfl
+      · dsimp only
+        split
+        · split <;> rfl
+        · rfl
 
-theorem fold_coreEffect_issues (l : Limits) (issue : String) (at_ : Time) :
+theorem fold_coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting),
-      (fs.foldl (coreEffect l issue at_) st).s.issues = st.s.issues
+      (fs.foldl (coreEffect l issue owner at_) st).s.issues = st.s.issues
   | [], _ => rfl
   | f :: fs, st => by
-    rw [List.foldl_cons, fold_coreEffect_issues l issue at_ fs, coreEffect_issues]
+    rw [List.foldl_cons, fold_coreEffect_issues l issue owner at_ fs, coreEffect_issues]
+
+/-- The route's end of a read or a join at its work point writes no issue. -/
+theorem asked_issues (l : Limits) (st : WorkflowRouting) (issue : String) (at_ : Time) (ref : ID) :
+    (asked l st issue at_ ref).s.issues = st.s.issues := by
+  unfold asked
+  split
+  dsimp only
+  split
+  · exact coreEffect_issues l _ _ _ st _
+  · rfl
 
 theorem coreTakes_absent (issues : List Workflow.State) (k : String) (ev : Workflow.Event)
     (h : ∀ x ∈ issues, x.issue ≠ k) : coreTakes issues k ev = issues := by
@@ -327,7 +342,11 @@ theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
         rw [heq, give_issues]
         unfold pointRoute
         cases pointIssue e.table.ref with
-        | none => rfl
+        | none =>
+          dsimp only
+          split
+          · exact asked_issues l _ _ _ _
+          · rfl
         | some k => exact core_issues l _ k _ hs
     · simp only [ht, ↓reduceIte, false_and]
 

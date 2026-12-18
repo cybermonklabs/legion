@@ -134,14 +134,17 @@ def settleState : State := { (default : State) with
 def settling : WorkflowState := ⟨Table.empty, [settleState]⟩
 def settle : WorkflowEvent := workflowCoreEvent "L-7" (NewSettle 300)
 
-/-- A settle that passes a step on: the core ends the step, owes the next one, opens it and joins;
-the step passes on the end, the owe and the join, and the table makes the `step` obligation. -/
+/-- A settle that passes a step on: the core ends the step, owes the next one, opens it and asks the
+carried join of task `c`; the step passes on the end, the owe and the join, and the table makes the
+`step` obligation and, for the join, a `join` obligation owed by the issue's owner (LEGION
+2026-12-17 22:45Z). -/
 theorem settle_routed :
     routedKinds (stepWorkflow defaultLimits settling settle).2 =
       [(partWorkflow, EffectEndStep), (partWorkflow, EffectOweTask), (partTable, "ask_point"),
-       (partTable, "ask_point"), (partTable, "ask_point"), (partWorkflow, EffectJoin)] ∧
+       (partTable, "ask_point"), (partTable, "ask_point"), (partWorkflow, EffectJoin),
+       (partTable, "ask_point"), (partTable, "ask_point"), (partTable, "ask_point")] ∧
     (stepWorkflow defaultLimits settling settle).1.table.entries.map (·.id) =
-      [⟨ObligationStep, "L-7/a/2/implementer/1", 6⟩] := by
+      [⟨ObligationStep, "L-7/a/2/implementer/1", 6⟩, ⟨ObligationJoin, "L-7/c/1/join/2", 8⟩] := by
   decide +kernel
 
 /-- Task `a` owed its implementer step, whose run of generation 2 generation 3 finds over, with the

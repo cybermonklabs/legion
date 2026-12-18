@@ -31,12 +31,15 @@ def dropOpen : Workflow.Effect := (coreAnswer dropOpening dropPassed).getD 1 def
 
 theorem drops_open_breaks_workflow_obligation_created : ¬ WorkflowCreated stepDropsOpen := by
   intro h
-  have hf : dropOpen ∈ coreAnswer dropOpening dropPassed := by decide
+  have hf : dropOpen ∈ answer dropOpening dropPassed := by decide
   have hk : dropOpen.kind = Workflow.EffectOpen := by decide
+  have hro : routedOpen (answeredIssue dropPassed) (answerOwner dropOpening dropPassed) dropOpen =
+      some dropOpen.open := by simp [routedOpen, hk]
   have habove : above dropOpening.table.highest (openID dropOpen.open) = true := by decide
-  have hone : (coreAnswer dropOpening dropPassed).countP (opensOf dropOpen.open.kind dropOpen.open.subject) = 1 := by
+  have hone : (answer dropOpening dropPassed).countP
+      (opensOf (answeredIssue dropPassed) dropOpen.open.kind dropOpen.open.subject) = 1 := by
     decide
-  rcases (h defaultLimits dropOpening dropPassed).2.2.2.1 inv_empty _ hf hk habove hone with
+  rcases (h defaultLimits dropOpening dropPassed).2.2.2.1 inv_empty _ hf _ hro habove (Or.inl hk) hone with
     ⟨x, hx, -⟩ | hend
   · have hnone : (stepDropsOpen defaultLimits dropOpening dropPassed).1.table.entries = [] := by decide
     rw [hnone] at hx

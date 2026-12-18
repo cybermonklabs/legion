@@ -303,6 +303,9 @@ MODULES = {
     "Cores.Daemon.Faults.RepeatOpen": [
         "Cores.Daemon.TableWitnesses",
     ],
+    "Cores.Daemon.Faults.RouteAskedAtWorkPointOnly": [
+        "Cores.Daemon.WorkflowAsked",
+    ],
     "Cores.Daemon.Faults.RouteCarryAny": [
         "Cores.Daemon.WorkflowProofs",
     ],
@@ -317,6 +320,9 @@ MODULES = {
     ],
     "Cores.Daemon.Faults.RouteLaterInt64": [
         "Cores.Daemon.Faults.RouteLater",
+    ],
+    "Cores.Daemon.Faults.RouteNoReadObligation": [
+        "Cores.Daemon.WorkflowAsked",
     ],
     "Cores.Daemon.Faults.RouteOpenNotice": [
         "Cores.Daemon.WorkflowProofs",
@@ -386,6 +392,10 @@ MODULES = {
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Daemon.WorkflowAsked": [
+        "Cores.Daemon.WorkflowWitnesses",
+        "Cores.Workflow.Witnesses.Restated",
     ],
     "Cores.Daemon.WorkflowFrame": [
         "Cores.Daemon.Faults.WorkflowStart",
@@ -1269,11 +1279,13 @@ ENTRIES = {
             "Cores.Daemon.Faults.OutageForgotOnRestart",
             "Cores.Daemon.Faults.PruneUnended",
             "Cores.Daemon.Faults.RepeatOpen",
+            "Cores.Daemon.Faults.RouteAskedAtWorkPointOnly",
             "Cores.Daemon.Faults.RouteCarryAny",
             "Cores.Daemon.Faults.RouteDropController",
             "Cores.Daemon.Faults.RouteForget",
             "Cores.Daemon.Faults.RouteLater",
             "Cores.Daemon.Faults.RouteLaterInt64",
+            "Cores.Daemon.Faults.RouteNoReadObligation",
             "Cores.Daemon.Faults.RouteOpenNotice",
             "Cores.Daemon.Faults.RouteOwnerOnly",
             "Cores.Daemon.Faults.RouteShift",
@@ -1291,6 +1303,7 @@ ENTRIES = {
             "Cores.Daemon.TableRules",
             "Cores.Daemon.TableWire",
             "Cores.Daemon.TableWitnesses",
+            "Cores.Daemon.WorkflowAsked",
             "Cores.Daemon.WorkflowFrame",
             "Cores.Daemon.WorkflowOnce",
             "Cores.Daemon.WorkflowProofs",

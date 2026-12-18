@@ -187,8 +187,8 @@ theorem give_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (e : Table
   simp only [give, tableIds_append, tableIds_ofTable, nextIds_append, h, Option.bind_some]
   exact stepTable_chain l st.s.table e
 
-theorem coreEffect_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue at_ st f) := by
+theorem coreEffect_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) (st : WorkflowRouting)
+    (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue owner at_ st f) := by
   unfold coreEffect
   split
   · exact give_chain l L st _ h
@@ -196,17 +196,25 @@ theorem coreEffect_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Tim
     · exact give_chain l L st _ h
     · split
       · exact give_chain l L st _ h
-      · unfold RChain at h ⊢
-        simp only [tableIds_append]
-        rw [show tableIds [{ part := partWorkflow, issue, workflow := f, table := default }] = [] by
-          simp [tableIds, partWorkflow, partTable], List.append_nil]
-        exact h
+      · have hfw : RChain L { st with effects := st.effects ++
+            [{ part := partWorkflow, issue, workflow := f, table := default }] } := by
+          unfold RChain at h ⊢
+          simp only [tableIds_append]
+          rw [show tableIds [{ part := partWorkflow, issue, workflow := f, table := default }] = [] by
+            simp [tableIds, partWorkflow, partTable], List.append_nil]
+          exact h
+        dsimp only
+        split
+        · split
+          · exact hfw
+          · exact give_chain l L _ _ hfw
+        · exact hfw
 
-theorem fold_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) :
+theorem fold_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), RChain L st →
-      RChain L (fs.foldl (coreEffect l issue at_) st)
+      RChain L (fs.foldl (coreEffect l issue owner at_) st)
   | [], _, h => h
-  | f :: fs, st, h => fold_chain l L issue at_ fs _ (coreEffect_chain l L issue at_ st f h)
+  | f :: fs, st, h => fold_chain l L issue owner at_ fs _ (coreEffect_chain l L issue owner at_ st f h)
 
 theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : String)
     (ev : Workflow.Event) (h : RChain L st) : RChain L (core l st issue ev) := by
@@ -214,14 +222,21 @@ theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : S
   split
   split
   · exact h
-  · exact fold_chain l L issue _ _ _ h
+  · exact fold_chain l L issue _ _ _ _ h
 
 theorem pointRoute_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (at_ : Time) (ref : ID)
     (h : RChain L st) : RChain L (pointRoute l st at_ ref) := by
   unfold pointRoute
   split
   · exact core_chain l L st _ _ h
-  · exact h
+  · split
+    · unfold asked
+      split
+      dsimp only
+      split
+      · exact coreEffect_chain l L _ _ _ st _ h
+      · exact h
+    · exact h
 
 /-- The routed step's table-part effects carry, in order, the table's next identities after its
 counter and the work point it acts on; the last of them is the counter after the step. -/
@@ -458,7 +473,9 @@ theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
   rcases hT.2.2.1 f hf with h | h | ⟨-, k, ev, hk', ha⟩
   · simp at h
   · rw [h] at hp; exact absurd hp.symm partTable_ne
-  · have hinvk := run_inv l ((pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post).take k) _ hinv
+  · have hinvk : Inv (runOf stepTable l s.table
+        ((pre ++ answerEvents l (answeredIssue e) (answerOwner s e) (answerAt e) (runOf stepTable l s.table pre)
+          (answer s e) ++ post).take k)) := run_inv l _ _ hinv
     obtain ⟨x, x', hx, hx', hnd, hd⟩ := act_step l _ ev f.table ha hk
     refine ⟨?_, fun hbefore => ?_⟩
     · have ht := hT.1
@@ -536,7 +553,7 @@ theorem route_act_count (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (k 
     (hk : OnceAct k) : ((stepWorkflow l s e).2.filter (isAct k)).length ≤ 1 := by
   by_cases hw : e.part = partWorkflow
   · have hF := route_workflow l s e hw
-    rw [c5_effects_no_act l k hk _ _ c5Events_kind hF.2]
+    rw [c5_effects_no_act l k hk _ _ answerEvents_kind hF.2]
     exact Nat.zero_le 1
   by_cases ht : e.part = partTable
   · rw [route_table l s e ht]
@@ -549,7 +566,7 @@ theorem route_act_count (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (k 
       simp only [give, List.filter_append, List.length_append, filter_isAct_ofTable]
       have hPF := pointRoute_follows l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
         e.table.at_ e.table.ref
-      rw [c5_effects_no_act l k hk _ _ c5Events_kind hPF.2, Nat.zero_add]
+      rw [c5_effects_no_act l k hk _ _ answerEvents_kind hPF.2, Nat.zero_add]
       exact act_count l _ _ k (onceAct_actKind hk)
   · rw [route_other l s e hw ht]; simp
 
