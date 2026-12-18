@@ -600,7 +600,7 @@ type Service struct {
 	// joins them before the store goes.
 	refusals duty.Work
 	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate,
-	// each with the answered asks its apply must keep (*keptAnswers, nil for none). The room's
+	// each with the asks its apply must keep (*keptAsks, nil for none). The room's
 	// judged-origin predicate and apply check read it under the document lock, so it calls nothing.
 	pageApplies sync.Map
 	// pageCheckJudged sees each item the page membership check visits; nil outside tests.

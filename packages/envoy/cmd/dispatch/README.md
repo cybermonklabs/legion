@@ -76,8 +76,8 @@ A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}`
 A broker token's socket may write only where the same token may write the document through `POST /api/v1/artifacts/{id}/edits`:
 the token names a person, and a token that names a project writes a document of every project `access.CredentialCovers` covers for it, every public project and each private project it names, and no document of no project, as the project check judges the edits route (below).
 Every other broker token's socket opens read-only, a token that names no person among them.
-A broker token's socket whose credential does not hold `person` may not take an answered ask's block out of the document or retype it, as the edits route refuses the same token's write (`409 ANSWERED_ASK_KEPT`, below):
-the room refuses such an update whole and closes the socket with `4413` and the reason `DOC_ANSWERED_ASK_KEPT` (`DOCUMENT_ANSWERED_ASK_KEPT_CLOSE_REASON` in `packages/contracts`), and moving the block is not refused (`docs.keptAnswersCheck`).
+No broker token's socket may take an open ask's block out of the document or retype it, as the edits route refuses every token's write that does (`400 INVALID_ASK_BLOCK`), and one whose credential does not hold `person` may not do so to an answered ask's block either (`409 ANSWERED_ASK_KEPT`, below):
+the room refuses such an update whole and closes the socket with `4413` and the reason `DOC_ASK_BLOCK_KEPT` (`DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON` in `packages/contracts`), and moving the block is not refused (`docs.keptAsksCheck`).
 The document service's own conditions, an open issue and a fleet that admits the page (Two builds at once, below), apply to both credentials.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
@@ -8592,7 +8592,7 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   The message names each such ask's node (`dispatch://KEY/ask/<id>`), quotes its question, and names its block's address and, for a retype, the type the write gave it.
   An edit (`POST /edits` and its slug variants) is held to it for the blocks its batch drops or retypes itself, and an upload of a new version for every answered ask whose block the version leaves out or retypes.
   A write that also drops the block of an open ask is `400 INVALID_ASK_BLOCK` first.
-  The document socket holds a broker token's socket to the same rule, with a close in place of this answer (`DOC_ANSWERED_ASK_KEPT`, above).
+  The document socket holds a broker token's socket to the same rule, with a close in place of this answer (`DOC_ASK_BLOCK_KEPT`, above).
 
 - `409 DOC_SCHEMA`
 

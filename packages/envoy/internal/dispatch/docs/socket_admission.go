@@ -244,8 +244,8 @@ type SocketCaller struct {
 	// PersonScoped is whether the credential that admitted the connection holds the person scope,
 	// so its writes are the person's own (personsOwnWrite), as WithPersonScope marks an HTTP
 	// write's. A connection whose writes are not the person's own may not take an answered ask's
-	// block out of the document or retype it (keptAnswersCheck). A person's sign-in needs no mark:
-	// its actor is the person.
+	// block out of the document or retype it, and no token's connection may take an open ask's
+	// block out (keptAsksCheck). A person's sign-in needs no mark: its actor is the person.
 	PersonScoped bool
 }
 

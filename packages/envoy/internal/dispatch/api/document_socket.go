@@ -202,6 +202,8 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // same token (personScoped): its credential holds the person scope. A connection whose writes are
 // not may not take an answered ask's block out of the document or retype it, which the room
 // refuses as the edits route refuses it with 409 ANSWERED_ASK_KEPT (docs.SocketCaller.PersonScoped).
+// No token's connection may take an open ask's block out, as the edits route refuses every token
+// with 400 INVALID_ASK_BLOCK; the room keeps those whatever this says.
 func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
