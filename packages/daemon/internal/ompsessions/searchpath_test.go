@@ -112,7 +112,7 @@ func startupPinned(ctx context.Context, dsn string) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Conn{c: conn}, nil
+	return rawConn(conn), nil
 }
 
 // pinFailure is what is wrong with a client's pin on the database dsn names, "" for nothing. The
