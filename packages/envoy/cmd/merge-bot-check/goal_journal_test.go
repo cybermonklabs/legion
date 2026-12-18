@@ -94,7 +94,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		}, fixtureCase{"not a member", 3, "#2 at head bbbbbbbbbbbb is no member of staging " + staging + ", which its receipt names"}},
 		{"a merge with no merge commit in its facts", "week", func(t *testing.T, r *goalRecord) {
 			r.PullRequests[1].MergeCommitSHA = ""
-		}, fixtureCase{"no merge commit", 3, "#2 merged into main at 2026-12-09T07:00:00Z with no merge commit in its GitHub facts"}},
+		}, fixtureCase{"no merge commit", 3, "#2 merged at 2026-12-09T07:00:00Z in the window with no merge_commit_sha in its GitHub facts"}},
 		{"a landing with no recorded evidence", "week", func(t *testing.T, r *goalRecord) { r.Landed = nil },
 			fixtureCase{"no evidence", 3, "the week's failed-test rule is UNKNOWN: staging " + staging + "'s merges #1, #2, #3 have no readable evidence: no landed record holds that staging"}},
 		{"a landed record at another commit", "week", func(t *testing.T, r *goalRecord) { r.Landed[0].Commit = "landed-2" },
@@ -128,7 +128,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		{"a staging's merges not on main's first-parent history", "week", func(t *testing.T, r *goalRecord) {
 			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Number >= 1 && c.Number <= 3 })
 			r.Landed = nil
-		}, fixtureCase{"not on history", 3, "staging " + staging + "'s merges #1, #2, #3 are not on main's first-parent history at origin/main"}},
+		}, fixtureCase{"not on history", 3, "is not on main's first-parent history at origin/main"}},
 		{"a staging pushed twice reads its last push's run", "week", func(t *testing.T, r *goalRecord) {
 			r.Stagings[0].Pushes = append([]struct {
 				N   int   `json:"n"`

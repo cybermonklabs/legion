@@ -246,13 +246,15 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	// #4, ranked lowest, was created two days before the window and is ready all through it, left
 	// out beyond_size, and does not merge: the collection reads its facts, and reads the groups back
-	// to the day before its creation, where the earliest group, older, is at or before it.
+	// to the day before its creation, where the earliest group, older, is at or before it. It is a
+	// layer of stack 41, based on the layer below's branch, whose trunk is main, which GitHub's
+	// stack object gives: its merge target is main.
 	three := 3
-	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: "main", CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
-	// #6, stacked, merged into another branch in the window: GitHub's merged search lists it unless
-	// the search is base:main, and it is in no group, so goal never reads it.
+	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: "legion/ACME-0", Stack: &goalStack{Number: 41, Trunk: "main"}, CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
+	// #6, merged into another branch in the window with no merge commit on main: GitHub's merged
+	// search lists it, and it is in no group, so it is outside the count and no candidate.
 	stackedAt := fixture.From.Add(4 * time.Hour)
-	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "legion/ACME-1", CreatedAt: fixture.From.Add(-time.Hour), MergedAt: &stackedAt})
+	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "legion/ACME-1", CreatedAt: fixture.From.Add(-time.Hour), MergedAt: &stackedAt, MergeCommitSHA: "elsewhere-6"})
 	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-4", Project: "ACME", ResolvedPriority: &three, BoardRank: "a3"}}
 	for i := range fixture.Groups {
 		fixture.Groups[i].LeftOut = append(fixture.Groups[i].LeftOut, waiting)
@@ -260,13 +262,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	// goal runs in a checkout whose origin/main holds a squash commit for each merge the stand-in's
-	// searches list, the week before's and the window's, and a tip past the window's end. Its root
-	// commit is a month older, so the walk reaches back past the week before as a whole clone's does.
+	// searches list, the week before's and the window's, one merged the day before the week before,
+	// which goal reads and counts in neither week, and a tip past the window's end. Its root commit
+	// is a month older, so the walk reaches back past the week before as a whole clone's does.
 	type commit = struct {
 		subject string
 		at      time.Time
 	}
-	history := []commit{{"the repository's start", fixture.From.Add(-30 * 24 * time.Hour)}}
+	history := []commit{{"the repository's start", fixture.From.Add(-30 * 24 * time.Hour)}, {"the day before (#89)", fixture.From.Add(-goalWeek - 2*time.Hour)}}
 	for i, number := range fixture.MergedBefore {
 		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-goalWeek + time.Duration(i+1)*time.Hour)})
 	}
@@ -278,7 +281,46 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// Main reached the window's merges in their number order: #3, the staging's last member, last.
 	slices.SortStableFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
 	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
-	t.Chdir(goalGitRepo(t, history))
+	repo := goalGitRepo(t, history)
+	t.Chdir(repo)
+	// Each merge into main's merge commit is its squash commit in the repository: the facts, the
+	// journal's layers and the stand-in's answers name those commits. The stand-in answers
+	// GET /repos/{repo}/commits/{sha}/pulls with the pull request each commit merged.
+	type mergeOf struct {
+		number int
+		at     time.Time
+		base   string
+	}
+	commitPulls, renamed := map[string]mergeOf{}, map[string]string{}
+	for sha, number := range goalGitSubjectNumbers(t, repo) {
+		m := mergeOf{number: number, base: "main"}
+		if i := slices.IndexFunc(fixture.PullRequests, func(pr pullRequest) bool { return pr.Number == number }); i >= 0 {
+			pr := &fixture.PullRequests[i]
+			m.at, m.base = *pr.MergedAt, pr.Base
+			renamed[pr.MergeCommitSHA], pr.MergeCommitSHA = sha, sha
+		} else {
+			m.at = history[slices.IndexFunc(history, func(c commit) bool { return strings.HasSuffix(c.subject, fmt.Sprintf("(#%d)", number)) })].at
+		}
+		commitPulls[sha] = m
+	}
+	for i := range fixture.Journal {
+		for j := range fixture.Journal[i].Layers {
+			if sha, ok := renamed[fixture.Journal[i].Layers[j].Commit]; ok {
+				fixture.Journal[i].Layers[j].Commit = sha
+			}
+		}
+	}
+	landedC := renamed["landed-c"]
+	original := map[string]string{}
+	for old, sha := range renamed {
+		original[sha] = old
+	}
+	// pullsCalls counts the commits read through GET /repos/{repo}/commits/{sha}/pulls, and
+	// pullsFail, when set, is a commit that route answers 502. stackUnread, when set, leaves the
+	// stack key out of #4's facts, as a GitHub that answers no stack object would.
+	var pullsCalls atomic.Int64
+	var pullsFail atomic.Pointer[string]
+	var stackUnread atomic.Bool
 	// #1's merge was intended the evening before it was confirmed, so the journal serves its unit on
 	// both days and the collection keeps it once.
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
@@ -308,6 +350,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
+		// Each GitHub read names REST API version 2022-11-28, whose pull requests carry
+		// merge_commit_sha; a later version leaves the key out of every pull request.
+		if version := r.Header.Get("X-GitHub-Api-Version"); !strings.HasPrefix(path, "/api/v2/") && version != "2022-11-28" {
+			t.Errorf("GitHub read %s names API version %q, not 2022-11-28", r.URL, version)
+		}
 		if life := tokenLife.Load(); life > 0 && !strings.HasPrefix(path, "/api/v2/") {
 			token := r.Header.Get("Authorization")
 			tokenMu.Lock()
@@ -382,12 +429,37 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					if pr.MergedBy != "" {
 						mergedBy = map[string]string{"login": pr.MergedBy}
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					facts := map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA, "stack": nil}
+					if pr.Stack != nil {
+						facts["stack"] = map[string]any{"number": pr.Stack.Number, "position": 2, "size": 2, "base": map[string]any{"ref": pr.Stack.Trunk}}
+					}
+					if stackUnread.Load() && pr.Number == 4 {
+						delete(facts, "stack")
+					}
+					_ = json.NewEncoder(w).Encode(facts)
 					return
 				}
 			}
 			t.Errorf("unexpected pull request %s", path)
 			http.NotFound(w, r)
+		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/pulls"):
+			// The merged pull request whose merge commit the first-parent commit is, as GitHub
+			// answers it; a commit no pull request merged answers none.
+			pullsCalls.Add(1)
+			sha := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
+			if failing := pullsFail.Load(); failing != nil && *failing == sha {
+				http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+				return
+			}
+			pulls := []map[string]any{}
+			if m, ok := commitPulls[sha]; ok {
+				pulls = append(pulls, map[string]any{"number": m.number, "merged_at": m.at, "merge_commit_sha": sha, "base": map[string]string{"ref": m.base}})
+				if m.number == 1 {
+					// An open pull request whose head holds the commit too, which goal leaves out.
+					pulls = append(pulls, map[string]any{"number": 4, "merged_at": nil, "merge_commit_sha": nil, "base": map[string]string{"ref": "legion/ACME-0"}})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(pulls)
 		case path == "/api/v2/merge-bot/groups":
 			groups := []groupRecord{}
 			for _, g := range fixture.Groups {
@@ -441,11 +513,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
 		case path == "/repos/acme/widgets/actions/artifacts/702/zip":
 			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
-		case path == "/repos/acme/widgets/git/commits/landed-c", path == "/repos/acme/widgets/git/commits/staged-c":
+		case path == "/repos/acme/widgets/git/commits/"+landedC, path == "/repos/acme/widgets/git/commits/staged-c":
 			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
-		case strings.HasPrefix(path, "/repos/acme/widgets/git/commits/landed-"):
+		case strings.HasPrefix(original[strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/")], "landed-"):
 			// An earlier merge of the staging holds part of its tree, not the tested one.
-			_, _ = fmt.Fprintf(w, `{"tree":{"sha":"tree-%s"}}`, strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/"))
+			_, _ = fmt.Fprintf(w, `{"tree":{"sha":"tree-%s"}}`, original[strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/")])
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -465,6 +537,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	const weekBeforeMinutes, windowMinutes = "runner job-minutes, the week before: 600 over 20 runs", "runner job-minutes, the window: 900 over 30 runs"
 	var stdout, stderr bytes.Buffer
 	search.fresh()
+	pullsCalls.Store(0)
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
@@ -479,9 +552,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.Runs) != 1400 {
 		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 	}
-	if len(collected.PullRequests) != 4 || collected.PullRequests[3].Number != 4 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
-		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
+	// The merged searches carry no base: #6, merged into another branch, is listed and its facts
+	// read. #4's facts carry its stack, whose trunk is main.
+	numbers := make([]int, len(collected.PullRequests))
+	for i, pr := range collected.PullRequests {
+		numbers[i] = pr.Number
+	}
+	if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
+		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 4 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+	}
+	if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil {
+		t.Fatalf("collected stacks %+v and %+v; want #4 a layer of stack 41 on main and #6 in no stack, each read", collected.PullRequests[3], collected.PullRequests[4])
 	}
 	// goal reads who merged each pull request from the facts it fetches: each recorded merged_by is
 	// GitHub's merged_by.login.
@@ -493,18 +575,34 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	// The journal's rows are recorded once each, and the landing is linked through them to its
 	// staging: the staging's last merge, #3's commit, carries the evidence.
-	if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != "landed-c" {
-		t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at landed-c", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID)
+	if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {
+		t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at %s", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID, landedC)
 	}
-	// Every commit but the root and the direct push past the window's end is in the two weeks.
+	// Every commit but the root and the direct push past the window's end is in the two weeks or the
+	// day before them.
 	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-2 || collected.MainHistory.ReadError != "" {
 		t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-2)
 	}
 	if !collected.MainHistory.Bottom.Equal(history[0].at) {
 		t.Fatalf("recorded main history's bottom %v; want the root commit's %v", collected.MainHistory.Bottom, history[0].at)
 	}
-	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
-		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)
+	// Each of those commits is read once through GET /repos/{repo}/commits/{sha}/pulls, and carries
+	// the pull request whose merge commit it is.
+	subjects := goalGitSubjectNumbers(t, repo)
+	for _, c := range collected.MainHistory.Commits {
+		if !c.PullsRead || c.PullsError != "" || len(c.Pulls) != 1 || c.Pulls[0].Number != subjects[c.SHA] || c.Pulls[0].MergeCommitSHA != c.SHA {
+			t.Fatalf("recorded commit %+v; want GitHub's answer of #%d with that merge commit", c, subjects[c.SHA])
+		}
+	}
+	if pullsCalls.Load() != int64(len(history)-2) {
+		t.Fatalf("%d commits read through commits/{sha}/pulls; want each of the %d once", pullsCalls.Load(), len(history)-2)
+	}
+	for _, want := range []string{"4 ready pull requests", "ready and not merged: 1 at the start, 1 at the end",
+		"merges into main on main's first-parent history at origin/main: 2 in the week before, 3 in the window",
+		"merged in the window with no merge commit on main's first-parent history, outside the count: #6 into legion/ACME-1"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout %s; want %q: #4 a ready stacked layer on main, #6 merged into another branch", &stdout, want)
+		}
 	}
 	var recordedMinutes bytes.Buffer
 	if err := json.Compact(&recordedMinutes, collected.JobMinutes); err != nil || !bytes.Equal(recordedMinutes.Bytes(), minutesFile) || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
@@ -554,6 +652,29 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("#2's facts unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	pullFails.Store(0)
+	// A first-parent commit whose pull request cannot be read leaves merges a day unplaced: the run
+	// is UNKNOWN naming the commit, never a count without it.
+	pullsFail.Store(&landedC)
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 ||
+		!strings.Contains(stderr.String(), "UNKNOWN: commit "+landedC[:12]+" (committed 2026-12-09T07:00:00Z) on main's first-parent history at origin/main: its pull request could not be read: GitHub GET /repos/acme/widgets/commits/"+landedC+"/pulls: HTTP 502") ||
+		strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("#3's commit unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	pullsFail.Store(nil)
+	// A ready pull request based on another branch whose facts carry no stack key has a merge
+	// target goal cannot read: the run is UNKNOWN naming it.
+	stackUnread.Store(true)
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 ||
+		!strings.Contains(stderr.String(), "UNKNOWN: #4 is ready in the window and its merge target is unknown: its base is legion/ACME-0 and its stack was not read") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("#4's stack unread: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	stackUnread.Store(false)
 	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
 	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
 	// that drops it or reads it as not merged.
@@ -576,7 +697,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", "4999"},
 		{"/repos/acme/widgets/actions/artifacts", "4999"},
 		{"/repos/acme/widgets/actions/runs/700", "4999"},
-		{"/repos/acme/widgets/git/commits/landed-c", "4999"},
+		{"/repos/acme/widgets/commits/" + landedC + "/pulls", "4999"},
+		{"/repos/acme/widgets/git/commits/" + landedC, "4999"},
 		{"/repos/acme/widgets/actions/runs/201/attempts/1", "4999"},
 		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", "4999"},
 		{"/repos/acme/widgets/actions/runs/201/artifacts", "4999"},

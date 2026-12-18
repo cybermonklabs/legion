@@ -245,14 +245,33 @@ func goalMerged(pr pullRequest, from, end time.Time) bool {
 	return pr.MergedAt != nil && !pr.MergedAt.Before(from) && pr.MergedAt.Before(end)
 }
 
-// goalMainBranch is the branch whose merges R10 counts, cybermonklabs/legion's default branch: the
-// merged searches are base:main, and a merge into another branch, a stacked pull request's, lands
-// nothing on main.
+// goalMainBranch is the branch whose merges R10 counts, cybermonklabs/legion's default branch.
 const goalMainBranch = "main"
 
-// goalLanded reports whether pr merged into main in the window, so its commit landed there.
-func goalLanded(pr pullRequest, from, end time.Time) bool {
-	return goalMerged(pr, from, end) && pr.Base == goalMainBranch
+// goalLanded reports whether pr merged into main in the window: its merge commit is a first-parent
+// commit of main that GitHub's commits/pulls answer gives as pr's merge (goalOnMain).
+func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool {
+	return goalMerged(pr, from, end) && pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number
+}
+
+// goalTarget is the branch pr merges into, its merge target, or why that is unknown: main for a
+// pull request whose merge commit main's history gives as its merge (goalOnMain); else its base
+// where that is main; else, read from GitHub's stack object, the trunk of the stack it is a layer
+// of, so an upper layer based on the layer below targets main, open or not; else its base.
+func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) {
+	switch {
+	case pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number:
+		return goalMainBranch, ""
+	case pr.Base == "":
+		return "", "its base was not read"
+	case pr.Base == goalMainBranch:
+		return goalMainBranch, ""
+	case !pr.StackRead:
+		return "", fmt.Sprintf("its base is %s and its stack was not read", pr.Base)
+	case pr.Stack != nil:
+		return pr.Stack.Trunk, ""
+	}
+	return pr.Base, ""
 }
 
 // goalReady is a pull request of the window's population: ready and not merged at some time in the
@@ -265,7 +284,9 @@ type goalReady struct {
 	wait  time.Duration
 }
 
-// goalPopulation reads the window's population from the records. A pull request's first ready
+// goalPopulation reads the window's population from the records: the pull requests ready in it
+// whose merge target is main (goalTarget). One whose target is another branch is left out and
+// listed in the report; one whose target cannot be read is UNKNOWN. A pull request's first ready
 // record is its earliest from its creation; its rank is that record's or, where that record is a
 // left-out row made before the groups read answered its rank, the rank of its earliest record that
 // has one (borrowed counts those). A rank not read, redacted or never recorded is UNKNOWN, never
@@ -273,12 +294,13 @@ type goalReady struct {
 // UNKNOWN, since it may belong to the population, and so is one with a record of unknown readiness
 // before its first ready record, which may be earlier than that record. ready counts the pull
 // requests found ready and not merged in the window, or perhaps ready, UNKNOWN or not.
-func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (population []goalReady, borrowed, ready int) {
+func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]int, out *result) (population []goalReady, borrowed, ready int) {
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
 	for _, pr := range r.PullRequests {
 		facts[pr.Number] = pr
 	}
+	var elsewhere []string
 	for _, number := range readiness.candidates(from, end) {
 		pr, ok := facts[number]
 		if !ok {
@@ -286,11 +308,23 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (popula
 			continue
 		}
 		in, unknownAt, reason := readiness.inWindow(pr, from, end)
-		if !in {
-			if !unknownAt.IsZero() {
-				ready++
-				out.unread("#%d's readiness at %s is unknown: the latest group left it out %s, and it is ready at no time in the window", number, unknownAt.Format(time.RFC3339), reason)
+		if !in && unknownAt.IsZero() {
+			continue
+		}
+		target, unknown := goalTarget(pr, onMain)
+		switch {
+		case unknown == "" && target != goalMainBranch:
+			if in {
+				elsewhere = append(elsewhere, fmt.Sprintf("#%d into %s", number, target))
 			}
+			continue
+		case !in:
+			ready++
+			out.unread("#%d's readiness at %s is unknown: the latest group left it out %s, and it is ready at no time in the window", number, unknownAt.Format(time.RFC3339), reason)
+			continue
+		case unknown != "":
+			ready++
+			out.unread("#%d is ready in the window and its merge target is unknown: %s", number, unknown)
 			continue
 		}
 		ready++
@@ -338,6 +372,9 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (popula
 		}
 		population = append(population, goalReady{pr: pr, first: seen[first].at, rank: rank.delivery(), wait: stop.Sub(seen[first].at)})
 	}
+	if len(elsewhere) > 0 {
+		out.summary = append(out.summary, fmt.Sprintf("ready with a merge target other than %s, not counted: %s", goalMainBranch, strings.Join(elsewhere, ", ")))
+	}
 	return population, borrowed, ready
 }
 
@@ -365,10 +402,11 @@ func goalMedian(waits []time.Duration) time.Duration {
 
 // goalJudgePopulation applies R10's rules on the population: the top-ranked 10%'s median wait and
 // oldest hourly wait, merges a day against their floor, and the backlog of ready pull requests not
-// merged at the end against the start. It also reports the median wait of the merged ones. A
-// readiness that is unknown at an hourly reading, at the start or at the end makes that rule
-// UNKNOWN only where it could change the rule's answer.
-func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, out *result) {
+// merged at the end against the start. merged and before are the merges into main of the window
+// and of the week before, as main's first-parent history counts them (goalCheckHistory). It also
+// reports the median wait of the merged ones. A readiness that is unknown at an hourly reading, at
+// the start or at the end makes that rule UNKNOWN only where it could change the rule's answer.
+func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, merged, before int, out *result) {
 	from, end := r.From, r.end()
 	slices.SortFunc(population, goalRankOrder)
 	top := population[:(len(population)+9)/10]
@@ -442,9 +480,7 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 			firstUnknown.at.Format(time.RFC3339), firstUnknown.number, firstUnknown.wait, firstUnknown.reason, unknown, readings)
 	}
 
-	// goalCheckMerged has held GitHub's merged search of the window to the facts: the count is the
-	// search's.
-	merged, newly := len(r.Merged), 0
+	newly := 0
 	for _, p := range population {
 		if !p.first.Before(from) && p.first.Before(end) {
 			newly++
@@ -455,13 +491,13 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	// cannot fail. Below the smaller of the two is below both: merged/days < before/7 and
 	// merged/days < newly/days.
 	days := float64(r.Days)
-	mergesADay, beforeADay, newlyADay := float64(merged)/days, float64(len(r.MergedBefore))/7, float64(newly)/days
+	mergesADay, beforeADay, newlyADay := float64(merged)/days, float64(before)/7, float64(newly)/days
 	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))
-	if len(r.MergedBefore) == 0 {
+	if before == 0 {
 		floor += ", which cannot fail after a week before with no merges"
 	}
 	out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
-	if merged < newly && merged*7 < len(r.MergedBefore)*r.Days {
+	if merged < newly && merged*7 < before*r.Days {
 		out.fail("merges a day %.2f fall below %s", mergesADay, floor)
 	}
 

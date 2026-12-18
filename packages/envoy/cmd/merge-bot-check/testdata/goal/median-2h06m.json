@@ -39,29 +39,74 @@
     "tip_committed_at": "2026-12-16T06:00:00Z",
     "commits": [
       {
-        "sha": "0000000000000000000000000000000000000003",
+        "sha": "landed-c",
         "committed_at": "2026-12-09T08:06:00Z",
-        "number": 3
+        "number": 3,
+        "pulls": [
+          {
+            "number": 3,
+            "merged_at": "2026-12-09T08:06:00Z",
+            "base": "main",
+            "merge_commit_sha": "landed-c"
+          }
+        ],
+        "pulls_read": true
       },
       {
-        "sha": "0000000000000000000000000000000000000002",
+        "sha": "landed-2",
         "committed_at": "2026-12-09T08:06:00Z",
-        "number": 2
+        "number": 2,
+        "pulls": [
+          {
+            "number": 2,
+            "merged_at": "2026-12-09T08:06:00Z",
+            "base": "main",
+            "merge_commit_sha": "landed-2"
+          }
+        ],
+        "pulls_read": true
       },
       {
-        "sha": "0000000000000000000000000000000000000001",
+        "sha": "landed-1",
         "committed_at": "2026-12-09T08:06:00Z",
-        "number": 1
+        "number": 1,
+        "pulls": [
+          {
+            "number": 1,
+            "merged_at": "2026-12-09T08:06:00Z",
+            "base": "main",
+            "merge_commit_sha": "landed-1"
+          }
+        ],
+        "pulls_read": true
       },
       {
         "sha": "0000000000000000000000000000000000000091",
         "committed_at": "2026-12-02T05:02:00Z",
-        "number": 91
+        "number": 91,
+        "pulls": [
+          {
+            "number": 91,
+            "merged_at": "2026-12-02T05:02:00Z",
+            "base": "main",
+            "merge_commit_sha": "0000000000000000000000000000000000000091"
+          }
+        ],
+        "pulls_read": true
       },
       {
         "sha": "0000000000000000000000000000000000000090",
         "committed_at": "2026-12-02T05:01:00Z",
-        "number": 90
+        "number": 90,
+        "pulls": [
+          {
+            "number": 90,
+            "merged_at": "2026-12-02T05:01:00Z",
+            "base": "main",
+            "merge_commit_sha": "0000000000000000000000000000000000000090"
+          }
+        ],
+        "pulls_read": true
       }
     ],
     "bottom_committed_at": "2026-11-01T00:00:00Z"

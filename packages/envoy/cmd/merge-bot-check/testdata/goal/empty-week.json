@@ -13,12 +13,30 @@
       {
         "sha": "0000000000000000000000000000000000000091",
         "committed_at": "2026-12-02T05:02:00Z",
-        "number": 91
+        "number": 91,
+        "pulls": [
+          {
+            "number": 91,
+            "merged_at": "2026-12-02T05:02:00Z",
+            "base": "main",
+            "merge_commit_sha": "0000000000000000000000000000000000000091"
+          }
+        ],
+        "pulls_read": true
       },
       {
         "sha": "0000000000000000000000000000000000000090",
         "committed_at": "2026-12-02T05:01:00Z",
-        "number": 90
+        "number": 90,
+        "pulls": [
+          {
+            "number": 90,
+            "merged_at": "2026-12-02T05:01:00Z",
+            "base": "main",
+            "merge_commit_sha": "0000000000000000000000000000000000000090"
+          }
+        ],
+        "pulls_read": true
       }
     ],
     "bottom_committed_at": "2026-11-01T00:00:00Z"

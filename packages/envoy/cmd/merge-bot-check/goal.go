@@ -153,17 +153,19 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
 // collectGoal reads what goal's rules need for the window of o.days days from o.from, the cutover's
-// time: GitHub's merged pull requests of the window and of the week before; the bot's recorded
+// time: main's first-parent history at --main-ref, read with git in the checkout it runs in at no
+// GitHub cost (goalMainHistory), from a day before the week before's start, and for each of its
+// commits GitHub's GET /repos/{repo}/commits/{sha}/pulls answer, one core call each; GitHub's merged
+// pull requests of the window and of the week before, whatever their base; the bot's recorded
 // groups, stagings and merge journal from the day before the window through its end, and back to
 // the day before the earliest creation among the pull requests merged in the window or ready in
-// it; GitHub's facts of each of those pull requests; the window's group runs; and, for each landing
-// the merge journal links (goalLandings), its staging's exact-tree evidence and the main record at
-// its last merge. It reads main's first-parent history at --main-ref with git
-// in the checkout it runs in, at no GitHub cost (goalMainHistory), and records --job-minutes-file,
-// job-minutes.sh's file of each week's runner job-minutes from the spend dataset, as it is
-// (goalReadJobMinutes); it reads no job from GitHub. Every GitHub read keeps to the shared rate
-// budgets (goalBudget): a core read waits for the core budget's reset while the budget is at its
-// floor.
+// it; GitHub's facts of each of those pull requests, their stack among them; the window's group
+// runs; and, for each landing the merge journal links (goalLandings), its staging's exact-tree
+// evidence and the main record at its last merge. It records --job-minutes-file, job-minutes.sh's
+// file of each week's runner job-minutes from the spend dataset, as it is (goalReadJobMinutes); it
+// reads no job from GitHub. Every GitHub read keeps to the shared rate budgets (goalBudget): a core
+// read waits for the core budget's reset while the budget is at its floor. A commit whose
+// commits/pulls read fails records the failure, which the check names.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -173,13 +175,25 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
-	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, r.From.Add(-goalWeek), end)
+	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, r.From.Add(-goalWeek-24*time.Hour), end)
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
 		if err := c.renewToken(ctx); err != nil {
 			return err
 		}
+	}
+	for i := range r.MainHistory.Commits {
+		commit := &r.MainHistory.Commits[i]
+		pulls, err := c.commitPulls(ctx, o.repo, commit.SHA)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			commit.PullsError = err.Error()
+			continue
+		}
+		commit.Pulls, commit.PullsRead = pulls, true
 	}
 	merged, err := c.mergedPullRequests(ctx, o.repo, r.From, end)
 	if err != nil {
@@ -323,6 +337,10 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	return nil
 }
 
+// pullRequest reads pull request number's GitHub facts, its stack among them: GitHub's REST pull
+// request carries a stack object for a layer of a native stack, null for a pull request in no
+// stack, and that answer is kept after it merges. A pull request read with no stack key, or with a
+// stack object that names no trunk, has its stack unread.
 func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (pullRequest, error) {
 	var raw struct {
 		Number         int        `json:"number"`
@@ -339,10 +357,54 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		MergedBy struct {
 			Login string `json:"login"`
 		} `json:"merged_by"`
+		Stack json.RawMessage `json:"stack"`
 	}
-	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
-		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw); err != nil {
+		return pullRequest{}, err
+	}
+	pr := pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
+		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA, StackRead: len(raw.Stack) > 0}
+	if pr.StackRead && string(raw.Stack) != "null" {
+		var stack struct {
+			Number int `json:"number"`
+			Base   struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		}
+		if err := json.Unmarshal(raw.Stack, &stack); err == nil && stack.Base.Ref != "" {
+			pr.Stack = &goalStack{Number: stack.Number, Trunk: stack.Base.Ref}
+		} else {
+			pr.StackRead = false
+		}
+	}
+	return pr, nil
+}
+
+// commitPulls reads the merged pull requests GitHub's GET /repos/{repo}/commits/{sha}/pulls
+// answers for sha, a first-parent commit of main: for a commit on the default branch, the pull
+// request that merged it. A full page of 100 is refused rather than read as the whole answer.
+func (c *apiClient) commitPulls(ctx context.Context, repo, sha string) ([]goalCommitPull, error) {
+	var raw []struct {
+		Number         int        `json:"number"`
+		MergedAt       *time.Time `json:"merged_at"`
+		MergeCommitSHA string     `json:"merge_commit_sha"`
+		Base           struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/commits/%s/pulls?per_page=100", repo, sha), &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 100 {
+		return nil, fmt.Errorf("GitHub GET /repos/%s/commits/%s/pulls answers a full page of 100 pull requests", repo, sha)
+	}
+	var pulls []goalCommitPull
+	for _, p := range raw {
+		if p.MergedAt != nil {
+			pulls = append(pulls, goalCommitPull{Number: p.Number, MergedAt: p.MergedAt.UTC(), Base: p.Base.Ref, MergeCommitSHA: p.MergeCommitSHA})
+		}
+	}
+	return pulls, nil
 }
 
 func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]recordPublication, error) {
@@ -455,14 +517,17 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 	}
 }
 
-// goalCheckMerged holds GitHub's merged search of the window, base:main, to the pull requests' own
-// facts: each pull request the search lists has a merged_at inside the window and base main, and
-// each whose merged_at is inside it and whose base is main is in the search. Anything else is
-// UNKNOWN naming the pull request, never a merge dropped from merges a day or a merged pull request
-// read as still waiting; so is a number the search lists more than once, and a merge in the window
-// whose base was not read. A pull request merged in the window into another branch, a stacked one,
-// landed nothing on main: it is listed in the report and outside the count.
-func goalCheckMerged(r *goalRecord, out *result) {
+// goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts and to
+// main's first-parent history. Each pull request the search lists has a merged_at inside the
+// window, and each whose merged_at is inside it is in the search and carries its merge commit
+// (merge_commit_sha). Where the history can place merges (onMain not nil), a merge commit that is a
+// first-parent commit must be the one GitHub's commits/pulls answer gives as that pull request's;
+// a merge into main by its facts, base main or not read, whose merge commit main's history does not
+// hold is UNKNOWN; and a merge into another branch, whose merge commit main does not hold, is
+// listed in the report and outside the count. Anything UNKNOWN names the pull request, never a
+// merge dropped from merges a day or a merged pull request read as still waiting; so is a number
+// the search lists more than once.
+func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
 		return
@@ -483,24 +548,38 @@ func goalCheckMerged(r *goalRecord, out *result) {
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at is null", number)
 		case !goalMerged(pr, from, end):
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at %s is outside it", number, pr.MergedAt.Format(time.RFC3339))
-		case pr.Base != "" && pr.Base != goalMainBranch:
-			out.unread("#%d is in GitHub's merged search of the window into %s, and its facts give base %s", number, goalMainBranch, pr.Base)
 		}
 	}
-	var stacked []string
+	var elsewhere []string
 	for _, pr := range r.PullRequests {
+		if !goalMerged(pr, from, end) {
+			continue
+		}
+		merged := pr.MergedAt.UTC().Format(time.RFC3339)
+		if !listed[pr.Number] {
+			out.unread("#%d merged at %s in the window by its GitHub facts, and GitHub's merged search of the window does not list it", pr.Number, merged)
+		}
+		number, onHistory := onMain[pr.MergeCommitSHA]
 		switch {
-		case !goalMerged(pr, from, end):
+		case pr.MergeCommitSHA == "":
+			out.unread("#%d merged at %s in the window with no merge_commit_sha in its GitHub facts", pr.Number, merged)
+		case onMain == nil:
+			// goalCheckHistory names why main's history cannot place merges.
+		case onHistory && number == 0:
+			// goalCheckHistory names the commit whose pull request cannot be read.
+		case onHistory && number != pr.Number:
+			out.unread("#%d's merge commit %.12s is, by GitHub's commits/pulls answer, the merge of #%d", pr.Number, pr.MergeCommitSHA, number)
+		case onHistory:
+		case pr.Base == goalMainBranch:
+			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, goalMainBranch, pr.MergeCommitSHA, r.MainHistory.Ref)
 		case pr.Base == "":
-			out.unread("#%d merged at %s in the window, and its base was not read", pr.Number, pr.MergedAt.Format(time.RFC3339))
-		case pr.Base != goalMainBranch:
-			stacked = append(stacked, fmt.Sprintf("#%d into %s", pr.Number, pr.Base))
-		case !listed[pr.Number]:
-			out.unread("#%d merged at %s in the window by its GitHub facts, and GitHub's merged search of the window does not list it", pr.Number, pr.MergedAt.Format(time.RFC3339))
+			out.unread("#%d merged at %s in the window, its base was not read, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, pr.MergeCommitSHA, r.MainHistory.Ref)
+		default:
+			elsewhere = append(elsewhere, fmt.Sprintf("#%d into %s", pr.Number, pr.Base))
 		}
 	}
-	if len(stacked) > 0 {
-		out.summary = append(out.summary, fmt.Sprintf("merged in the window into another branch than %s, and outside the count: %s", goalMainBranch, strings.Join(stacked, ", ")))
+	if len(elsewhere) > 0 {
+		out.summary = append(out.summary, "merged in the window with no merge commit on main's first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
 	}
 }
 
@@ -537,10 +616,11 @@ func checkGoal(r *goalRecord, _ options) result {
 		out.unread("the week before's merged pull requests were not read")
 	}
 	goalCheckRepeats(r.MergedBefore, "the week before", &out)
-	goalCheckMerged(r, &out)
-	goalCheckHistory(r, &out)
+	onMain := goalOnMain(r)
+	goalCheckMerged(r, onMain, &out)
+	before, merged := goalCheckHistory(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
-	population, borrowed, ready := goalPopulation(r, readiness, &out)
+	population, borrowed, ready := goalPopulation(r, readiness, onMain, &out)
 	out.summary = append(out.summary, fmt.Sprintf("window %s to %s: %d ready pull requests; %d take their rank from another of their records, their first ready record having none",
 		from.Format(time.RFC3339), end.Format(time.RFC3339), len(population), borrowed))
 	switch {
@@ -549,7 +629,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	case len(out.unknown) > 0:
 		out.summary = append(out.summary, "R10's population rules are not judged: the population is UNKNOWN")
 	default:
-		goalJudgePopulation(r, readiness, population, &out)
+		goalJudgePopulation(r, readiness, population, merged, before, &out)
 	}
 	for _, week := range []struct {
 		name     string

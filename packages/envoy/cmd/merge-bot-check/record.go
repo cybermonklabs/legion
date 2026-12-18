@@ -179,14 +179,27 @@ type pullRequest struct {
 	Number int    `json:"number"`
 	NodeID string `json:"node_id"`
 	Head   string `json:"head"`
-	// Base is the branch the pull request merges into (base.ref); goal counts a merge into main.
+	// Base is the branch the pull request merges into (base.ref). goal's merge target is main where
+	// the base is main, or where the pull request is a layer of a stack whose trunk is main.
 	Base string `json:"base,omitempty"`
+	// Stack is GitHub's stack object on the pull request (stack{number baseRefName}), its trunk
+	// being baseRefName; nil for a pull request in no stack. StackRead says goal read it, which it
+	// does for each pull request whose base is not main.
+	Stack     *goalStack `json:"stack,omitempty"`
+	StackRead bool       `json:"stack_read,omitempty"`
 	// MergedBy is the login of the identity that merged it (merged_by.login), empty where it did
 	// not merge or GitHub answered none; the bot's merges name goalBotMerger.
 	MergedBy       string     `json:"merged_by,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
+}
+
+// goalStack is the stack a pull request is a layer of: its number and its trunk, the branch the
+// stack lands on.
+type goalStack struct {
+	Number int    `json:"number"`
+	Trunk  string `json:"trunk"`
 }
 
 type checkRun struct {
@@ -415,10 +428,10 @@ type recordPublication struct {
 // goalRecord is goal's input. PullRequests holds GitHub's facts of every pull request merged in the
 // window or ready at any time in it, Merged the numbers of GitHub's pull requests merged in the
 // window and MergedBefore those merged in the 7 days before From, as GitHub's merged search lists
-// them (each nil where unread), and MainHistory main's own first-parent history, which holds the two
-// searches to the merges main shows. JobMinutes is the job-minutes.sh file --job-minutes-file named,
-// as read, for the runner job-minutes the report prints, and JobMinutesError says why it was not
-// read.
+// them (each nil where unread), and MainHistory main's own first-parent history, with GitHub's
+// commits/pulls answer for each commit, which counts the merges into main. JobMinutes is the
+// job-minutes.sh file --job-minutes-file named, as read, for the runner job-minutes the report
+// prints, and JobMinutesError says why it was not read.
 type goalRecord struct {
 	Repo            string          `json:"repo"`
 	From            time.Time       `json:"from"`

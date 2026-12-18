@@ -91,12 +91,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   is UNKNOWN when one of the
   top-ranked 10% whose readiness there is unknown has waited over 4 hours and none that is ready
   has; the backlog rule is UNKNOWN when the unknown readiness at the start or the end could change
-  its answer. The population is every pull request ready
-  and not merged at any time in the window. Each one's first ready record, read back to its
-  creation, gives its first ready time and its delivery rank; a left-out row recorded before the
-  groups read answered ranks takes the rank of the pull request's earliest record that has one,
-  and the report counts those. A rank not read, redacted or never recorded gives UNKNOWN, so use
-  a Dispatch token that sees every project. A wait runs from the first ready time to GitHub's
+  its answer. The population is every pull request ready and not merged at any time in the window
+  whose merge target is `main`: its base is `main`, it is a layer of a stack whose trunk is `main`
+  (GitHub's stack object on the pull request, open or not), or its merge commit is on `main`'s
+  first-parent history. A ready pull request whose target is another branch is listed and left
+  out; one whose base or stack was not read gives UNKNOWN. Each one's first ready record, read
+  back to its creation, gives its first ready time and its delivery rank; a left-out row recorded
+  before the groups read answered ranks takes the rank of the pull request's earliest record that
+  has one, and the report counts those. A rank not read, redacted or never recorded gives UNKNOWN,
+  so use a Dispatch token that sees every project. A wait runs from the first ready time to GitHub's
   `merged_at`, or to the window's end. The check fails when the top-ranked 10% (rounded up, by
   `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
   oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the
@@ -107,33 +110,34 @@ Both help forms accept `-h` and exit successfully without reading an API.
   not on `main`'s record. A window with no ready pull request gives UNKNOWN. The report also
   prints the median wait of the merged pull requests and the runner job-minutes of both weeks,
   from `--job-minutes-file` (below); these gate nothing.
-  Merged pull requests come from one GitHub search per day, `is:merged base:main`, so merges a day
-  count merges into `main`; group runs come from separate push and merge-group queries per day. A
-  day at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
-  Each pull request the window's merged search lists must have a `merged_at` inside the window and
-  base `main` in its own facts, and each whose `merged_at` is inside it and whose base is `main`
-  must be in the search; any other gives UNKNOWN naming it, and so does a merge in the window whose
-  base was not read. A pull request merged in the window into another branch, a stacked one, landed
-  nothing on `main`: the report lists it outside the count, it needs no landed evidence, and it
-  waits no longer. A number that the merged search of the window or of the week before lists more
+  Merges into `main` are read from `main`'s own first-parent history, which goal reads with `git
+  log --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in; fetch
+  the ref first. A pull request merged into `main` when its merge commit (`merge_commit_sha`) is a
+  first-parent commit, whatever its base, so a native stack's upper layer, based on the layer
+  below, counts; it counts in the week its `merged_at` falls in. The walk reaches a day before the
+  week before's start, since on cybermonklabs/legion a merge came up to 9 hours after its commit.
+  For each first-parent commit goal reads `GET /repos/{repo}/commits/{sha}/pulls`, one core call
+  each, under REST API version 2022-11-28, whose pull requests carry `merge_commit_sha`: the answer
+  must name exactly one merged pull request, whose merge commit is that commit. No merged pull
+  request (a direct push committed in the week before or the window), several, one whose merge
+  commit is another commit or that carries no `merge_commit_sha`, or a read that failed gives
+  UNKNOWN naming the commit, and merges a day are not judged. History that cannot be read (no such
+  ref, git fails), whose tip is older than the window's end, or whose walk stops short, as a
+  shallow clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file`
+  replays them.
+  Merged pull requests also come from one GitHub search per day, `is:merged`, whatever their base;
+  group runs come from separate push and merge-group queries per day. A day at GitHub's 1,000-result
+  limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search
+  lists must have a `merged_at` inside the window in its own facts, and each whose `merged_at` is
+  inside it must be in the search and carry its merge commit, which, where it is a first-parent
+  commit, must be the one GitHub's commits/pulls answer gives for it. Each merge `main`'s history
+  counts whose facts goal did not read, as the week before's, must be listed by a merged search,
+  so a short or broken week-before search over merges `main` shows is never read as a floor of 0,
+  while a genuinely empty week, its history empty too, keeps the floor of 0. A merge into `main` by
+  its facts whose merge commit `main`'s history lacks gives UNKNOWN. A pull request merged in the
+  window into another branch has no merge commit on `main`: the report lists it outside the count,
+  it needs no landed evidence, and it waits no longer. A number that a merged search lists more
   than once, which a recorded file can hold, also gives UNKNOWN.
-  Both merged searches are held to main's own first-parent history, which goal reads with `git log
-  --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, at no
-  GitHub cost; fetch the ref first. The bot squash-merges, so each landed pull request is one
-  commit whose subject ends `(#N)`. `main` moves forward through its first-parent commits in
-  order, so a pull request merges no earlier than its commit's committer date and no later than
-  the merge of any commit `main` reached after it; the merge queue committed a group before `main`
-  moved to it, and on cybermonklabs/legion a merge came up to 9 hours after its commit. Each such commit
-  committed in the week before or the window, by committer date, that `main` reached no later than
-  the newest merge a search lists (or, when the searches list none, committed before the window)
-  must be listed by a merged search, or its own facts must merge it after the window's end. Any
-  other gives UNKNOWN naming it, so a short or broken week-before search over merges `main` shows
-  is never read as a floor of 0, while a genuinely empty week, its history empty too, keeps the
-  floor of 0. A commit `main` reached after the newest searched merge may have merged after the
-  window's end; the report counts it and does not judge it. History that cannot be read (no such
-  ref, git fails) or whose
-  tip is older than the window's end gives UNKNOWN. Commits with no `(#N)`, direct pushes, are
-  listed in the report and counted nowhere. goal records the history, so `--from-file` replays it.
   The bot's merges are read from its merge journal (`GET /api/v2/merge-bot/journal`, one row per
   unit: its staging, action, `main_before`, the times of its intent, post and confirmation, its
   refusal, and its ordered layers, each the pull request, its tested head and its squash commit),

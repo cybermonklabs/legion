@@ -201,25 +201,57 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.MergedBefore = []int{90, 90}
 			return b.record()
 		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
-		// Merges a day count merges into main: the searches are base:main, and a ready stacked pull
-		// request merged into another branch in the window is outside the count, never UNKNOWN and
-		// never a landed commit. A pull request the base:main search lists whose facts give another
-		// base, or a merge in the window whose base was not read, is UNKNOWN naming it.
-		{"a stacked pull request merged into another branch", func() *goalRecord {
+		// Merges a day count merges into main, read from main's first-parent history: a pull
+		// request merged into another branch has no merge commit there and is outside the count,
+		// never UNKNOWN and never a landed commit, and is not ready, its merge target not being
+		// main. A native stack's upper layer, based on the layer below, counts, is ready by its
+		// stack's trunk, and is a merge into main the failed-test rule judges. A merge in the window
+		// with no merge commit in its facts is UNKNOWN naming it, and so is a merge into main by its
+		// facts whose merge commit main's history lacks, and a ready pull request whose merge target
+		// cannot be read.
+		{"a pull request merged into another branch", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).based(6, "legion/ACME-1").
 				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
-		}, []string{"merges a day: 0.14", "merged in the window into another branch than main, and outside the count: #6 into legion/ACME-1"}, []string{"UNKNOWN: #6", "#6 maps to"}},
-		{"a pull request the base:main search lists whose facts give another base", func() *goalRecord {
-			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).based(6, "legion/ACME-1").
+		}, []string{"merges a day: 0.14", "merged in the window with no merge commit on main's first-parent history, outside the count: #6 into legion/ACME-1",
+			"ready with a merge target other than main, not counted: #6 into legion/ACME-1", "1 ready pull requests"}, []string{"UNKNOWN: #6", "#6 maps to"}},
+		{"a native stack's upper layer", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).stacked(6, "legion/ACME-1", 40, "main").
 				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
-			r.Merged = append(r.Merged, 6)
-			return r
-		}, []string{"UNKNOWN: #6 is in GitHub's merged search of the window into main, and its facts give base legion/ACME-1"}, nil},
-		{"a merge in the window whose base was not read", func() *goalRecord {
+		}, []string{"merges a day: 0.29", "2 ready pull requests", "0 in the week before, 2 in the window", "#6 merged into main at 2026-12-09T08:00:00Z as commit merged-6"},
+			[]string{"UNKNOWN: #6 is", "outside the count", "not counted"}},
+		{"a merge in the window with no merge commit in its facts", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
-			r.PullRequests[0].Base = ""
+			r.PullRequests[0].MergeCommitSHA = ""
 			return r
-		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window, and its base was not read"}, nil},
+		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window with no merge_commit_sha in its GitHub facts"}, nil},
+		{"a merge into main whose merge commit main's history lacks", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.MainHistory.Commits = []goalCommit{}
+			return r
+		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window into main by its GitHub facts, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
+		{"a merge commit GitHub's commits/pulls answer gives to another pull request", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.MainHistory.Commits[0].Pulls[0].Number = 9
+			return r
+		}, []string{"UNKNOWN: #1's merge commit merged-1 is, by GitHub's commits/pulls answer, the merge of #9"}, nil},
+		{"a merged stacked layer whose facts carry no stack key", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).stacked(6, "legion/ACME-1", 40, "main").
+				group("ready", goalAt(h), goalIn(1), goalIn(6))
+			r := b.record()
+			r.PullRequests[1].Stack, r.PullRequests[1].StackRead = nil, false
+			return r
+		}, []string{"2 ready pull requests", "0 in the week before, 2 in the window"}, []string{"merge target is unknown", "not counted"}},
+		{"a ready pull request whose stack was not read", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalNotMerged).stacked(6, "legion/ACME-1", 40, "main").
+				group("ready", goalAt(h), goalIn(1), goalIn(6))
+			b.r.PullRequests[1].Stack, b.r.PullRequests[1].StackRead = nil, false
+			return b.record()
+		}, []string{"UNKNOWN: #6 is ready in the window and its merge target is unknown: its base is legion/ACME-1 and its stack was not read"}, nil},
+		{"a ready pull request whose base was not read", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalNotMerged).group("ready", goalAt(h), goalIn(1), goalIn(6))
+			b.r.PullRequests[1].Base = ""
+			return b.record()
+		}, []string{"UNKNOWN: #6 is ready in the window and its merge target is unknown: its base was not read"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

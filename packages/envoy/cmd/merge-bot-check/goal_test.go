@@ -56,6 +56,23 @@ func TestGoalFromFile(t *testing.T) {
 		{"partial-group-run-unreadable", 3, "the week's failed-test rule is UNKNOWN: staging 019b0234-1234-7000-8000-000000000001's merges #1, #2 have no readable evidence: its staging run cannot be read"},
 		{"found-done-by-person", 1, "added failed target //tests:new"},
 		{"admin-merge", 0, ""},
+		// Plan v34: a pull request merged into main is one whose merge commit is on main's
+		// first-parent history, whatever its base, read commit by commit. A native stack's upper
+		// layer keeps the layer below as its base and counts, so this week meets its floor of three,
+		// which a base:main count falls below. A pull request merged into another branch has no
+		// merge commit on main's first-parent history and does not count, so main's two merges
+		// fall below a floor of three. A ready pull request whose merge target is not main is not
+		// ready, so the top-ranked 10% of those targeting main wait 2h06m. An open stacked layer is
+		// newly ready by its stack's trunk, main, which raises the floor to four merges.
+		{"stack-landed", 0, ""},
+		{"merged-elsewhere-counted", 1, "merges a day 0.29 fall below the floor: 0.43"},
+		{"target-elsewhere-ready", 1, "top-ranked 10% median wait 2h6m0s exceeds 2h (1 of 3 ready pull requests)"},
+		{"stack-layer-newly-ready", 1, "merges a day 0.43 fall below the floor: 0.57"},
+		// A merged pull request, #5, a person's merge outside the receipts, whose facts and
+		// commits/pulls answer carry no merge_commit_sha, as a REST API version after 2022-11-28
+		// answers, cannot be placed on main: UNKNOWN on both reads, never a merge taken from the
+		// association alone.
+		{"merged-no-merge-commit-key", 3, "no merge_commit_sha"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

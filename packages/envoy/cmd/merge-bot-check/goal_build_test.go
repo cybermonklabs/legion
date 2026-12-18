@@ -60,11 +60,27 @@ func (b *goalBuild) pr(number, priority int, created, merged time.Time) *goalBui
 	return b
 }
 
-// based gives pull request number, already added, base in its facts.
+// based gives pull request number, already added, base in its facts and no stack: merged, it
+// merged into that branch, with no merge commit on main.
 func (b *goalBuild) based(number int, base string) *goalBuild {
 	for i := range b.r.PullRequests {
-		if b.r.PullRequests[i].Number == number {
-			b.r.PullRequests[i].Base = base
+		if pr := &b.r.PullRequests[i]; pr.Number == number {
+			pr.Base, pr.Stack, pr.StackRead = base, nil, true
+			if pr.MergedAt != nil {
+				pr.MergeCommitSHA = fmt.Sprintf("elsewhere-%d", number)
+			}
+		}
+	}
+	return b
+}
+
+// stacked makes pull request number, already added, a layer of stack whose trunk is trunk, based
+// on the layer below's branch base: merged, it merged into trunk with its own squash commit, as a
+// native stack lands.
+func (b *goalBuild) stacked(number int, base string, stack int, trunk string) *goalBuild {
+	for i := range b.r.PullRequests {
+		if pr := &b.r.PullRequests[i]; pr.Number == number {
+			pr.Base, pr.Stack, pr.StackRead = base, &goalStack{Number: stack, Trunk: trunk}, true
 		}
 	}
 	return b
@@ -131,12 +147,14 @@ func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *go
 	return b
 }
 
-// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time, GitHub's
-// merged search of the window, base:main, lists each pull request whose facts merge it into main
-// there, and, unless the
-// test set it, main's first-parent history at origin/main holds a squash commit for each merge the
-// two searches list, committed when it merged (a minute apart from the week before's start for
-// the week before's), newest first as git log gives it, with its tip an hour past the window's end.
+// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time,
+// GitHub's merged search of the window lists each pull request whose facts merge it there,
+// whatever its base, and, unless the test set it, main's first-parent history at origin/main holds
+// the merge commit of each pull request merged into main: each of the week before's search, merged
+// a minute apart from the week before's start, and each merged in the window whose base is main or
+// whose stack's trunk is main, committed when it merged; each with GitHub's commits/pulls answer
+// read, that pull request with its merge commit, newest first as git log gives it, with its tip an
+// hour past the window's end.
 func (b *goalBuild) record() *goalRecord {
 	r := b.r
 	r.FirstGroupAt = time.Time{}
@@ -148,12 +166,15 @@ func (b *goalBuild) record() *goalRecord {
 	r.Merged = []int{}
 	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
 	for i, number := range r.MergedBefore {
-		history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", number), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: number})
+		history.Commits = append(history.Commits, goalMergeCommit(number, "main", fmt.Sprintf("%040d", number), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
 	}
 	for _, pr := range r.PullRequests {
-		if goalMerged(pr, r.From, r.end()) && pr.Base == "main" {
-			r.Merged = append(r.Merged, pr.Number)
-			history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", pr.Number), CommittedAt: *pr.MergedAt, Number: pr.Number})
+		if !goalMerged(pr, r.From, r.end()) {
+			continue
+		}
+		r.Merged = append(r.Merged, pr.Number)
+		if pr.Base == "main" || pr.Stack != nil && pr.Stack.Trunk == "main" {
+			history.Commits = append(history.Commits, goalMergeCommit(pr.Number, pr.Base, pr.MergeCommitSHA, *pr.MergedAt))
 		}
 	}
 	slices.SortStableFunc(history.Commits, func(a, b goalCommit) int { return b.CommittedAt.Compare(a.CommittedAt) })
@@ -161,6 +182,14 @@ func (b *goalBuild) record() *goalRecord {
 		r.MainHistory = history
 	}
 	return &r
+}
+
+// goalMergeCommit is the first-parent commit sha of pull request number, based on base, committed
+// and merged into main at at, with GitHub's commits/pulls answer read: that pull request, its merge
+// commit sha.
+func goalMergeCommit(number int, base, sha string, at time.Time) goalCommit {
+	return goalCommit{SHA: sha, CommittedAt: at, Number: number,
+		Pulls: []goalCommitPull{{Number: number, MergedAt: at, Base: base, MergeCommitSHA: sha}}, PullsRead: true}
 }
 
 // goalReport is checkGoal's report of r as goal prints it: each summary line, then each failure
@@ -218,7 +247,7 @@ func goalTopStarvedRecord() *goalRecord {
 	starved := goalLeftOut{Number: 1, Head: goalHead(1), Reason: "beyond_size", Rank: top}
 	r := &goalRecord{
 		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
-		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), CreatedAt: goalAt(-time.Hour)}},
+		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), Base: "main", CreatedAt: goalAt(-time.Hour)}},
 		Groups: []groupRecord{
 			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
 			{ID: "start", PassAt: goalAt(-time.Minute), Judgement: 2, Members: []goalMember{}, LeftOut: []goalLeftOut{starved}},
@@ -268,14 +297,14 @@ func goalTopStarvedRecord() *goalRecord {
 			},
 		})
 	}
-	// main's first-parent history holds a squash commit for each merge both searches list, newest
-	// first.
+	// main's first-parent history holds the merge commit of each merge both searches list, each with
+	// GitHub's commits/pulls answer read, newest first.
 	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
 	for i, n := range r.MergedBefore {
-		r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: fmt.Sprintf("%040d", n), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: n})
+		r.MainHistory.Commits = append(r.MainHistory.Commits, goalMergeCommit(n, "main", fmt.Sprintf("%040d", n), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
 	}
 	for _, pr := range r.PullRequests[1:] {
-		r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: fmt.Sprintf("%040d", pr.Number), CommittedAt: *pr.MergedAt, Number: pr.Number})
+		r.MainHistory.Commits = append(r.MainHistory.Commits, goalMergeCommit(pr.Number, "main", pr.MergeCommitSHA, *pr.MergedAt))
 	}
 	slices.Reverse(r.MainHistory.Commits)
 	return r

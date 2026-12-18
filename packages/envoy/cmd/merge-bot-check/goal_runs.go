@@ -92,9 +92,10 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 	}
 }
 
-// mergedPullRequests numbers GitHub's pull requests merged from from to end, end excluded. Each
-// search covers at most one day: searchPRs refuses a search past GitHub's 1000-result cap, so a
-// day at the cap is a refusal, never a partial population.
+// mergedPullRequests numbers GitHub's pull requests merged from from to end, end excluded, whatever
+// their base: main's first-parent history, not the base, says which merged into main. Each search
+// covers at most one day: searchPRs refuses a search past GitHub's 1000-result cap, so a day at the
+// cap is a refusal, never a partial population.
 func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, end time.Time) ([]int, error) {
 	const searchTime = "2006-01-02T15:04:05-07:00"
 	var numbers []int
@@ -104,7 +105,7 @@ func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, e
 		if until.After(end) {
 			until = end
 		}
-		prs, err := c.searchPRs(ctx, repo, "is:merged base:"+goalMainBranch+" merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
+		prs, err := c.searchPRs(ctx, repo, "is:merged merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
 		if err != nil {
 			return nil, err
 		}

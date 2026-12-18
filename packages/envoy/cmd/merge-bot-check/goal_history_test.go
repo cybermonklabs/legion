@@ -6,42 +6,54 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// goalCommitAt is the squash commit of pull request number, 0 for a direct push, committed at.
+// goalCommitAt is the squash commit of pull request number, committed and merged into main at at,
+// with GitHub's GET /repos/{repo}/commits/{sha}/pulls answer read: that pull request, its merge
+// commit the commit.
 func goalCommitAt(number int, at time.Time) goalCommit {
-	return goalCommit{SHA: fmt.Sprintf("%040d", number), CommittedAt: at, Number: number}
+	return goalMergeAt(number, at, at)
 }
 
-// main's first-parent history holds GitHub's merged searches to the merges main shows. Main moves
-// forward through its first-parent commits in order, so a pull request's merge comes no earlier
-// than its squash commit's committer date and no later than the merge of every commit main reached
-// after it. A pull request whose squash commit main holds, committed in the week before or the
-// window, therefore merged in one of the two when main reached it before the newest merge the
-// searches list, or when it was committed before the window: it must be listed by a merged search,
-// or merge after the window's end by its own facts, else it is UNKNOWN naming it. A pull request
-// main reached after the newest merge the searches list may have merged after the window's end (on
-// cybermonklabs/legion a merge came up to 9 hours after its commit) and is counted, not judged. So
-// an empty week-before search over a week whose history has merges is UNKNOWN, never a floor of 0,
-// while a genuinely empty week, its history empty too, keeps R10's floor of 0. History not read, not
-// readable, or whose tip is older than the window's end is UNKNOWN. A direct push, a commit with no
-// "(#N)", is listed and counted nowhere, and so is a commit outside the two weeks.
-func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
+// goalMergeAt is the squash commit of pull request number committed at committed, its pull request
+// merged into main at merged.
+func goalMergeAt(number int, committed, merged time.Time) goalCommit {
+	sha := fmt.Sprintf("%040d", number)
+	return goalCommit{SHA: sha, CommittedAt: committed, Number: number,
+		Pulls: []goalCommitPull{{Number: number, MergedAt: merged, Base: goalMainBranch, MergeCommitSHA: sha}}, PullsRead: true}
+}
+
+// goalPushAt is a direct push committed at at: GitHub's commits/pulls answer for it names no merged
+// pull request.
+func goalPushAt(sha string, at time.Time) goalCommit {
+	return goalCommit{SHA: sha + strings.Repeat("0", 40-len(sha)), CommittedAt: at, PullsRead: true}
+}
+
+// Plan v34: merges into main are read from main's own first-parent history: a pull request merged
+// into main when its merge commit (merge_commit_sha) is a first-parent commit, whatever its base,
+// in the window its merged_at falls in. GitHub's GET /repos/{repo}/commits/{sha}/pulls answer for
+// each commit cross-checks it: it must name exactly one merged pull request, whose merge commit is
+// that commit. No merged pull request, a direct push, several, one whose merge commit is another
+// commit or that carries no merge_commit_sha, an answer not read, or a read that failed is UNKNOWN
+// for the count, which is then not judged. The walk reaches a day before the week before's start,
+// since a merge could come hours after its commit; a direct push of that day counts for neither
+// week. Each merge into main must be listed by one of GitHub's merged searches, so an empty
+// week-before search over a week whose history has merges is UNKNOWN, never a floor of 0, while a
+// genuinely empty week, its history empty too, keeps R10's floor of 0. History not read, not
+// readable, whose tip is older than the window's end or whose walk stops short is UNKNOWN.
+func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	const h = time.Hour
 	merged := func() *goalBuild {
 		return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1))
 	}
-	// older adds commits main reached before every commit r's history holds; newer, after.
-	older := func(r *goalRecord, c ...goalCommit) *goalRecord {
+	with := func(r *goalRecord, c ...goalCommit) *goalRecord {
 		r.MainHistory.Commits = append(r.MainHistory.Commits, c...)
-		return r
-	}
-	newer := func(r *goalRecord, c ...goalCommit) *goalRecord {
-		r.MainHistory.Commits = append(c, r.MainHistory.Commits...)
+		slices.SortStableFunc(r.MainHistory.Commits, func(a, b goalCommit) int { return b.CommittedAt.Compare(a.CommittedAt) })
 		return r
 	}
 	for _, tc := range []struct {
@@ -50,58 +62,68 @@ func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
 		want, absent []string
 	}{
 		{"an empty week-before search over a week whose history has merges", func() *goalRecord {
-			return older(merged().record(), goalCommitAt(91, goalAt(-2*24*h)), goalCommitAt(90, goalAt(-3*24*h)))
+			return with(merged().record(), goalCommitAt(91, goalAt(-2*24*h)), goalCommitAt(90, goalAt(-3*24*h)))
 		}, []string{
-			"UNKNOWN: #90 is on main's first-parent history at origin/main (commit 000000000000, committed 2026-12-06T05:00:00Z) and in neither GitHub merged search",
-			"UNKNOWN: #91 is on main's first-parent history",
+			"UNKNOWN: #90 merged into main at 2026-12-06T05:00:00Z with its merge commit on main's first-parent history at origin/main, and neither GitHub merged search lists it",
+			"UNKNOWN: #91 merged into main at 2026-12-07T05:00:00Z",
 		}, nil},
 		{"both searches empty over a week before whose history has merges", func() *goalRecord {
-			b := newGoalBuild()
-			r := b.record()
-			return older(r, goalCommitAt(90, goalAt(-3*24*h)))
-		}, []string{"UNKNOWN: #90 is on main's first-parent history"}, nil},
-		{"both searches empty, a commit in the window", func() *goalRecord {
-			return older(newGoalBuild().record(), goalCommitAt(9, goalAt(3*h)))
-		}, []string{"1 pull requests committed in the week before or the window, 0 judged against the merged searches"}, []string{"UNKNOWN: #9 is on main's"}},
-		{"a search that misses a merge half an hour before the window's end", func() *goalRecord {
-			r := newGoalBuild().pr(8, 8, goalAt(-2*24*h), goalAt(7*24*h-30*time.Minute)).record()
-			r.Merged = []int{}
-			r.MainHistory.Commits = []goalCommit{goalCommitAt(8, goalAt(-24*h))}
-			return r
-		}, []string{"UNKNOWN: #8 is on main's first-parent history"}, nil},
+			return with(newGoalBuild().record(), goalCommitAt(90, goalAt(-3*24*h)))
+		}, []string{"UNKNOWN: #90 merged into main at 2026-12-06T05:00:00Z"}, nil},
+		{"a window merge the window's search lacks", func() *goalRecord {
+			return with(merged().record(), goalCommitAt(7, goalAt(3*h)))
+		}, []string{"UNKNOWN: #7 merged into main at 2026-12-09T08:00:00Z with its merge commit on main's first-parent history at origin/main, and neither GitHub merged search lists it"}, nil},
 		{"a genuinely empty week before", func() *goalRecord { return merged().record() },
 			[]string{"the week before's: 0.00", "which cannot fail after a week before with no merges",
-				"main's first-parent history at origin/main: 1 pull requests committed in the week before or the window, 1 judged against the merged searches, 0 reached by main after the newest merge they list"},
-			[]string{"is on main's first-parent history", "first-parent history at origin/main ends", "history was not read"}},
-		{"a window merge main reached before a merge the window's search lists", func() *goalRecord {
-			return older(merged().record(), goalCommitAt(7, goalAt(h)))
-		}, []string{"UNKNOWN: #7 is on main's first-parent history at origin/main (commit 000000000000, committed 2026-12-09T06:00:00Z) and in neither GitHub merged search"}, nil},
-		{"a pull request main reached after the newest merge the searches list", func() *goalRecord {
-			return newer(merged().record(), goalCommitAt(7, goalAt(3*h)))
-		}, []string{"1 judged against the merged searches, 1 reached by main after the newest merge they list"}, []string{"UNKNOWN: #7 is on main's"}},
-		{"a merge committed in the week before that the window's search lists", func() *goalRecord {
-			b := merged()
-			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-30 * 24 * h), Commits: []goalCommit{goalCommitAt(1, goalAt(-20*time.Minute))}}
-			return b.record()
-		}, nil, []string{"UNKNOWN: #1 is on main's"}},
-		{"a merge committed in the week before that merged after the window's end by its facts", func() *goalRecord {
-			b := newGoalBuild().pr(5, 5, goalAt(-3*24*h), goalAt(7*24*h+2*h))
-			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-30 * 24 * h), Commits: []goalCommit{goalCommitAt(5, goalAt(-24*h))}}
-			return b.record()
-		}, []string{"1 judged against the merged searches"}, []string{"UNKNOWN: #5 is on main's"}},
-		{"commits outside the two weeks", func() *goalRecord {
-			return older(newer(merged().record(), goalCommitAt(96, goalAt(7*24*h+h))), goalCommitAt(95, goalAt(-8*24*h)))
-		}, []string{"main's first-parent history at origin/main: 1 pull requests committed in the week before or the window"}, []string{"UNKNOWN: #95", "UNKNOWN: #96"}},
-		{"a direct push", func() *goalRecord {
-			return older(merged().record(), goalCommit{SHA: "d1rect" + strings.Repeat("0", 34), CommittedAt: goalAt(h)})
-		}, []string{"direct pushes to main, not counted: d1rect000000 (2026-12-09T06:00:00Z)"}, []string{"UNKNOWN: #0"}},
+				"merges into main on main's first-parent history at origin/main: 0 in the week before, 1 in the window"},
+			[]string{"neither GitHub merged search", "first-parent history at origin/main ends", "history was not read"}},
+		{"a commit of the window whose pull request merged after the window's end", func() *goalRecord {
+			return with(merged().record(), goalMergeAt(5, goalAt(7*24*h-h), goalAt(7*24*h+2*h)))
+		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: #5"}},
+		{"a commit of the day before whose pull request merged in the week before", func() *goalRecord {
+			r := merged().record()
+			r.MergedBefore = []int{92}
+			return with(r, goalMergeAt(92, goalAt(-7*24*h-3*h), goalAt(-7*24*h+2*h)))
+		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #92"}},
+		{"a merge of the day before the week before", func() *goalRecord {
+			return with(merged().record(), goalCommitAt(95, goalAt(-7*24*h-2*h)))
+		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: #95"}},
+		{"a direct push in the window", func() *goalRecord {
+			return with(merged().record(), goalPushAt("d1rect", goalAt(h)))
+		}, []string{
+			"UNKNOWN: commit d1rect000000 (committed 2026-12-09T06:00:00Z) on main's first-parent history at origin/main is the merge commit of no pull request: a direct push, which the count of merges into main cannot place",
+			"merges a day: UNKNOWN (main's first-parent history does not place every merge into main)",
+		}, []string{"FAIL: merges a day"}},
+		{"a direct push of the day before the week before", func() *goalRecord {
+			return with(merged().record(), goalPushAt("d1rect", goalAt(-7*24*h-2*h)))
+		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: commit d1rect"}},
+		{"a commit whose pull request could not be read", func() *goalRecord {
+			return with(merged().record(), goalCommit{SHA: strings.Repeat("e", 40), CommittedAt: goalAt(h), Number: 8, PullsError: "GitHub GET /repos/acme/widgets/commits/eee/pulls: HTTP 502"})
+		}, []string{"UNKNOWN: commit eeeeeeeeeeee (committed 2026-12-09T06:00:00Z) on main's first-parent history at origin/main: its pull request could not be read: GitHub GET /repos/acme/widgets/commits/eee/pulls: HTTP 502"}, nil},
+		{"a commit whose pull request was not read", func() *goalRecord {
+			return with(merged().record(), goalCommit{SHA: strings.Repeat("f", 40), CommittedAt: goalAt(-7*24*h - 3*h), Number: 8})
+		}, []string{"UNKNOWN: commit ffffffffffff (committed 2026-12-02T02:00:00Z) on main's first-parent history at origin/main: its pull request was not read"}, nil},
+		{"a commit GitHub names two merged pull requests for", func() *goalRecord {
+			c := goalCommitAt(7, goalAt(3*h))
+			c.Pulls = append(c.Pulls, goalCommitPull{Number: 8, MergedAt: goalAt(3 * h), Base: goalMainBranch, MergeCommitSHA: c.SHA})
+			return with(merged().record(), c)
+		}, []string{"UNKNOWN: commit 000000000000 (committed 2026-12-09T08:00:00Z) on main's first-parent history at origin/main: GitHub names merged pull requests #7, #8 for it, not one",
+			"merges a day: UNKNOWN"}, []string{"FAIL: merges a day"}},
+		{"a commit whose pull request gives another merge commit", func() *goalRecord {
+			c := goalCommitAt(7, goalAt(3*h))
+			c.Pulls[0].MergeCommitSHA = strings.Repeat("9", 40)
+			return with(merged().record(), c)
+		}, []string{"UNKNOWN: commit 000000000000 (committed 2026-12-09T08:00:00Z) on main's first-parent history at origin/main: GitHub names merged pull request #7 for it, whose merge commit is 999999999999"}, nil},
+		{"a commit whose pull request carries no merge commit", func() *goalRecord {
+			c := goalCommitAt(7, goalAt(3*h))
+			c.Pulls[0].MergeCommitSHA = ""
+			return with(merged().record(), c)
+		}, []string{"UNKNOWN: commit 000000000000 (committed 2026-12-09T08:00:00Z) on main's first-parent history at origin/main: GitHub names merged pull request #7 for it with no merge_commit_sha"}, nil},
 		{"history not read", func() *goalRecord {
-			b := merged()
-			b.r.MainHistory = nil
-			r := b.record()
+			r := merged().record()
 			r.MainHistory = nil
 			return r
-		}, []string{"UNKNOWN: main's first-parent history was not read"}, nil},
+		}, []string{"UNKNOWN: main's first-parent history was not read", "merges a day: UNKNOWN"}, nil},
 		{"history that cannot be read", func() *goalRecord {
 			b := merged()
 			b.r.MainHistory = &goalHistory{Ref: "origin/main", ReadError: "git log exited 128: fatal: bad revision 'origin/main'"}
@@ -113,8 +135,7 @@ func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
 			return b.record()
 		}, []string{"UNKNOWN: main's first-parent history at origin/main ends at 2026-12-15T05:00:00Z, before the window's end 2026-12-16T05:00:00Z: fetch it first"}, nil},
 		{"a history that stops short, as a shallow clone does, over an empty week-before search", func() *goalRecord {
-			b := newGoalBuild()
-			r := b.record()
+			r := newGoalBuild().record()
 			r.MergedBefore = []int{}
 			r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-7*24*h - 23*h), Commits: []goalCommit{}}
 			return r
@@ -179,6 +200,27 @@ func goalGitRepo(t *testing.T, commits []struct {
 	}
 	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/main", "HEAD")
 	return dir
+}
+
+// goalGitSubjectNumbers is, by sha, the pull request number each commit of dir's origin/main ends
+// its subject with, "(#N)"; a commit with none is left out.
+func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
+	t.Helper()
+	cmd := exec.Command("git", "log", "--format=%H %s", "origin/main", "--")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git log in %s: %v", dir, err)
+	}
+	numbers := map[string]int{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		sha, subject, _ := strings.Cut(line, " ")
+		if m := goalSquashSubject.FindStringSubmatch(subject); m != nil {
+			numbers[sha], _ = strconv.Atoi(m[1])
+		}
+	}
+	return numbers
 }
 
 // goalMainHistory reads the first-parent history of the ref, newest first, keeping the commits

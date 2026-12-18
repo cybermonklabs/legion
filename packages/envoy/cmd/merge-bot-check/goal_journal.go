@@ -59,21 +59,22 @@ type goalLanding struct {
 // goalLandings binds the merge journal's receipts first: a confirmed row whose action is a merge or
 // a found-done merge is the bot's own landing of its layers, whatever each merge's merged_by reads,
 // since a member that another token merged at the tested head, onto the commit the bot read, is the
-// bot's own merge ("A merge found done"). Each pull request merged into main in the window binds to
-// the receipt layer whose commit is its squash commit, at its number and merged head, and that
-// receipt to its staging, of which it must be a member. Main's first-parent history orders each
-// staging's merges, and the newest is its last.
+// bot's own merge ("A merge found done"). Each pull request merged into main in the window, its
+// merge commit on main's first-parent history (goalLanded), binds to the receipt layer whose commit
+// is that merge commit, at its number and merged head, and that receipt to its staging, of which it
+// must be a member. Main's first-parent history orders each staging's merges, and the newest is its
+// last.
 //
 // A merge that matches no receipt leaves the failed-test rule when a person merged it, the admin
 // bypass: it is listed in others, and counts for the floor and the waits as every merge does. One
 // that App 5341240 merged, and one whose identity was not read, are problems: a reading that cannot
-// fail is no pass. Each pull request that cannot be bound, and each staging whose merges cannot be
-// ordered, is a problem naming it; the landings are those that bind, in order of their staging's
-// start.
+// fail is no pass. Each pull request that cannot be bound is a problem naming it; the landings are
+// those that bind, in order of their staging's start.
 func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []string) {
 	from, end := r.From, r.end()
+	onMain := goalOnMain(r)
 	byStaging := map[string]*goalLanding{}
-	facts := map[int]pullRequest{}
+	facts := map[string]pullRequest{}
 	// Each receipt's layers, by the squash commit they made: the bot's own merges, bound first.
 	type receiptLayer struct {
 		row   goalJournalRow
@@ -84,21 +85,16 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		if !row.receipt() {
 			continue
 		}
-		// A layer with no commit is never looked up: a merge with no merge commit is refused first.
 		for _, layer := range row.Layers {
 			byCommit[layer.Commit] = append(byCommit[layer.Commit], receiptLayer{row, layer})
 		}
 	}
 	for _, pr := range r.PullRequests {
-		if !goalLanded(pr, from, end) {
+		if !goalLanded(pr, from, end, onMain) {
 			continue
 		}
-		facts[pr.Number] = pr
+		facts[pr.MergeCommitSHA] = pr
 		merged := pr.MergedAt.UTC().Format(time.RFC3339)
-		if pr.MergeCommitSHA == "" {
-			problems = append(problems, fmt.Sprintf("#%d merged into main at %s with no merge commit in its GitHub facts", pr.Number, merged))
-			continue
-		}
 		bound := byCommit[pr.MergeCommitSHA]
 		switch {
 		case len(bound) > 1:
@@ -140,22 +136,12 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		landing.numbers = append(landing.numbers, pr.Number)
 	}
 	for _, landing := range byStaging {
-		h := r.MainHistory
-		names := goalNumbers(landing.numbers)
-		switch {
-		case h == nil:
-			problems = append(problems, fmt.Sprintf("staging %s's merges %s cannot be ordered: main's first-parent history was not read", landing.staging.ID, names))
-			continue
-		case h.ReadError != "":
-			problems = append(problems, fmt.Sprintf("staging %s's merges %s cannot be ordered: main's first-parent history at %s cannot be read", landing.staging.ID, names, h.Ref))
-			continue
-		}
-		i := slices.IndexFunc(h.Commits, func(c goalCommit) bool { return c.Number != 0 && slices.Contains(landing.numbers, c.Number) })
-		if i < 0 {
-			problems = append(problems, fmt.Sprintf("staging %s's merges %s are not on main's first-parent history at %s", landing.staging.ID, names, h.Ref))
-			continue
-		}
-		landing.last = facts[h.Commits[i].Number]
+		// Each landed merge commit is on main's first-parent history, newest first.
+		i := slices.IndexFunc(r.MainHistory.Commits, func(c goalCommit) bool {
+			pr, ok := facts[c.SHA]
+			return ok && slices.Contains(landing.numbers, pr.Number)
+		})
+		landing.last = facts[r.MainHistory.Commits[i].SHA]
 		landing.partial = len(landing.numbers) < len(landing.staging.Members)
 		landings = append(landings, *landing)
 	}
