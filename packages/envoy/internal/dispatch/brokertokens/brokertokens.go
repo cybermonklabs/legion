@@ -56,6 +56,10 @@ const SessionName = "dispatch-merge-bot"
 // each of the profiles above holds: GitHub names it as the actor of every push, check run and
 // merge made with one of them. WriterInstallationID is that App's installation on cybermonklabs,
 // whose rate budget every profile spends, as `GET /orgs/cybermonklabs/installations` names it.
+// Dispatch holds no JWT of that App, which GitHub requires to read the id, so it is written here.
+// A reinstall gives the App a new id; until this changes with it, the writes' calls are counted
+// under the old installation and share a rate-limit hold under the old scope, and each write still
+// goes out with its grant as before.
 const (
 	WriterAppID          int64 = 5341240
 	WriterAppSlug              = "legion-implementer"
