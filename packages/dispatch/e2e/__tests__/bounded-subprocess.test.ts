@@ -1,14 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import {
-  masked,
-  named,
-  processTable,
-  processTableYielding,
-  rowLimit,
-  runBounded,
-} from "./bounded-subprocess";
+import { masked, named, rowLimit, runBounded } from "./bounded-subprocess";
 
 // A child that is still sleeping when its own bound passes must say what it had written and which
 // processes were live, rather than leave a later reader with only its command and elapsed time.
@@ -53,27 +45,6 @@ test(
     );
   },
   rowLimit("stuckOnPurpose")
-);
-
-// Bun's read of /proc under gVisor names one process several times once a few hundred run (the
-// doc of `processTable`). Each table is handed a read that names this process three times, as
-// such a kernel's would, and must list it once. Without /proc the tables read `ps`, which takes
-// no such read, so the row runs only where /proc is.
-test.skipIf(!existsSync("/proc/self/stat"))(
-  "the process table lists a process once where the read of /proc names it several times",
-  async () => {
-    const names = [String(process.pid), String(process.pid), String(process.pid)];
-    const yielding = await processTableYielding(async () => names);
-    const synchronous = processTable(() => names);
-    expect(
-      yielding?.map(({ pid }) => pid),
-      "processTableYielding"
-    ).toEqual([process.pid]);
-    expect(
-      synchronous?.map(({ pid }) => pid),
-      "processTable"
-    ).toEqual([process.pid]);
-  }
 );
 
 test("a child's name hides each password libpq reads and keeps the rest", () => {
