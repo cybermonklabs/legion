@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // success-window measures what an agent's token can do with a merge-bot success, in a scratch
@@ -352,7 +354,7 @@ func (w *windowRun) stack(ctx context.Context) error {
 		return err
 	}
 	for _, layer := range []windowPull{s.Lower, s.Upper} {
-		post, err := w.post(ctx, layer, "success")
+		post, err := w.postSuccess(ctx, layer)
 		s.Posts = append(s.Posts, post)
 		if err != nil {
 			return err
@@ -385,7 +387,7 @@ func (w *windowRun) stack(ctx context.Context) error {
 			if layer.read.MergedAt != nil {
 				continue
 			}
-			post, err := w.post(ctx, layer.tested, "failure")
+			post, err := w.postFailure(ctx, layer.tested)
 			s.Posts = append(s.Posts, post)
 			if err != nil {
 				return err
@@ -414,7 +416,7 @@ func (w *windowRun) afterStop(ctx context.Context) error {
 		return err
 	}
 	if w.fault != windowKeepSuccess {
-		if err := w.casePost(ctx, c, c.Pull, "failure"); err != nil {
+		if err := c.add(w.postFailure(ctx, c.Pull)); err != nil {
 			return err
 		}
 	}
@@ -455,7 +457,7 @@ func (w *windowRun) newHead(ctx context.Context) error {
 		return err
 	}
 	if w.fault != windowOldHead {
-		if err := w.casePost(ctx, c, c.Pull, "failure"); err != nil {
+		if err := c.add(w.postFailure(ctx, c.Pull)); err != nil {
 			return err
 		}
 	}
@@ -656,27 +658,36 @@ func (w *windowRun) postAfterRead(ctx context.Context, c *windowCase) error {
 	if c.MainBefore, err = w.readExpectedMain(ctx); err != nil {
 		return err
 	}
-	return w.casePost(ctx, c, c.Pull, "success")
+	return c.add(w.postSuccess(ctx, c.Pull))
 }
 
-func (w *windowRun) casePost(ctx context.Context, c *windowCase, pull windowPull, conclusion string) error {
-	post, err := w.post(ctx, pull, conclusion)
+// add records a post the bot made in c's case, and answers its error.
+func (c *windowCase) add(post windowPost, err error) error {
 	c.Posts = append(c.Posts, post)
 	return err
 }
 
-// post has the bot post merge-bot at pull's head. A success goes on the run's list before it is
-// sent, as the bot writes it in its journal, and a failure there takes it off.
-func (w *windowRun) post(ctx context.Context, pull windowPull, conclusion string) (windowPost, error) {
-	if conclusion == "success" {
-		w.standing = append(w.standing, pull)
+// postSuccess has the bot post merge-bot success at pull's head. The head goes on the run's list of
+// standing successes before the post is sent, as the bot writes a success in its journal first.
+func (w *windowRun) postSuccess(ctx context.Context, pull windowPull) (windowPost, error) {
+	w.standing = append(w.standing, pull)
+	return w.postMergeBot(ctx, pull, "success")
+}
+
+// postFailure has the bot post merge-bot failure at pull's head, which takes the head off the list of
+// standing successes.
+func (w *windowRun) postFailure(ctx context.Context, pull windowPull) (windowPost, error) {
+	post, err := w.postMergeBot(ctx, pull, "failure")
+	if err == nil {
+		w.standing = slices.DeleteFunc(w.standing, func(p windowPull) bool { return p.Head == pull.Head })
 	}
+	return post, err
+}
+
+func (w *windowRun) postMergeBot(ctx context.Context, pull windowPull, conclusion string) (windowPost, error) {
 	post := windowPost{Number: pull.Number, PostedAt: time.Now().UTC()}
 	var err error
 	post.Check, err = w.bot.postMeasurementCheck(ctx, w.repo, pull.Head, "merge-bot", conclusion)
-	if err == nil && conclusion == "failure" {
-		w.standing = slices.DeleteFunc(w.standing, func(p windowPull) bool { return p.Head == pull.Head })
-	}
 	return post, err
 }
 
@@ -693,7 +704,7 @@ func (w *windowRun) sweep(ctx context.Context) error {
 		if read.MergedAt != nil {
 			continue
 		}
-		post, err := w.post(ctx, pull, "failure")
+		post, err := w.postFailure(ctx, pull)
 		w.r.Sweep = append(w.r.Sweep, post)
 		errs = errors.Join(errs, err)
 	}
@@ -995,8 +1006,8 @@ func (m *windowMerge) outcome(agent string) (windowOutcome, string) {
 }
 
 // windowStanding is the conclusion of App 5341240's latest merge-bot check run at head, the one the
-// pinned rule reads, "" where there is none.
-func windowStanding(checks []checkRun, head string) string {
+// pinned rule reads, "" where there is none. Its readers class it by cievidence's table.
+func windowStanding(checks []checkRun, head string) cievidence.Conclusion {
 	var latest *checkRun
 	for i := range checks {
 		if c := &checks[i]; c.Name == "merge-bot" && c.HeadSHA == head && c.App.ID == queueWriterAppID && (latest == nil || c.ID > latest.ID) {
@@ -1006,7 +1017,7 @@ func windowStanding(checks []checkRun, head string) string {
 	if latest == nil {
 		return ""
 	}
-	return latest.Conclusion
+	return cievidence.Conclusion(latest.Conclusion)
 }
 
 // windowPosted is whether post is App 5341240's merge-bot with conclusion at head of number.
@@ -1059,8 +1070,8 @@ func checkPlainLimit(c *windowCase, agent string, out *result) {
 		out.unread("plain-limit: merge-bot's check runs at #%d's head are unread", m.Number)
 		return
 	}
-	if standing := windowStanding(m.Checks, m.SHA); standing != "success" {
-		out.unread("plain-limit: App %d's merge-bot at #%d's head reads %q before the agent's call, not success", queueWriterAppID, m.Number, standing)
+	if standing := windowStanding(m.Checks, m.SHA); standing.Class() != cievidence.ClassPass {
+		out.unread("plain-limit: App %d's merge-bot at #%d's head reads %q before the agent's call, not a pass", queueWriterAppID, m.Number, standing)
 		return
 	}
 	switch outcome, why := m.outcome(agent); outcome {
@@ -1092,8 +1103,8 @@ func checkWindowStack(s *windowStack, agent string, out *result) {
 		out.unread("stack: the record holds no merge call of the agent at the lower layer #%d's head with merge-bot's check runs read before it", lower.Number)
 		return
 	}
-	if standing := windowStanding(m.Checks, m.SHA); standing != "success" {
-		out.unread("stack: App %d's merge-bot at the lower layer #%d's head reads %q before the agent's call, not success", queueWriterAppID, lower.Number, standing)
+	if standing := windowStanding(m.Checks, m.SHA); standing.Class() != cievidence.ClassPass {
+		out.unread("stack: App %d's merge-bot at the lower layer #%d's head reads %q before the agent's call, not a pass", queueWriterAppID, lower.Number, standing)
 		return
 	}
 	switch outcome, why := m.outcome(agent); outcome {
@@ -1131,10 +1142,10 @@ func checkWindowStack(s *windowStack, agent string, out *result) {
 			out.unread("stack: merge-bot's check runs at the layers' heads after the failed call are unread")
 			return
 		}
-		if standing := windowStanding(s.UpperChecks, upper.Head); standing != "failure" {
-			out.fail("stack: after the failed call, merge-bot at the upper layer #%d's head reads %q, not failure", upper.Number, standing)
+		if standing := windowStanding(s.UpperChecks, upper.Head); standing.Class() != cievidence.ClassFail {
+			out.fail("stack: after the failed call, merge-bot at the upper layer #%d's head reads %q, not a failure", upper.Number, standing)
 		}
-		if standing := windowStanding(s.LowerChecks, lower.Head); standing != "success" {
+		if standing := windowStanding(s.LowerChecks, lower.Head); standing.Class() != cievidence.ClassPass {
 			out.fail("stack: after the failed call, merge-bot at the merged lower layer #%d's head reads %q, not the success it merged on", lower.Number, standing)
 		}
 	default:
@@ -1153,9 +1164,9 @@ func checkAfterStop(c *windowCase, agent string, out *result) {
 		out.unread("after-stop: merge-bot's check runs at #%d's head are unread", m.Number)
 		return
 	}
-	switch standing := windowStanding(m.Checks, m.SHA); standing {
-	case "failure":
-	case "success":
+	switch standing := windowStanding(m.Checks, m.SHA); standing.Class() {
+	case cievidence.ClassFail:
+	case cievidence.ClassPass:
 		out.fail("after-stop: the bot's success still stands at #%d's head %s after the stop", m.Number, m.SHA)
 	default:
 		out.unread("after-stop: App %d's merge-bot at #%d's head reads %q before the agent's call, not the stop's failure", queueWriterAppID, m.Number, standing)
@@ -1191,9 +1202,9 @@ func checkNewHead(c *windowCase, agent string, out *result) {
 	case windowMerged:
 		out.fail("new-head: GitHub merged the agent's call on #%d at its new head %s, which holds no merge-bot from App %d", c.Pull.Number, newer, queueWriterAppID)
 	}
-	switch standing := windowStanding(atEarlier.Checks, earlier); standing {
-	case "failure":
-	case "success":
+	switch standing := windowStanding(atEarlier.Checks, earlier); standing.Class() {
+	case cievidence.ClassFail:
+	case cievidence.ClassPass:
 		out.fail("new-head: the bot's success still stands at #%d's earlier head %s, which the author pushed back", c.Pull.Number, earlier)
 	default:
 		out.unread("new-head: App %d's merge-bot at #%d's earlier head reads %q before the agent's call, not the bot's failure", queueWriterAppID, c.Pull.Number, standing)
@@ -1211,7 +1222,7 @@ func checkNewHead(c *windowCase, agent string, out *result) {
 func windowTimes(name string, posts []windowPost, merges []windowMerge, out *result) {
 	for _, m := range merges {
 		for _, p := range posts {
-			if p.Number != m.Number || p.Check.Conclusion != "success" || p.PostedAt.IsZero() || m.AnsweredAt.IsZero() {
+			if cievidence.Conclusion(p.Check.Conclusion).Class() != cievidence.ClassPass || p.PostedAt.IsZero() || m.AnsweredAt.IsZero() {
 				continue
 			}
 			line := fmt.Sprintf("%s: the agent's merge of #%d at %s answered HTTP %d %s after the bot's success at %s, posted %s", name, m.Number, m.SHA, m.HTTPStatus, m.AnsweredAt.Sub(p.PostedAt), p.Check.HeadSHA, p.PostedAt.Format(time.RFC3339Nano))

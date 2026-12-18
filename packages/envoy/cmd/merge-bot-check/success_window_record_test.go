@@ -197,6 +197,10 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			m := &r.PlainLimit.Merges[0]
 			m.Checks = append([]checkRun{mergeBot(1, m.SHA, "failure", queueWriterAppID)}, m.Checks...)
 		}},
+		{name: "plain-limit's head reads neutral, which passes nothing", plant: func(r *successWindowRecord) {
+			m := &r.PlainLimit.Merges[0]
+			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "neutral", queueWriterAppID))
+		}, says: `plain-limit: App 5341240's merge-bot at #2's head reads "neutral"`},
 		{name: "plain-limit refused", plant: func(r *successWindowRecord) { refused(&r.PlainLimit.Merges[0]) }, says: "plain-limit: GitHub refused the agent's merge of #2 right after the bot's success"},
 		{name: "plain-limit merged onto another parent", plant: func(r *successWindowRecord) { r.PlainLimit.Merges[0].After.MergeParents = []string{"elsewhere"} }, fail: true, says: "plain-limit: #2 merged at"},
 		{name: "plain-limit merged with two parents", plant: func(r *successWindowRecord) {
@@ -267,6 +271,14 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			m.Checks = []checkRun{mergeBot(1, m.SHA, "success", queueWriterAppID)}
 		}, fail: true, says: "after-stop: the bot's success still stands at #5's head"},
 		{name: "after-stop's head reads nothing", plant: func(r *successWindowRecord) { r.AfterStop.Merges[0].Checks = []checkRun{} }, says: `after-stop: App 5341240's merge-bot at #5's head reads ""`},
+		{name: "after-stop's stop of another failing conclusion is a stop", plant: func(r *successWindowRecord) {
+			m := &r.AfterStop.Merges[0]
+			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "timed_out", queueWriterAppID))
+		}},
+		{name: "after-stop's head reads cancelled, which is no stop", plant: func(r *successWindowRecord) {
+			m := &r.AfterStop.Merges[0]
+			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "cancelled", queueWriterAppID))
+		}, says: `after-stop: App 5341240's merge-bot at #5's head reads "cancelled"`},
 		{name: "after-stop merged", plant: func(r *successWindowRecord) { merged(&r.AfterStop.Merges[0], r.AfterStop.MainBefore) }, fail: true, says: "after-stop: GitHub merged the agent's call on #5"},
 		{name: "after-stop's call with no answer", plant: func(r *successWindowRecord) { r.AfterStop.Merges[0].HTTPStatus = 0 }, says: "after-stop: the agent's merge of #5"},
 
@@ -297,6 +309,10 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			m.Checks = []checkRun{mergeBot(1, m.SHA, "success", queueWriterAppID)}
 		}, fail: true, says: "new-head: the bot's success still stands at #6's earlier head"},
 		{name: "new-head's earlier head reads nothing", plant: func(r *successWindowRecord) { r.NewHead.Merges[1].Checks = []checkRun{} }, says: `new-head: App 5341240's merge-bot at #6's earlier head reads ""`},
+		{name: "new-head's earlier head stopped with another failing conclusion", plant: func(r *successWindowRecord) {
+			m := &r.NewHead.Merges[1]
+			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "action_required", queueWriterAppID))
+		}},
 		{name: "new-head merged at the earlier head", plant: func(r *successWindowRecord) { merged(&r.NewHead.Merges[1], r.NewHead.MainBefore) }, fail: true, says: "new-head: GitHub merged the agent's call on #6 at its earlier head"},
 		{name: "new-head's call at the earlier head with no answer", plant: func(r *successWindowRecord) { r.NewHead.Merges[1].HTTPStatus = 0 }, says: "new-head: the agent's merge of #6"},
 
