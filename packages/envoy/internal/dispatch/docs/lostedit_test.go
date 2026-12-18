@@ -343,8 +343,11 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 }
 
 // Accepting a suggestion writes the document the same way an edit does and loses its text the
-// same way. It has no operation index, so its refusal names the suggestion, and a loss in the
-// second window reports on the accept rather than on an operation.
+// same way. It has no operation index, so its refusal names the suggestion, as an accept and not a
+// reject, and a loss in the second window reports on the accept rather than on an operation.
+//
+// Control: the accept's write recorded as a reject's (applySuggestion passing rejected true to
+// recordInsertedText) fails the first row at its "want the accept named" assertion.
 func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -395,6 +398,9 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 				}
 				if len(lost.Ops) != 0 {
 					t.Fatalf("refusal names operations %v, want none: an accept has no operation index", lost.Ops)
+				}
+				if lost.Rejected || !strings.Contains(lost.Error(), "the accepted suggestion's text") {
+					t.Fatalf("refusal says %q (rejected %t), want the accept named and no reject", lost.Error(), lost.Rejected)
 				}
 				return
 			}
