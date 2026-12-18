@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,10 +23,10 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
+import { markAskThreadsSeededByAnInFlightInbox, useEventFeed } from "../../api/event-feed";
+import { askThreadsIssue, eventRefreshTargets } from "../../api/event-refresh";
 import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
-import { inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
+import { inboxQuery, inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -5888,6 +5888,158 @@ test("a decision whose readiness read owed after a version fails draws nothing o
   }
 });
 
+// Isolates the stale mark: a refresh of a readiness nothing renders marks it and owes no read.
+test("a decision whose readiness answer the feed's refresh marked stale before the column mounted draws nothing of it, and completes its open on the answer its mount reads", async () => {
+  const ask = decisionAsk();
+  const mounted = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => mounted.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  // On the page from before the column mounts, so its first commit is watched too.
+  const watch = new MutationObserver(() => {
+    const early = globalThis.document.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(globalThis.document.body, { characterData: true, childList: true, subtree: true });
+  const { view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    // The press's read landed, then the event's batch refreshed it, both before the column mounts.
+    seed: (seeded) => {
+      seeded.setQueryData(
+        decisionReadinessQuery("artifact-1", "ship_it").queryKey,
+        readinessOf({ state: "writable" })
+      );
+      refreshQueries(
+        seeded,
+        eventRefreshTargets(
+          coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" }),
+          "alice"
+        )
+      );
+    },
+  });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await act(async () =>
+      mounted.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await waitFor(() => expect(timed.open.ready).toBeGreaterThan(0));
+    expect(completedOn).toContain("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    expect(readiness).toHaveBeenCalledTimes(1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// Isolates the debt: the read out at the event lands after the batch's mark, clearing it.
+test("a decision whose readiness read out at its block's version lands after the batch's refresh draws nothing of it while its own read sent after the version is out, and completes its open on that read", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const second = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => second.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  try {
+    await tick(0);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent(String(version.id), version));
+    // Past the batch's refresh, with the read out at the version still out.
+    await tick(150, 50);
+    expect(readiness).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => readiness.mock.calls.length === 2, "the column's own read sent", {
+      each: advance,
+    });
+    // Held past the early stage's grace, which draws the column again with that read still out.
+    await tick(2 * EARLY_READ_GRACE_MS, 50);
+    expect(drawnStale).toEqual([]);
+    expect(timed.open.ready).toBe(0);
+    await act(async () =>
+      second.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(completedOn).toContain("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(2);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // A pressed decision's readiness read can still be out when the feed hears a change of its block,
 // and lands composed before it. The column sends the read again itself, at once: it reads what was
 // committed after the change, so its answer completes the open, with no wait for the second the
@@ -6073,6 +6225,171 @@ test("a decision whose ask the feed hears answered while its readiness read is o
   }
 });
 
+// A read of the ask that fails lets its early form draw the record it holds, since no newer answer
+// is coming then. That holds for the visit whose read failed only: the next visit to the decision,
+// after an event, reads the ask again, as the stale mark the failure and the event left says, and
+// draws nothing of the record from before that event.
+test("a decision whose ask read failed on an earlier visit reads its ask again on the next visit after an event, and draws nothing of the record from before it", async () => {
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const other = issueAsk({ id: "ask-b", question: "Ship the other thing?" });
+  const first = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockResolvedValue(readinessOf({ state: "writable" }));
+  let askAnswers = false;
+  const newerRead = Promise.withResolvers<void>();
+  const asks = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    if (id === other.id) return { ask: other, ...other.thread };
+    if (!askAnswers) throw new ApiError(500, { code: "INTERNAL", error: "ask read failed" });
+    await newerRead.promise;
+    return { ask: newer, ...newer.thread };
+  });
+  const askReads = () => asks.mock.calls.filter(([id]) => id === ask.id).length;
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, rerender, view } = renderPane({ ask });
+  let watching = false;
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (watching && early?.textContent?.includes("Ship on Friday.")) {
+      drawnStale.push(early.textContent);
+    }
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await feedEvent(client, "ask.answered", { ...newer });
+    await waitFor(() => expect(askReads()).toBe(1));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    expect(await earlyDecision(view.container)).toHaveTextContent("Ship on Friday.");
+    rerender(other);
+    await waitFor(() => expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull());
+    await feedEvent(client, "ask.answered", { ...newer });
+    askAnswers = true;
+    watching = true;
+    const readsBefore = askReads();
+    rerender(ask);
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await waitFor(() => expect(askReads()).toBe(readsBefore + 1));
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    await act(async () => newerRead.resolve());
+    expect(await earlyDecision(view.container)).toHaveTextContent("Changed in another tab.");
+    expect(drawnStale).toEqual([]);
+    expect(askReads()).toBe(readsBefore + 1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// An ask event that comes while the Inbox's list read is out, for a thread the cache does not hold
+// yet, marks nothing in the cache: the feed records it for the ask's readers instead
+// (`markAskThreadsSeededByAnInFlightInbox`). The early form, seeded from the row that list read,
+// takes that record as its ask superseded: it reads the ask again at once, and its open completes
+// on that read, never on the seeded record.
+test("a decision whose ask an event reached while the Inbox's list read was out, before its thread was cached, reads its ask again before its early form draws, and completes its open on that read", async () => {
+  const ask = decisionAsk({
+    answer: {
+      at: "2026-10-25T00:00:00Z",
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "alice",
+    },
+    options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+    state: "answered",
+  });
+  const newer: InboxRow = {
+    ...ask,
+    answer: {
+      at: "2026-10-26T00:00:00Z",
+      selected: ["Hold"],
+      text: "Changed in another tab.",
+      user: "alice",
+    },
+  };
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const newerRead = Promise.withResolvers<void>();
+  const asks = spyOn(api, "getAsk").mockImplementation(async () => {
+    await newerRead.promise;
+    return { ask: newer, ...newer.thread };
+  });
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  // On the page from before the column mounts, so its first commit is watched too.
+  const watch = new MutationObserver(() => {
+    const early = globalThis.document.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship on Friday.")) drawnStale.push(early.textContent);
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = early?.textContent ?? null;
+  });
+  watch.observe(globalThis.document.body, { characterData: true, childList: true, subtree: true });
+  const { view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    // The event comes while the list read the row is from is out, as the feed hears it.
+    seed: (seeded) => {
+      void seeded.prefetchQuery({
+        queryFn: () => new Promise<never>(() => {}),
+        queryKey: inboxQuery().queryKey,
+      });
+      const answered = coreEvent("ask.answered", { ...newer });
+      markAskThreadsSeededByAnInFlightInbox(
+        seeded,
+        eventRefreshTargets(answered, "alice"),
+        askThreadsIssue(answered)
+      );
+    },
+  });
+  try {
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getIssue).toHaveBeenCalled());
+    await act(async () => {});
+    expect(drawnStale).toEqual([]);
+    await waitFor(() => expect(asks).toHaveBeenCalledTimes(1));
+    expect(timed.open.ready).toBe(0);
+    await act(async () => newerRead.resolve());
+    await waitFor(() => expect(timed.open.ready).toBeGreaterThan(0));
+    expect(completedOn).toContain("Changed in another tab.");
+    expect(drawnStale).toEqual([]);
+    expect(asks).toHaveBeenCalledTimes(1);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // Events can keep coming while the early form waits. Each read the column sends lands older than
 // the event heard after it began, so the column sends the next, one at a time, and the scheduler
 // sends none beside it. The answer that lands with no newer event completes the open, inside the
@@ -6165,6 +6482,122 @@ test("a decision whose block the feed reports changed again and again while its 
     await tick(2 * MIN_REFETCH_INTERVAL_MS);
     expect(answers).toHaveLength(events + 1);
   } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The scheduler's own read pays a version's debt only once it lands. The column's read after a
+// first version can still be out when a second comes, and land a second or more after it began,
+// composed before the second: the scheduler then reads at once, and until that read lands the
+// column draws nothing of the answer before it. Observers hear a change a task later, as on the
+// page (`main.tsx`), so that read starts before the column draws again.
+test("a decision whose readiness read is out across a second version for over a second draws nothing of its answer while the scheduler's read after that version is out, and completes its open on that read", async () => {
+  jest.useFakeTimers();
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  const ask = decisionAsk();
+  const first = Promise.withResolvers<BlockReadiness>();
+  const afterFirst = Promise.withResolvers<BlockReadiness>();
+  const afterSecond = Promise.withResolvers<BlockReadiness>();
+  const readiness = spyOn(api, "blockReadiness")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => afterFirst.promise)
+    .mockImplementationOnce(() => afterSecond.promise);
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  let completedOn: string | null | undefined;
+  const watch = new MutationObserver(() => {
+    const drawn = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    )?.textContent;
+    if (drawn?.includes("Ship behind a flag?") || drawn?.includes("Ship behind a canary?")) {
+      drawnStale.push(drawn);
+    }
+    if (completedOn === undefined && timed.open.ready > 0) completedOn = drawn ?? null;
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  try {
+    await onRealTurns(() => readiness.mock.calls.length === 1, "the first read sent", {
+      each: advance,
+    });
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    act(() => onEvent("101", version));
+    await act(async () => first.resolve(readinessOf({ state: "writable" })));
+    await onRealTurns(() => readiness.mock.calls.length === 2, "the read after the first version", {
+      each: advance,
+    });
+    // Past the first version's batch, then the second's, with that read still out.
+    await tick(150, 50);
+    act(() => onEvent("102", version));
+    await tick(150, 50);
+    // Out for over a second, so the scheduler's interval holds nothing back once it lands.
+    await tick(MIN_REFETCH_INTERVAL_MS, 50);
+    expect(readiness).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      afterFirst.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(
+      () => readiness.mock.calls.length === 3,
+      "the scheduler's read after the second version",
+      { each: advance }
+    );
+    await tick(2 * EARLY_READ_GRACE_MS, 50);
+    expect(drawnStale).toEqual([]);
+    expect(timed.open.ready).toBe(0);
+    await act(async () =>
+      afterSecond.resolve(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a dark launch?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(completedOn).toContain("Ship behind a dark launch?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(readiness).toHaveBeenCalledTimes(3);
+  } finally {
+    notifyManager.setScheduler((callback) => callback());
     watch.disconnect();
     feed.unmount();
     subscription.mockRestore();
