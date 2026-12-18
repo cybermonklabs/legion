@@ -57,6 +57,9 @@ type mergeBotShadowV2 struct {
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
+// Waits is why the group, once its staging passes, does not land yet: ruleset_not_cut_over while
+// the rules GitHub applies to the default branch do not require merge-bot from the bot's App or
+// still hold a merge_queue rule; null where nothing holds it back.
 type mergeBotGroupV2 struct {
 	ID      string              `json:"id"`
 	PassAt  time.Time           `json:"pass_at"`
@@ -65,6 +68,7 @@ type mergeBotGroupV2 struct {
 	Size    int                 `json:"size"`
 	LeftOut []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
 	Mode    string              `json:"mode"`
+	Waits   *string             `json:"waits" enum:"ruleset_not_cut_over"`
 }
 
 // mergeBotMemberV2 is one mergebot.Member: a pull request of a group, at the head the group holds
@@ -177,9 +181,14 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		}
 		leftOut = append(leftOut, answer)
 	}
+	var waits *string
+	if group.Waits != "" {
+		code := string(group.Waits)
+		waits = &code
+	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
-		LeftOut: leftOut, Mode: group.Mode,
+		LeftOut: leftOut, Mode: group.Mode, Waits: waits,
 	}
 }
 

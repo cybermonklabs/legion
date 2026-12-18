@@ -52,7 +52,8 @@ const (
 // Members holds the pull requests in admission order. Size is the configured maximum N.
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
-// (ModePrint).
+// (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
+// nothing holds it back.
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -63,7 +64,18 @@ type Group struct {
 	Size      int
 	LeftOut   []LeftOut
 	Mode      string
+	Waits     LandingWait
 }
+
+// LandingWait is why a land-mode group does not land once its staging passes, a code and never
+// free text.
+type LandingWait string
+
+// WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
+// default branch, as the window last read them, do not require merge-bot from MergeBotApp or still
+// hold a merge_queue rule (rulesetCutOver). Its staging runs; once it passes it stays in flight,
+// and the bot posts no merge-bot check and merges nothing until the rules are cut over.
+const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.

@@ -71,12 +71,19 @@ type Input struct {
 // included, is left out (LeftOutStackNotProven) whatever its other facts, and the other pull
 // requests go as before; stage and print take stacks whatever StacksProven says.
 //
+// A land-mode group built while its snapshot's rules are not cut over (rulesetCutOver) says so
+// (WaitsRulesetNotCutOver) and holds the members it would hold otherwise: its staging runs, and
+// it lands nothing until the rules are cut over.
+//
 // The group is a decision, not an action: in ModePrint the caller records it and does nothing
 // else, and no part of this answers for GitHub.
 func Build(in Input) Group {
 	size := in.Size
 	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, Judgement: in.Evaluation.Judgement, BaseSHA: in.Snapshot.BaseSHA,
 		Size: size, Mode: in.Mode}
+	if in.Mode == ModeLand && !rulesetCutOver(in.Snapshot) {
+		group.Waits = WaitsRulesetNotCutOver
+	}
 	prs := make(map[int]mergewindow.PullRequest, len(in.Snapshot.PullRequests))
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p

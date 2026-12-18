@@ -462,7 +462,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		members[k] = m.Number
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
-		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
+		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return true
 }
 
@@ -500,7 +500,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // SameGroup compares group contents, not their record ids, judgement ids or
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
-	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
+	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
 		}) &&
