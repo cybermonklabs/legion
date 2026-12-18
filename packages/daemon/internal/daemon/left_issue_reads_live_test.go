@@ -2,9 +2,9 @@
 
 // The live proof that a read of an issue's checks that nothing will use ends when the issue leaves
 // the workflow, while a read that an open production check will use stays and backs off past a
-// minute, on the real-process development stack, which scripts/e2e/left-issue-reads.sh builds with
-// `-tags e2e` and runs over the nats-server and the PostgreSQL it owns
-// (scripts/e2e/lib/live-daemon-proof.sh's run).
+// minute, and that an issue keeps one read of its checks while its reads fail, on the real-process
+// development stack, which scripts/e2e/left-issue-reads.sh builds with `-tags e2e` and runs over
+// the nats-server and the PostgreSQL it owns (scripts/e2e/lib/live-daemon-proof.sh's run).
 //
 // Nothing between a person's status move and the daemon's outbox is stood in for. Dispatch is the
 // real envoy-dispatch, on a database of its own, with its events on the run's broker and a GitHub
@@ -21,7 +21,8 @@
 // then, its tree's lifecycle open, and one read of its checks (close_read) queued due now. K1 has no
 // production check, so after its leave nothing reads its checks; K2 has an open production check
 // of its merge, with its look open and its bound's timer (check_bound) queued, whose next look
-// reads the newest read of the checks. The project's production_check is the tester.
+// reads the newest read of the checks, and a Verification document with one after_merge check,
+// against which a person records a result. The project's production_check is the tester.
 //
 // The rows, in order. Each prints `== <row>`, what it drove and read, and `ok <row> (<s>s)` or
 // `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL fails
@@ -31,6 +32,18 @@
 //     been read twice at the front, and each read the front holds ended 9 to 12 s after it arrived,
 //     both read off the front's own clock (held-to-timeout); each issue's close_read row then has
 //     at least one failed attempt in the daemon's store (row-retries).
+//   - one-read-per-issue, K2 in verifying: once K2's read has failed 6 times, the front holds its
+//     next read, the attempt a of a row R that the daemon's `outbox close read starts` line names,
+//     and as soon as that read reaches the front the person records a result on K2 through
+//     Dispatch's route. While the read was held the daemon logged the result's ask of K2's read
+//     with outcome=enqueued (asked-while-held, a precondition: without it the event came too late
+//     to make the case, on any build); within 15 s after the held read ended K2 has one close_read
+//     row, R, and the daemon logged the fold of K2's other read (folded); K2's next read reaches the
+//     front within 15 s after the held read ended (event-read-now); from the held read's end to 3
+//     min after the fold the daemon logged no other ask of K2's read (one-ask, a precondition: a
+//     second ask would queue a row the fold pulls to now, on any build); and for those 3 min every
+//     start of a read of K2 names R at an attempt above a, and no read of K2 reaches the front
+//     within 2 min after the first read after the fold ended (one-row-climbs).
 //   - backlog: each issue moved to backlog as the person, through Dispatch's route; the daemon logs
 //     `workflow: issue left the workflow` with that issue and status=backlog, and that line's
 //     moment is the issue's leave, t_left (left).
@@ -42,9 +55,10 @@
 //     check_bound row (timer-kept); within 8 min of the boot its close_read row has failed 8 times,
 //     and its next_at is then at least 120 s after the end, at the front, of the read of that row's
 //     last failed attempt: the first read of K2's results to reach the front after the daemon's
-//     `outbox close read starts` line of that row and attempt, the eighth held read where K2 has
-//     one close_read row (backoff-past-a-minute). next_at is the outbox's clock, the daemon's
-//     process's own, and the front's ends are that process's clock too.
+//     `outbox close read starts` line of that row and attempt (backoff-past-a-minute). Once
+//     one-read-per-issue ran, the row has failed 9 times or more, each later wait twice the one
+//     before. next_at is the outbox's clock, the daemon's process's own, and the front's ends are
+//     that process's clock too.
 //
 // The evidence directory keeps front.json, every read the front held, with its path, arrival and
 // end; outbox-<key>.txt, each issue's outbox rows, read before the backlog and after each of the
@@ -88,6 +102,8 @@ const (
 	leftReadsFinishedLine = "outbox close read finishes after its failed read: nothing reads its issue's checks now"
 	leftReadsEndedLine    = "outbox close read ended"
 	leftReadsStartsLine   = "outbox close read starts"
+	leftReadsAskedLine    = "workflow: a read of an issue's checks is asked for"
+	leftReadsFoldedLine   = "outbox close read failed with another read of its issue waiting; the waiting read is folded into this row"
 )
 
 const (
@@ -111,13 +127,14 @@ const (
 	leftReadsQuietFor = 150 * time.Second
 	// leftReadsFailures is how many failed attempts the kept read makes before backoff-past-a-minute
 	// reads its next_at: the eighth delay of the climb to an hour is 128 s, where fault.Backoff
-	// stops at 64 s.
+	// stops at 64 s, and each later delay is twice the one before.
 	leftReadsFailures = 8
 	// leftReadsFailuresWithin bounds when that eighth failure comes after the boot: about four
-	// minutes on the delays 1, 2, 4, 8, 16, 32 and 64 s, each after a 10 s timeout, and as long
-	// where a second row's reads take their turns between the first row's.
+	// minutes on the delays 1, 2, 4, 8, 16, 32 and 64 s, each after a 10 s timeout, and sooner
+	// where a fold pulled a retry to now.
 	leftReadsFailuresWithin = 8 * time.Minute
-	// leftReadsPastAMinute is the least the eighth failure's retry may wait after its read ended.
+	// leftReadsPastAMinute is the least the retry of the eighth failure or a later one may wait
+	// after its read ended.
 	leftReadsPastAMinute = 120 * time.Second
 	// leftReadsSettle bounds the wait, once the kept read has failed leftReadsFailures times, for
 	// the front to show the read of that row's last failed attempt ended: the client closes its
@@ -126,6 +143,28 @@ const (
 	leftReadsSettle = 15 * time.Second
 	// leftReadsPoll is how often a row reads the front, the daemon's log and the outbox again.
 	leftReadsPoll = 250 * time.Millisecond
+	// leftReadsFoldAfter is how many failed attempts K2's read has made before one-read-per-issue
+	// holds its next read, so the held read is attempt 7 or later: the failure of the first read
+	// after the fold then leaves the row due 2^7 s or more later on the climb to an hour.
+	leftReadsFoldAfter = 6
+	// leftReadsFoldSetupWithin bounds the wait, from the start of one-read-per-issue, for those
+	// failures and for the next read to reach the front: about two minutes after the boot on the
+	// delays 1 to 32 s, each after a 10 s timeout, then the 64 s before attempt 7.
+	leftReadsFoldSetupWithin = 5 * time.Minute
+	// leftReadsArrivalPoll is how often one-read-per-issue reads the front while it waits for the
+	// read it holds, so the person's result lands well inside that read's 10 s.
+	leftReadsArrivalPoll = 20 * time.Millisecond
+	// leftReadsFoldWithin is how soon after the held read ends its row has folded K2's other read,
+	// and the read the fold made due now has reached the front.
+	leftReadsFoldWithin = 15 * time.Second
+	// leftReadsClimbFor is how long after the fold every read of K2 is the folding row's, and
+	// leftReadsClimbQuiet how long after the first read after the fold ended no read of K2 may reach
+	// the front: that read's failure leaves the row at a+1 failed attempts, due 2^a s ≥ 128 s on.
+	leftReadsClimbFor   = 3 * time.Minute
+	leftReadsClimbQuiet = 2 * time.Minute
+	// leftReadsCheck is the one check of K2's Verification document, against which the person
+	// records a result.
+	leftReadsCheck = "c-fold"
 )
 
 // leftReadsRowFailed ends a row that failed (fail), which row recovers.
@@ -174,13 +213,15 @@ func (row leftReadsRow) String() string {
 
 // A read of an issue's checks that nothing will use ends at the issue's leave, and the daemon
 // reads that issue's results no more; a read that an open production check of the issue will use
-// stays, with the check's timer, and its retry backs off past a minute. TestLeftIssueReadsLive
-// holds both on the whole daemon, in the four rows the file's header names, in order.
+// stays, with the check's timer, and its retry backs off past a minute; and a failed read folds the
+// read an event queued while it ran, so the issue keeps one read. TestLeftIssueReadsLive holds
+// these on the whole daemon, in the five rows the file's header names, in order.
 func TestLeftIssueReadsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave or a fold, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
 	fixtureenv.Live(t)
 	r := newLeftReadsProof(t)
 	r.row("reads-time-out", r.readsTimeOut)
+	r.row("one-read-per-issue", r.oneReadPerIssue)
 	r.outboxEvidence("before the backlog")
 	r.row("backlog", r.backlog)
 	r.row("no-reader-no-row", r.noReaderNoRow)
@@ -260,8 +301,9 @@ func leftReadsResults(key string) string { return "/api/v1/issues/" + key + "/re
 
 // setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and files
 // K1 and K2, each moved to testing and given the legion label, as a running daemon leaves an issue
-// whose pull request merged. The duplicate gate is forced, as setUpDispatch of the check states
-// proof forces it.
+// whose pull request merged. K2 gets, before the boot, a Verification document with one
+// after_merge check (leftReadsCheck), against which one-read-per-issue records a result. The
+// duplicate gate is forced, as setUpDispatch of the check states proof forces it.
 func (r *leftReadsProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
@@ -284,7 +326,11 @@ func (r *leftReadsProof) setUpDispatch() {
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "testing", "labels": []string{"legion"}}, http.StatusOK, nil)
 		*issue.key = created.Key
 	}
-	r.note("filed K1 %s, with no production check, and K2 %s, with an open one, each at testing with the legion label", r.k1, r.k2)
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.k2+"/artifacts", map[string]string{"name": "verification.md",
+		"content": ":::check{#" + leftReadsCheck + " surface=\"cli\" when=\"after_merge\" run=\"go test ./...\"}\nThe merged change answers.\n:::\n"},
+		http.StatusCreated, nil)
+	r.note("filed K1 %s, with no production check, and K2 %s, with an open one and a Verification document with the after_merge check %s, each at testing with the legion label",
+		r.k1, r.k2, leftReadsCheck)
 }
 
 // leftReadsMerge is the merge key's record holds: its pull request merged at mergedAt, an hour
@@ -397,6 +443,183 @@ func (r *leftReadsProof) readsTimeOut() {
 		}
 		r.note("%s's close_read row: %s", key, most)
 	}
+}
+
+// oneReadPerIssue is the row one-read-per-issue.
+func (r *leftReadsProof) oneReadPerIssue() {
+	path := leftReadsResults(r.k2)
+	deadline := time.Now().Add(leftReadsFoldSetupWithin)
+	for {
+		read := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
+		if read != nil && read.attempts >= leftReadsFoldAfter {
+			r.note("%s's close_read row %d has failed %d times", r.k2, read.id, read.attempts)
+			break
+		}
+		if time.Now().After(deadline) {
+			r.fail("asked-while-held", "%s's close_read rows have not failed %d times within %s: %s", r.k2, leftReadsFoldAfter, leftReadsFoldSetupWithin,
+				leftReadsLines(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead)))
+		}
+		time.Sleep(leftReadsPoll)
+	}
+	// Counted once the failures are in the store, so the read it waits for is a later attempt's.
+	before := len(r.front.arrivals(path))
+	var held frontArrival
+	for {
+		if arrivals := r.front.arrivals(path); len(arrivals) > before {
+			held = arrivals[before]
+			break
+		}
+		if time.Now().After(deadline) {
+			r.fail("asked-while-held", "no further read of %s's results reached the front within %s once its read had failed %d times",
+				r.k2, leftReadsFoldSetupWithin, leftReadsFoldAfter)
+		}
+		time.Sleep(leftReadsArrivalPoll)
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.k2+"/results", map[string]any{
+		"check": leftReadsCheck, "verdict": "pass", "commit": headCommit(r.k2, "merge"), "surface": "cli", "run": "go test ./...",
+		"observed": "the merged change answers",
+	}, http.StatusCreated, nil)
+	recorded := time.Now()
+	starts := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsStartsLine && line.Attrs["issue"] == r.k2 && !line.at.After(held.Arrived)
+	})
+	if len(starts) == 0 {
+		r.fail("asked-while-held", "the daemon logged no %q of %s before the held read reached the front at %s", leftReadsStartsLine, r.k2, leftReadsStamp(held.Arrived))
+	}
+	rowID, _ := starts[len(starts)-1].Attrs["row"].(float64)
+	attempt, _ := starts[len(starts)-1].Attrs["attempt"].(float64)
+	r.note("the front holds the read of %s's results that reached it at %s, row %v's attempt %v; the person recorded a pass of %s on %s through Dispatch's route at %s, %s after it arrived",
+		r.k2, leftReadsStamp(held.Arrived), rowID, attempt, leftReadsCheck, r.k2, leftReadsStamp(recorded), recorded.Sub(held.Arrived).Round(time.Millisecond))
+	ended := r.endOf(path, before, "asked-while-held")
+	r.note("the held read ended at %s", leftReadsStamp(ended))
+
+	asks := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2
+	})
+	var during []loggedRecord
+	for _, line := range asks {
+		if line.Attrs["outcome"] == "enqueued" && !line.at.Before(held.Arrived) && !line.at.After(ended) {
+			during = append(during, line)
+		}
+	}
+	if len(during) == 0 {
+		r.fail("asked-while-held", "the daemon logged no %q of %s with outcome=enqueued from the held read's arrival %s to its end %s; its asks of %s: %s",
+			leftReadsAskedLine, r.k2, leftReadsStamp(held.Arrived), leftReadsStamp(ended), r.k2, leftReadsAsks(asks))
+	}
+	r.note("the daemon logged %q of %s with outcome=enqueued at %s, while the read was held", leftReadsAskedLine, r.k2, leftReadsStamp(during[0].at))
+
+	foldBy := ended.Add(leftReadsFoldWithin)
+	var fold loggedRecord
+	for {
+		reads := leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead)
+		folds := r.daemonLog.matching(func(line loggedRecord) bool {
+			return line.Message == leftReadsFoldedLine && line.Attrs["issue"] == r.k2 && line.Attrs["row"] == rowID && !line.at.Before(held.Arrived)
+		})
+		if len(reads) == 1 && float64(reads[0].id) == rowID && len(folds) > 0 {
+			fold = folds[0]
+			break
+		}
+		if time.Now().After(foldBy) {
+			r.fail("folded", "%s after the held read ended, %s's close_read rows are %s, and the daemon logged %d lines %q of row %v; want row %v alone and that line",
+				leftReadsFoldWithin, r.k2, leftReadsLines(reads), len(folds), leftReadsFoldedLine, rowID, rowID)
+		}
+		time.Sleep(leftReadsPoll)
+	}
+	r.note("the daemon logged %q at %s: row %v folded row %v, due %v at %v failed attempts, and is due %v at %v failed attempts; %s has that close_read row alone",
+		leftReadsFoldedLine, leftReadsStamp(fold.at), rowID, fold.Attrs["folded_row"], fold.Attrs["folded_due"], fold.Attrs["folded_attempts"],
+		fold.Attrs["due"], fold.Attrs["attempts"], r.k2)
+
+	var next frontArrival
+	for {
+		if arrivals := r.front.arrivals(path); len(arrivals) > before+1 {
+			next = arrivals[before+1]
+			break
+		}
+		if time.Now().After(foldBy) {
+			r.fail("event-read-now", "no read of %s's results reached the front within %s after the held read ended at %s", r.k2, leftReadsFoldWithin, leftReadsStamp(ended))
+		}
+		time.Sleep(leftReadsPoll)
+	}
+	if next.Arrived.After(foldBy) {
+		r.fail("event-read-now", "%s's next read reached the front at %s, %s after the held read ended, want within %s",
+			r.k2, leftReadsStamp(next.Arrived), next.Arrived.Sub(ended).Round(time.Millisecond), leftReadsFoldWithin)
+	}
+	r.note("%s's next read reached the front at %s, %s after the held read ended", r.k2, leftReadsStamp(next.Arrived), next.Arrived.Sub(ended).Round(time.Millisecond))
+
+	firstEnd := r.endOf(path, before+1, "one-row-climbs")
+	climbUntil, quietUntil := fold.at.Add(leftReadsClimbFor), firstEnd.Add(leftReadsClimbQuiet)
+	until := climbUntil
+	if quietUntil.After(until) {
+		until = quietUntil
+	}
+	r.note("the first read after the fold ended at %s; watching the daemon and the front until %s", leftReadsStamp(firstEnd), leftReadsStamp(until))
+	if wait := time.Until(until); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	others := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsAskedLine && line.Attrs["issue"] == r.k2 && line.at.After(ended) && !line.at.After(until)
+	})
+	if len(others) > 0 {
+		r.fail("one-ask", "the daemon logged %d more asks of %s's read from the held read's end to %s: %s", len(others), r.k2, leftReadsStamp(until), leftReadsAsks(others))
+	}
+	r.note("the daemon logged no other ask of %s's read from the held read's end to %s", r.k2, leftReadsStamp(until))
+
+	climbing := r.daemonLog.matching(func(line loggedRecord) bool {
+		return line.Message == leftReadsStartsLine && line.Attrs["issue"] == r.k2 && line.at.After(fold.at) && !line.at.After(climbUntil)
+	})
+	if len(climbing) == 0 {
+		r.fail("one-row-climbs", "the daemon logged no %q of %s in the %s after the fold, want at least the read the fold made due", leftReadsStartsLine, r.k2, leftReadsClimbFor)
+	}
+	var named []string
+	for _, line := range climbing {
+		row, _ := line.Attrs["row"].(float64)
+		tried, _ := line.Attrs["attempt"].(float64)
+		named = append(named, fmt.Sprintf("row %v attempt %v at %s", row, tried, leftReadsStamp(line.at)))
+		if row != rowID || tried <= attempt {
+			r.fail("one-row-climbs", "in the %s after the fold the daemon started reads of %s as %s; want each of row %v at an attempt above %v",
+				leftReadsClimbFor, r.k2, strings.Join(named, ", "), rowID, attempt)
+		}
+	}
+	var early []string
+	for _, arrival := range r.front.arrivals(path) {
+		if arrival.Arrived.After(firstEnd) && !arrival.Arrived.After(quietUntil) {
+			early = append(early, leftReadsStamp(arrival.Arrived))
+		}
+	}
+	if len(early) > 0 {
+		r.fail("one-row-climbs", "reads of %s's results reached the front at %s, within %s after the first read after the fold ended at %s",
+			r.k2, strings.Join(early, ", "), leftReadsClimbQuiet, leftReadsStamp(firstEnd))
+	}
+	r.note("in the %s after the fold the daemon started reads of %s as %s, and no read of its results reached the front from %s to %s",
+		leftReadsClimbFor, r.k2, strings.Join(named, ", "), leftReadsStamp(firstEnd), leftReadsStamp(quietUntil))
+}
+
+// endOf is when the read of path the front held at place i ended, and fails the row at assertion
+// where the front shows no end of it by leftReadsHeldMost and leftReadsSettle after it arrived.
+func (r *leftReadsProof) endOf(path string, i int, assertion string) time.Time {
+	for {
+		arrival := r.front.arrivals(path)[i]
+		if !arrival.Ended.IsZero() {
+			return arrival.Ended
+		}
+		if time.Since(arrival.Arrived) > leftReadsHeldMost+leftReadsSettle {
+			r.fail(assertion, "the read of %s that reached the front at %s has not ended %s later", path, leftReadsStamp(arrival.Arrived), leftReadsHeldMost+leftReadsSettle)
+		}
+		time.Sleep(leftReadsPoll)
+	}
+}
+
+// leftReadsAsks is each of asks with its moment and outcome, for a failure's text.
+func leftReadsAsks(asks []loggedRecord) string {
+	if len(asks) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(asks))
+	for _, line := range asks {
+		parts = append(parts, fmt.Sprintf("%s outcome=%v", leftReadsStamp(line.at), line.Attrs["outcome"]))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // backlog is the row backlog.
@@ -526,10 +749,11 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 			time.Sleep(leftReadsPoll)
 			continue
 		}
-		// The read whose failure set next_at is the row's attempt read.attempts. The boot's ask can
-		// queue a second close_read row beside the seeded one, but the issue's lane runs one row at
-		// a time, so the first read of K2's results to reach the front after that attempt's start
-		// line is that attempt's own, and no other row's read stands in for it.
+		// The read whose failure set next_at is the row's attempt read.attempts. An ask while the
+		// row runs can queue a second close_read row beside it (the boot's, the tick's, the result's
+		// of one-read-per-issue), but the issue's lane runs one row at a time, so the first read of
+		// K2's results to reach the front after that attempt's start line is that attempt's own, and
+		// no other row's read stands in for it.
 		starts := r.daemonLog.matching(func(line loggedRecord) bool {
 			return line.Message == leftReadsStartsLine && line.Attrs["row"] == float64(read.id) && line.Attrs["attempt"] == float64(read.attempts)
 		})
