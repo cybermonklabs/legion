@@ -1,6 +1,6 @@
 package api
 
-// 20261212165454 stamped-plan-and-gate-reads: register_plan reconstructs held task text whose
+// 20261218044728 stamped-plan-and-gate-reads: register_plan reconstructs held task text whose
 // rendering grammar is unknown from the exact held plan document and version before recording
 // the comparison fact. Reconstruction stays bound to the exact stored text and version and
 // applies only to the plan actually compared.
@@ -22,7 +22,7 @@ package api
 //
 // This changes interpretation and pre-recording behavior only. No request or response members or
 // served-table rows change.
-const stampedPlanAndGateReadsContract = 20261212165454
+const stampedPlanAndGateReadsContract = 20261218044728
 
 func init() {
 	registerEntry(contractEntry{id: stampedPlanAndGateReadsContract, slug: "stamped-plan-and-gate-reads"})
