@@ -19,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -110,10 +109,13 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 
 // startRoleLaneListeners starts one listener binary per machine id against uri, with env added to
 // each one's environment, and waits until every one is healthy. Each one's output is logged when the
-// test fails.
+// test fails. The binary is the held-bounds build (heldBoundsListenerBinary): the rows judge what
+// the lanes forward and store, not how soon a route answers, and on the production build a loaded
+// runner spent a holder's registration budget first, so the row failed at its setup with "status
+// 503: … the message bus did not answer: … context deadline exceeded".
 func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs ...string) []*listenerProcess {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldBoundsListenerBinary(t)
 	listeners := make([]*listenerProcess, len(machineIDs))
 	for i, machineID := range machineIDs {
 		listeners[i] = startListenerProcess(t, binary, uri, machineID, env...)
