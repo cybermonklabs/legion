@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -58,7 +58,7 @@ func (s *supervision) schedulePodUpdates(ctx context.Context) {
 				go func(replace podReplacement) {
 					defer s.wg.Done()
 					defer s.endPodReplacement(replace.issue)
-					s.makePodReplacement(store.ForConcurrentWorker(ctx), replace)
+					s.makePodReplacement(pg.Worker(ctx, pg.ClassSupervise), replace)
 				}(replace)
 			}
 			dispatchSeconds = time.Since(step).Seconds()

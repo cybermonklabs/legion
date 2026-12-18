@@ -423,7 +423,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}. AskGate reviews that call if it gates the command.`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
     }
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;

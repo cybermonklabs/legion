@@ -149,7 +149,7 @@ The cases run head-main first, then the other head cases shortest first, then th
 - `head`: the checkout's working source.
 
 - `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
-  The copied fixture's one pause-hold read is also adapted to the base store's older `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`.
+  Two calls of the copied fixture are adapted to the base's older signatures: its pause-hold read to `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`, and its App token stand-in to `ReadToken`, which takes no repository list.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
@@ -195,7 +195,7 @@ The line is emitted only after the fresh replacement gates pass, before workspac
 
 ### Completed orphan sweep
 
-`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
 Each completed pass names every step's duration, including zero work.
 Pod-update scheduling is not part of this pass, so it has no pod-update step field.
 The twenty-minute barrier must be attributed to `orphansSeconds`.

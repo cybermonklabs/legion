@@ -41,9 +41,13 @@ func TestAChildsNextChangeUnderAnAcceptedParentIsNotHeld(t *testing.T) {
 				beneath.Merge = Merge{Number: 70, Head: "head-70", SHA: "merge-70", Base: "main", Repo: "acme/widgets"}
 			}
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, chainIssue(root, root, "", phase.Implementing, "in_progress")))
-				must(t, records.PutIssue(ctx, tx, chainIssue(merging, root, root, phase.Merging, "retro")))
-				must(t, records.PutIssue(ctx, tx, beneath))
+				for _, issue := range []Issue{
+					chainIssue(root, root, "", phase.Implementing, "in_progress"),
+					chainIssue(merging, root, root, phase.Merging, "retro"),
+					beneath,
+				} {
+					seedAt(t, tx, issue, issue.Phase)
+				}
 				approved := 1
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 				if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {

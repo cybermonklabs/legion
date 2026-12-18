@@ -18,6 +18,7 @@ import (
 // history, and processes a subsequent known write through its keyword fill. The control assigns
 // the publication an issue owner: the previous server must then fail the history assertion.
 func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	project := uniqueProjectKey(t, "PUB")

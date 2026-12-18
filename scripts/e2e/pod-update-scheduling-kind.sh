@@ -127,6 +127,10 @@ for(const tree of [base,partial]){
   source=readFileSync(fixture,"utf8");
   source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
   writeFileSync(fixture,source);
+  const live=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
+  source=readFileSync(live,"utf8");
+  source=replaceOne(source,"ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","base token source signature");
+  writeFileSync(live,source);
 }
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
