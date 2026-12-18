@@ -1558,6 +1558,54 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   });
 });
 
+// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): a refusal that commits while a
+// frame's append waits for the document's lock cuts the frame's guarded bytes to nothing. The
+// server then closes the sender with the refused-update close and drops the SyncStatus it held
+// for the frame (`storeParkedEntry`, ygo's `ClosePeer`), so the page gets no 1 and no refusal
+// message. The page keeps the row to send again; the host reads the document again, and the
+// next connection's resend of the row is refused at once with the message, which parks it.
+test("a refused-update close with no message and no answer keeps the frame's row to send again, and the next connection's refusal parks it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
+  const refusedKey = await storedRow(artifact, 9001, refusedRow);
+  await withProvider(artifact, async ({ refused, socket }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, server, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(first, artifact, 2)).toEqual([refusedRow]));
+    first.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+    expect(refused).toHaveLength(1);
+    expect(await refused[0], "the close names no update, so nothing parks").toEqual({
+      changed: false,
+      dropped: 0,
+      kept: 0,
+    });
+    expect(await rowsOf(artifact), "the row the close left unanswered stays").toEqual([refusedKey]);
+    expect(await sendableKeys(artifact), "the row stays to send again").toEqual([refusedKey]);
+    await settle();
+    expect(OpenSocket.opened, "the provider does not reconnect on its own").toHaveLength(1);
+  });
+  // The host reads the document again: a new document over a new connection.
+  await withProvider(artifact, async ({ refused, socket }) => {
+    const next = await socket(0);
+    serveInYgoOrder(next, server, "read-write", artifact);
+    await waitFor(() => expect(syncPayloads(next, artifact, 2)).toEqual([refusedRow]));
+    refuseUpdate(next, artifact, [[9001, 0]]);
+    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1 });
+    expect(await rowsOf(artifact), "the refused row is kept").toContainEqual(refusedKey);
+    expect(await sendableKeys(artifact), "the refused row parks").not.toContainEqual(refusedKey);
+  });
+  await withProvider(artifact, async ({ refused, socket, synced }) => {
+    const last = await socket(0);
+    serveInYgoOrder(last, server, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    answerUpdates(last, server, artifact);
+    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([refusedKey]));
+    expect(payloadsOf(last, artifact).some((update) => carries(update, 9001))).toBe(false);
+    expect(refused).toEqual([]);
+  });
+});
+
 // The editor's repair: y-prosemirror deletes an element the editor's schema cannot build
 // (`createNodeFromYElement`), in a transaction of its own. A pending row that puts a bullet list
 // inside a requirement makes the requirement such an element, so the editor deletes the whole
