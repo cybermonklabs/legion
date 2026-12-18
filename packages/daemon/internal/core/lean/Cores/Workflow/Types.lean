@@ -48,6 +48,26 @@ def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
+/-- The state the loader gives a stopped task (`corerun/workflowcore/line.go`, `line.state` at `23c0f740`: the record's
+`TaskStopped`, and its `TaskHeld` whose reason is not `HoldForChildren`). LEGION's decision of 2026-12-18 15:01Z keeps
+it for the owner's stop (`StopOwner`) and the lost role's or model's stop (`StopLostRole`), and no other cause; the
+core writes it nowhere (`DoneOnly.step_keeps_held`). The state goes with its two causes when agents (B) turns stopped
+issues into backlog and agents (A) gives R42's "failed to start" its own claim state. -/
+def TaskHeld : TaskState := "held"
+
+/-- Why a stopped task is held, the loader's reading of the stop (`line.state`, `23c0f740`). -/
+abbrev StopCause := String
+
+/-- The owner stopped the task (`workflow/plan_stop.go`, `taskStopped`); it stays stopped until agents (B). -/
+def StopOwner : StopCause := "owner"
+/-- The task's role or model is gone, so no agent may start its step (`workflow/engine_phase_start.go`,
+`stopLostRole` and `keepLostStop`); it stays until agents (A) adds R42's "failed to start" claim state. -/
+def StopLostRole : StopCause := "lost_role"
+/-- A step failed with no implementation step before it to take its work back (`workflow/plan_stop.go:225`,
+`stopUnreturned`). R7 (spec line 72) refuses it: that step runs again itself, as one return, which the copy does
+(`returnPlace`, `Witnesses/NoFailedInputs`). No state the loader's contract allows carries this cause;
+`Faults/StopUnreturned.lean` plants it. -/
+def StopUnreturned : StopCause := "unreturned"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -206,6 +226,9 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- Why the task is held, where it is (`TaskHeld`): the owner's stop or the lost role's, never another cause
+  (`HoldContract.stopped`). Empty for every other state. -/
+  stopCause : StopCause := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

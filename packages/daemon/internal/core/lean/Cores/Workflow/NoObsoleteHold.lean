@@ -116,9 +116,23 @@ another head), and the settle does not move it now. -/
 def AttestationPending (s : State) (t : Task) : Prop :=
   t.state = TaskPassed ∧ ¬ AttestationComplete s t ∧ ¬ MovesNow s t
 
-/-- The reasons the spec names for a hold, each read in `s` itself, so each is current. -/
+/-- The owner stopped `t`, which the loader gives held with that cause (`line.state` at `23c0f740`, the record's
+`TaskStopped` from `workflow/plan_stop.go`'s `taskStopped`). LEGION's decision of 2026-12-18 15:01Z keeps the stop
+until agents (B) turns a stopped issue into backlog; it is no obsolete hold, since the owner asked for it. -/
+def OwnerStopped (t : Task) : Prop := t.state = TaskHeld ∧ t.stopCause = StopOwner
+
+/-- `t`'s role or model is gone, so no agent may start its step, and the loader gives it held with that cause
+(`workflow/engine_phase_start.go`, `stopLostRole` and `keepLostStop`). LEGION's decision of 2026-12-18 15:01Z keeps it
+until agents (A) gives R42's "failed to start" its own claim state; R42 is met meanwhile, since the controller is
+told. -/
+def LostRoleStopped (t : Task) : Prop := t.state = TaskHeld ∧ t.stopCause = StopLostRole
+
+/-- The reasons the spec names for a hold, each read in `s` itself, so each is current. The last two are the one named
+case of a stopped task (LEGION 2026-12-18 15:01Z): no other cause gives `TaskHeld` (`HoldContract.stopped`), and no
+step of the core writes it (`DoneOnly.step_keeps_held`). -/
 def HoldReason (s : State) (t : Task) : Prop :=
-  AgentBusy s t ∨ JoinPending t ∨ NeedsUnpassed s t ∨ ApprovalPending s t ∨ GateShut s t ∨ AttestationPending s t
+  AgentBusy s t ∨ JoinPending t ∨ NeedsUnpassed s t ∨ ApprovalPending s t ∨ GateShut s t ∨ AttestationPending s t ∨
+    OwnerStopped t ∨ LostRoleStopped t
 
 instance (s : State) (t : Task) : Decidable (AgentBusy s t) := by unfold AgentBusy; infer_instance
 instance (t : Task) : Decidable (JoinPending t) := by unfold JoinPending; infer_instance
@@ -126,6 +140,8 @@ instance (s : State) (t : Task) : Decidable (NeedsUnpassed s t) := by unfold Nee
 instance (s : State) (t : Task) : Decidable (ApprovalPending s t) := by unfold ApprovalPending; infer_instance
 instance (s : State) (t : Task) : Decidable (GateShut s t) := by unfold GateShut; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesNow s t) := by unfold MovesNow; infer_instance
+instance (t : Task) : Decidable (OwnerStopped t) := by unfold OwnerStopped; infer_instance
+instance (t : Task) : Decidable (LostRoleStopped t) := by unfold LostRoleStopped; infer_instance
 instance (s : State) (t : Task) : Decidable (AttestationPending s t) := by unfold AttestationPending; infer_instance
 instance (s : State) (t : Task) : Decidable (HoldReason s t) := by unfold HoldReason; infer_instance
 
@@ -233,11 +249,21 @@ theorem NoObsoleteHold.except {s : State} (h : NoObsoleteHold s) : NoObsoleteHol
 - `waitsAtSteps`: a running task that waits for its agent stands at a step of its line. `backed` carries it (a held start
   that is not stale is wanted by the task's step at its place, `staleWait`), and the proofs lean on it there; it is named
   apart because it is no loader contract: like `backed`, it holds after the boot event (`adopt_clears`, `adopt_backs`,
-  above), and every fact keeps it. -/
+  above), and every fact keeps it;
+- `stopped`: a held task is stopped by its owner or by its lost role, and no other cause gives `TaskHeld` (LEGION's
+  decision of 2026-12-18 15:01Z). The loader gives that state to the record's `TaskStopped` and to its `TaskHeld`
+  whose reason is not `HoldForChildren` (`corerun/workflowcore/line.go`, `line.state` at `23c0f740`); of its three
+  producers in the engine, the owner's stop (`workflow/plan_stop.go`, `taskStopped`) stays until agents (B) and the
+  lost role's (`workflow/engine_phase_start.go`, `stopLostRole`, `keepLostStop`) until agents (A), while the third,
+  the stop of a failed step with no implementation step to return to (`workflow/plan_stop.go:225`, `stopUnreturned`),
+  is no rule: R7 (spec line 72) has that step run again itself, as one return, which the copy does (`returnPlace`,
+  `Witnesses/NoFailedInputs.own_step_runs_again`), so its stop is deleted with this change
+  (`Faults/StopUnreturned.lean`, `local/no-obsolete-hold-for-go.md`). -/
 structure HoldContract (s : State) : Prop where
   ids : (s.tasks.map (·.id)).Nodup
   states : ∀ t ∈ s.tasks,
-    t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone
+    t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+      t.state = TaskHeld
   waits : ∀ t ∈ s.tasks, t.state = TaskRunning →
     t.wait = "" ∨ t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation
   backed : ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent →
@@ -260,6 +286,7 @@ structure HoldContract (s : State) : Prop where
   sorted : s.rows.Pairwise (fun a b =>
     ((compare a.task b.task).then ((compare a.place b.place).then (compare a.role b.role))) = .lt)
   waitsAtSteps : ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → (stepAt t t.«at»).2 = true
+  stopped : ∀ t ∈ s.tasks, t.state = TaskHeld → t.stopCause = StopOwner ∨ t.stopCause = StopLostRole
 
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 
