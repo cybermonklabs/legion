@@ -221,16 +221,25 @@ var heldReplaySeams = map[string]string{
 	"the status change route (changeIssueStatusFrom)": "each step after the plan, and the finish after the steps' commits (writeIssueAgainOnStale, statusChangeRun.finish)",
 }
 
-// heldCensusNotDriven are the census's routes no row drives, by route, with why and what covers
-// them instead.
+// heldCensusNotDriven are the census's routes no row drives beside an earlier build, by route,
+// with why and what covers them instead.
 var heldCensusNotDriven = map[string]string{
-	"POST /api/v2/agents/{session_id}/interrupts (createAgentInterrupt)":                                      "needs the agent stream relay; its held attempt comes after the stop request and retries itself (recordWithdrawals, TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction/D)",
-	"DELETE /api/v1/issues/{key}/subscribers/{session_id} and its v2 and document twins (unsubscribeSession)": "needs a listener holding the session's interest; its second held attempt comes after a commit and the listener's Unsubscribe and retries itself (completeSubscriptionRemoval, .../E)",
+	"POST /api/v2/agents/{session_id}/interrupts (createAgentInterrupt)":                                                           "needs the agent stream relay; its held attempt comes after the stop request and retries itself (recordWithdrawals, TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction/D)",
+	"DELETE /api/v1/issues/{key}/subscribers/{session_id} and its v2 and document twins (unsubscribeSession)":                      "needs a listener holding the session's interest; its second held attempt comes after a commit and the listener's Unsubscribe and retries itself (completeSubscriptionRemoval, .../E)",
+	"PATCH /api/v1/issues/{key} naming rank between equal neighbours (patchIssue, boardrank.WriteRun)":                             equalMoveBesideAnEarlierBuild,
+	"PATCH /api/v1/issues/{key} naming rank between equal neighbours and done (patchIssue, prepareWithdrawal, boardrank.WriteRun)": equalMoveBesideAnEarlierBuild,
 }
+
+// equalMoveBesideAnEarlierBuild is why the census drives neither move between equal neighbours: the
+// earlier build it runs beside registers no rank lock order, so such a move takes no owner row.
+const equalMoveBesideAnEarlierBuild = "beside an earlier build it answers 409 RANK_CONTENDED before any lock and writes nothing " +
+	"(boardrank.ProbeOlderRelease, TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose); " +
+	"its waits beside no earlier build are TestABoardMoveWaitsForTheLocksOfItsPlanOutsideItsTransaction's"
 
 // heldReplayCensus is the census: every row of the route tables that drive a route's request on a
 // handler of one connection, and the routes of the owner-wait rows, but the uploads, which no
-// replay runs (replayHeldBusy). A route two tables drive is one row.
+// replay runs (replayHeldBusy), and the routes heldCensusNotDriven names. A route two tables drive
+// is one row.
 func heldReplayCensus() []heldCensusRow {
 	var rows []heldCensusRow
 	seen := map[string]bool{}
@@ -241,7 +250,7 @@ func heldReplayCensus() []heldCensusRow {
 		if strings.Contains(route, "(storeArtifact") || strings.Contains(route, "(uploadAgentArtifact") {
 			return
 		}
-		if seen[route] {
+		if _, skipped := heldCensusNotDriven[route]; skipped || seen[route] {
 			return
 		}
 		seen[route] = true
