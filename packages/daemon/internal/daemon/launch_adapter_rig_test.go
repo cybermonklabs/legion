@@ -252,7 +252,7 @@ func launchAdapterEvidence(t *testing.T, work string) string {
 
 // natsVersion is the version of the nats-server testnats.URL handed the rig, read from a
 // connection of its own: each driver that runs the launch adapter on the rig prints it, since
-// testnats holds the rig's server to its floor and the script's own broker is another server.
+// testnats holds the rig's server to its floor.
 func (r *idleWakeRig) natsVersion() string {
 	r.t.Helper()
 	conn, err := nats.Connect(r.natsURL)
