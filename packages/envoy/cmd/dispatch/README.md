@@ -621,8 +621,8 @@ A blank setting names no repository, and Dispatch refuses to start on any other 
 The deployment's Dispatch component renders it from `mergeBotStacks`, and refuses that input for a repository outside `mergeWindowRepos`.
 
 `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>` reads the merge bot's merge journal, `merge_bot_merges`: one entry for each unit the bot lands or tries to land, a pull request or a GitHub stack's unit, written before the bot posts `merge-bot` success on its heads, and the `drained` row drain mode writes.
-Each entry holds `staging` (empty for a `drained` row), `action` (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before` (the commit of the default branch the bot read before its post), `layers` (bottom first: `number`, the tested `head`, and `commit`, the squash commit its merge made, empty until it merged), `refused_reason` (GitHub's refusal of the merge, or its failure of a stack merge), `intended_at`, `posted_at` and `confirmed_at`.
-For a stack, the first layer's squash commit has `main_before` as its parent, and each later layer's the layer below's.
+Each entry holds `staging` (empty for a `drained` row), `action` (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before` (the commit of the default branch the bot read before its post), `layers` (bottom first: `number`, the tested `head`, and `commit`, the squash commit its merge made, empty until it merged), `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged outside the landing: …`, why a merge the bot found is not its own), `intended_at`, `posted_at` and `confirmed_at`.
+For a confirmed stack entry (`confirmed_at` set), the first layer's squash commit has `main_before` as its parent, and each later layer's the layer below's.
 
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
