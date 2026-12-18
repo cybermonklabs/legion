@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261218-014014` (`eceee3e9`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261216-034156`. The one release since the
+  previous pin carries these member changes:
+
+  - The SQLite lock shim (`13c6f5d6`, `00786973`) no longer reads `/proc/locks` when a connection
+    takes its first lock on a file. It reads the process's own locks once, from
+    `/proc/self/fdinfo`, before the first database opens. Each read of `/proc/locks` made every
+    file lock on the host wait, so with many omp processes on one Linux host, omp stalled on file
+    locks. A pod under gVisor has no `/proc/locks` and did not have that stall.
+  - A background job's live widget (`102ead05`) drops the output of jobs it no longer reads, where
+    a long `task` job kept each finished child job's output.
+  - Only a process that Bun's test runner runs keeps plugin state in a temporary directory of its
+    own (`bfa287e1`); a session's omp is not such a process.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261216-034156` needs no owner run before this one.
+time: 2026-12-18T03:43:11Z
+custom:
+  Issue: pr10290
