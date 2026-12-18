@@ -625,26 +625,28 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
-  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
-  // The server's read of the ask each mounted block shows (`servedAskOfBlock`), by block id, read
-  // for the cards below and for the editor's refusal of a reading in an open ask, which reads the
-  // answer states at each edit: a ref, so the editor made once reads the latest asks read. The
-  // map is made again only when what it is read from changes, so each card keeps its served ask
-  // across a draw of the document for anything else (`AskBlockCard`).
-  const servedAsks = useMemo(
-    () =>
-      new Map(
-        askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return [
-            blockId,
-            servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId),
-          ] as const;
-        })
-      ),
-    [artifact.id, askBlockHosts, asksQuery.data, liveTextQuery.data]
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`), made once per
+  // block for each read of the asks and the live text it is made from: a card keeps its served ask
+  // across every other draw of the document - a redraw of another block's view, a reference's
+  // title - so it draws again only when its own facts change (`AskBlockCard`).
+  const servedAsk = useMemo(() => {
+    const asks = asksQuery.data ?? [];
+    const byBlock = new Map<string, ServedAsk | undefined>();
+    return (blockId: string): ServedAsk | undefined => {
+      if (!byBlock.has(blockId)) {
+        byBlock.set(blockId, servedAskOfBlock(asks, liveTextQuery.data, artifact.id, blockId));
+      }
+      return byBlock.get(blockId);
+    };
+  }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  // The served ask of each mounted block, by block id, read for the cards below and for the
+  // editor's refusal of a reading in an open ask, which reads the answer states at each edit: a
+  // ref, so the editor made once reads the latest asks read.
+  const servedAsks = new Map(
+    askBlockHosts.map((host) => {
+      const blockId = String(host.node.attrs.blockId);
+      return [blockId, servedAsk(blockId)] as const;
+    })
   );
   const askStates = useRef<ReadonlyMap<string, string>>(new Map());
   askStates.current = new Map(

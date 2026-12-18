@@ -1,6 +1,6 @@
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
-import { useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type MouseEvent as ReactMouseEvent,
@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
 import { statusGlyphElement } from "../../components/status-glyph";
@@ -156,6 +157,22 @@ function drawnTitle(
   return name?.known === true ? { title: reference } : undefined;
 }
 
+/** Whether `next` tells the editor to draw what `told` did: the same candidates, each with the
+ *  same title or none (`replaceEqualDeep` gives back its first value where the second holds the
+ *  same values). */
+function sameAnswers(
+  told: ReadonlyMap<string, ReferenceTarget | null>,
+  next: ReadonlyMap<string, ReferenceTarget | null>
+): boolean {
+  if (told.size !== next.size) return false;
+  for (const [words, target] of next) {
+    if (!told.has(words)) return false;
+    const before = told.get(words) ?? null;
+    if (replaceEqualDeep(before, target) !== before) return false;
+  }
+  return true;
+}
+
 /**
  * Feeds `editor` the references its text holds and their titles, and renders nothing of its own.
  * `source` is the record the text is - the document itself - whose question map the server
@@ -199,7 +216,9 @@ export const DocumentReferences = memo(function DocumentReferences({
   }, []);
   // The names reported since the last frame, handed to the editor together at the next one: the
   // titles of a document's references answer one read at a time, and each handover redraws the
-  // titles over the whole document.
+  // titles over the whole document. The handover commits inside the frame's callback
+  // (`flushSync`), so the editor draws the titles before that frame is painted: a tab hidden while
+  // its names answered, where no frame runs, shows them in its first frame back.
   const reported = useRef(new Map<string, ReferenceName | undefined>());
   const handover = useRef<number | undefined>(undefined);
   useEffect(
@@ -215,27 +234,29 @@ export const DocumentReferences = memo(function DocumentReferences({
       handover.current = undefined;
       const reports = reported.current;
       reported.current = new Map();
-      setNames((current) => {
-        let changed: Record<string, ReferenceName> | undefined;
-        for (const [key, named] of reports) {
-          const now = (changed ?? current)[key];
-          if (
-            now?.title === named?.title &&
-            now?.pointer === named?.pointer &&
-            now?.status === named?.status &&
-            now?.known === named?.known
-          ) {
-            continue;
+      flushSync(() =>
+        setNames((current) => {
+          let changed: Record<string, ReferenceName> | undefined;
+          for (const [key, named] of reports) {
+            const now = (changed ?? current)[key];
+            if (
+              now?.title === named?.title &&
+              now?.pointer === named?.pointer &&
+              now?.status === named?.status &&
+              now?.known === named?.known
+            ) {
+              continue;
+            }
+            changed ??= { ...current };
+            if (named === undefined) {
+              delete changed[key];
+            } else {
+              changed[key] = named;
+            }
           }
-          changed ??= { ...current };
-          if (named === undefined) {
-            delete changed[key];
-          } else {
-            changed[key] = named;
-          }
-        }
-        return changed ?? current;
-      });
+          return changed ?? current;
+        })
+      );
     });
   }, []);
   // Every candidate the one reader finds, resolved or not: what a candidate resolves to is the
@@ -300,6 +321,13 @@ export const DocumentReferences = memo(function DocumentReferences({
     return found;
   }, [mentioned, reading]);
 
+  // What the editor is told to draw, kept as it was last told while it draws the same: each read
+  // that answers - a key found to name an issue, a question map - makes the answers anew, and the
+  // editor draws the titles over the whole document again for each new value it is handed.
+  const told = useRef<Record<"mentions" | "targets", ReadonlyMap<string, ReferenceTarget | null>>>({
+    mentions: new Map(),
+    targets: new Map(),
+  });
   const { mentions, targets } = useMemo(() => {
     const answers = {
       mentions: new Map<string, ReferenceTarget | null>(),
@@ -321,7 +349,15 @@ export const DocumentReferences = memo(function DocumentReferences({
         length,
       });
     }
-    return answers;
+    told.current = {
+      mentions: sameAnswers(told.current.mentions, answers.mentions)
+        ? told.current.mentions
+        : answers.mentions,
+      targets: sameAnswers(told.current.targets, answers.targets)
+        ? told.current.targets
+        : answers.targets,
+    };
+    return told.current;
   }, [names, offered, resolved]);
 
   const references: EditorReferences = useMemo(
@@ -348,14 +384,19 @@ export const DocumentReferences = memo(function DocumentReferences({
   }, [drawnReport, editor, firstWaveMounted]);
 
   // One mount per reference, since a title is a query of its own, read through the page's reads
-  // where the page gathers them; a reference two candidates write differently is read once.
+  // where the page gathers them; a reference two candidates write differently is read once. Each
+  // reading of the text answers its routes in objects of its own, so a reference keeps the route
+  // object it was last read with while the new one holds the same values (`replaceEqualDeep`): a
+  // reading that changes no reference draws no title again.
+  const routes = useRef(new Map<string, DispatchReferenceRoute>());
   const read = useMemo(() => {
     const distinct = new Map<string, DispatchReferenceRoute>();
     for (const { reference, route } of resolved) {
-      if (!distinct.has(reference)) {
-        distinct.set(reference, route);
-      }
+      if (distinct.has(reference)) continue;
+      const kept = routes.current.get(reference);
+      distinct.set(reference, kept === undefined ? route : replaceEqualDeep(kept, route));
     }
+    routes.current = distinct;
     return [...distinct];
   }, [resolved]);
   // Each title reads its role by the issue the document is on, as a rendered body of the same

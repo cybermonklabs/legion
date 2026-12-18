@@ -12,6 +12,7 @@ import { api } from "../../api/client";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { framesByHand, waitInAct } from "../issue-page/outline-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
@@ -309,6 +310,66 @@ test("the mark comes into view after the section is placed", async () => {
     // The mark the column brought into view is the one the document lights.
     expect(active).toContainEqual(["mark-1"]);
   } finally {
+    view.unmount();
+    restoreLayout();
+  }
+});
+
+// A live document changes many times in a frame - a batch of the editor's build, each title the
+// references' answers draw - and a placement pass lays out the whole document to measure it. The
+// changes of one frame are placed by one pass, at that frame, never by one in the task of each.
+test("the changes of one frame are placed by one pass, at the frame", async () => {
+  const restoreLayout = layOutColumn();
+  const frames = framesByHand();
+  const { runtime, view } = renderPane(issueThread(), drawDocument([]));
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    const budget = await waitFor(() => {
+      const drawn = view.container.querySelector<HTMLElement>('[data-block-id="budget"]');
+      if (drawn === null) throw new Error("the document is not drawn yet");
+      return drawn;
+    });
+    // Each pass measures the section's heading, under which the bar stands: counted on the
+    // heading itself, since the column's layout already stands in for every element's box.
+    const heading = view.container.querySelector<HTMLElement>('[data-block-id="rollout"]');
+    if (heading === null) throw new Error("the document drew no heading");
+    for (let pass = 0; frames.asked().length > 0; pass += 1) {
+      if (pass === 20) throw new Error("the placement never settled");
+      await frames.run();
+      await waitInAct(10);
+    }
+    let measures = 0;
+    const box = heading.getBoundingClientRect.bind(heading);
+    Object.defineProperty(heading, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        measures += 1;
+        return box();
+      },
+    });
+    const change = () => waitInAct(0, () => budget.append(" More."));
+
+    // One change: placed by one pass, at the frame.
+    await change();
+    expect(measures).toBe(0);
+    await frames.run();
+    const onePass = measures;
+    expect(onePass).toBeGreaterThan(0);
+
+    // Three changes, each in a task of its own, in one frame: placed by one pass too. A pass
+    // measures the heading once for the bar, and once more while the column is still being put
+    // at its section, so the three changes' pass measures it no more than the first's.
+    measures = 0;
+    await change();
+    await change();
+    await change();
+    expect(measures).toBe(0);
+    await frames.run();
+    expect(measures).toBeGreaterThan(0);
+    expect(measures).toBeLessThanOrEqual(onePass);
+  } finally {
+    frames.restore();
     view.unmount();
     restoreLayout();
   }
