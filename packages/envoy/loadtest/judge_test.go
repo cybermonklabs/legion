@@ -741,7 +741,7 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
 	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: hour, GitHubFake: &githubFakeWindow{
 		From: budgetCounts(1000, 100, 0, 0, 10, 0),
-		To:   budgetCounts(1000+7500, 100+6251, 12001, 0, 70, 0),
+		To:   budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0),
 	}}
 	ms := runJudgeMeasures(in)
 	for _, c := range []struct {
@@ -757,8 +757,8 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		{"github.inst-1.graphql.f349", 6251, measureFail, false},
 		{"github.inst-2.core.calls_per_hour", 12001, measureFail, true},
 		{"github.inst-2.core.busiest_hour", 12001, measureFail, true},
-		{"github.inst-2.graphql.calls_per_hour", 0, measurePass, true},
-		{"github.inst-2.graphql.f349", 0, measurePass, false},
+		{"github.inst-2.graphql.calls_per_hour", 6250, measurePass, true},
+		{"github.inst-2.graphql.f349", 6250, measureFail, false},
 		{"github.fake.unhandled", 0, measurePass, true},
 	} {
 		m := measureByID(t, ms, c.id)
