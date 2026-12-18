@@ -284,6 +284,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	})
 	return counts, ok, err
 }
+
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
 // verdict keeps the staging in flight to land only when it ends in land and land started it: a
 // staging another mode started was built at that mode's group size, so it ends with no landing,

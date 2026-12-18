@@ -63,7 +63,7 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			prs := append(githubStack(1, 3), plainPulls(4, 1)...)
-			in := windowPass(t, prs, 50, 50)
+			in := windowPass(t, prs)
 			in.Mode, in.StacksProven = tc.mode, tc.proven
 			requireGroup(t, mergebot.Build(in), tc.members, rows(prs, mergebot.LeftOutStackNotProven, tc.out...))
 		})
@@ -77,7 +77,7 @@ func TestMergeBotStackLeavesAnUnreadyLayerOutAsNotProven(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
-	in := windowPass(t, prs, 50, 50)
+	in := windowPass(t, prs)
 	in.Mode = mergebot.ModeLand
 	requireGroup(t, mergebot.Build(in), []int{4}, rows(prs, mergebot.LeftOutStackNotProven, 1, 2, 3))
 }
@@ -100,7 +100,7 @@ func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			prs := append(githubStack(1, 2), plainPulls(3, 1)...)
-			in := windowPass(t, prs, 50, 50)
+			in := windowPass(t, prs)
 			in.Evaluation.Judgement, in.Evaluation.PassAt = 1, botPassAt
 			s := &modeStepStore{}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, GroupSizes: mergebot.GroupSizes{botRepo: 8}, Stacks: tc.stacks,
