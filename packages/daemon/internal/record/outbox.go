@@ -107,7 +107,8 @@ const (
 	OutboxKindMergeForward    OutboxKind = "merge_forward"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
-	OutboxKindPlanRecord OutboxKind = "plan_record"
+	OutboxKindPlanRecord        OutboxKind = "plan_record"
+	OutboxKindForceStartPublish OutboxKind = "force_start_publish"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait
 	// onto its document close-wait.md (CloseWaitPublish).
@@ -187,9 +188,11 @@ const (
 // work merged (merge_read), which reads Dispatch and GitHub and applies what it read as a fact, as
 // the close read does. The document that says what the close waits for (close_wait_publish) is a
 // write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
-// ahead of the status write of its close.
-// It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
-// starts no role or workflow move.
+// ahead of the status write of its close. A Force start result (force_start_publish) is another
+// write of the issue's Dispatch row, so it runs on the board lane too, not behind the records of
+// the issue's steps and plans.
+// The documents lane also runs forward_merge_read, a bounded Dispatch computation that records its
+// answer and starts no role or workflow move.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -224,7 +227,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindForceStartPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -386,6 +389,10 @@ type OwedStart struct {
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
+	// FirstAdmission identifies a real taskless accepting-role resume waiting on its run
+	// permit rather than a needsSlot-marked worker task. A slotless rule still has to admit
+	// that run before the stored roles resume.
+	FirstAdmission bool
 
 	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
 	// role's own token. Stands is the shared task/run fence read from that same payload and the
@@ -1065,6 +1072,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindForceStartPublish:
+		value := ForceStartPublish{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

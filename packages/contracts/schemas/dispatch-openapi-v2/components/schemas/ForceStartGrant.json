@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "granted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "granted_by": {
+      "type": "string"
+    },
+    "holder": {
+      "$ref": "#/components/schemas/ForceStartGrantHolder"
+    }
+  },
+  "required": [
+    "holder",
+    "granted_by",
+    "granted_at"
+  ],
+  "type": "object"
+}

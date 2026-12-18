@@ -241,7 +241,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
 // is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
 // not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
+// and its permitted run takes its row back on resume whatever they say now (waitsOf). Everything else is checked like
 // any other issue: a child that has been released but never started, a waiting root that only left
 // the line and came back, and a child handed over from a finished tree as a root of its own without
 // its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
@@ -343,16 +343,16 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // daemon's own rule both waits give it back.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
-// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
-// retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
-// effective review approval; even a bound issue there gives no row back for a wait on another
-// issue. In either case, admit's releaseSlotsForWaits frees no row and marks no release, and the
-// line places the issue in no entry of record.LineWaitingOnIssue. None of that rests on the order
-// the admission pass runs its releases in.
+// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say: a root waiting
+// on a person (awaiting_person, answered or not) among them, whose wait gave its row back and whose
+// resume takes it back on its permit. In accepting, retro and merging (record.PastReviewSlotPhase)
+// an issue keeps its row and gives none back for a wait on another issue: its work there writes no
+// more of the change. In either case, admit's releaseSlotsForWaits frees no row and marks no
+// release, and the line places the issue in no entry of record.LineWaitingOnIssue. None of that
+// rests on the order the admission pass runs its releases in.
 //
-// Three started issues wait on neither, though a rule names them. A root waiting on a person
-// (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
-// holds is what its resume takes back. A tree's own root whose design gate has never opened
+// Two started issues wait on neither, though a rule names them. A tree's own root whose design
+// gate has never opened
 // is its architect writing the design, which is the whole of that tree's work (record.AtWork at
 // phase.Admitted): releasing it would take the slot of the one issue of the tree that is working.
 // And a root that arrived from another tree carrying the row it held there
@@ -366,10 +366,7 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
-		return nil
-	}
-	if issue.AwaitingPerson() {
+	if !facts.KeepsSlot(issue) || record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return nil
 	}
 	if issue.Phase == phase.Admitted && record.AtWork(issue, facts.Gates[issue.Tree]) {
@@ -446,7 +443,8 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // say how many (record.LineFacts.RankRanked); an entry it does not rank, which joined the line or
 // changed part since, stands behind them and waits for a fresh read. Where Dispatch answered that
 // it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the daemon
-// gave it before the reader release instead (record.LineBeforeRank, record.LineFacts.RankFallback).
+// gave it before the reader release instead (record.LineBeforeRank, record.LineFacts.RankFallback);
+// that order is display-only, and admission starts no new run from it.
 // The decision is current while it ranks every entry, no fresh read is due (no unread state), and
 // no hidden input has passed its deadline: an entry that left the line, one admission started
 // among them, changes no order and keeps it current. A current decision read for other holders,

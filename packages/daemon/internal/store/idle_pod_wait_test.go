@@ -159,7 +159,7 @@ func TestAReleaseIsNotOvertakenByAStartThatWaitsForItsPod(t *testing.T) {
 				queueTriedStart(t, st, first-1, claim.RoleTester, tc.other, false)
 			}
 			markRelease(t, st, first, boundary, last, 0, claim.RoleImplementer)
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatal(err)
 			}

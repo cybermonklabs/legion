@@ -235,7 +235,6 @@ const phaseStartRow = `kind = 'supervise'
 // row that is waiting would move the start ahead of anything its lane has still to run behind
 // that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
 // start behind that suspend, so the worker comes back after the stop rather than before it).
-// If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
 // The outbox's phase, generation and entry fences end stale starts, as admission's repair
 // does where a row waits in the line.
 //
@@ -364,11 +363,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
-// OwedStarts is every pending worker start of project's issues that waits for its issue's
-// admission slot and that no live lease holds, oldest first by the pair the waiting line orders
-// them on (OwedStart), with the write mark of the write that last set each row's payload, the
-// role, phase and generation each row serves and the lease token it still carries. A row a lane
-// holds now is left out: its slot came, so it is neither waiting in the line nor safe for
+// OwedStarts lists pending worker tasks marked for an admission row and real taskless
+// accepting-role resumes waiting for their current tree run's first admission. Both are ordered
+// by creation time and id and exclude live leases. Role, phase, generation, write mark and lease
+// token let the existing fence repair finish worker tasks that can no longer act. A row a lane
+// holds now is left out: it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the
 // outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
@@ -380,7 +379,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
-	rows, err := tx.Query(ctx, string(owedStartsSQL), project)
+	rows, err := tx.Query(ctx, string(owedStartsSQL), project, OutOfWorkflowStatuses)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
@@ -389,7 +388,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.FirstAdmission); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)

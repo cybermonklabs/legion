@@ -172,13 +172,8 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "admission_cap", Default: "`4`, or `LEGION_ADMISSION_CAP` in the daemon's environment", RequiredBy: "no",
-			Description: "How many issues, roots and children alike, can hold a slot before a new issue waits in line; an issue takes a slot when the daemon starts it and holds it while it stands in a phase that keeps one. In accepting, retro and merging, it keeps a slot only while it has a live binding to the effective review approval of its head.",
+			Description: "The ceiling on new runs: a new issue, root or child, starts only while fewer issues than this hold a slot and the admission signals let it, in Dispatch's delivery rank order. An issue holds a slot while its run has runnable work, in every phase from its start through its merge, and gives it back while it waits on a person, an open child or an unfinished prerequisite. A blocked_by link holds no work in accepting, retro or merging. A run the daemon started keeps its permission until it is done, leaves the workflow or starts a new generation, so its next start takes its slot back at once, even above this number; no priority level starts a run outside it.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionCap = v }),
-		},
-		{
-			Name: "admission_p0_bound", Default: "no bound", RequiredBy: "no",
-			Description: "How many P0 issues may hold a slot at once, a whole number from 1 to 2147483647; a P0 issue, one Dispatch resolves to P0 (its own priority, else the nearest issue's above it that has one), starts outside `admission_cap` and counts against this bound alone, and with no bound every P0 issue that waits only for a slot starts. A person sets another bound, or none, while the daemon runs, with `legion project set-p0-bound` or through the controller (`set_p0_bound`) on the person's cited word; it takes effect at the next admission pass with no restart and stands until it is cleared.",
-			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionP0Bound = v }),
 		},
 		{
 			Name: "controller", Default: "`operator`", RequiredBy: "no",

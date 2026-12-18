@@ -41,6 +41,7 @@ import {
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
+import { forceStartCommand } from "./force-start";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
@@ -175,6 +176,7 @@ function readingOnSession(
 
 /** What `dispatch <command>` does, one handler per command the contract names. */
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
+  dispatch_force_start: onSession(forceStartCommand),
   dispatch_issue: acting(issueCommand),
   dispatch_issue_update: acting(issueUpdateCommand),
   dispatch_issue_blocker_add: acting(issueBlockerAddCommand),

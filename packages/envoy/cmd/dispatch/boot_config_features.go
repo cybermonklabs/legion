@@ -27,6 +27,10 @@ import (
 
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
+	boot.ForceStartOwner, err = forceStartOwnerSetting(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}

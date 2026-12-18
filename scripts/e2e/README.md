@@ -263,6 +263,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
+## [force-start.sh](docs/force-start.md)
+
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
@@ -310,6 +312,12 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
+
+## [admission-continuation.sh](docs/admission-continuation.md)
+
+### [Two-build rollout](docs/admission-continuation.md#two-build-rollout)
+
+### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)
 
 ## [admission-pass-load.sh](docs/admission-pass-load.md)
 

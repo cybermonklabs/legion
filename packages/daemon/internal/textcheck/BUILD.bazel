@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "issue_record_writers_test.go",
         "joined_run_readers_test.go",
         "operator_guides_pairs_test.go",
         "test_executables_test.go",

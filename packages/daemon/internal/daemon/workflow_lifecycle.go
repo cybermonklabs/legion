@@ -84,7 +84,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		PrepareForceStart: w.prepareForceStart,
+		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies

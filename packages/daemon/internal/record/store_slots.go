@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -80,6 +81,9 @@ func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, wa
 // for a move, none for an index written again. The read and the upsert are two statements for the
 // reason PutStanding's are, and the switch decides the read and the queue alone, as in PutStanding. The
 // row is due at the transaction's own time, now(), read with the write.
+// The same statement grants admission permission to the issue's current run when
+// it has none, preserving an existing force permit and its original grant time, and where it
+// grants one it names the issue's record (noteIssueRecords).
 func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 	state := s.state.Load()
 	var held *int
@@ -88,13 +92,28 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 			return fmt.Errorf("put slot for %s: read the slot it holds: %w", slot.Issue, err)
 		}
 	}
-	var due time.Time
-	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)
+	var (
+		due       time.Time
+		permitted bool
+	)
+	if err := tx.QueryRow(ctx, `with granted as (
+		insert into slots (issue, index, admitted_at) values ($1, $2, $3)
 		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at
-		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt).Scan(&due); err != nil {
+		returning issue
+	), permitted as (
+		update issues set run_permit_generation = generation, run_permit_granted_at = $3,
+			run_permit_source = 'admission', run_permit_owner = null, run_permit_session = null
+		from granted where issues.key = granted.issue and phase <> $4 and not (status = any($5))
+			and run_permit_generation is distinct from generation
+		returning issues.key
+	)
+	select now(), exists (select 1 from permitted)`, slot.Issue, slot.Index, slot.AdmittedAt, string(phase.Done), OutOfWorkflowStatuses).Scan(&due, &permitted); err != nil {
 		return fmt.Errorf("put slot for %s: %w", slot.Issue, err)
 	}
 	noteRecordWrite(ctx)
+	if permitted {
+		noteIssueRecords(ctx, slot.Issue)
+	}
 	if state == nil || (held != nil && *held == slot.Index) {
 		return nil
 	}
@@ -111,7 +130,7 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 // naming the slot, from that index to null, due at that time (slotReleased). A release of an issue
 // holding no slot deletes nothing and queues nothing.
 func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `delete from slots where issue = $1 returning index, now()`, issue)); err != nil {
+	if _, err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `delete from slots where issue = $1 returning index, now()`, issue)); err != nil {
 		return fmt.Errorf("release slot for %s: %w", issue, err)
 	}
 	return nil
@@ -122,35 +141,41 @@ func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) err
 // away without the mark nor mark an issue that kept its row. An issue holding no row is marked
 // by neither, which is the truth about it — nothing released it for a wait. The statement returns
 // the index the delete took and the transaction's own time, and with the state events on
-// (PublishState) the release queues the state change naming the slot, as ReleaseSlot's does.
+// (PublishState) the release queues the state change naming the slot, as ReleaseSlot's does. A
+// release that found a row names the issue's record, whose release mark it wrote (noteIssueRecords).
 func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
+	released, err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
 			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue)
-		select index, now() from released`, issue, at)); err != nil {
+		select index, now() from released`, issue, at))
+	if released {
+		noteIssueRecords(ctx, issue)
+	}
+	if err != nil {
 		return fmt.Errorf("release the slot of %s for what it waits on: %w", issue, err)
 	}
 	return nil
 }
 
 // slotReleased reads the index and the time a release's delete of issue's slot returned (deleted),
-// keeps that the release wrote a record admission reads (noteRecordWrite), and with the state
-// events on queues the state change naming the slot (queueSlotRelease). A delete that found no
-// slot returns no row, keeps nothing and queues nothing.
-func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row) error {
+// keeps that the release wrote a record admission reads (noteRecordWrite), with the state events on
+// queues the state change naming the slot (queueSlotRelease), and answers whether the delete found
+// a slot, true even where the queue fails. A delete that found no slot returns no row, keeps
+// nothing, queues nothing and answers false.
+func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row) (bool, error) {
 	var index int
 	var due time.Time
 	if err := deleted.Scan(&index, &due); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	noteRecordWrite(ctx)
 	state := s.state.Load()
 	if state == nil {
-		return nil
+		return true, nil
 	}
-	return s.queueSlotRelease(ctx, tx, state, issue, index, due)
+	return true, s.queueSlotRelease(ctx, tx, state, issue, index, due)
 }
 
 // queueSlotRelease queues the state change of a release of issue's slot, carrying state's run: the
@@ -175,7 +200,7 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 	if err != nil {
 		return fmt.Errorf("clear the release of %s's slot for what it waits on: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -184,11 +209,15 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 // slot by slot in the order it answers them, the state change naming that slot, as ReleaseSlot's
 // does (queueSlotRelease). A tree holding no slot deletes nothing and queues nothing.
 func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error) {
-	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null where tree = $1 and released_for_wait_at is not null", tree)
+	cleared, err := tx.Query(ctx, "update issues set released_for_wait_at = null where tree = $1 and released_for_wait_at is not null returning key", tree)
 	if err != nil {
 		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)
 	}
-	noteRowsWritten(ctx, tag)
+	unmarked, err := pgx.CollectRows(cleared, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)
+	}
+	noteIssueRecordWrite(ctx, unmarked...)
 	type releasedSlot struct {
 		issue string
 		index int

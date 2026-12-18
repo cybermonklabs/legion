@@ -23,6 +23,11 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	return pg.TransactRaw(ctx, pool, options, write)
 }
 
+// Savepoint runs a partial write inside the current Transact scope (pg.Savepoint).
+func Savepoint(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+	return pg.Savepoint(ctx, write)
+}
+
 func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	var value, zero T
 	var readErr error

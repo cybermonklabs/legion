@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The controller prompt directs capacity exceptions through Dispatch's explicit force-start scope.
+  Controller status and P0 priority grant no capacity exception.
+time: 2026-12-08T12:18:53Z
+custom:
+    Issue: pr8049

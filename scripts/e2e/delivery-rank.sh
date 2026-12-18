@@ -18,4 +18,5 @@ export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}"
+live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}" \
+  "${DELIVERY_RANK_TIMEOUT:-20m}" "${DELIVERY_RANK_DRIVER:-}"

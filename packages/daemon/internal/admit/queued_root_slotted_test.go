@@ -60,12 +60,9 @@ func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// A root another tree handed to Legion in accepting, retro or merging holds no row of that tree,
-// since those phases keep none: the release takes it back before the hand-over writes the root of
-// its own, and no pass grants it another (record.KeepsSlot). It reaches the line as the other
-// half of the same branch — a queued root holding no row — and its promotion opens its tree
-// whatever the cap says, which is the whole of what the rule costs such a root.
-func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
+// A carried post-review phase is a new tree run. Without a permit it waits for its own first
+// admission, even though an earlier release let its old generation work without a row.
+func TestACarriedRootPastItsReviewOpensItsTreeOnItsFirstAdmission(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -79,14 +76,20 @@ func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	if !treeOpen(t, pool, carried) {
-		t.Fatalf("the tree of the carried root %s is closed after the pass: a candidate standing in accepting takes no row, "+
-			"so the cap holds it back for nothing", carried)
-	}
-	if got := issue(t, pool, carried); got.Status != "in_progress" {
-		t.Fatalf("the carried root = %#v, want in_progress: its promotion writes the status of a tree that runs", got)
+	if treeOpen(t, pool, carried) || record.Continues(issue(t, pool, carried)) {
+		t.Fatalf("unpermitted carried root %s opened at the full ceiling", carried)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{carried})
+
+	closeTree(t, pool, admission, "holder-finishes", "LEGION-100", "A")
+	if !treeOpen(t, pool, carried) || !record.Continues(issue(t, pool, carried)) {
+		t.Fatalf("carried root %s did not receive its first admission after capacity freed", carried)
+	}
+	if got := issue(t, pool, carried); got.Status != "in_progress" || got.HandedOverFrom != "" {
+		t.Fatalf("the promoted carried root = %#v, want in_progress with its hand-over cleared", got)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: carried, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }
 

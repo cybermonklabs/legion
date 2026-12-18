@@ -366,6 +366,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   },
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  "force-start": SESSION_COMMAND,
   followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,

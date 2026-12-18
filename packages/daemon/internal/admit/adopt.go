@@ -157,18 +157,16 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // each, rather than passing through the queued tree between; candidates whose parents form a
 // cycle are each other's targets and stay roots of their own.
 //
-// It reads the project's live records (record.Store.LiveIssues), or takes the pass's last read
-// where it still stands (standingRead): the rank read's check of its answer judged the records
-// in this transaction just before its pass (applyRankRead), so that pass reads them no second
-// time. Each pass after an adoption reads them again (readPass) without asking whether that read
-// stands: the adoption wrote the issues row of each member it moved (workflow's moveIntoTree), a
-// table a judgement reads, so it stands no longer (lastStands). A candidate's parent may be a
-// finished child of a live tree, which that read leaves out, so the parents it does not hold are
-// read by key (record.Store.IssuesOf); a target is a live tree's root, which it always holds.
+// Each pass reads the project's live records (record.Store.LiveIssues), or takes the pass's last
+// read where it still stands (readPass): the rank read's check of its answer judged the records in
+// this transaction just before its pass (applyRankRead), so that pass reads them no second time,
+// while a pass after an adoption reads them again, since the adoption wrote the issues row of each
+// member it moved (workflow's moveIntoTree), a table a judgement reads. A candidate's parent may
+// be a finished child of a live tree, which that read leaves out, so the parents it does not hold
+// are read by key (record.Store.IssuesOf); a target is a live tree's root, which it always holds.
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
-	take := a.standingRead
 	for {
-		read, err := take(ctx, tx)
+		read, err := a.readPass(ctx, tx)
 		if err != nil {
 			return passRead{}, err
 		}
@@ -233,6 +231,5 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		if !adopted {
 			return read, nil
 		}
-		take = a.readPass
 	}
 }

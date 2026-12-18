@@ -159,6 +159,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				})
 				return stored, delivered
 			}},
+		{name: "issue.force_start_requested", eventType: "issue.force_start_requested", want: "ForceStart", pair: forceStartPair,
+			fields: []string{"RequestSeq", "RequestID"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["request_id"] = "00000000-0000-4000-8000-0000000000f1"
+			})},
 		{name: "check.state_changed", eventType: "check.state_changed", want: "DispatchCheckState", pair: checkStatePair,
 			fields: []string{"Mark.Seq", "Head"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {

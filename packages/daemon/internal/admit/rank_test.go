@@ -113,9 +113,11 @@ func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
 // A pass that gives one issue its slot back and starts another's first phase in one round leaves
 // slot holders and a line that the decision it read no longer covers, and no fact after it is
 // sure to run a pass. So the pass asks for the next rank read itself once it commits, from the
-// judgement its block was taken from, and writes no rank state. The pass is an owed pass over a
-// store with the state events on, as the daemon's timer runs it, and the decision is current for
-// the line before it, so the pass asks nothing before it promotes.
+// judgement its block was taken from, and writes no rank state. The returned issue's run continues
+// on its permit; the first phase is a new run the current decision ranks, so it starts on the free
+// slot. The pass is an owed pass over a store with the state events on, as the daemon's timer runs
+// it, and the decision is current for the line before it, so the pass asks nothing before it
+// promotes.
 func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T) {
 	t.Parallel()
 	const queued = "LEGION-3"
@@ -229,6 +231,7 @@ func TestRankTakesAnAnswerReadForAnotherOrderOfTheReturnedIssuesAndReadsAgain(t 
 func rankRuleLine(t *testing.T, revisions bool) {
 	const older, newer = "LEGION-31", "LEGION-32"
 	pool, a := migratedPool(t), quiet(t, 1)
+	firstAdmissionProject(t, pool, testProject)
 	returnedAt := func(key string, at time.Time) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
@@ -285,6 +288,9 @@ func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.
 			t.Parallel()
 			const older, newer, holder, joiner = "LEGION-31", "LEGION-32", "LEGION-9", "LEGION-40"
 			pool, a := migratedPool(t), quiet(t, 1)
+			// The returned work below is not a run an earlier release left in flight: it has to earn
+			// its first permit, so it waits behind the full cap rather than continuing.
+			firstAdmissionProject(t, pool, testProject)
 			seedSlotted(t, pool, holder, "A")
 			for key, priority := range map[string]record.Priority{older: tc.older, newer: tc.newer} {
 				issue := quietRootRecord(key, "A", phase.Implementing)
@@ -398,6 +404,7 @@ func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, a := migratedPool(t), quiet(t, 1)
+			firstAdmissionProject(t, pool, testProject)
 			seedWaiting(t, pool, rankFirst, "A")
 			if tc.name == "worker returns" {
 				spSeedParent(t, pool, returning, phase.Accepting, false, nil)
@@ -512,9 +519,15 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 				t.Fatalf("holding = %v, want sorted keys %s, %s", ask.Holding, low, high)
 			}
 			answer := buildRuleRank(t, pool, a, ask, revisions)
+			// The release ends high's run, its permit with its row: a run that only gave its row
+			// back keeps its permit and takes the row back at the next pass (restoreThenRefresh).
 			tc.edit(&answer, func() {
+				generation := issue(t, pool, high).Generation
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := a.store.ReleaseSlot(t.Context(), tx, high); err != nil {
+						t.Fatal(err)
+					}
+					if err := a.store.ClearRunPermit(t.Context(), tx, high, generation); err != nil {
 						t.Fatal(err)
 					}
 				})
@@ -546,6 +559,7 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
+	firstAdmissionProject(t, pool, testProject)
 	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
 	came.Priority = record.P3
 	putIssue(t, pool, came)
@@ -559,7 +573,7 @@ func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
+func TestRankP0BandGrantsNoCapacityException(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")
@@ -568,10 +582,15 @@ func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 	rankBoot(t, pool, a)
 	ask := rankAsk(t, a)
 	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankFirst, rankSecond}}}
+	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankSecond, rankFirst}}}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || holdsSlot(t, pool, rankSecond) {
+		t.Fatalf("slots = %+v, want neither candidate outside the ceiling, whatever band the answer names", slots(t, pool))
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
+	closeTree(t, pool, a, "holder-finishes", "LEGION-9", "A")
 	if holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) {
-		t.Fatalf("slots = %+v, want only %s outside the cap, not %s", slots(t, pool), rankSecond, rankFirst)
+		t.Fatalf("slots = %+v, want the P0 issue admitted only after capacity is free", slots(t, pool))
 	}
 }
 

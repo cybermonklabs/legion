@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -485,6 +487,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		if read := o.admissionSignals; read != nil {
+			workflow.admission.UseSignals(func(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+				return read(at)
+			})
+		}
 		// The git identity reads each role's App over the boot's one reader of a claim's App
 		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
 		// the plan lends it below: nothing asks it while openWorkflow runs.

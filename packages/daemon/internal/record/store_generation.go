@@ -63,7 +63,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err != nil {
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, tree)
 	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
 	if err != nil {
 		return nil, err
@@ -258,6 +258,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
+	if err := s.clearRunPermits(ctx, tx, by, key); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
 	// What each holder took of the approved design goes with the gate it was taken from: the
 	// next generation registers its gate again, and its work starts from what that gate
 	// approves, which its first working phase takes as its baseline (workflow's Engine.enter),
@@ -303,6 +306,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := s.ClearRunPermit(ctx, tx, issue, generation); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -411,12 +417,16 @@ func runStatements(where, phases string) []string {
 // authorizes nothing of the next (ConsumeNeverMergedConfirmation). where reads the issue column,
 // as every other statement of a clear does, so the issues table is read under that name.
 func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
-	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where never_merged_confirmed
-		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
+	rows, err := tx.Query(ctx, `update issues set never_merged_confirmed = false where never_merged_confirmed
+		and key in (select issue from (select key as issue from issues) covered where `+where+`) returning key`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
+	reset, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteIssueRecordWrite(ctx, reset...)
 	return nil
 }
 

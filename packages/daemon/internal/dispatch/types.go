@@ -15,6 +15,8 @@ import (
 
 // Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
 type Client interface {
+	ForceStartRequest(ctx context.Context, key, requestID string) (ForceStartRequestState, error)
+	PutForceStartState(ctx context.Context, result ForceStartResult) error
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
 	// ListChildren is every issue whose Dispatch parent is parent, in any project, as summaries in
 	// Dispatch's order: a parent's children are not all of its own project, and the project

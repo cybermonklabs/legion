@@ -255,7 +255,7 @@ func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, g
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("record the passed head of task %s of %s: the plan holds no such task", task, issue)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -275,7 +275,7 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("record the joined heads of task %s of %s: the plan holds no such task", task, issue)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 

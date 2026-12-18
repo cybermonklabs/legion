@@ -67,6 +67,8 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "ForceStartRequest",
+  "ForceStartResult",
   "GitHubRepositoryInvalidatedPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",

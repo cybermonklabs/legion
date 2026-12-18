@@ -28,9 +28,16 @@ interface OpenApiDocument {
   >;
 }
 
-const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
-) as OpenApiDocument;
+function readDocument(file: string, id: string): OpenApiDocument {
+  return JSON.parse(
+    readFileSync(new URL(`../../contracts/schemas/${file}`, import.meta.url), "utf8"),
+    (key, value: unknown) =>
+      key === "$ref" && typeof value === "string" && value.startsWith("#") ? `${id}${value}` : value
+  ) as OpenApiDocument;
+}
+
+const document = readDocument("dispatch-openapi.json", "dispatch");
+const v2Document = readDocument("dispatch-openapi-v2.json", "dispatch-v2");
 
 /** One generated document and the validator that holds it, under the `$id` a JSON pointer into it
  *  starts with. */
@@ -49,36 +56,23 @@ function holding(id: string, held: OpenApiDocument): Version {
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 document, which every helper here but `answerErrors` writes and checks answers by;
- *  `answerErrors` chooses its document by the route (`versionOf`). */
+/** The /api/v1 and /api/v2 documents, each with its validator. */
 const V1 = holding("dispatch", document);
+const V2 = holding("dispatch-v2", v2Document);
 
-let v2: Version | undefined;
-
-/** The document `answerErrors` holds an answer of `route` to: the /api/v2 one for a route under
- *  /api/v2/, read the first time one is asked for, so a test that asks for none never reads it;
- *  the /api/v1 one for every other route. */
+/** The document `route` is read in: the /api/v2 one for a route under /api/v2/, the /api/v1 one
+ *  for every other route. */
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
-  if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
-      readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-        "utf8"
-      )
-    ) as OpenApiDocument
-  );
-  return v2;
+  return path.startsWith("/api/v2/") ? V2 : V1;
 }
 
 /** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
-  const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
+  const [id, name] = ref.split("#/components/schemas/");
+  const target = (id === "dispatch-v2" ? v2Document : document).components.schemas[name ?? ""];
   if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
   return resolved(target);
 }
@@ -135,6 +129,14 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
   if (extent === "least" && types.includes("null")) return null;
   const type = types.find((name) => name !== "null") ?? (schema.properties ? "object" : undefined);
+  // A schema of values alone (an `enum` with no `type`, as a union's discriminator overlay writes
+  // its state) is one of its values, in that value's own type: null for the least instance where
+  // it admits null, else its first value that is not null.
+  if (type === undefined && Array.isArray(schema.enum)) {
+    const values = schema.enum as unknown[];
+    if (extent === "least" && values.includes(null)) return null;
+    return values.find((value) => value !== null) ?? null;
+  }
   switch (type) {
     case "object": {
       const required = new Set((schema.required as string[] | undefined) ?? []);
@@ -168,17 +170,17 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
 }
 
 /** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it),
- *  in `version`'s document, the /api/v1 one unless named. */
-function operationOf(route: string, version = V1) {
+ *  in the document of its version (`versionOf`). */
+function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-/** The JSON schema `route` declares for its `status`, in `version`'s document, the /api/v1 one
- *  unless named. */
-function answerSchema(route: string, status: number, version = V1): Schema {
+/** The JSON schema `route` declares for its `status`, in the document of its version
+ *  (`versionOf`). */
+function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
   const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
@@ -223,7 +225,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries((path.startsWith("/api/v2/") ? v2Document : document).paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )

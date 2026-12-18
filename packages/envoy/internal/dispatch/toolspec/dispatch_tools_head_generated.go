@@ -4,4 +4,4 @@
 package toolspec
 
 // DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
-var DispatchTools = collectDispatchTools(&tool_dispatch_issue)
+var DispatchTools = collectDispatchTools(&tool_dispatch_force_start)

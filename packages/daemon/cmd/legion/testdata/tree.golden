@@ -30,6 +30,7 @@ legion intake discard	--config string	--consumer string	--give-up int64	--operat
 legion intake replay	--config string	--consumer string	--give-up int64	--operator-token-file string	--port int	--through-seq uint64
 legion issue
 legion issue confirm-pod-release	--config string	--confirmed-by string	--json bool	--operator-token-file string	--pod-uid string	--port int	--reason string	--source string
+legion issue force-start
 legion issue pod-release-records	--config string	--json bool	--operator-token-file string	--port int
 legion issue status	--config string	--operator-token-file string	--port int	--sequence int64
 legion jj	hidden	words unread
@@ -48,10 +49,8 @@ legion model-token	hidden	--client-id string	--endpoint string	--region string	-
 legion probe-boot	--config string
 legion probe-image	hidden	--claude-code-pin string	--claude-root string	--daemon-api-version string	--envoy-plugin-root string	--omp string	--plugin-root string	--pod-safety bool	--probe-budget duration	--provider-env-dir string	--role-config-files role=files	--role-namespaces string	--role-references string	--skip-agent-models bool	--skip-browser bool	--test-postgres string
 legion project
-legion project clear-p0-bound	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project pause	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project resume	--config string	--json bool	--operator-token-file string	--port int
-legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	--operator-token-file string	--port int	--reason string
 legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
 legion reopened-report	--config string	--issue stringArray
 legion restart

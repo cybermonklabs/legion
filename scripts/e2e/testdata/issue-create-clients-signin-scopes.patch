@@ -1,14 +1,17 @@
 --- a/packages/contracts/src/dispatch-api-constants.ts
 +++ b/packages/contracts/src/dispatch-api-constants.ts
-@@ -71,7 +71,6 @@
+@@ -88,12 +88,11 @@ export const DISPATCH_ACT_SCOPES = ["person", "approve", "p0", "issue-create"] a
+  *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this list;
+  *  `scripts/gen-go.ts` emits it as
   *  `contracts.DispatchSignInScopes`. */
 -export const DISPATCH_SIGN_IN_SCOPES = [
--  "person",
--  "p0",
++export const DISPATCH_SIGN_IN_SCOPES: readonly ("person" | "p0" | "issue-create" | "force-start")[] = [
+   "person",
+   "p0",
 -  "issue-create",
+   "force-start",
 -] as const satisfies readonly DispatchScope[];
-+export const DISPATCH_SIGN_IN_SCOPES: readonly ("person" | "p0" | "issue-create")[] = [
-+  "person",
-+  "p0",
 +];
  export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
+ 
+ /** The scope words the personal token APIs accept: `DISPATCH_SCOPES` and `read`. A token that

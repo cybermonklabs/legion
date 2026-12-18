@@ -34,21 +34,24 @@ import (
 // workflow: LEGION-502, which is done, LEGION-503, which a person left on the backlog, and
 // LEGION-710, the parked root itself, whose park took its own record out of the workflow while
 // the status of the child below it stands. The other three stand in accepting, retro and
-// merging without live bindings, so they stand only in `admission.held` under at_work:
+// merging in a running tree, at work on the rows the daemon's own rule keeps there:
 // LEGION-700, whose tree's architect is reading the head its worker built, LEGION-701, whose
-// retro implementer is at work, and LEGION-702, whose merger rests between turns. All three
-// are in a running tree. The fixture hands any stranded claim to the claim_stopped arm first,
-// so the last arm reads a resting claim as work, not as a stopped claim.
+// retro implementer is at work, and LEGION-702, whose merger rests between turns. The fixture
+// hands any stranded claim to the claim_stopped arm first, so the last arm reads a resting
+// claim as work, not as a stopped claim. Under a rule that keeps no slot past the review the
+// same three hold no row and stand only in `admission.held` under at_work, and still carry no
+// answer, since their tree runs (atWorkInSlotlessPhase); the test projects the fixture under
+// that rule as well, with the rows that rule leaves.
 //
 // Two more stand past their review and are working on nothing, and each is served `unlisted`
-// with the sentence of its held word: LEGION-703, which the daemon holds from its retro, where
-// no worker of it runs, reads unclassified, since the ladder gives no held issue at_work
-// (record.HeldReasonOf), whose sentence says the workers run; and LEGION-711, a child of a root
-// a person parked, whose linger suspends every claim of the tree while its children keep the
-// Dispatch status that holds them in the workflow, reads tree_closed, since that linger is still
-// running. That tree's lifecycle stands open, so the linger is the whole of what says it runs
-// nothing (record.TreeRuns), and it is the one fact that tells LEGION-711 from LEGION-701 beside
-// it.
+// with the sentence of its held word under either rule: LEGION-703, which the daemon holds from
+// its retro, where no worker of it runs, holds no row and reads unclassified, since the ladder
+// gives no held issue at_work (record.HeldReasonOf), whose sentence says the workers run; and
+// LEGION-711, a child of a root a person parked, whose linger suspends every claim of the tree
+// while its children keep the Dispatch status that holds them in the workflow, reads
+// tree_closed, since that linger is still running. That tree's lifecycle stands open, so the
+// linger is the whole of what says it runs nothing (record.TreeRuns), and it is the one fact
+// that tells LEGION-711 from LEGION-701 beside it.
 // The parked child reads `unlisted` because the tree does not run. The park also returns every
 // member's slot (record.NeedsSlot), so a parked member can reach that arm from any phase.
 //
@@ -71,7 +74,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	lingerUntil := projectedAt.Add(time.Hour)
 	parked.LingerUntil = &lingerUntil
 	store := projectionStore{
-		// LEGION-201 waits on a link, so LEGION-200 alone waits for a slot.
+		// LEGION-201 waits on a link, so LEGION-200 alone waits for a slot. The decision lists
+		// every slot holder (RankDecision.CoversHolders), so it stands current.
 		rank: record.RankState{Decision: &record.RankDecision{
 			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
 			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
@@ -80,6 +84,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 				{Issue: "LEGION-100"},
 				{Issue: "LEGION-500"},
 				{Issue: "LEGION-501"},
+				{Issue: "LEGION-700"},
+				{Issue: "LEGION-701"},
+				{Issue: "LEGION-702"},
 			},
 		}},
 		issues: []record.Issue{
@@ -108,15 +115,12 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			lineIssue("LEGION-501", "LEGION-500", "in_progress", phase.Held, "K"),
 			lineIssue("LEGION-502", "LEGION-502", "done", phase.Done, "L"),
 			lineIssue("LEGION-503", "LEGION-503", "backlog", phase.Admitted, "M"),
-			// The tree that runs. Its members have no live binding and stand in accepting, retro
-			// or merging or are held from retro. None holds a slot. They reach the last arm,
-			// where the difference is whether they are working, not which phase they stand in.
-			// Three are at work — the architect reading the head LEGION-700's worker built,
-			// the retro of LEGION-701 and the merge of LEGION-702 — and are served no answer,
-			// because `unlisted` would serve a reader of `why` a sentence of the held list about
-			// issues whose work is running. The fourth, LEGION-703, the daemon holds from its
-			// retro: a hold is what stops the work, so no worker of it runs and it carries the
-			// answer the other three do not.
+			// The tree that runs. Its members stand in accepting, retro or merging or are held
+			// from retro. Three are at work, on the rows the daemon's own rule keeps in those
+			// phases — the architect reading the head LEGION-700's worker built, the retro of
+			// LEGION-701 and the merge of LEGION-702 — and are served no answer. The fourth,
+			// LEGION-703, the daemon holds from its retro: a hold is what stops the work, so no
+			// worker of it runs, it holds no row, and it carries the answer the other three do not.
 			lineIssue("LEGION-700", "LEGION-700", "in_progress", phase.Accepting, "P"),
 			lineIssue("LEGION-701", "LEGION-700", "in_progress", phase.Retro, "Q"),
 			lineIssue("LEGION-702", "LEGION-700", "in_progress", phase.Merging, "R"),
@@ -134,6 +138,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Issue: "LEGION-100", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-500", Index: 1, AdmittedAt: opened},
 			{Issue: "LEGION-501", Index: 2, AdmittedAt: opened},
+			{Issue: "LEGION-700", Index: 3, AdmittedAt: opened},
+			{Issue: "LEGION-701", Index: 4, AdmittedAt: opened},
+			{Issue: "LEGION-702", Index: 5, AdmittedAt: opened},
 		},
 		// Each of the first two trees runs with its design gate approved, which is what makes a
 		// first phase of theirs a member of the line the children-first wait then holds back.
@@ -215,14 +222,45 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
 	}, stranded...)
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt})
+	// The same records under a rule that keeps no slot past the review, with the rows the pass
+	// leaves under it: LEGION-100 in accepting and the three at work past their review hold none,
+	// and the decision lists the holders that are left. LEGION-100 reads at_work in the held
+	// list, and its stranded claim still answers its `why` first, whatever row it holds.
+	slotless := store
+	slotless.slots = []record.Slot{store.slots[1], store.slots[2]}
+	decision := *store.rank.Decision
+	decision.Holders = []record.RankHolder{{Issue: "LEGION-500"}, {Issue: "LEGION-501"}}
+	slotless.rank = record.RankState{Decision: &decision}
+
+	for _, run := range []struct {
+		rule   record.SlotRule
+		store  projectionStore
+		active []string
+		// atWork is the issues the held list gives at_work under rule.
+		atWork []string
+	}{
+		{record.MainRule, store, []string{"LEGION-100", "LEGION-500", "LEGION-501", "LEGION-700", "LEGION-701", "LEGION-702"}, nil},
+		{slotlessPastReview(), slotless, []string{"LEGION-500", "LEGION-501"}, []string{"LEGION-100", "LEGION-700", "LEGION-701", "LEGION-702"}},
+	} {
+		t.Run(run.rule.Name, func(t *testing.T) {
+			whyStatesUnder(t, run.rule, run.store, claims, stranded, run.active, run.atWork)
+		})
+	}
+}
+
+// whyStatesUnder projects store under rule and proves the lists the fixture of
+// TestWhyStateAnswersEveryIssueThatIsNotWorkingNow places its issues in, active among them, the
+// issues the held list gives at_work, and the answer of `why` of every issue.
+func whyStatesUnder(t *testing.T, rule record.SlotRule, store projectionStore, claims, stranded []supervise.Claim, active, atWork []string) {
+	t.Helper()
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt, SlotRule: rule})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	// The three lists this pass reads its states off, proved before the sentences are: a fixture
 	// that no longer places an issue where this test reads it would otherwise prove nothing.
-	if want := []string{"LEGION-100", "LEGION-500", "LEGION-501"}; !reflect.DeepEqual(got.Admission.Active, want) {
-		t.Fatalf("admission.active = %#v, want %#v", got.Admission.Active, want)
+	if !reflect.DeepEqual(got.Admission.Active, active) {
+		t.Fatalf("admission.active = %#v, want %#v", got.Admission.Active, active)
 	}
 	if want := []string{"LEGION-200", "LEGION-201"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
 		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, want)
@@ -238,7 +276,15 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
 		t.Fatalf("admission.blocked = %#v, want %#v", got.Admission.Blocked, want)
 	}
-
+	var gotAtWork []string
+	for _, row := range got.Admission.Held {
+		if row.Reason == record.HeldAtWork {
+			gotAtWork = append(gotAtWork, row.Issue)
+		}
+	}
+	if !reflect.DeepEqual(gotAtWork, atWork) {
+		t.Fatalf("the held list gives at_work to %v, want %v", gotAtWork, atWork)
+	}
 	line := got.Issues["LEGION-201"].WaitingLine
 	if line == nil {
 		t.Fatalf("LEGION-201 stands in the line and carries no waitingLine: %#v", got.Issues["LEGION-201"])

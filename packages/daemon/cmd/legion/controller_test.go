@@ -115,6 +115,14 @@ func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json
 	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
+func (*statusWrites) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusWrites")
+}
+
+func (*statusWrites) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusWrites")
+}
+
 // statusWritesAtTheirReadings is the Dispatch every controller daemon of these tests starts with:
 // LEGSMOKE-3 at last_seq 5 and DEMO-1 at last_seq 3, the sequences the operator read each at.
 func statusWritesAtTheirReadings(t testing.TB) *statusWrites {

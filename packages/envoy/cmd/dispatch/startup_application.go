@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -51,6 +52,21 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	// Seed only the configured person's grant, before any request can resolve a cookie.
+	// No migration or shared browser credential grants force-start.
+	seedOutcome, err := database.SeedForceStartOwner(ctx, model.CanonicalLogin(boot.ForceStartOwner))
+	if err != nil {
+		slog.Error("dispatch: seed the deployment owner's force-start grant", "error", err)
+		os.Exit(1)
+	}
+	switch seedOutcome {
+	case store.ForceStartSeedUnset:
+		slog.Info("dispatch: DISPATCH_FORCE_START_OWNER is unset, no force-start grant seeded", "seed_outcome", seedOutcome)
+	case store.ForceStartSeedWritten:
+		slog.Info("dispatch: configured force-start owner grant written", "seed_outcome", seedOutcome)
+	case store.ForceStartSeedPresent:
+		slog.Info("dispatch: configured force-start owner grant already present", "seed_outcome", seedOutcome)
 	}
 	// The CI reconcile pass is built here, before the app context, and startGitHubLoops starts it
 	// with the loops that read GitHub: whether it runs decides how the check states settler treats

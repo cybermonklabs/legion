@@ -148,7 +148,11 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 // added that a retry on another person's session runs.
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// Pass the scope gate so every write reaches the Dispatch-Login check.
+	if _, err := database.SeedForceStartOwner(t.Context(), "alice"); err != nil {
+		t.Fatal(err)
+	}
 	bob := "bob"
 	writes := 0
 	for _, route := range served.routes() {

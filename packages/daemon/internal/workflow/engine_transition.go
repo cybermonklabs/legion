@@ -24,15 +24,14 @@ func (e *Engine) phaseNow(ctx context.Context, tx pgx.Tx, issue record.Issue) (p
 	return moved.Phase, nil
 }
 
-// oweSlot records the approval with a request for admission to account for its slot in this
-// fact. It updates the issue too, so a start written before admission sees the binding.
-func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, binding record.SlotBinding) error {
-	binding.Owed = true
+// bindApproval records the effective review approval of the task (record.SlotBinding) and updates
+// the issue too, so a later write of this fact keeps it. It decides no slot: the run keeps its row
+// past its review by its phase (record.MainRule), and a rollback to the release before reads it.
+func (e *Engine) bindApproval(ctx context.Context, tx pgx.Tx, issue *record.Issue, binding record.SlotBinding) error {
 	if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
 		return err
 	}
 	issue.SlotBinding = &binding
-	noteSlotOwed(ctx)
 	return nil
 }
 
@@ -171,7 +170,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
 	}
-	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
+	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil {
 		// The entry the approval was of is the one the reviewer's run stands on where the task
 		// stands (entryRunOn): the reviewer's entry is its run's.
 		reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
@@ -180,7 +179,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
 			PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
-		if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
+		if err := e.bindApproval(ctx, tx, &s.issue, binding); err != nil {
 			return err
 		}
 		issue = s.issue

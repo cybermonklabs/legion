@@ -2053,6 +2053,13 @@ func clientWrites() []clientWrite {
 			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,
 			answer: `{"artifact":{"slug":"close-wait-md"}}`,
 		},
+		{
+			method: "PutForceStartState", route: "PUT /api/v2/issues/OTHER-7/force-start-requests/b812db76-195c-432d-a076-389a9ce25b14/state",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutForceStartState(ctx, ForceStartResult{RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Issue: "OTHER-7", State: "started", Generation: new(uint64(2))})
+			},
+			body: `{"state":"started","generation":2,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
 	}
 }
 
@@ -2133,7 +2140,7 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
 		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
-		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
+		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank", "ForceStartRequest"}
 	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}
 	for _, read := range reads {

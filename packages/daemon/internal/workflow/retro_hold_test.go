@@ -78,10 +78,11 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
-// Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
-// must read the released standing, not the copied children hold that kept no slot. With no binding,
-// the same release starts the retro without asking admission for a slot.
-func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
+// Releasing the hold before a retro starts the retro on a start marked for its counted row, with
+// or without an approval binding: retro keeps a row by its phase (record.MainRule), and a binding
+// records the approval and decides no slot. The slot rule must read the released standing, not
+// the copied children hold that kept no slot.
+func TestAReleasedRetroOwesItsSlotWhateverItsBinding(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []bool{true, false} {
 		name := "unbound"
@@ -115,12 +116,12 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 			if released.Phase != phase.Retro || released.Hold != nil {
 				t.Fatalf("the released parent stands at %s with hold %+v, want retro without a hold", released.Phase, released.Hold)
 			}
-			if binding := released.LiveSlotBinding(); (binding != nil && binding.Owed) != bound {
-				t.Fatalf("the released parent's binding = %+v, want slot owed %t", binding, bound)
+			if binding := released.LiveSlotBinding(); (binding != nil) != bound {
+				t.Fatalf("the released parent's binding = %+v, want a live binding %t", binding, bound)
 			}
 			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
-			if len(starts) != 1 || starts[0].NeedsSlot != bound {
-				t.Fatalf("the released retro's starts = %+v, want one start with needsSlot %t", starts, bound)
+			if len(starts) != 1 || !starts[0].NeedsSlot {
+				t.Fatalf("the released retro's starts = %+v, want one start marked for its counted row", starts)
 			}
 		})
 	}

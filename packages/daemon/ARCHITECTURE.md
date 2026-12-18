@@ -75,7 +75,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
-  `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
+  `admission_cap` is the shared ceiling on new runs, and every slot holder counts once against it, roots and children alike, whatever its priority; a started run keeps its run permit through its waits and takes its slot back in the pass that ends one, even above the ceiling (`internal/record/run_permit.go`).
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.

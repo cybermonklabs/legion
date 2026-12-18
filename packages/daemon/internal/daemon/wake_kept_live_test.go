@@ -78,7 +78,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	burstTurn := r.burstOut(burst)
 	r.lineOf(burstTurn)
 	bootEstimates := r.checkpoint("the full line before controller actions")
-	controller := &p0StartLive{liveProof: r.liveProof}
+	controller := &liveStateProof{liveProof: r.liveProof}
 	controller.registerController()
 	// Use the served order to choose the refresh whose old place fresh-session must retain.
 	// At least two other Second refreshes then remain to test ordering against later refreshes.
@@ -278,7 +278,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	}
 }
 
-func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *pacingWake) {
+func (r *pacingLive) controllerAction(controller *liveStateProof, path string, w *pacingWake) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, path, api.ClaimRequest{
 		GrantID: controller.controllerGrant(), Issue: w.issue, Role: string(claim.RoleImplementer),

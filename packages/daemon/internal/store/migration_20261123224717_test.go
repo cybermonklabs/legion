@@ -67,7 +67,6 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
 			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
@@ -112,12 +111,9 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", "LEGION-4", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
-		for _, key := range []string{"LEGION-2", "LEGION-6"} {
-			slots, err := records.Slots(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: lingers}); err != nil {
+		for index, key := range []string{"LEGION-2", "LEGION-6"} {
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+				key, index, lingers); err != nil {
 				return err
 			}
 		}

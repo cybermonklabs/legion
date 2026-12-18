@@ -80,9 +80,9 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// silent list is read against (admit's UseWorkerSilence, config.Config.WorkerSilence and
 	// config.Config.WorkerBackground).
 	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
-	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
-	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
-	admission.UseP0Bound(cfg.AdmissionP0Bound)
+	// Force start decides only with the daemon's own broker credential, which proves the decision
+	// it publishes; a workflow on dispatch_token_file replays decisions but makes none.
+	admission.UseForceStart(cfg.DispatchTokenBroker)
 	return admission
 }
 

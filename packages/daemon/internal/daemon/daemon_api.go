@@ -203,7 +203,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Acceptance:              acceptance,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
-		P0BoundConfigured:       cfg.AdmissionP0Bound,
 		PodReleases:             st,
 		IssuePods:               issuePods,
 	})

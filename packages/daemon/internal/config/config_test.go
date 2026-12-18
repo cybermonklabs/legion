@@ -2772,6 +2772,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 		},
 		{
+			key: "admission_p0_bound", line: "admission_p0_bound: 4", class: warned,
+			want: "setting admission_p0_bound changes nothing: no priority level starts a run outside admission_cap or under a limit of its own any more: a P0 issue waits for the ceiling and the admission signals as every new run does, in Dispatch's delivery rank order, and a run the daemon started continues whatever the count; remove admission_p0_bound from legion.yaml",
+		},
+		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
 			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},

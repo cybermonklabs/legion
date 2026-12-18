@@ -42,6 +42,12 @@ The controller also gets the skills of its project's default repository, from th
 The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
 
+## Force start
+
+A shared-box daemon cannot decide or publish a Force start request:
+the decision needs `dispatch_token_broker`, which the loader takes only under `runtime: kubernetes`.
+A caller on any host, this one included, can still run `legion issue force-start <KEY>` against a project whose daemon runs under `dispatch_token_broker`.
+[Force start](kubernetes.md#force-start) in `docs/kubernetes.md` has the command, the daemon's requirements and the rollback.
 
 ## How the daemon launcher gets tokens
 

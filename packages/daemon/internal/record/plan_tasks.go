@@ -129,7 +129,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 		task.issue, int64(task.generation), task.id, branch); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, task.issue)
 	return branch, nil
 }
 
@@ -169,7 +169,7 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -203,7 +203,7 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, task.issue)
 	return nil
 }
 
@@ -229,7 +229,7 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is held", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, task.issue)
 	return nil
 }
 
@@ -254,7 +254,7 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", describe, err)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return attempt, nil
 }
 
@@ -281,7 +281,7 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -307,7 +307,7 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join or its agent", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -331,7 +331,7 @@ func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -356,7 +356,7 @@ func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -381,6 +381,6 @@ func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue str
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
-	noteRecordWrite(ctx)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }

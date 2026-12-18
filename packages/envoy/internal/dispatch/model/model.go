@@ -43,6 +43,9 @@ const (
 	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
 	// from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
+	// ScopeForceStart is an explicit grant to request a run outside ordinary admission capacity.
+	// No credential receives it through a default scope set.
+	ScopeForceStart = "force-start"
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
@@ -52,24 +55,21 @@ const (
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
 //
-// It is not in Scopes, and it must stay out. The browser's credential and the words a personal
-// token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
-// broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
-// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson, ScopeP0 and ScopeIssueCreate
-// its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
-// check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
-// is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
-// one string.
+// It is not in Scopes: only the daemon's broker token may hold it. Neither browser defaults nor
+// personal-token grants include it. The word is the broker's own (oauthwire), so the scope the
+// broker grants and the one Dispatch reads are one string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-// Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
-// in the order a credential holding all of them carries them: the whole set a person's browser
-// sign-in holds. A personal token holds the set its row names, which may leave any of them out.
-// Read it, never write it — every such credential shares this one slice, as every surface shares
-// DISPATCH_SCOPES in @legion/contracts.
-var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
+// Scopes is the supported vocabulary for a person's credentials, not a default grant set, in the
+// order a credential holding all of them carries them; every surface shares DISPATCH_SCOPES in
+// @legion/contracts. Read it, never write it. ScopeForceStart is stored as an explicit grant,
+// never in a token's scopes column. ScopeLegionStatus belongs only to the daemon's broker
+// credential.
+var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate, ScopeForceStart}
+
+// BrowserScopes is the immutable ordinary scope set of a browser sign-in. A request adds only
+// the grants stored for its own person; changing the vocabulary must never widen this default.
+var BrowserScopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
 
 // ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
 // list it among such a credential's scopes, and a read-only personal token's set holds it: POST
@@ -86,8 +86,8 @@ var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 // ActorAct names the agent that acted when a credential acted for its person, so a write records
 // which credential made it and not only whom it was made for: Session is the session a
 // broker-issued token proved, TokenID and TokenName the personal token presented, and Scopes the
-// scopes of Scopes that credential holds (api's actScopes: a Legion daemon's ScopeLegionStatus is
-// never recorded). A browser's cookie is the person themselves acting, so it names
+// ordinary historical scopes that credential holds (api's actScopes excludes ScopeForceStart
+// and ScopeLegionStatus). A browser's cookie is the person themselves acting, so it names
 // no agent and carries none of this.
 //
 // Scopes is a snapshot of the credential as it stood at the act, and is never read back from the
@@ -119,17 +119,13 @@ func (a *ActorAct) Holds(scope string) bool {
 // only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
 // tests rely on.
 type Credential struct {
-	// Scopes are the OAuth scopes the credential holds, any of Scopes: a browser holds them all,
-	// and a personal token the set its row names, which may be none.
-	// A broker-issued token acting for its person holds ScopePerson alone
-	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
-	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
-	// ScopePerson, ScopeP0 and ScopeIssueCreate its person approved, possibly none
-	// (ciphertoken.Caller.Consented);
-	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
-	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
-	// broker does for a Legion daemon's own token only (brokerTokenActor). No credential holds
-	// ScopeLegionStatus beside ScopePerson.
+	// Scopes are the OAuth scopes the credential holds: its ordinary set plus explicit grants.
+	// A browser holds BrowserScopes plus its person's stored grants. A personal token holds its
+	// scopes column plus grants keyed to that token. A consented broker sign-in holds only its
+	// approved scopes (any of person, p0, issue-create and force-start), with force-start
+	// intersected against its person's current grant. Other person-scoped broker tokens hold
+	// person, or person and approve for a confirmed box sign-in or approve-only token. A daemon's
+	// named broker token holds legion-status alone.
 	Scopes []string
 	// Session is the session a broker-issued token proved, and is empty for every other
 	// credential, none of which proves one.
@@ -213,10 +209,9 @@ func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
 }
 
-// browserCredential is a person's own cookie: it holds every scope and names no agent that acted
-// for them. Every browser caller shares this one value, on the dashboard's hottest path, so nothing
-// writes it or appends to its Scopes.
-var browserCredential = &Credential{Scopes: Scopes}
+// browserCredential holds only the ordinary browser defaults. It names no agent and has no
+// person's explicit grants. Nothing writes it or appends to its Scopes.
+var browserCredential = &Credential{Scopes: BrowserScopes}
 
 // BrowserActor is the caller a person's signed-in browser is: the person, with the cookie's
 // credential, so access.Resolve, which reads the credential, reads it as the browser it is. A later

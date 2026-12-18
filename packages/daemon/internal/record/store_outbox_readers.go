@@ -125,10 +125,10 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 
 // outboxDueArgs is the parameters of a statement that embeds the predicates: now, the ordering
 // rules' kinds and the lifecycle lane's kinds first, then the teardown rule's kind, then the
-// state lane's kinds, then the statement's own.
+// state lane's kinds, then OutOfWorkflowStatuses, then the statement's own.
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
-		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames, OutOfWorkflowStatuses}, own...)
 }
 
 // kindNames is kinds as the text the outbox stores them in, an empty list for none.

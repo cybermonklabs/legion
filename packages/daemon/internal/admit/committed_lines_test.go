@@ -65,7 +65,7 @@ func committedLines() []committedLine {
 				got := issue(t, pool, "LEGION-209")
 				return got.Tree == "LEGION-209" && got.Generation == 2
 			}},
-		{name: "a slot given back to an issue whose work came back", line: `msg="admission gives a slot back to an issue whose work came back"`,
+		{name: "a slot given back to an issue whose work came back", line: `msg="admission: slot taken" issue=LEGION-32`,
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 1, log)
 				const returning = "LEGION-32"
@@ -78,7 +78,7 @@ func committedLines() []committedLine {
 				return "controller", intake.ControllerTick{}, []intake.Handler{engineStub{}, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return holdsSlot(t, pool, "LEGION-32") }},
-		{name: "a slot given back to an issue whose wait ended", line: `msg="admission gives a slot back to an issue whose wait ended"`,
+		{name: "a slot given back to an issue whose wait ended", line: `msg="admission: slot taken" issue=LEGION-40`,
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 4, log)
 				const key, blocker = "LEGION-40", "LEGION-49"

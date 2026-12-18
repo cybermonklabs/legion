@@ -21,6 +21,11 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	// ForceStartDecision is immutable across deliveries, restarts and later generations.
+	ForceStartDecision(ctx context.Context, tx pgx.Tx, requestID string) (*ForceStartDecision, error)
+	PutForceStartDecision(ctx context.Context, tx pgx.Tx, decision ForceStartDecision) error
+	// InitialStartQueued proves a task-bearing start and its phase entry exist together.
+	InitialStartQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
@@ -79,12 +84,20 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
-	// BindSlot records an effective approval, or marks that approval as owing a slot again.
+	// GrantRunPermit grants permission for the current generation without replacing
+	// an existing permission or its attribution; it reports whether it wrote one.
+	GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, permit RunPermit) (bool, error)
+	// ClearRunPermit ends the named generation's permission, leaving a later run's.
+	ClearRunPermit(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
+	// CutOverRunPermits takes project's run permit cutover once: where the project has no
+	// cutover row yet (run_permit_cutovers), it writes one and grants admission permission to
+	// each of the project's runs an earlier release left in flight, and answers the issues it
+	// granted and true. With the row already written it changes nothing and answers false.
+	CutOverRunPermits(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, bool, error)
+	// BindSlot records an effective review approval (SlotBinding).
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
-	// ClearSlotBinding ends the approval's claim to a slot.
+	// ClearSlotBinding ends the approval's record.
 	ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error
-	// ClearSlotOwed marks an approval whose slot has been accounted for.
-	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutStanding names the
 	// column nowhere, so no stale copy of an issue can write a movement away.
@@ -209,6 +222,12 @@ type Store interface {
 	// parent is parent, of any status: one row's existence, read without the rows themselves
 	// (DispatchChildren reads them).
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
+	// WaitsEndedBy is each recorded run of project whose wait one of keys, the issues a fact wrote
+	// or mirrored (IssuesWritten, IssuesMirrored), can have ended, in three statements that read no
+	// live records of the project (LiveIssues): the candidate runs, their children in the copy, and
+	// those children's records; Postgres.WaitsEndedBy states when a wait ends. The pass rule reads
+	// it (admit's Admission.Apply). No keys read nothing.
+	WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is
@@ -1553,11 +1572,10 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
-	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
-	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
-	// them, oldest first by creation time and then id — the waiting line's own ordering key for
-	// the issues whose work came back (Waiting). An issue holding two of them appears twice,
-	// oldest first.
+	// OwedStarts lists the project's worker tasks waiting for a row and taskless accepting-role
+	// resumes waiting for their new run's first admission. Rows under live leases are excluded;
+	// lapsed leases remain owed. Creation time and id give the waiting line's durable order.
+	// An issue owing several starts appears once per row.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
 	// DueRows is every row of project a lane may run at now — due, under no live lease, in order
 	// behind none of its issue's older rows, and, for a lifecycle row, with no other lifecycle row

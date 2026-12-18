@@ -396,7 +396,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
 	})
 	var view pods.IdleView
-	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
+	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", record.OutOfWorkflowStatuses, func(read pods.IdleView) (store.IdleReleaseMark, error) {
 		view = read
 		return store.IdleReleaseMark{}, nil
 	}, nil); err != nil {

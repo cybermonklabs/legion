@@ -622,15 +622,16 @@ func IsIssueEvent(typ string) bool {
 
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
-// close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
-// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
-// type is no fact.
+// close, hand-back and edit, a comment on an ask, an issue's claim and release, an authorized Force
+// start request, and a change of what Dispatch computes for an issue's checks: a check's state at a
+// head, a result's record and retraction, a pull request reaching the issue or leaving it, and a
+// deploy. An event of any other type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
+	"issue.force_start_requested",
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
@@ -719,6 +720,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
+	case "issue.force_start_requested":
+		var request struct {
+			RequestID string `json:"request_id"`
+		}
+		if err := json.Unmarshal(event.Payload, &request); err != nil {
+			return nil, fmt.Errorf("decode Force start request identity: %w", err)
+		}
+		if request.RequestID == "" {
+			return nil, fmt.Errorf("Force start event names no persisted request")
+		}
+		return ForceStart{Issue: event.IssueKey, RequestID: request.RequestID, RequestSeq: event.Seq}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		// kind and carries_version are Dispatch's record of the review, each read as the raw value
 		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,

@@ -10,6 +10,7 @@
           "approve",
           "p0",
           "issue-create",
+          "force-start",
           "read"
         ],
         "type": "string"

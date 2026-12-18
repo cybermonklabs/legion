@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
@@ -38,6 +39,7 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
+	noteIssueRecords(ctx, issue.Key)
 	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
 	// release before it left the hold, and never the empty text, which names no phase the table
 	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
@@ -117,7 +119,8 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
 		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
 		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
-		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
+		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number,
+		pods.Standing{Phase: standing.Phase, Status: issue.Status}.InWorkflow(OutOfWorkflow)}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -187,7 +190,7 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	if err != nil {
 		return fmt.Errorf("mark issue %s moved at %s: %w", key, at, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -201,10 +204,12 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 // since an issue that is not held never reads the row (issueColumns). The row goes with its issue
 // (issue_holds' foreign key), and a key with no record has no row to hold and fails the write.
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
-		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
+	tag, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
+		on conflict (issue) do update set held_at = excluded.held_at`, key, at)
+	if err != nil {
 		return fmt.Errorf("mark the hold of %s begun at %s: %w", key, at, err)
 	}
+	noteIssueRecordRows(ctx, tag, key)
 	return nil
 }
 
@@ -226,7 +231,7 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 	if err != nil {
 		return fmt.Errorf("mark the tree of %s told stalled at %s: %w", root, at, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, root)
 	return nil
 }
 
@@ -242,6 +247,7 @@ func (s *Postgres) FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo
 	if err != nil {
 		return fmt.Errorf("fill the repository of %s: %w", key, err)
 	}
+	noteIssueRecordRows(ctx, tag, key)
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("fill the repository of %s: it has no unfilled record", key)
 	}
@@ -256,6 +262,7 @@ func (s *Postgres) NameIssueRepository(ctx context.Context, tx pgx.Tx, key, repo
 	if err != nil {
 		return fmt.Errorf("name the repository of %s: %w", key, err)
 	}
+	noteIssueRecordRows(ctx, tag, key)
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("name the repository of %s: it has no record on %s without GitHub's spelling", key, repo)
 	}
@@ -282,7 +289,7 @@ func (s *Postgres) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, r
 	if err != nil {
 		return false, fmt.Errorf("correct the repository of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return tag.RowsAffected() == 1, nil
 }
 
@@ -296,7 +303,7 @@ func (s *Postgres) NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key
 	if err != nil {
 		return fmt.Errorf("note the repository change of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -317,7 +324,7 @@ func (s *Postgres) OweMembers(ctx context.Context, tx pgx.Tx, key string) error 
 	if err != nil {
 		return fmt.Errorf("owe the members of %s their return: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -326,7 +333,7 @@ func (s *Postgres) ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) 
 	if err != nil {
 		return fmt.Errorf("clear the return owed to the members of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -351,7 +358,7 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	if err != nil {
 		return fmt.Errorf("record the claim left on %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -372,6 +379,6 @@ func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue strin
 	if err != nil {
 		return fmt.Errorf("mark the start of %s's working copy at its branch in generation %d: %w", issue, generation, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }

@@ -64,7 +64,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
@@ -121,13 +120,6 @@ type Config struct {
 	StateDir     string
 	Runtime      Runtime
 	AdmissionCap int
-	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
-	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
-	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
-	// bound the daemon boots with; the controller or the operator sets another while the daemon
-	// runs, which stands until it is cleared (store.EffectiveP0Bound).
-	AdmissionP0Bound *int
-
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
 	DaemonURL string
@@ -539,6 +531,7 @@ var warnedKeys = map[string]string{
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+	"admission_p0_bound":         "no priority level starts a run outside admission_cap or under a limit of its own any more: a P0 issue waits for the ceiling and the admission signals as every new run does, in Dispatch's delivery rank order, and a run the daemon started continues whatever the count; remove admission_p0_bound from legion.yaml",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -567,7 +560,6 @@ type fileConfig struct {
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
-	AdmissionP0Bound *int
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -1756,13 +1748,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.AdmissionCap < 1 {
 		return Config{}, errors.New("admission_cap must be a positive integer")
 	}
-	if file.AdmissionP0Bound != nil {
-		if !store.ValidP0Bound(*file.AdmissionP0Bound) {
-			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
-		}
-		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
-	}
-
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
 	}

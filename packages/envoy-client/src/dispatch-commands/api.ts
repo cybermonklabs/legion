@@ -56,6 +56,11 @@ export interface WriteRoute {
  * the table to every write `DispatchClient` sends.
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
+  {
+    method: "POST",
+    pattern: "/api/v2/issues/{key}/force-start-requests",
+    commands: ["force-start"],
+  },
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   {
     method: "PATCH",

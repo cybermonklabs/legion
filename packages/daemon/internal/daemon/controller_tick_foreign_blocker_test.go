@@ -40,6 +40,10 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	t.Parallel()
 	t.Run("above the fan-out, beside the one project listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			_, _, err := records.CutOverRunPermits(ctx, tx, "CAPTURE", time.Now().UTC())
+			return err
+		})
 		client := &tickDispatch{issues: map[string]dispatch.Issue{
 			foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "in_progress", LastSeq: 5},
 		}}
@@ -79,18 +83,18 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
-		// else: that pass sees the issue start to wait for a slot, which the decision read while
-		// it waited on the blocker still ranks, so the issue takes the slot on that turn, and the
+		// else. That pass ends the permitted run's wait, so the run takes its row back at once,
+		// without a rank answer; the decision read while it waited still ranks the line, and the
 		// turn asks for a fresh read for the slots reading.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
 		if unread := tickRankUnread(t, pool); unread != "" {
-			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the waiting issue", unread)
+			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the line", unread)
 		}
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
-			t.Fatalf("slots = %v, want the waiting issue admitted on the turn that saw the foreign blocker is done", slotted)
+			t.Fatalf("slots = %v, want only the permitted run whose wait ended", slotted)
 		}
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 		if _, decision := w.admission.RankDecision(); decision == nil || len(decision.Holders) != 1 || decision.Holders[0].Issue != "CAPTURE-50" {

@@ -33,8 +33,15 @@ import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
-/** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
- *  `model.ScopeApprove`, `model.ScopeP0` and `model.ScopeIssueCreate` and the agent token check.
+/** The authorized Force start request's lifetime and maximum result wait. The Go
+ * server reads this as contracts.ForceStartRequestWindow. */
+export const FORCE_START_REQUEST_WINDOW_MS = 60_000;
+
+/** The Force start server window plus the client's transport margin. */
+export const FORCE_START_CLIENT_DEADLINE_MS = FORCE_START_REQUEST_WINDOW_MS + 15_000;
+
+/** The supported OAuth vocabulary for Dispatch's person and personal-token credentials.
+ *  Go's `model.Scopes` names the same words. This is not a default grant set.
  *  `person` acts as the credential's own person on every route a person reaches through the
  *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -49,45 +56,57 @@ import { outage } from "./http-status";
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
- *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
- *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
- *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
- *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
- *  `issue-create` where its person approved it too, and so does a project controller's own token
- *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
- *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls the approve list's routes and
- *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
- *  No shared or service-account token holds `p0`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
+ *  A browser sign-in ordinarily holds `person`, `approve`, `p0` and `issue-create`. A personal
+ *  token holds `p0` or `issue-create` only where its maker gave it, and may hold either alone: no
+ *  mint gives either scope by default. A credential holding `approve` holds `person` too. Of the
+ *  broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person approved it
+ *  (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds `issue-create` where its person
+ *  approved it too, and so does a project controller's own token whose account entry the broker's
+ *  `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The consent page starts `p0` unticked. A
+ *  confirmed box sign-in's token holds `approve` but creates and approves no credential. The
+ *  approve-only token calls the approve list's routes and caller-introspection routes. The
+ *  broker's proxy spends it and never gives it to the box. No shared or service-account token
+ *  holds `p0`.
+ *  `force-start` is an explicit grant, stored separately from scope arrays for mixed-build
+ *  rewrites. No default grants it. A browser reads its person's current grant; a token reads its
+ *  own. Minting, changing scopes and sign-in consent may delegate it only from a holder. */
+export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create", "force-start"] as const;
+
+/** The scope words recorded acts carry. Older clients parse this enum strictly, so explicit
+ *  force-start grants never enter `act.scopes`. */
+export const DISPATCH_ACT_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
  *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
- *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
- *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
- *  scope may be requested without `person`. The consent page starts `p0` unticked, so the
- *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
- *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
- *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
+ *  lets it make work P0 as `DISPATCH_SCOPES` says; `issue-create`, which lets it create issues
+ *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on; and
+ *  `force-start`, which requires the person's current stored grant at approval and at
+ *  verification. Each narrow scope may be requested without `person`. The consent page starts
+ *  `p0` and `force-start` unticked, so the sign-in holds them only where its person ticks them.
+ *  `approve` is never among them, since it settles what only the person settles. The broker
+ *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this list;
+ *  `scripts/gen-go.ts` emits it as
  *  `contracts.DispatchSignInScopes`. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
   "issue-create",
+  "force-start",
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `issue-create`
- *  and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal
- *  token holds it alone or beside `person`, never beside `approve`, `p0` or `issue-create`.
- *  Default mints omit both `p0` and `issue-create`, leaving `person` and `approve` for a browser.
- *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
+/** The scope words the personal token APIs accept: `DISPATCH_SCOPES` and `read`. A token that
+ *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
+ *  beside `person`, never beside `approve`, `p0`, `issue-create` or `force-start`. Default mints
+ *  omit `p0`, `issue-create` and `force-start`, leaving `person` and `approve` for a browser.
+ *  `read` is a mark on the token and not a scope a credential acts under, so no act records it;
+ *  no act records `force-start` either, and `ActorActSchema` reads `DISPATCH_ACT_SCOPES` alone.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
  *  step records, its plans and its role-holder publications, so no act records it either, and
  *  no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create", "read"] as const;
+export const DISPATCH_TOKEN_SCOPES = [...DISPATCH_SCOPES, "read"] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a

@@ -11,10 +11,15 @@ import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
 export interface AuthenticatedUser {
   readonly kind: "user";
   readonly login: string;
+  /** Whether this signed-in person currently holds the explicit force-start grant.
+   *  Always true or false on a server that supports the field. Older servers omit it.
+   *  A missing field hides the dashboard control without another request.
+   *  This describes the browser sign-in only. Tokens read their own scopes from
+   *  `/api/v1/whoami`, and the Force start POST checks its credential's scope again. */
+  readonly force_start?: boolean;
   /** The server's origins: the canonical one (`DISPATCH_SERVER_URL`) first, then each served
    *  address (`DISPATCH_SERVED_ORIGINS`) and each former address (`DISPATCH_FORMER_ORIGINS`).
-   *  Absent where the server is configured with neither list, so the answer of a server at one
-   *  address is the one it always was. */
+   *  Absent where the server is configured with neither list. */
   readonly origins?: readonly string[];
   /** Opaque key of the verified browser principal. Absent without one, including older servers.
    * A signing-key rotation changes this key, which only discards answers the browser kept.
@@ -57,20 +62,27 @@ export interface AuthenticatedUser {
  *  and Dispatch refuses a machine's (`person`) every write with `SIGN_IN_REQUIRED`. A Dispatch
  *  older than the field leaves it out for every credential, and refuses a job's token outright.
  *
- *  `scopes` is the OAuth scopes the caller's own credential holds, which decide the routes it may
- *  call and whether it may make work P0 or create an issue, as `DISPATCH_SCOPES` says. All of them
- *  for a person at a browser, the set its row names for a personal token, `["person"]` for a
- *  broker-issued token acting for its person, and the approved set, sorted, for a Dispatch
- *  sign-in's token. Sign-ins and personal tokens may hold `issue-create` alone or beside `person`;
- *  default personal-token mints omit both `p0` and `issue-create`. A Legion daemon's own broker
- *  token answers `["legion-status"]`, the scope that proves it for its step records, its plans and
- *  its role-holder publications. A project controller's own broker token, whose account entry the
- *  broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, answers `["issue-create"]`: where
- *  Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project
- *  it names. The shared token, a verified service token and every other broker-issued token hold
- *  `[]`.
+ *  `scopes` names the current resolved credential's OAuth permissions (`DISPATCH_SCOPES`), not
+ *  its historical `act.scopes`, which decide the routes it may call and whether it may make work
+ *  P0, create an issue or force start a run. A browser holds `person`, `approve`, `p0` and
+ *  `issue-create`, plus `force-start` only through its person's explicit grant, resolved on every
+ *  cookie request. A personal token holds its stored scopes plus explicit token grants. A
+ *  broker-issued token acting for its person holds `["person"]`, plus `approve` for a confirmed
+ *  box sign-in, and a Dispatch sign-in's token holds the approved `DISPATCH_SIGN_IN_SCOPES`,
+ *  sorted. Sign-ins and personal tokens may hold `issue-create` alone or beside `person`; default
+ *  personal-token mints omit `p0`, `issue-create` and `force-start`. Both `p0` and `force-start`
+ *  require explicit consent. Force start is an independent capacity override, requires neither
+ *  `person` nor `p0`, and enters no browser, broker or token default set. The configured
+ *  `DISPATCH_FORCE_START_OWNER` seeds one person's explicit grant at boot. Minting, widening and
+ *  consent delegate it only from a current holder, never from browser kind alone. A Legion
+ *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
+ *  records, its plans and its role-holder publications. A project controller's own broker token,
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, answers
+ *  `["issue-create"]`: where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates
+ *  issues only in the one project it names. The shared token, a verified service token and every
+ *  other broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
- *  `read` after the scopes it holds, never beside `approve`, `p0` or `issue-create`
+ *  `read` after the scopes it holds, never beside `approve`, `p0`, `issue-create` or `force-start`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
  *  every credential that writes. A Dispatch older than read-only tokens names neither.
  *  The kind stays `agent` for a personal token holding `person`, because the kind names the

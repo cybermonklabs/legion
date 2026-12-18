@@ -1,6 +1,26 @@
 import { expect, test } from "bun:test";
 
-import { ActorActSchema } from "./dispatch-api";
+import {
+  ActorActSchema,
+  DISPATCH_SCOPES,
+  DISPATCH_SIGN_IN_SCOPES,
+  DISPATCH_TOKEN_SCOPES,
+} from "./dispatch-api";
+
+test("scope vocabulary names force-start without widening recorded acts", () => {
+  expect([...DISPATCH_SCOPES]).toEqual(["person", "approve", "p0", "issue-create", "force-start"]);
+  expect([...DISPATCH_TOKEN_SCOPES]).toEqual([
+    "person",
+    "approve",
+    "p0",
+    "issue-create",
+    "force-start",
+    "read",
+  ]);
+  expect([...DISPATCH_SIGN_IN_SCOPES]).toEqual(["person", "p0", "issue-create", "force-start"]);
+  expect(ActorActSchema.safeParse({ scopes: ["force-start"] }).success).toBe(false);
+  expect(ActorActSchema.safeParse({ scopes: ["issue-create"] }).success).toBe(true);
+});
 
 // An act records the credential's whole set (`actScopes` in the Go server), so the act of a token
 // holding p0 carries p0, and the schema every bus reader of an act parses must take it.

@@ -4,14 +4,17 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -20,125 +23,143 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The P0 bound routes are the controller's set_p0_bound and clear_p0_bound, the routes the `legion`
-// tool calls (C3 of dispatch://INFRA-5636): each change is applied through the daemon's own
-// admission, in force from its own pass on with no restart, and answered with the bound the state
-// then reads. legion.yaml's bound here is 3.
+// retiredP0BoundRoutes is each of the four routes that set and cleared the P0 bound before
+// retiredP0BoundContract, with a body its caller sent and the header it sent it under: the
+// controller's two under its grant, the operator's two under its bearer.
+func retiredP0BoundRoutes(grant string) []struct {
+	target string
+	body   map[string]any
+	header http.Header
+} {
+	return []struct {
+		target string
+		body   map[string]any
+		header http.Header
+	}{
+		{"/legion/v1/project/p0-bound", map[string]any{"grantId": grant, "bound": 1, "reason": "runaway"}, nil},
+		{"/legion/v1/project/p0-bound/clear", map[string]any{"grantId": grant, "reason": "back to the file"}, nil},
+		{"/legion/v1/operator/project/p0-bound", map[string]any{"bound": 1, "reason": "runaway"}, bearer},
+		{"/legion/v1/operator/project/p0-bound/clear", map[string]any{"reason": "back to the file"}, bearer},
+	}
+}
 
-// newP0BoundHarness is a daemon of the harness's project whose handler chain is the real workflow
-// engine and admission, with legion.yaml's P0 bound of configured.
-func newP0BoundHarness(t *testing.T, configured *int) *harness {
+// insertLegacyP0BoundChange writes one change of the retired P0 bound as a daemon below
+// retiredP0BoundContract wrote it, the only writer the table ever had: mode is bound, unbounded or
+// cleared, and bound is its number where mode is bound.
+func insertLegacyP0BoundChange(t *testing.T, h *harness, mode string, bound *int, by store.PauseActor, reason string, at time.Time) {
 	t.Helper()
+	if _, err := h.store.Pool().Exec(context.Background(), `insert into project_p0_bound_changes
+		(project, mode, bound, by_kind, by_session, reason, changed_at) values ($1, $2, $3, $4, $5, $6, $7)`,
+		testDispatchProject, mode, bound, string(by.Kind), by.Session, reason, at); err != nil {
+		t.Fatalf("write a %s change of the retired P0 bound: %v", mode, err)
+	}
+}
+
+// TestRetiredP0BoundOperationsAreNotFound: the P0 bound is retired, so
+// none of its four routes is a route of this daemon, and none of them writes anything. A call to
+// each, from the caller and with the body an older build sent, is answered as every unknown route
+// is, 404 with the route refusal's body, and leaves the stored changes of the bound, the outbox and
+// the project's issues as they were, though the daemon's handler chain is the real workflow and
+// admission, which applied the old routes' facts. A legion.yaml that still sets
+// admission_p0_bound loads, so a project whose file carries it keeps booting, with one warning
+// that names the key (Config.Warnings, which boot logs and `legion config check` prints), and the
+// key moves nothing: the cap and the settings the state serves are the ones the same file without
+// it gives.
+func TestRetiredP0BoundOperationsAreNotFound(t *testing.T) {
 	h := newHarness(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet)
 	admission := admit.New(record.NewStore(), engine, 2, testDispatchProject, quiet)
-	admission.UseP0Bound(configured)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Log: quiet,
 		Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{engine, admission},
-		P0BoundConfigured: configured,
 	}).Handler
-	return h
-}
-
-// p0BoundAnswer sends a change and requires a 200, answering the bound it left in force.
-func p0BoundAnswer(t *testing.T, h *harness, target string, body any, header http.Header) P0BoundView {
-	t.Helper()
-	recorder := h.request(http.MethodPost, target, body, header)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("POST %s = %d, want 200; body %s", target, recorder.Code, recorder.Body)
-	}
-	var view P0BoundView
-	decodeInto(t, recorder, &view)
-	return view
-}
-
-// boundIs says whether bound is n, or none for n below 0.
-func boundIs(bound *int, n int) bool {
-	if n < 0 {
-		return bound == nil
-	}
-	return bound != nil && *bound == n
-}
-
-func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testing.T) {
-	h := newP0BoundHarness(t, new(3))
 	grant := h.controllerSession()
+	insertLegacyP0BoundChange(t, h, "bound", new(2), store.PauseActor{Kind: store.PauseByOperator}, "an older build's set",
+		time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC))
 
-	set := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Bound: new(1), Reason: "runaway"}, nil)
-	if !boundIs(set.Bound, 1) || !boundIs(set.Configured, 3) || set.Live == nil || !boundIs(set.Live.Bound, 1) ||
-		set.Live.SetBy != (PauseActorView{Kind: "controller", Session: controllerSession}) || set.Live.Reason != "runaway" {
-		t.Fatalf("the set answered %+v (live %+v), want bound 1, legion.yaml's 3, and the live 1 by the controller's session", set, set.Live)
+	type written struct{ changes, outbox, issues, facts int }
+	read := func() written {
+		t.Helper()
+		var w written
+		if err := h.store.Pool().QueryRow(context.Background(), `select
+			(select count(*) from project_p0_bound_changes), (select count(*) from outbox),
+			(select count(*) from issues), (select count(*) from processed_events)`).
+			Scan(&w.changes, &w.outbox, &w.issues, &w.facts); err != nil {
+			t.Fatalf("read what the daemon wrote: %v", err)
+		}
+		return w
 	}
-	// The pass of the change's own fact admits under it: the store's newest change is the set, and
-	// the reading every pass makes gives 1.
-	inForce := func() *int {
-		var bound *int
+	before := read()
+	for _, route := range retiredP0BoundRoutes(grant) {
+		recorder := h.request(http.MethodPost, route.target, route.body, route.header)
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404, the answer of every unknown route; body %s", route.target, recorder.Code, recorder.Body)
+		}
+		if got := strings.TrimSpace(recorder.Body.String()); got != `{"error":"no route"}` {
+			t.Errorf("POST %s answered %s, want the route refusal {\"error\":\"no route\"}", route.target, got)
+		}
+	}
+	if after := read(); after != before {
+		t.Errorf("the four calls left %+v written, want %+v: a route that is gone writes no change, fact or row", after, before)
+	}
+
+	without := settingsFixtureConfig(t)
+	with := apifixture.LoadSettings(t, settingsFixtureFile+"admission_p0_bound: 2\n")
+	if len(with.Warnings) != len(without.Warnings)+1 ||
+		!slices.ContainsFunc(with.Warnings, func(line string) bool { return strings.Contains(line, "admission_p0_bound") }) {
+		t.Errorf("config.Load of a file that sets admission_p0_bound warned %+v, want the file's own warnings %+v and one more naming the key",
+			with.Warnings, without.Warnings)
+	}
+	if with.AdmissionCap != without.AdmissionCap {
+		t.Errorf("admission_cap reads %d beside admission_p0_bound and %d without it, want one cap: the key moves no capacity",
+			with.AdmissionCap, without.AdmissionCap)
+	}
+	if got, want := SettingsOf(with), SettingsOf(without); !reflect.DeepEqual(got, want) {
+		t.Errorf("the settings served beside admission_p0_bound are %+v, want the ones without it, %+v", got, want)
+	}
+}
+
+// The stand-in a caller below retiredP0BoundContract is served carries as `live` exactly what that
+// caller's daemon read from the stored changes (store.LegacyP0BoundLiveTx), mapped by
+// LegacyP0BoundLiveViewOf: the newest change that set a number or none, with who made it, when
+// and why, and nothing for no change or a newest clear. It reads the table and writes nothing.
+func TestTheRetiredP0BoundsStandInLiveIsTheNewestStoredSet(t *testing.T) {
+	h := newHarness(t)
+	live := func() *P0BoundLiveView {
+		t.Helper()
+		var view *P0BoundLiveView
 		if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			newest, found, err := store.P0BoundTx(context.Background(), tx, testDispatchProject)
-			bound = store.EffectiveP0Bound(new(3), newest, found)
+			legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, testDispatchProject)
+			view = LegacyP0BoundLiveViewOf(legacy, found)
 			return err
 		}); err != nil {
-			t.Fatalf("read the bound in force: %v", err)
+			t.Fatalf("read the stored live value of the retired P0 bound: %v", err)
 		}
-		return bound
+		return view
 	}
-	if got := inForce(); !boundIs(got, 1) {
-		t.Fatalf("the bound in force after the set = %v, want 1", got)
-	}
-
-	none := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Unbounded: true, Reason: "start them all"}, nil)
-	if none.Bound != nil || none.Live == nil || none.Live.Bound != nil || inForce() != nil {
-		t.Fatalf("the set of none answered %+v (live %+v), want no bound in force whatever legion.yaml says", none, none.Live)
+	if got := live(); got != nil {
+		t.Fatalf("a project that made no change reads live %+v, want none", got)
 	}
 
-	cleared := p0BoundAnswer(t, h, p0BoundClearRoute, ProjectP0BoundClearRequest{GrantID: grant, Reason: "back to the file"}, nil)
-	if !boundIs(cleared.Bound, 3) || cleared.Live != nil || !boundIs(inForce(), 3) {
-		t.Fatalf("the clear answered %+v, want legion.yaml's 3 in force and no live value", cleared)
+	at := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
+	controller := store.PauseActor{Kind: store.PauseByController, Session: "ses_controller"}
+	insertLegacyP0BoundChange(t, h, "bound", new(2), controller, "the P0 issues outran the gateway", at)
+	got := live()
+	if got == nil || got.Bound == nil || *got.Bound != 2 || got.SetBy != (PauseActorView{Kind: "controller", Session: "ses_controller"}) ||
+		!got.SetAt.Equal(at) || got.Reason != "the P0 issues outran the gateway" {
+		t.Fatalf("after a set of 2 the stored live value reads %+v, want 2 by the controller's session at %s with its reason", got, at)
 	}
 
-	for _, tc := range []struct {
-		name string
-		body any
-		code string
-	}{
-		{name: "neither a bound nor none", body: ProjectP0BoundRequest{GrantID: grant, Reason: "x"}, code: invalidP0Bound},
-		{name: "both", body: ProjectP0BoundRequest{GrantID: grant, Bound: new(2), Unbounded: true, Reason: "x"}, code: invalidP0Bound},
-		{name: "a bound of 0", body: ProjectP0BoundRequest{GrantID: grant, Bound: new(0), Reason: "x"}, code: invalidP0Bound},
-		{name: "a bound past what the store holds", body: ProjectP0BoundRequest{GrantID: grant, Bound: new(math.MaxInt32 + 1), Reason: "x"}, code: invalidP0Bound},
-		{name: "no reason", body: ProjectP0BoundRequest{GrantID: grant, Bound: new(2), Reason: " "}, code: p0BoundReasonRequired},
-	} {
-		refusalServed(t, h.request(http.MethodPost, p0BoundRoute, tc.body, nil), p0BoundRoute, http.StatusBadRequest, tc.code)
+	insertLegacyP0BoundChange(t, h, "unbounded", nil, store.PauseActor{Kind: store.PauseByOperator}, "start them all", at.Add(time.Minute))
+	if got := live(); got == nil || got.Bound != nil || got.SetBy != (PauseActorView{Kind: "operator"}) || got.Reason != "start them all" {
+		t.Fatalf("after a set of none the stored live value reads %+v, want a null bound by the operator", got)
 	}
-	if got := inForce(); !boundIs(got, 3) {
-		t.Fatalf("the bound in force after the refused sets = %v, want legion.yaml's 3: a refusal changes nothing", got)
-	}
-}
 
-// The controller's set and clear answer the bodies the TypeScript client parses: each is written
-// from what the real route answers, a set of 2 over legion.yaml's 3, a set of none after it, and
-// the clear after that, so the contract's schema and the plugin's tool read the daemon's own bytes.
-func TestP0BoundRouteGoldens(t *testing.T) {
-	h := newP0BoundHarness(t, new(3))
-	grant := h.controllerSession()
-	set := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Bound: new(2), Reason: "the P0 issues outran the gateway"}, nil)
-	set.Live.SetAt = time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
-	golden(t, "p0-bound.json", set)
-	none := p0BoundAnswer(t, h, p0BoundRoute, ProjectP0BoundRequest{GrantID: grant, Unbounded: true, Reason: "the P0 issues outran the gateway"}, nil)
-	none.Live.SetAt = time.Date(2026, 11, 24, 6, 5, 0, 0, time.UTC)
-	golden(t, "p0-bound-none.json", none)
-	golden(t, "p0-bound-clear.json", p0BoundAnswer(t, h, p0BoundClearRoute, ProjectP0BoundClearRequest{GrantID: grant, Reason: "back to the file"}, nil))
-}
-
-// The operator's route sets the bound under the operator's bearer, as `legion project set-p0-bound`
-// sends it, and the change is the operator's.
-func TestTheOperatorsP0BoundRouteSetsTheBoundAsTheOperator(t *testing.T) {
-	h := newP0BoundHarness(t, nil)
-	set := p0BoundAnswer(t, h, operatorP0BoundRoute, OperatorP0BoundRequest{Bound: new(2), Reason: "runaway"}, bearer)
-	if !boundIs(set.Bound, 2) || set.Configured != nil || set.Live == nil || set.Live.SetBy != (PauseActorView{Kind: "operator"}) {
-		t.Fatalf("the operator's set answered %+v (live %+v), want 2 in force by the operator, none in legion.yaml", set, set.Live)
+	insertLegacyP0BoundChange(t, h, "cleared", nil, store.PauseActor{Kind: store.PauseByOperator}, "back to the file", at.Add(2*time.Minute))
+	if got := live(); got != nil {
+		t.Fatalf("after a clear the stored live value reads %+v, want none", got)
 	}
 }

@@ -86,8 +86,8 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
-// Issue.ObservedStepRole), and the delivery rank state
-// the line is ordered by (RankState).
+// Issue.ObservedStepRole), the open acceptance steps that supply claimless first admissions, and
+// the delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
@@ -178,7 +178,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
-	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`slot_binding_head, slot_binding_at, ` +
+	`run_permit_generation, run_permit_granted_at, run_permit_source, run_permit_owner, run_permit_session, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
@@ -261,6 +262,10 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark
 // already cleared.
+// Run permits are never copied from issue either: the update keeps the stored grant
+// only within the same generation and while the written issue remains in the workflow.
+// A workflow exit or generation change ends it in this same statement, so even a stale
+// copy carrying an old permit cannot restore permission after the run ends.
 //
 // ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
 // and the columns are left as the rows hold them so a rollback to a daemon that still reads
@@ -369,7 +374,12 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_readmission = excluded.children_wait_readmission,
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
-		children_wait_pull_number = excluded.children_wait_pull_number
+		children_wait_pull_number = excluded.children_wait_pull_number,
+		run_permit_generation = case when issues.generation = excluded.generation and $68::boolean then issues.run_permit_generation end,
+		run_permit_granted_at = case when issues.generation = excluded.generation and $68::boolean then issues.run_permit_granted_at end,
+		run_permit_source = case when issues.generation = excluded.generation and $68::boolean then issues.run_permit_source end,
+		run_permit_owner = case when issues.generation = excluded.generation and $68::boolean then issues.run_permit_owner end,
+		run_permit_session = case when issues.generation = excluded.generation and $68::boolean then issues.run_permit_session end
 		returning ` + observedIssueColumns + `, now()`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
@@ -467,7 +477,9 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
 	var bindingAt *time.Time
-	var bindingOwed *bool
+	var permitGeneration *int64
+	var permitAt *time.Time
+	var permitSource, permitOwner, permitSession *string
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -483,7 +495,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt,
+		&permitGeneration, &permitAt, &permitSource, &permitOwner, &permitSession, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -538,7 +551,17 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
-			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC(), Owed: *bindingOwed}
+			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC()}
+	}
+	if permitGeneration != nil {
+		issue.RunPermit = &RunPermit{Generation: uint64(*permitGeneration), GrantedAt: permitAt.UTC(),
+			Source: RunPermitSource(*permitSource)}
+		if permitOwner != nil {
+			issue.RunPermit.Owner = *permitOwner
+		}
+		if permitSession != nil {
+			issue.RunPermit.Session = *permitSession
+		}
 	}
 	if generation < 0 {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
@@ -1223,20 +1246,21 @@ var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
-	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
-		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `,
+		payload->>'needsSlot' is distinct from 'true'
+	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1 and payload->>'op' = 'start'
+		and (payload->>'needsSlot' = 'true' or (` + pods.FirstAdmissionWaitSQL("$2") + `))
 		and (lease_until is null or lease_until <= now())
 	order by created_at, id`)
 
-// The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their
-// claim (ClaimRow), the state report's held rows (HeldRows, PauseHeldRows) and the resume's mark of
-// the rows its pause held (MarkPauseHeldRows) can never disagree about which row may run. Each
-// refers to the statement's first seven parameters, which outboxDueArgs supplies — $1 is now, $2
-// to $4 and $6 the kinds the ordering rules name, $5 the lifecycle lane's kinds, $7 the state
-// lane's kinds — so a statement embedding one numbers its own parameters from $8; the pause rule
-// (outboxPauseFree) refers to none. The outer table is `outbox`, unaliased, which the rules'
-// subqueries name.
+// The outbox's runnable predicates are shared SQL, so the lanes' list of due rows (DueRows),
+// their claim (ClaimRow) and the state report's held rows (HeldRows) cannot disagree about which
+// row may run. outboxDueArgs supplies their first eight parameters: $1 is now, $2 to $4 and $6
+// are the ordering rules' kinds, $5 is the lifecycle lane's kinds, $7 is the state lane's kinds,
+// and $8 is OutOfWorkflowStatuses. A statement embedding outboxInOrder numbers its own
+// parameters from $9. The pause rule (outboxPauseFree) refers to none, so PauseHeldRows and
+// MarkPauseHeldRows supply only their own parameters. The outer table is `outbox`, unaliased,
+// which the rules' subqueries name.
 //
 // The state lane's list of due rows is the one reader built otherwise (stateHeadSQL): it reads the
 // lane's head alone, which is all these rules admit of a state row, and
@@ -1335,6 +1359,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
+		and not (` + pods.FirstAdmissionWaitSQL("$8") + `)
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
 			and exists (select 1 from outbox first_message
@@ -1441,19 +1466,20 @@ var lifecycleKindInList = builtSQL(func() string {
 // embedding the predicates takes: the sequence rule is the state lane's alone.
 var stateKindNames = kindNames(laneKinds[LaneState])
 
-// dueRowsWhere is the project, kind and claimability filter shared by both due-row reads.
-var dueRowsWhere builtSQL = ` where outbox.project = $8
-		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
+// dueRowsWhere is the project, kind and claimability filter shared by both due-row reads: the
+// project is $9 and the kinds $10, after OutOfWorkflowStatuses at $8 (outboxDueArgs).
+var dueRowsWhere builtSQL = ` where outbox.project = $9
+		and (cardinality($10::text[]) = 0 or outbox.kind = any($10::text[]))
 		and ` + outboxClaimable
 
 // dueRowsSQL lists due rows for every issue of the project.
 var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` order by next_at, id`
 
-// dueRowsOfIssueSQL first reads this issue's rows through outbox_issue. OFFSET 0 keeps the
+// dueRowsOfIssueSQL first reads the rows of issue $11 through outbox_issue. OFFSET 0 keeps the
 // issue read separate from the due filter: otherwise a generic plan can intersect outbox_issue
 // with outbox_due, reading every due row of the project to answer one issue.
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
-		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
+		(select * from outbox where issue = $11::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
 // stateHeadSQL is DueRows' list of the state lane of issue $3: its head, the state row ($5 is the
 // state lane's kinds) with the lowest sequence, kept where its kind is one of the kinds asked for
@@ -1478,8 +1504,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
-var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+var claimRowSQL builtSQL = `update outbox set lease_token = $10, lease_until = $11
+		where outbox.id = $9 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
@@ -1490,7 +1516,7 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $1
 // parameter: the outboxDueArgs position is unchanged.
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
-		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
+		from outbox where outbox.project = $9 and ($10::text = '' or outbox.issue = $10::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`

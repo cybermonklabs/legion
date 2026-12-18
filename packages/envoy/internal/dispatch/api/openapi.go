@@ -981,15 +981,17 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
+	allCredentialsRead := route.AllCredentialsRead && route.Method == http.MethodGet && route.Read.Writes == readWritesNothing
 	if !route.CallerIntrospection {
 		// A route the approve list names whole never answers it; one it names by state answers it for
 		// every other state (apiRoute.ApproveStates).
-		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
+		if !allCredentialsRead && (!route.ApproveOnly || len(route.ApproveStates) > 0) {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
 		// The limited-token gate answers a results token on every route that states neither
-		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
-		if !route.ResultsScope {
+		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken),
+		// except an audit read every credential reaches (AllCredentialsRead).
+		if !allCredentialsRead && !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}
 		if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {

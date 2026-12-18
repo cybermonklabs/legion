@@ -315,6 +315,8 @@ type bootConfig struct {
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool
+	// ForceStartOwner is the one person whose explicit grant deployment configuration seeds.
+	ForceStartOwner string
 	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
 	// read-only bearers the Legion state intake's whole reads present, a file per project key
 	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole

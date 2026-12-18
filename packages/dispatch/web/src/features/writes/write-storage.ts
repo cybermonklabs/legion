@@ -86,9 +86,12 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-/** The request's method, path, precondition (`ifMatch`) and optional message source, with its
- *  JSON body or upload form. */
-export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
+/** The request's method, path, precondition (`ifMatch`), silence budget (`deadlineMs`) and
+ *  optional message source, with its JSON body or upload form. */
+export type KeptRequest = Pick<
+  WriteRequest,
+  "deadlineMs" | "ifMatch" | "messageSource" | "method" | "path"
+> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 /** One write as it is kept: everything a reload needs to make it again, show it and order it. */
@@ -162,6 +165,7 @@ const keptFieldShape = shape.either(
 ) satisfies Shape<KeptField>;
 
 const keptRequestFields = {
+  deadlineMs: shape.optional(shape.number),
   // The entity tag a conditional write is held to (`WriteRequest.ifMatch`), which a reload sends
   // again as it was read: an entry an older release wrote holds none, and one whose tag is not a
   // string is dropped rather than made without it.

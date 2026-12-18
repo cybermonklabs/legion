@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "message": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "refused"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "issue",
+    "state",
+    "code",
+    "message"
+  ],
+  "type": "object"
+}

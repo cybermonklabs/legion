@@ -1980,13 +1980,13 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0`, `issue-create` and `force-start`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
 scopes on Dispatch's machine-login page, which offers only the requested scopes and starts
-`person` and `issue-create` ticked and `p0` unticked. Whatever is ticked, the session writes in
+`person` and `issue-create` ticked and `p0` and `force-start` unticked. Whatever is ticked, the session writes in
 Dispatch and works on Envoy as its own session within its person's projects. `person` adds
 acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
 under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
@@ -2007,6 +2007,15 @@ the sign-in; each refresh must answer the same scopes, or the refresh is refused
 revoke it, and the file kept. Its tokens hold those scopes alone, never `approve`, and its
 credential enrolls no session and reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
+
+`force-start` is an independent capacity-override permission for one eligible run.
+It requires neither `person` nor `p0`, and a token may hold it alone.
+Settings and consent offer it only when `GET /api/v1/whoami` names it for the current caller.
+The person must tick it explicitly for each new token or Dispatch sign-in.
+No generic browser, broker or token default grants it, and read-only credentials cannot hold it.
+Dispatch seeds one person's explicit grant from `DISPATCH_FORCE_START_OWNER` at boot and resolves it on every cookie request.
+Minting, widening and consent require the current resolved credential to hold it, not merely a browser credential.
+Current scope lists may name it, but historical `act.scopes` never does.
 
 `dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
 through `POST /api/v1/projects/<KEY>/delivery-rank`.
@@ -2163,6 +2172,19 @@ prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever comman
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
 next, and exits 1, as a near copy's refusal does.
 That last part follows what the call changed, so it names no step that the rule refuses.
+
+`dispatch force-start --issue <KEY>` creates one keyed request through `POST /api/v2/issues/{key}/force-start-requests`.
+It uses the existing credential and requires the explicit `force-start` scope.
+The daemon decides eligibility and bypasses only the admission ceiling and measured signals.
+The command gives this request a 75-second deadline and silence budget, covering the server's 60-second wait.
+It prints the request id and state, and exits 0 only for `started`.
+A `refused` result exits 1 and prints its code and prerequisite message.
+A `pending` result exits 1 and prints `dispatch force-start --issue <KEY> --request <id>`.
+That recovery form makes only the GET item read and uses the same exit rules.
+An unsettled create exits 1 and prints its Idempotency-Key and a `--key` retry command.
+The retry uses the original key and recovers that request's current state.
+It reports no start or prerequisite refusal without the daemon's result.
+
 A create (`dispatch issue`) is refused only under a done parent and takes no flag that moves it,
 so it prints how to reopen that parent first
 (`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`, because the rule

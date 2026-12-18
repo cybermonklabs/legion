@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Remove the set_p0_bound and clear_p0_bound tool operations.
+  The state summary no longer reports a separate P0 bound or describes P0 holders as outside the admission ceiling.
+  Every runnable holder counts toward that ceiling; started runs can continue above it.
+time: 2026-12-08T12:11:27Z
+custom:
+    Issue: pr8005

@@ -629,38 +629,74 @@ func (r *rankProject) waitIssueAppliedWithin(issue scratchIssue, bound time.Dura
 	})
 }
 
-// Work that comes back while the answer is in flight is new to the line, so it waits for the
-// fresh read while the answer's first ranked issue takes the free slot.
+// Work that comes back while the answer is in flight continues: a run the daemon started takes
+// its row back with no rank read, while the new runs wait for a decision that ranks them. The
+// pre-move answer, once released, still ranks them, so it starts the first it ranks in the
+// capacity the return left, and the reread ranks the line the move left.
 func (p *deliveryRankProof) returnDuringRead() {
-	a, b, proxy := p.unreadBoards(1)
+	a, b, proxy := p.unreadBoards(2)
 	returned := a.file("Returned work", 2, nil)
 	a.seedTree(returned, phase.Accepting)
 	a.boot()
 	b.boot()
 	holder := a.putWorkerHolder("Occupied slot")
 	b.putHolder("Beta occupant")
+	before := a.slot(returned, holder.Key)
+	slot, permit := *before.Issues[returned.Key].Slot, a.runPermit(returned.Key)
 	n1, n2 := a.file("Earlier new work", 2, nil), a.file("Later new work", 2, nil)
 	m := b.file("Beta pending start", 2, nil)
 	a.before(n2.Key, returned.Key)
 	a.before(n1.Key, n2.Key)
 	b.todo(m)
 	b.line(rankBoard, m)
-	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, 0, n1.Key, n2.Key)
-	retry := proxy.hold(p.t)
-	a.sendBack(returned)
-	held.open()
-	p.note("released the answer to the line without %s", returned.Key)
-	a.wait("the answer's first issue started while the returned work waits for the fresh read", func(s api.State) bool {
-		return slices.Equal(holders(s), []string{n1.Key}) && slices.Contains(s.Admission.Waiting, returned.Key)
+
+	// As holdForNewLine does, the holder's row is freed while the line is empty, and the answer
+	// held is the one the new runs ask for; here the permitted return keeps its row throughout.
+	a.free(holder, "backlog")
+	a.wait("the freed slot with an empty line", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{returned.Key}) && len(s.Admission.Waiting) == 0 &&
+			s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
 	})
+	proxy.refusing(true)
+	a.todo(n1, n2)
+	a.wait("the new runs waiting, their reads refused, beside the permitted return", func(s api.State) bool {
+		return slices.Equal(holders(s), []string{returned.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil &&
+			strings.Contains(s.Admission.Rank.Unread.Reason, "RANK_FIXTURE") &&
+			slices.Contains(s.Admission.Waiting, n1.Key) && slices.Contains(s.Admission.Waiting, n2.Key)
+	})
+	held := proxy.holdAfter(p.t, 0)
+	proxy.refusing(false)
+	answer := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
+	if len(answer.Holders) != 1 || answer.Holders[0].Issue != returned.Key {
+		p.t.Fatalf("held decision names holders %+v, want only the permitted return %s", answer.Holders, returned.Key)
+	}
+	retry := proxy.hold(p.t)
+	moved := a.before(n2.Key, n1.Key)
+	a.waitIssueApplied(moved)
+	a.sendBack(returned)
+	a.returnedWinner(returned)
+	a.sameRun(returned.Key, slot, permit)
+	a.noNewStart(n1)
+	a.noNewStart(n2)
+
+	held.open()
+	p.note("released the pre-move answer after %s took its row back", returned.Key)
+	started := []string{returned.Key, n1.Key}
+	slices.Sort(started)
+	a.wait("the pre-move answer kept and its first issue started beside the permitted return", func(s api.State) bool {
+		return slices.Equal(holders(s), started) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	a.sameRun(returned.Key, slot, permit)
+	a.noNewStart(n2)
 	select {
 	case <-retry.arrived:
 	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
-		p.t.Fatal("return assertion: the line the return changed asked for no further read")
+		p.t.Fatal("return assertion: the fenced answer asked for no further read")
 	}
 	retry.open()
+	a.line(rankBoard, n2)
 	a.free(n1, "backlog")
-	a.returnedWinner(returned)
+	a.newWinner(n2, returned.Key)
 }
 
 // holdForNewLine frees the holder's slot while the line is empty, then holds the answer to the
@@ -713,9 +749,8 @@ func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, hol
 	return held
 }
 
-// oldDispatch runs the daemon against a Dispatch before the reader release, which answers the
-// rank route 404: the daemon records the read unread, and its line takes the order before that
-// release (record.RankReasonNoRoute), so it starts the one root waiting for the one slot.
+// oldDispatch runs this daemon against the real Dispatch before the reader release.
+// Its missing route is an unread shared rank, never permission to use a local ordering.
 func (p *deliveryRankProof) oldDispatch() {
 	board := p.oldBoard()
 	a := board.project("A", rankPriority, 1)
@@ -727,9 +762,13 @@ func (p *deliveryRankProof) oldDispatch() {
 	if status != http.StatusNotFound {
 		p.t.Fatalf("base Dispatch has a delivery-rank route: HTTP %d", status)
 	}
-	a.wait("missing decision route, the root started in the order before the reader release", func(s api.State) bool {
-		return slices.Equal(holders(s), []string{newRoot.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && strings.Contains(s.Admission.Rank.Unread.Reason, "no delivery-rank route")
+	a.wait("the missing shared rank holds a new run despite free capacity", func(s api.State) bool {
+		_, recorded := s.Issues[newRoot.Key]
+		return recorded && slices.Contains(s.Admission.Waiting, newRoot.Key) &&
+			len(holders(s)) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil &&
+			s.Admission.Rank.Unread.Reason == record.RankReasonNoRoute
 	})
+	a.noNewStart(newRoot)
 }
 
 func rankRequestBody(issues ...string) map[string][]string {
