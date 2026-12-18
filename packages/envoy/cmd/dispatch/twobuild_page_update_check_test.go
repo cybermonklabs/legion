@@ -139,6 +139,10 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	requireCheckedPageOpenPeer(t, page, "this tree's page")
 	requireCheckedPageOpenPeer(t, earlierPage, "the earlier build's page")
 	requireNoCheckedPageRefusal(t, id, b.current())
+	for _, p := range []*dispatchProcess{b.previous(), b.current()} {
+		probe := p.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/text", "", asReaderOfAsks(dispatchTestLogin))
+		t.Logf("PROBE %d %s", probe.status, probe.body)
+	}
 	previousStatus, previousCode := checkedPageAPI(t, b.previous(), id)
 	currentStatus, currentCode := checkedPageAPI(t, b.current(), id)
 	if previousStatus == http.StatusOK || previousStatus != currentStatus || previousCode != currentCode {
