@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -169,6 +170,10 @@ type issueWriteCall struct {
 	// issue: the write then answers 409 WRITE_ID_TAKEN and appends nothing (writeIDTaken). Empty
 	// for every other write.
 	writeID string
+	// rankVisibility is the writer's view (access.VisibilityArgument), through which a move reads
+	// the neighbours it names (boardrank.PlanMove): writeIssue resolves it once, for a move that
+	// names one.
+	rankVisibility []byte
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
@@ -271,12 +276,13 @@ type issueWriteResult struct {
 	needsChange *issueNeedsChange
 }
 
-// writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of
-// the issue and of every issue the write names, decides the write's refusals under them, and
-// writes the issue's row and everything beside it, the call's comment included, in a transaction
-// of its own, which it commits. Then it publishes what it appended. Each refusal is an error that
-// writeHandlerError answers with the status, code and text the PATCH answers.
-func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+// writeIssueAttempt is one attempt of the PATCH's write core (writeIssue). It parses the call's
+// fields, takes the owner locks of the issue and of every issue the write names, decides the
+// write's refusals under them, and writes the issue's row and everything beside it, the call's
+// comment included, in a transaction of its own, which it commits. Then it publishes what it
+// appended. Each refusal is an error that writeHandlerError answers with the status, code and text
+// the PATCH answers.
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	// needs or blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
 	// needs_remove change the links they name alone (mergeNeeds), so a write takes one kind or the
@@ -429,8 +435,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// the issue or an issue under it takes P0 from above, from a credential without p0, is refused
 	// here, on a read of the issue's priorities, before the settlement below writes the issue's
 	// document versions and asks; the checks under the owner lock decide each close this read lets
-	// through (refuseP0BeforeSettlement).
+	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
+	// an earlier release serves is refused before them too (probeEqualMove).
 	if closes {
+		if err := s.probeEqualMove(ctx, call); err != nil {
+			return issueWriteResult{}, err
+		}
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -464,6 +474,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// links, one batch of their own: writeExternalLinks).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
+	rankPlan, err := planBoardMove(ctx, tx, call) // before any lock
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 
 	// A write that asks for the open-child check of an acceptance is a dependency write too: the
 	// check and the status it guards run under the deployment dependency lock that every create
@@ -492,8 +506,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				return issueWriteResult{}, err
 			}
 		}
-		if input.Rank != nil {
-			if err := lockProjectRankAllocation(ctx, tx, project); err != nil {
+		// A move between equal neighbours takes no rank lock here: it tries its rank keys only
+		// after the owner locks below (boardrank.TryRankKeys).
+		if input.Rank != nil && !rankPlan.Equal {
+			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -536,16 +552,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		named = append(named, *parent)
 	}
 	if input.Rank != nil {
-		// Each neighbour is trimmed once, here, so the key the lock below takes is the key
-		// rankForInput reads.
 		if input.Rank.After != nil {
-			*input.Rank.After = strings.TrimSpace(*input.Rank.After)
 			named = append(named, *input.Rank.After)
 		}
 		if input.Rank.Before != nil {
-			*input.Rank.Before = strings.TrimSpace(*input.Rank.Before)
 			named = append(named, *input.Rank.Before)
 		}
+		named = append(named, rankPlan.Owners...)
 	}
 	// A fenced step of a status change locks the issue the call names beside its own, in the same
 	// one lock order, and decides the fence first, before every other answer of the step.
@@ -562,6 +575,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	if err := lock(ctx, tx, key, named...); err != nil {
 		return issueWriteResult{}, err
+	}
+	if rankPlan.Equal {
+		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if step != nil && step.fence != nil {
 		if err := step.fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
@@ -758,12 +776,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
+	// The move's placement is read here, under every lock it took (boardrank.Allocate), and only
+	// read: a move between equal neighbours writes its run's new ranks in the write phase below.
+	var rankPlaced boardrank.Placed
 	if input.Rank != nil {
-		issueRank, err := s.rankForInput(ctx, tx, before.Project, key, *input.Rank)
-		if err != nil {
+		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
-		set("rank", issueRank)
+		set("rank", rankPlaced.Rank)
 	}
 	if priorityProvided {
 		set("priority", priority)
@@ -862,6 +882,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The write phase: the statements from here on run back to back.
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
+	// after them: the transaction takes its id here, in the write phase, and holds none through the
+	// document work, the advice and the link read above.
+	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 		return issueWriteResult{}, err
 	}
 	if changed {
@@ -1182,6 +1208,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, inherited...)
+	}
+	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
+		return issueWriteResult{}, err
 	}
 	if call.comment != nil {
 		// The call's comment comes after the write's own events, on the issue's owner, which the

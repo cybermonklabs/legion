@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4166,6 +4167,178 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 			}
 			if info.Config.InactiveThreshold != tc.want {
 				t.Fatalf("the consumer's inactive threshold = %s, want the %s its handle was opened with", info.Config.InactiveThreshold, tc.want)
+			}
+		})
+	}
+}
+
+// A narrowing whose count of passed-over messages loses its connection before the counting
+// consumer's create is sent returns that loss, unsent, and changes nothing, through each call
+// that narrows a session consumer's filter: the filter update (update), the fixed mode's restart
+// at the ack floor (restartAtFloor) and the fresh mode's (freshRestartAtFloor). Each row cuts the
+// connection just before the create sends, reads the loss as the create's, reads the session's
+// consumer unchanged and no report made, and once the connection is back makes the same call
+// again, as its caller's retry does: the filter is narrowed and both messages on the dropped
+// subject are reported once. The restart rows leave the messages unacknowledged, so the restart
+// replaces the consumer rather than keep it.
+//
+// The control is pendingOn answering a lost create as 0 again: the narrowing goes on and fails
+// at a later request on the down connection, or reports a count without the dropped subject, and
+// every row fails at its read of the loss.
+func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		restart bool
+		fresh   bool
+	}{
+		{name: "update"},
+		{name: "restart_at_floor", restart: true},
+		{name: "fresh_restart_at_floor", restart: true, fresh: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			// No other read of the stream's info runs in the row's account: the restart rows arm
+			// their cut at the first STREAM.INFO they see, which must be the restart's own, so the
+			// owner's keeper runs on a held clock and neither client refreshes its subjects.
+			owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1), WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(owner.Close)
+			ctx := testwait.Context(t)
+			observer := testnats.Connect(t, url)
+			t.Cleanup(observer.Close)
+			if row.fresh {
+				if _, err := consumernames.CreateSessionBucket(ctx, observer, ConnRequester{Conn: observer}, 1,
+					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hold := testnats.StartReplyHold(t, url)
+			var consumers *SessionConsumers
+			var sendsUntilCut atomic.Int32
+			// The restart rows' pulls run on a held clock (WithPullClock), so no stall judged on the
+			// machine's clock ends them.
+			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
+				if sendsUntilCut.Add(-1) != 0 {
+					return
+				}
+				hold.Cut()
+				// Closing after admission names this create in the loss. A swallowed loss
+				// followed by a different request on the down connection must not pass.
+				consumers.CloseConnection()
+				testwait.Until(t, "the counting consumer's connection to read down before its send", func() (bool, bool) {
+					up := consumers.client.Connected()
+					return up, !up
+				})
+			}))
+			if row.fresh {
+				options = append(options, WithConsumerNames(consumernames.ModeFresh))
+			}
+			consumers, err = ConnectSessionConsumers([]string{hold.URL()}, 0, nil, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumers.ackWait = pastTheDeadline(t)
+			t.Cleanup(consumers.Close)
+			t.Cleanup(hold.Restore)
+			const session, dropped = "ses_count_loss", "notifications.team.count-loss"
+			agent := contracts.LegacyAgentSubject(session)
+			type report struct {
+				sessionID string
+				counts    map[string]uint64
+				confirmed bool
+			}
+			var reports []report
+			consumers.SetNarrowed(func(sessionID string, counts map[string]uint64, confirmed bool) {
+				reports = append(reports, report{sessionID, maps.Clone(counts), confirmed})
+			})
+			start, err := consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishStored(t, owner, dropped, "one")
+			publishStored(t, owner, dropped, "two")
+			if row.restart {
+				pull := pullSessionNamed(t, consumers, session, start.Name)
+				next(t, pull)
+				next(t, pull)
+				pull.Stop()
+				waitForAckPending(t, consumers, session, 2)
+			}
+			info := consumerInfo(t, consumers, session)
+			filters := SessionConsumerFilters([]string{agent})
+			call := func() error {
+				if row.fresh {
+					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
+					return err
+				}
+				if row.restart {
+					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
+					return err
+				}
+				_, err := consumers.update(ctx, session, start.Name, info, filters)
+				return err
+			}
+			if row.restart {
+				if mayKeepAtFloor(info, false) {
+					t.Fatal("the restart would keep the consumer, want its unacknowledged messages to require a replacement")
+				}
+				streamRequests := make(chan *nats.Msg, 1)
+				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {
+					t.Fatal(err)
+				}
+				if err := observer.FlushWithContext(ctx); err != nil {
+					t.Fatal(err)
+				}
+				consumers.SetInfoFault(func(string) error {
+					// The restart starts its stream read beside the info read. Wait until that
+					// request has sent, so only the info and the count remain before the cut.
+					testwait.Receive(t, "the restart's stream info request", streamRequests)
+					sendsUntilCut.Store(2)
+					return nil
+				})
+			} else {
+				sendsUntilCut.Store(1)
+			}
+			err = call()
+			consumers.SetInfoFault(nil)
+			counter := passedOverConsumerPrefix + strings.TrimPrefix(start.Name, sessionConsumerPrefix)
+			if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) ||
+				!strings.Contains(err.Error(), consumerAPI("CREATE", counter)) {
+				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)
+			}
+			loss := err
+			unchanged, err := owner.consumerInfo(ctx, start.Name)
+			if err != nil {
+				t.Fatalf("read the original consumer while the narrowing connection is down: %v", err)
+			}
+			if !unchanged.Created.Equal(info.Created) || unchanged.Config.FilterSubject != info.Config.FilterSubject ||
+				!slices.Equal(unchanged.Config.FilterSubjects, info.Config.FilterSubjects) ||
+				unchanged.Delivered.Consumer != info.Delivered.Consumer || unchanged.Delivered.Stream != info.Delivered.Stream ||
+				unchanged.AckFloor.Consumer != info.AckFloor.Consumer || unchanged.AckFloor.Stream != info.AckFloor.Stream ||
+				unchanged.NumAckPending != info.NumAckPending {
+				t.Fatalf("the failed count changed the consumer: before %+v, after %+v", info, unchanged)
+			}
+			if len(reports) != 0 {
+				t.Fatalf("the failed count reported passed-over messages: %+v", reports)
+			}
+			hold.Restore()
+			if !Reconnected(ctx, loss) {
+				t.Fatal("the counting consumer's connection did not come back")
+			}
+			if err := call(); err != nil {
+				t.Fatalf("retry the same narrowing call after reconnect: %v", err)
+			}
+			narrowed := consumerInfo(t, consumers, session)
+			if narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, filters) {
+				t.Fatalf("the retry left filters %q, %q; want only %q", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, filters)
+			}
+			if len(reports) != 1 || reports[0].sessionID != session || !reports[0].confirmed ||
+				!maps.Equal(reports[0].counts, map[string]uint64{dropped: 2}) {
+				t.Fatalf("the retry reported %+v, want one confirmed report of both messages on %s for %s", reports, dropped, session)
 			}
 		})
 	}

@@ -184,13 +184,16 @@ func alreadyWatched(ctx context.Context) bool {
 // fails reports the connection reconnecting again while the call's send waits for nats.go's lock,
 // which nats.go holds through the attempt (nats.go@v1.55.0 nats.go:3554-3587). Either answer comes
 // without the call's own bound; the loss says the request may have been sent, though nothing was,
-// and its caller answers it as it answers any loss. A connection nothing follows yet, as for the
-// first watched call after the client connects or after it dialled a replacement for a closed
-// connection, gives the caller's goroutine no life to take, and following the connection waits
-// for nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its
-// life right before the send, and hands that life to the goroutine that reads the watch, which
-// waits for it: until the call has taken it, the call has sent nothing, and the caller's wait is
-// still bounded by ctx. A call on a connection nats.go has closed takes no life, since no report of
+// and its caller answers it as it answers any loss. A client follows each connection it installs
+// (followStatus), but a call can come before that follow has registered the connection's life
+// (lifeOf): the install of a background dial follows its connection on a goroutine of its own, and
+// the install of a replacement for a closed connection follows it only once the replacement is
+// already the client's connection, within its caller's context, which can end first. A connection
+// nothing follows gives the caller's goroutine no life to take, and following it waits for
+// nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its life
+// right before the send, and hands that life to the goroutine that reads the watch, which waits
+// for it: until the call has taken it, the call has sent nothing, and the caller's wait is still
+// bounded by ctx. A call on a connection nats.go has closed takes no life, since no report of
 // nats.go's ends a closed connection's life: while the client still serves with that connection,
 // the watch follows it as watchOwnedConnection reads it, and nats.go's answer for the close is the
 // loss (closedUnder); a connection the client has replaced is owned by no client, and a call on it

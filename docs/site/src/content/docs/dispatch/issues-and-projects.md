@@ -139,7 +139,13 @@ Reload restores requests already registered. New epic registers its parent chang
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
-The Board keeps its own rank order within each status; sorting the table does not reorder the Board.
+The Board keeps the board order within each status; sorting the table does not reorder the Board.
+
+The board order is one order across every project: rank, then creation time, then key.
+Each project's Board shows its own issues in that order.
+A move can place an issue between issues of any project you may see, with
+`dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
+`GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
