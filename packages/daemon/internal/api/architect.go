@@ -812,12 +812,12 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 
 // stoppedRun says whether the record of key holds a child whose run a park stopped, read in one
 // read-only transaction: a member of a tree other than tree whose root is parked
-// (record.ParkedTree, at the server's clock), or a member of tree that stands parked at done, as
-// an adoption out of a parked tree leaves each record it moves that was not todo (workflow's
-// moveIntoTree). These are the issues Dispatch shows in the workflow that release_children takes
-// (releasableChild). It is an early reading: admission judges an adoption again under the fact
-// lock (workflow's AdoptionRefusal), and refuses the wave, writing nothing, where the tree runs
-// again by then.
+// (record.ParkedPastLinger, at the server's clock), or a member of tree that stands parked at
+// done, as an adoption out of a parked tree leaves each record it moves that was not todo
+// (workflow's moveIntoTree). These are the issues Dispatch shows in the workflow that
+// release_children takes (releasableChild). It is an early reading: admission judges an adoption
+// again under the fact lock (workflow's AdoptionRefusal), and refuses the wave, writing nothing,
+// where the tree runs again by then.
 func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error) {
 	if s.pool == nil || s.records == nil {
 		return false, errors.New("record dependencies are unavailable")
@@ -835,7 +835,7 @@ func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error)
 			if err != nil || root == nil {
 				return false, err
 			}
-			return record.ParkedTree(*root, s.now()), nil
+			return record.ParkedPastLinger(*root, s.now()), nil
 		})
 }
 

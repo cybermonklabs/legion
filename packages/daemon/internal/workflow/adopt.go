@@ -104,11 +104,11 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 }
 
 // parkedTreesMember says whether member stands in a parked tree, which a release takes it out of
-// with its subtree: its own tree's root is recorded and parked (record.ParkedTree: in backlog or
-// icebox with no linger left to run, read against the engine's clock). Those are the records the
-// held list reads tree_parked over (record.HeldReasonOf), read by the same rule, so a release takes
-// a member the tick says is held for a parked tree, and never one of a tree still in its linger,
-// whose root a reopen inside the linger brings back with every member where it stood.
+// with its subtree: its own tree's root is recorded and parked (record.ParkedPastLinger: in
+// backlog or icebox with no linger left to run, read against the engine's clock). Those are the
+// records the held list reads tree_parked over (record.HeldReasonOf), read by the same rule, so a
+// release takes a member the tick says is held for a parked tree, and never one of a tree still in
+// its linger, whose root a reopen inside the linger brings back with every member where it stood.
 //
 // Neither its phase nor a next change of its own is read. The park ended every run of the tree, and
 // only the root's re-admission would resume one where it stands. The adoption parks a member that is
@@ -119,7 +119,7 @@ func (e *Engine) parkedTreesMember(ctx context.Context, tx pgx.Tx, member record
 	if err != nil || root == nil {
 		return false, err
 	}
-	return record.ParkedTree(*root, e.now()), nil
+	return record.ParkedPastLinger(*root, e.now()), nil
 }
 
 // Moving is every record a release of member moves into the tree that takes it (AdoptMember),

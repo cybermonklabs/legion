@@ -632,15 +632,16 @@ func Lingering(issue Issue, now time.Time) bool {
 	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
 }
 
-// ParkedTree says whether root, the record of a tree's root, has its tree parked at now: the root
-// stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work without
-// finishing it, and its linger has run out (Lingering), so nothing of the tree runs and nothing
-// will before the root is re-admitted. The held list reads a member of such a tree tree_parked
-// (HeldReasonOf), and a release takes such a member, with every record of its tree beneath it,
-// into the tree whose architect releases it (workflow's AdoptionRefusal): both read this, so the
-// word and the release agree about one root. Status is the daemon's own status field, which
-// OutOfWorkflow reads, never DispatchStatus.
-func ParkedTree(root Issue, now time.Time) bool {
+// ParkedPastLinger says whether root, the record of a tree's root, has its tree parked at now: the
+// root stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work
+// without finishing it, and its linger has run out (Lingering), so nothing of the tree runs and
+// nothing will before the root is re-admitted. The held list reads a member of such a tree
+// tree_parked (HeldReasonOf), and a release takes such a member, with every record of its tree
+// beneath it, into the tree whose architect releases it (workflow's AdoptionRefusal): both read
+// this, so the word and the release agree about one root. Status is the daemon's own status field,
+// which OutOfWorkflow reads, never DispatchStatus. It is not ParkedTree, the parked-decision
+// relay's rule, which reads a root in done as parked too and a root still in its linger as well.
+func ParkedPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }
 
