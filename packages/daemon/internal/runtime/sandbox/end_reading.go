@@ -248,18 +248,26 @@ func testDatabaseCounted(pod *corev1.Pod) bool {
 }
 
 // specDiskLimit is the ephemeral-storage limit pod's spec holds the pod to as a whole, which is the
-// limit the kubelet evicts it for passing: the sum of its containers' limits, or one init
-// container's where that is larger, since the init containers run one at a time before the others
-// start (the kubelet's PodLimits, for a pod with no sidecar). It is 0 where no container sets one.
+// limit the kubelet evicts it for passing, as the kubelet's PodLimits sums it: its sidecars' limits
+// (the roles container of a pod under roles_during_fill, fillBesideShape) and its containers',
+// or, where that is larger, an init container's with the sidecars started before it, since each
+// init container runs alone beside those sidecars before the containers start. It is 0 where no
+// container sets one.
 func specDiskLimit(pod *corev1.Pod) int64 {
-	var total int64
+	var sidecars, inits int64
+	for _, c := range pod.Spec.InitContainers {
+		limit := c.Resources.Limits.StorageEphemeral().Value()
+		if isSidecar(c) {
+			sidecars += limit
+			continue
+		}
+		inits = max(inits, sidecars+limit)
+	}
+	total := sidecars
 	for _, c := range pod.Spec.Containers {
 		total += c.Resources.Limits.StorageEphemeral().Value()
 	}
-	for _, c := range pod.Spec.InitContainers {
-		total = max(total, c.Resources.Limits.StorageEphemeral().Value())
-	}
-	return total
+	return max(total, inits)
 }
 
 // terminalWithNoClusterEnd is the reading of a pod already terminal whose status names neither an

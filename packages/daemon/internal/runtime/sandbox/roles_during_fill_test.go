@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -149,6 +150,38 @@ func fillBesideSpec(sidecar bool) corev1.PodSpec {
 		roles.RestartPolicy = new(corev1.ContainerRestartPolicyAlways)
 	}
 	return corev1.PodSpec{InitContainers: []corev1.Container{roles, {Name: initContainer}}, Containers: []corev1.Container{{Name: holdContainer}}}
+}
+
+// The ephemeral-storage limit the kubelet evicts a pod for passing counts a sidecar beside every
+// container that runs with it: in a pod whose launcher runs beside its workspace-init, the
+// launcher's limit and workspace-init's together (they run at once), where today's pod is held to
+// the larger of its one container's and its one init container's (they run one after the other).
+func TestAFillBesidePodsDiskLimitCountsTheLauncherBesideWorkspaceInit(t *testing.T) {
+	t.Parallel()
+	disk := func(c *corev1.Container, size string) {
+		c.Resources.Limits = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse(size)}
+	}
+	for _, tc := range []struct {
+		name    string
+		sidecar bool
+		want    string
+	}{
+		{"the launcher beside workspace-init", true, "28Gi"},
+		{"today's pod: the launcher after workspace-init", false, "20Gi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := fillBesideSpec(tc.sidecar)
+			disk(&spec.InitContainers[0], "20Gi")
+			disk(&spec.InitContainers[1], "8Gi")
+			if !tc.sidecar {
+				spec = corev1.PodSpec{InitContainers: []corev1.Container{spec.InitContainers[1]}, Containers: []corev1.Container{spec.InitContainers[0]}}
+			}
+			want := resource.MustParse(tc.want)
+			if got := specDiskLimit(&corev1.Pod{Spec: spec}); got != want.Value() {
+				t.Errorf("specDiskLimit = %d, want %d (%s)", got, want.Value(), tc.want)
+			}
+		})
+	}
 }
 
 // In a pod whose launcher runs beside its workspace-init, every reading of workspace-init's own
