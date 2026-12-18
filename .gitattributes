@@ -83,6 +83,7 @@ Dockerfile     quality-class=dockerfile
 *.mountinfo    quality-class=text
 *.cgroup       quality-class=text
 *.lock         quality-class=generated
+*.request      quality-class=config
 *.in           quality-class=config
 *.example      quality-class=config
 *.tmpl         quality-class=config

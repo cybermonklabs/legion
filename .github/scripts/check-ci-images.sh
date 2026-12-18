@@ -28,7 +28,9 @@
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
 #            Dockerfiles it registers), .bun-version (which rule 3 reads), each registered build
 #            context (rule 10
-#            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
+#            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too), the
+#            preparation sources ci_images.py registers (rule 10 hashes them for a recipe that
+#            installs from prepared files),
 #            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
 #            reads. The package can also change under a run that touches none of them, and a
 #            re-run reads it again.
@@ -155,8 +157,11 @@
 #      NETWORK" below says which tries are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in,
-#      .github/workflows/ci-image-build.yaml, and the registered platforms. One function hashes it,
+#      path, every file of the build context directory that Dockerfile sits in (the locks of a
+#      recipe that installs from prepared files among them), .github/workflows/ci-image-build.yaml,
+#      the registered platforms, and the preparation sources BUILT_IMAGES registers for a recipe
+#      with locks; a recipe with locks and none registered, or a registered source the tree lacks,
+#      is refused. One function hashes it,
 #      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
 #      holds and why each part of it is in there are written; that workflow stamps the hash
 #      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
@@ -345,6 +350,7 @@ from ci_images import (
     BUILT_WORKFLOW,
     DIGEST,
     UPSTREAM,
+    RecipeError,
     built_image,
     canonical_host,
     recipe_sha256,
@@ -1742,7 +1748,18 @@ if MODE == PACKAGE:
                 )
                 continue
             recipe = Path(source).parent.as_posix()
-            tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
+            try:
+                tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
+            except RecipeError as error:
+                problems.append(f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}): {error}.")
+                continue
+            preparation = list(image.preparation)
+            prepared = (
+                f" and with the preparation sources "
+                f"{', '.join(preparation[:-1])} and {preparation[-1]}"
+                if len(preparation) > 1
+                else f" and with the preparation source {preparation[0]}" if preparation else ""
+            )
             carried = read.trouble
             if not carried:
                 for platform in image.platforms:
@@ -1760,7 +1777,7 @@ if MODE == PACKAGE:
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
                 f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
-                f"with platforms {', '.join(image.platforms)}, and "
+                f"with platforms {', '.join(image.platforms)}{prepared}, and "
                 f"{carried}. "
                 f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
                 f"as that label, so the two differ when a file of the recipe changed and no "

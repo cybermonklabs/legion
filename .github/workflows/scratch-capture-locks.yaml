@@ -1,0 +1,64 @@
+name: Scratch capture of the CI image recipes' apt locks
+
+# NEVER MERGED. Commit this file alone as .github/workflows/scratch-capture-locks.yaml on a branch
+# made from the t-ci-images head, named scratch/ci-images-capture, and push: the push runs it.
+# Each leg runs .github/scripts/apt-lock.sh inside the request's own base image, on a runner of the
+# lock's architecture, and uploads the lock and its capture directory. Commit each
+# `<stem>.<arch>.lock` the artifacts hold into `<context>/apt/` of the PR branch (not this one).
+on:
+  push:
+    branches: [scratch/ci-images-capture]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { request: .github/pgvector-textsearch/apt/builder.request, arch: amd64, runner: ubuntu-24.04 }
+          - { request: .github/pgvector-textsearch/apt/builder.request, arch: arm64, runner: ubuntu-24.04-arm }
+          - { request: .github/docker/apt/textsearch-build.request, arch: amd64, runner: ubuntu-24.04 }
+          - { request: .github/docker/apt/browser.request, arch: amd64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Capture the lock in the request's own platform image
+        env:
+          REQUEST: ${{ matrix.request }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^base: //p' "$REQUEST")
+          index_digest=${base##*@}
+          image=${base%@*}
+          # The platform manifest of the index, read on the host as apt-lock.sh's usage says.
+          platform_digest=$(docker buildx imagetools inspect --raw "$base" \
+            | jq -r --arg arch "$ARCH" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')
+          [[ $platform_digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no linux/$ARCH manifest in $base" >&2; exit 1; }
+          out="$RUNNER_TEMP/locks"
+          mkdir -p "$out"
+          key_mount=()
+          if grep -q '^pgdg_key: ' "$REQUEST"; then
+            # The base may have no curl; apt-lock.sh holds the key to the pin either way.
+            curl -fsSL -o "$RUNNER_TEMP/pgdg.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            key_mount=(-v "$RUNNER_TEMP/pgdg.asc:/etc/apt/keyrings/pgdg.asc:ro")
+          fi
+          docker run --rm --platform "linux/$ARCH" --user 0 \
+            -v "$PWD:/src:ro" -v "$out:/out" "${key_mount[@]}" \
+            "$image@$platform_digest" \
+            sh /src/.github/scripts/apt-lock.sh "/src/$REQUEST" "$ARCH" "$index_digest" "$platform_digest" /out
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+          ls -la "$out"
+          cat "$out"/*.lock
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: lock-${{ matrix.arch }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/locks
+          if-no-files-found: error

@@ -876,6 +876,29 @@ deb_package(
     package = "patch",
 )
 
+# The files the CI image recipes of .github/ci-images.yaml's built rows take from no network, one
+# repository for each recipe and architecture it is built for (bazel/deb/apt_archives.bzl), each
+# named ci_image_inputs_<Dockerfile stem>_<architecture> as .github/scripts/image-inputs.sh names it.
+apt_archives = use_repo_rule("//bazel/deb:apt_archives.bzl", "apt_archives")
+
+apt_archives(
+    name = "ci_image_inputs_browser_amd64",
+    architecture = "amd64",
+    recipe = "//:.github/docker/browser.Dockerfile",
+)
+
+apt_archives(
+    name = "ci_image_inputs_pgvector_textsearch_amd64",
+    architecture = "amd64",
+    recipe = "//:.github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+)
+
+apt_archives(
+    name = "ci_image_inputs_pgvector_textsearch_arm64",
+    architecture = "arm64",
+    recipe = "//:.github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+)
+
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
 # @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
 # (bazel/dispatch_pins.bzl), for the builds of packages/envoy/scripts/BUILD.bazel.

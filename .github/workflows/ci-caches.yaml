@@ -643,12 +643,58 @@ jobs:
           path: /tmp/legion-bazel/repo-contents
           key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # The bazel-repository and bazel-repo-contents entries of this ref that the fill above
-  # superseded, each deleted once its platform's new entry is saved, in a job of its own so the
-  # token that may delete caches is in no job that builds code. A platform whose fill saved nothing
-  # keeps its old entries (cache-superseded.sh).
+  # The files the CI image recipes' locks name, for .github/workflows/ci-image-build.yaml's inputs
+  # job alone (setup-bazel's image-inputs), saved on each push to main so no eviction takes them
+  # while main moves: one entry per OS and architecture, filled in a scratch repository cache and
+  # kept to the locks' content-addressed files (.github/scripts/image-inputs.sh fill says how).
+  # why: .github/ci-notes/ci-caches.md#the-image-build-jobs-locked-files
+  bazel-image-inputs:
+    needs: bazel-platforms
+    if: inputs.only != 'dispatch-builds'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.bazel-platforms.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
+    # Every run fetches each file from its upstream into an empty cache: a cold fetch, which no
+    # runner's time is measured for yet.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # bazel-superseded names this leg's entry by the matrix's OS and architecture, and the save
+      # below by the runner's: the two must be one.
+      - name: Check the runner is the OS and architecture the matrix names
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
+            echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
+            exit 1
+          fi
+      # No shared cache: the fill fetches into a scratch repository cache of its own, so the entry
+      # holds the locked files alone.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Fetch each locked file of the CI image recipes for this architecture and keep only them
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: .github/scripts/image-inputs.sh fill "$ARCH" /tmp/legion-bazel/image-inputs
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/image-inputs
+          key: image-inputs-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # The bazel-repository, bazel-repo-contents and image-inputs entries of this ref that the fills
+  # above superseded, each deleted once its platform's new entry is saved, in a job of its own so
+  # the token that may delete caches is in no job that builds code. A platform whose fill saved
+  # nothing keeps its old entries (cache-superseded.sh).
   bazel-superseded:
-    needs: [bazel-platforms, bazel-repository]
+    needs: [bazel-platforms, bazel-repository, bazel-image-inputs]
     if: ${{ !cancelled() && needs.bazel-platforms.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -663,7 +709,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's repository and repo contents entries of each platform that its new ones supersede
+      - name: Delete this ref's repository, repo contents and image-inputs entries of each platform that its new ones supersede
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -672,7 +718,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", (select(.repo_contents) | "bazel-repo-contents-\(.os)-\(.arch)")' <<<"$PLATFORMS")
+          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", (select(.repo_contents) | "bazel-repo-contents-\(.os)-\(.arch)"), "image-inputs-\(.os)-\(.arch)"' <<<"$PLATFORMS")
           mapfile -t bases <<<"$list"
           for base in "${bases[@]}"; do
             [ -n "$base" ] || continue

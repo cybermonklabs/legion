@@ -50,7 +50,7 @@ tagged a release, dispatches ci-caches.yaml on main with `only: dispatch-builds`
 dispatch-builds jobs alone: every other job's `if:` leaves that run out, since a release changes none
 of their keys.
 
-A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
+A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository, bazel-image-inputs and bazel-superseded jobs, which save only the Bazel repository cache and the image-build jobs' locked files ([The image-build jobs' locked files](#the-image-build-jobs-locked-files)).
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
 Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
@@ -561,7 +561,7 @@ tests other keys than every other leg's.
 
 Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and restores it from the Actions cache.
 [Why the caches are at /tmp/legion-bazel](#why-the-caches-are-at-tmplegion-bazel), at the end of this section, says why that path and not one under `runner.temp`.
-`.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-platforms`, `bazel-repository` and `bazel-superseded`.
+`.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-platforms`, `bazel-repository` and `bazel-superseded`; `bazel-image-inputs`, beside them, fills the image-build jobs' entry ([The image-build jobs' locked files](#the-image-build-jobs-locked-files)).
 
 No job sets, restores or saves a Bazel disk cache.
 The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
@@ -576,7 +576,7 @@ The repository cache is restore-only outside the fill: merge groups, pull reques
 `bazel-platforms` runs `bazel/cache-fill.sh platforms`, which follows ci.yaml's jobs and locally called workflows for one `(os, arch, runner)` leg per distinct OS and architecture of a job whose setup-bazel step restores the cache.
 `bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `targets` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `targets`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and then `--nobuild` over that platform's class population (the tests of each class whose test job runs there, without those tagged ci-inner), then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
 `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps what these commands read.
-`bazel-superseded` needs `bazel-platforms` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
+`bazel-superseded` needs `bazel-platforms`, `bazel-repository` and `bazel-image-inputs`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`, `bazel-repo-contents-<os>-<arch>` where that platform saves one, and `image-inputs-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
 
 ### The downloader config
@@ -995,6 +995,22 @@ The infra job's Bazel step passed in both runs, but the job failed a subsequent 
 The baseline and comparison sampled peaks of total memory used were respectively 3,056,760 and 3,092,108 KiB for plugin-pack, 2,760,324 and 3,000,820 KiB for listener-server-change, and 14,317,924 and 14,229,732 KiB for envoy-infra-build; each runner reported at least 16,324,084 KiB total.
 The envoy-infra-build comparison's peak occurred during a host-Go race build after its Bazel step ended, not during the Bazel step.
 The sampler observed the job at half-second intervals, so it is not an exact peak and does not establish a bound for other jobs or for larger input downloads.
+
+### The image-build jobs' locked files
+
+The CI image recipes of `.github/ci-images.yaml`'s built rows install from files their locks name, with no network in any RUN: each archive of `<context>/apt/<stem>.<arch>.lock` and each file of `<context>/sources.lock`.
+`bazel/deb/apt_archives.bzl` fetches them by SHA-256, one repository for each recipe and architecture (`@ci_image_inputs_<stem>_<arch>`), and `.github/workflows/ci-image-build.yaml`'s `inputs` job builds that repository's filegroup and hands the files to the build as an artifact.
+So the files must outlive an outage of every upstream they come from (snapshot.debian.org, snapshot.ubuntu.com, apt-archive.postgresql.org, GitHub's archive of pg_textsearch, postgresql.org's signing key).
+
+`bazel-image-inputs` keeps them in an entry of their own, `image-inputs-<os>-<arch>-<sha>`, one for each platform `bazel-platforms` prints, saved on each push to main and on each dispatch with `only: bazel`, as `bazel-repository` saves its own.
+A push to main saves it whether or not a lock moved, so the entry is read and written while main moves and GitHub's seven-day eviction never reaches it.
+It is a job of its own, so a failed fetch of a locked file never stops `bazel-repository` saving the cache every job restores.
+Its `.github/scripts/image-inputs.sh fill` builds each recipe's filegroup for the runner's architecture with a scratch `--repository_cache` that no restore filled, keeps of it only the content-addressed files (`content_addressable/sha256/<hash>`) the locks' rows name, and fails when one of them is missing, so the entry never holds a module archive or a stale file.
+Its setup-bazel step restores no shared cache, so every run is a cold fetch.
+
+Only the `inputs` job restores it, through setup-bazel's `image-inputs` input, which restores it into `/tmp/legion-bazel/image-inputs` and copies its files into the repository cache restored beside it; no other job's restore grows.
+`bazel-superseded` deletes this ref's older `image-inputs-<os>-<arch>` entries once the new one is saved, as it deletes `bazel-repository`'s.
+No `//...` build or class population of `bazel/cache-fill.sh` fetches these repositories: their one target is tagged `manual` and no test reaches them, so the shared repository cache holds none of these files.
 
 ### Why the caches are at /tmp/legion-bazel
 
