@@ -70,7 +70,8 @@ func (c *apiClient) readCodeOwnersFile(ctx context.Context, repo, location, ref 
 	if json.Unmarshal(b, &answer) != nil || answer.Type != "file" || answer.Encoding != "base64" {
 		return file
 	}
-	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(answer.Content, "\n", ""))
+	// GitHub breaks the content into lines, and the decoder skips line breaks.
+	text, err := base64.StdEncoding.DecodeString(answer.Content)
 	if err != nil {
 		return file
 	}
