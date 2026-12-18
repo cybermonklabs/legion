@@ -3024,7 +3024,10 @@ export const dispatchToolSpecs = [
           "Whether the check passed. could_not_run goes with project alone: the test did not finish."
         )
         .optional(),
-      commit: z.string().describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`).optional(),
+      commit: z
+        .string()
+        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
       observed: z.string().describe("What the command printed.").optional(),
