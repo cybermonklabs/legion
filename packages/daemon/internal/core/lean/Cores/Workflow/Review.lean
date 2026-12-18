@@ -106,16 +106,55 @@ def setAsideWords (approved : String) (pr : PullRequest) : String :=
 def stuckRoleMessageWords (reason : String) : String :=
   "The round you approved is stuck: " ++ reason ++ "."
 
+/-! ## S3's words: what caused a notice, and what the merger and the reviewer are told -/
+
+/-- The summary of a round's notice: the fact that caused it (INFRA-3570 spec v109, R27; the engine's `by`). A
+pull-request event's own cause is its summary; these three are the round's own. -/
+def byAnswer : String := "the reviewer's review"
+def byOtherReview : String := "a review that is not the reviewer's answer"
+def byComparison : String := "the comparison of a forward merge"
+
+/-- The approval's states (`Approval.state`): "" while it stands. -/
+def ApprovalPending : String := "pending"
+def ApprovalEnded : String := "ended"
+
+/-- A8 and Q7: the merger may merge the head the approval stands at, the end of the carry chain. -/
+def mergeMayWords (pr : PullRequest) (head : String) : String :=
+  s!"The approval of pull request {prName pr.repo pr.number} stands at head {head}: merge that head only."
+
+/-- A8: the merger holds while the approval is pending, ended, or a stale step runs again. -/
+def mergeHoldWords (pr : PullRequest) (why : String) : String :=
+  s!"Do not merge pull request {prName pr.repo pr.number} now: {why}."
+
 /-! ## The round -/
 
 def codeOnItsWay (pr : PullRequest) : Bool :=
   pr.pushes.any fun p => p.sha != noCommit && (p.before == "" || p.before == pr.head)
 
-def approvalStands (pr : PullRequest) (reviewed : String) : Bool :=
-  reviewed != "" && reviewed == pr.head && !codeOnItsWay pr
+/-- S3 (INFRA-3570 R13, R27, design row 12): the approval of `reviewed` is carried to the pull request's head, the end
+of a chain of forward merges from it, and stands there. -/
+def carriedTo (pr : PullRequest) (reviewed : String) : Bool :=
+  pr.approval.head == reviewed && pr.approval.state == "" && pr.approval.«at» == pr.head
 
+/-- S3: the approval of `reviewed` ended (INFRA-3570 R13: "It ends at a force-push or a rebase, a change of the base
+branch, a dismissal or a request for changes, and a commit by the agent that approved"). -/
+def approvalEnded (pr : PullRequest) (reviewed : String) : Bool :=
+  pr.approval.head == reviewed && pr.approval.state == ApprovalEnded
+
+/-- S3: the approval of `reviewed` waits for the comparison of the forward merge to the pull request's head (R13:
+"The approval reads pending while the comparison of a forward merge runs"). -/
+def approvalPending (pr : PullRequest) (reviewed : String) : Bool :=
+  pr.approval.head == reviewed && pr.approval.state == ApprovalPending && pr.approval.«at» == pr.head
+
+/-- An approval of `reviewed` stands at the pull request's head: it approves that head, or since S3 it is carried
+there (`carriedTo`), it did not end, and no push is on its way. -/
+def approvalStands (pr : PullRequest) (reviewed : String) : Bool :=
+  reviewed != "" && !approvalEnded pr reviewed && (reviewed == pr.head || carriedTo pr reviewed) && !codeOnItsWay pr
+
+/-- An approval of `reviewed` is set aside where it does not stand, no push is on its way, and since S3 no comparison
+of a forward merge to the head is on its way (`approvalPending`, R13). -/
 def approvalSetAside (pr : PullRequest) (reviewed : String) : Bool :=
-  reviewed != "" && !approvalStands pr reviewed && !codeOnItsWay pr
+  reviewed != "" && !approvalStands pr reviewed && !codeOnItsWay pr && !approvalPending pr reviewed
 
 def conflictRound (pr : PullRequest) : Bool :=
   pr.conflictingHead != "" && pr.conflictingHead == pr.head
@@ -196,8 +235,17 @@ def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option
 round, and the task's own pull request merges in its round, draft or not (LEGION, 2026-12-17 23:05Z). -/
 def mergesInRound (pr : PullRequest) (own : Bool) : Bool := !pr.draft || own
 
+/-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the review step of `t` runs again in place at its merge: `t` stands at its
+merge and the first of its stale places is its review step's. -/
+def reviewRerun (t : Task) : Bool :=
+  standing t == Merging && t.reruns.head? == some (rolePlace t Reviewer)
+
+/-- The round of `t` stands: at its review step, or since S3 at its review step's rerun at its merge. -/
+def roundStands (t : Task) : Bool :=
+  standing t == Reviewing || reviewRerun t
+
 def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
-  if standing t != Reviewing then
+  if !roundStands t then
     return default
   let mut own : Option PullRequest := none
   if s.pullRequest.state != "" then
@@ -316,19 +364,31 @@ def deferredFor (row : Row) (pr : PullRequest) : Bool :=
   pr.state == PullRequestOpen && waiting.repo == pr.repo && waiting.number == pr.number && waiting.head == pr.head &&
     waiting.record == row.record && waiting.version == row.version
 
+/-- The row with no deferred technical read. A decision left with no review is no decision; since S3 it keeps its
+told marks of the stuck causes (N2). -/
 def withoutDeferred (row : Row) : Row := Id.run do
   let mut d := row.decision
   d := { d with deferred := default }
   if d.refused == "" && d.state == "" then
-    d := default
+    d := { (default : ReviewDecision) with stuck := d.stuck }
   return { row with decision := d }
+
+/-- The round of `t` waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570 spec v109, R27, "The wait on GitHub"): a
+report at a conflicting head defers its notice to GitHub's merge state (the core's rule 17), or an approval of a pull
+request of the round waits on its merge state. -/
+def roundWaits (s : State) (t : Task) : Bool :=
+  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+  roundStands t &&
+    (s.pullRequest.state != "" && deferredFor row s.pullRequest ||
+     s.pullRequest.state != "" && roundWaitsOnMergeState row.decision s.pullRequest ||
+     worksLinks t && s.linked.any fun pr => pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr)
 
 def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   if d.toldHead != head then []
   else if d.told.length == 0 && d.toldState != "" then [{ state := d.toldState, hold := "" }]
   else d.told
 
-def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) : Stepping := Id.run do
+def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
   let mut st := st
   let mut row := row
   let mut d := row.decision
@@ -355,7 +415,7 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) : Ste
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion, why := r.reason } }).2
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason } }).2
   return st
 
 /-! ## What a round attests -/
@@ -427,7 +487,7 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
 
 It writes only evidence; what a rejection that returns nothing tells the reviewer is `rejectionTell`. -/
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
-  if onMainByOwnPullRequest t then
+  if onMain t then
     return (false, st)
   if implements t then
     return (true, st)
@@ -464,7 +524,7 @@ of 2026-12-17 22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request me
 rejection fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
 rejection where `t`'s own row holds no decision tells that it names no task; anything else tells nothing. -/
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
-  if onMainByOwnPullRequest t then
+  if onMain t then
     return some (ToldFailureOnMain, [t.id])
   if implements t then
     return none
@@ -490,5 +550,41 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Steppin
     tellReviewerOnce st t row other kind fun pull head =>
       if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
+
+/-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the
+route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/
+def roundWords (task : String) (place : Int64) : String :=
+  s!"task {task}'s review round at place {place} has answered nothing: no task moved and none returned. " ++
+    "Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " ++
+    "The architect is told if the round stays open."
+
+/-- The round effect of task `t`'s review whose completion `worked` records: the reviewer's claim, its task, place and
+entry, and the words to the reviewer. -/
+def roundEffect (t : Task) (worked : StepRecord) : Effect :=
+  { (default : Effect) with
+    kind := EffectRound
+    owe := { (default : Owe) with claim := worked.claim, role := Reviewer, task := t.id, place := t.«at»,
+                                  phase := Reviewing, entry := worked.entry }
+    message := { «to» := worked.claim, role := Reviewer, body := roundWords t.id t.«at» } }
+
+/-- The task at `ti` of `st` runs, waits for nothing, and is owed to no one. -/
+def roundDue (st : Stepping) (ti : Nat) : Bool :=
+  let t := st.s.tasks.getD ti default
+  t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
+
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+nothing, its task running at its review, waiting for nothing and owed to no one, emits the round effect
+(`roundEffect`); the composed route opens an obligation on it to tell the reviewer, the architect told at its deadline.
+`settleRound` calls it at each exit that moves no task, through `roundOpens`. Where the round waits on GitHub
+(`roundWaits`), the effect names R7's row "a review round waits on GitHub's merge state" as its work limit
+(`Core.ReviewWaitBound`, 30 minutes): LEGION 2026-12-18 07:39Z made the round the one obligation of a waiting round, and
+N1's own obligation went. -/
+def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+  if roundDue st ti then
+    let t := st.s.tasks.getD ti default
+    let f := roundEffect t worked
+    (emit st (if roundWaits st.s t then { f with «open» := { (default : Core.Open) with workLimit := Core.ReviewWaitBound } }
+              else f)).2
+  else st
 
 end Workflow

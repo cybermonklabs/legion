@@ -177,27 +177,35 @@ func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
 
-// onMainByOwnPullRequest says whether t's work is already on main, read only from its own pull
-// request having merged to main, whoever merged it: merged (PullState), and not into another issue's
-// branch (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105).
+// onMainByOwnPullRequest says whether t's own pull request merged to main, whoever merged it: merged
+// (PullState), and not into another issue's branch (PullMergedIntoIssueBase), which is no merge of the
+// task's work (the spec's R24 at v105). It is one of the two ways onMain reads.
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
-// revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main by its own pull request (onMainByOwnPullRequest: a merge into
-// another issue's branch leaves it revocable).
-func revocable(t Task) bool {
-	return stepsPassed(t) && !onMainByOwnPullRequest(t)
+// onMain says whether t's work is already on main, by either way R7 names: its own pull request merged
+// to main (onMainByOwnPullRequest), or its last passed head is an ancestor of the issue's base branch's
+// head (PassedHeadOnMain). It is the copy's onMain (Attest.lean; LEGION's decisions of 2026-12-18 00:51Z
+// and 03:00Z, INFRA-6532); every rule below that reads "on main" reads it.
+func onMain(t Task) bool {
+	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
 
-// standsOnMain says whether t's steps passed and its own pull request merged to main
-// (onMainByOwnPullRequest), whoever merged it. Its work is on main: no return can bring an input its
-// head lacks (revocable is false), and it holds no task that needs it nor the merge's gate
-// (inputDone), so the issue reaches verifying, whose checks raise a defect of main's. It is done only
-// as any task is, through finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+// revocable says whether a failure sends input t back to its last implementation step: its steps
+// passed and its work is not on main (onMain: a merge into another issue's branch leaves it
+// revocable).
+func revocable(t Task) bool {
+	return stepsPassed(t) && !onMain(t)
+}
+
+// standsOnMain says whether t's steps passed and its work is on main (onMain), whoever put it there.
+// No return can bring an input its head lacks (revocable is false), and it holds no task that needs it
+// nor the merge's gate (inputDone), so the issue reaches verifying, whose checks raise a defect of
+// main's. It is done only as any task is, through finishAttested (LEGION's decision of 2026-12-16
+// 22:42Z, INFRA-3570).
 func standsOnMain(t Task) bool {
-	return stepsPassed(t) && onMainByOwnPullRequest(t)
+	return stepsPassed(t) && onMain(t)
 }
 
 // inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
@@ -208,15 +216,15 @@ func inputDone(need Task) bool {
 
 // onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
 // settles on: the tasks the report names, or the one input of a failure that names none) and every
-// task it names is on main by its own pull request, an implementing task failed by its own tester or
-// reviewer included. Such a failure is main's: no return can take that work back, so the report is
-// refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
-// (INFRA-3570, (i)(a)): any failure that names only merged work is refused, whatever the evidence the
-// report would keep.
+// task it names is on main (onMain), an implementing task failed by its own tester or reviewer
+// included. Such a failure is main's: no return can take that work back, so the report is refused
+// (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570,
+// (i)(a)): any failure that names only merged work is refused, whatever the evidence the report would
+// keep.
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
-		return !onMainByOwnPullRequest(input)
+		return !onMain(input)
 	})
 }
 

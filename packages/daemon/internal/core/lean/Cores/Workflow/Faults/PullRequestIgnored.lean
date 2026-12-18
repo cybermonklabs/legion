@@ -37,7 +37,7 @@ theorem control :
 /-- `broken` does not meet doc.go:667-674: the copy meets it, the rule fixes the whole output, and the two differ at
 `synced`. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h =>
-  control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl)
+  control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl rfl)
 
 /-- info: 'Workflow.Faults.PullRequestIgnored.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms broken_other

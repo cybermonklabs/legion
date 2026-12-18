@@ -3256,6 +3256,21 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-18 00:51Z and 03:00Z, the copy's onMain: the same as merged_outside_stands, but c's own pull
+			// request is open and a person put its passed head on main by another route (PassedHeadOnMain). c's work
+			// is on main, so it stands: neither done nor returned. The comparison sees the field only where the codec
+			// writes it: with a false placeholder the copy returns c while Go keeps it.
+			name:   "on_main_outside_pull_request_stands",
+			start:  onMainOutsideHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a head on main by another route whose read lacks an input", effects[0])
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
+					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
+				}
+			},
+		},
+		{
 			// LEGION 22:53Z, the copy's merge_gate_lacking_returns: m merges and waits at the merge's gate, the read
 			// of its head lacking a: the gate stays shut and the settle returns m to its implementation step.
 			name:   "merge_gate_lacking_returns",
@@ -3394,6 +3409,14 @@ func lackingReadHead(pull string) workflow.State {
 	s := mergedUnreadHead()
 	s.Tasks[1].JoinedInputs = []workflow.Input{{Key: "head:c", Head: "head-c"}}
 	s.Tasks[1].PullState = pull
+	return s
+}
+
+// onMainOutsideHead: lackingReadHead with c's pull request open and c's passed head on main by another
+// route (PassedHeadOnMain), the case R7 calls "a person merged it outside Legion's merge".
+func onMainOutsideHead() workflow.State {
+	s := lackingReadHead(workflow.PullRequestOpen)
+	s.Tasks[1].PassedHeadOnMain = true
 	return s
 }
 

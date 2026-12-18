@@ -119,9 +119,9 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
 /-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
 whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
-merged to main (`onMainByOwnPullRequest`, a merge into another issue's branch is none) stands as on main, and its own
+merged to main (`onMain`, a merge into another issue's branch is none) stands as on main, and its own
 pull request's event moves nothing. -/
-def StandsOnMain (T : Task) : Prop := onMainByOwnPullRequest T = true ∧ stepsPassed T = true
+def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
@@ -152,15 +152,20 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
-the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
+/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e` of the implementing
+gate's own (`cause` ""), the output is the whole output the rule gives `e`'s pull request event at `e`'s time
+(`PullRequestRules.outcome`). S3 widens the event to "a pull request of task T changed as the round reads it"
+(`plan-one-decider-runner.md`, 1.4 row 3; LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606):
+an event with a cause is the round's (`roundEvent`, `pull_request_round_event`), whose guarantees `Round.lean` states. -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → e.pullRequest.cause = "" →
+    stepFn s e = outcome s e.«at» e.pullRequest
 
 /-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
-    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest) : f s e = g s e :=
-  (hf s e hk).trans (hg s e hk).symm
+    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause = "") : f s e = g s e :=
+  (hf s e hk hc).trans (hg s e hk hc).symm
 
 /-! ## The copy meets the rule -/
 
@@ -264,12 +269,12 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
       simp only []
       generalize s.tasks.getD ti default = T
       by_cases hM : StandsOnMain T
-      · have hM' : (onMainByOwnPullRequest T && stepsPassed T) = true := by
+      · have hM' : (onMain T && stepsPassed T) = true := by
           simp only [Bool.and_eq_true]; exact hM
         simp only [hM', hM, ↓reduceIte, ite_self]
         rfl
-      have hM' : (onMainByOwnPullRequest T && stepsPassed T) = false := by
-        cases h1 : onMainByOwnPullRequest T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
+      have hM' : (onMain T && stepsPassed T) = false := by
+        cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
       simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
       simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]
@@ -346,11 +351,17 @@ end PullRequestRules
 
 /-- The copy's `step` meets doc.go:667-674. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
-  intro s e hk
+  intro s e hk hc
   have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
-    unfold step
-    simp [hk, EventPullRequest, EventReport, EventDelivered]
+    unfold step pullRequestStep
+    simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
   rw [h, PullRequestRules.pullRequestEvent_eq]
+
+/-- S3: the copy's `step` at a widened pull request event (a `cause`) is the round's `roundEvent`. -/
+theorem pull_request_round_event (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause ≠ "") : step s e = roundEvent s e.«at» e.pullRequest := by
+  unfold step pullRequestStep
+  simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 

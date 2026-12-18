@@ -9,9 +9,9 @@ LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose ow
 to close it. Two moves of the copy at `origin/infra-6532/s2-on-cutover` 324e7d84 broke it (MergedNeverBack's sites):
 
 - Site 1: the settle of the attestations rejoined a task that implements nothing, passed, whose join went stale, also
-  where its own pull request had merged to main (`settleOld`, the copy's loop at 324e7d84). `settle_moves`' chain
-  (`SettleChain`, which fixes the stepping a settle leaves, `chain_determines`) refuses it: the copy leaves the merged
-  task as it was.
+  where its own pull request had merged to main (`settleOld`: the copy's loop with 324e7d84's change, no task's own
+  pull request read; the rest follows the copy's current text). `settle_moves`' chain (`SettleChain`, which fixes the
+  stepping a settle leaves, `chain_determines`) refuses it: the copy leaves the merged task as it was.
 - Site 5: the task's own pull request event moved a passed task that stands before its line's end, its own pull request
   merged, into its retro hold, so it lost its pass (`movesMerged`: today's answer, the copy's answer with the task's own
   pull request not yet marked merged). `pull_request_event_rule` (`PullRequestEventRule`) refuses it: the rule gives
@@ -26,7 +26,7 @@ open Workflow SettleAttest
 
 /-! ## Site 1 -/
 
-/-- The copy's settle loop body at 324e7d84: no task's own pull request read. -/
+/-- The copy's settle loop body with 324e7d84's change: no task's own pull request read (`onMain`). -/
 def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -44,6 +44,8 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
+    return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -52,7 +54,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-/-- The copy's `settleAttestations` at 324e7d84. -/
+/-- The copy's `settleAttestations` over `bodyOld`. -/
 def settleOld (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodyOld (finishAttested st).s))
@@ -145,8 +147,8 @@ theorem refutes_settle :
 /-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   intro h
-  have h1 := h (passedBefore PullRequestMerged) prEvent rfl
-  have h2 := pull_request_event_rule (passedBefore PullRequestMerged) prEvent rfl
+  have h1 := h (passedBefore PullRequestMerged) prEvent rfl rfl
+  have h2 := pull_request_event_rule (passedBefore PullRequestMerged) prEvent rfl rfl
   have hp : movesMerged (passedBefore PullRequestMerged) prEvent = todayOut := by
     simp only [movesMerged, and_self, ↓reduceIte]
   rw [hp, ← h2] at h1

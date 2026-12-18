@@ -69,6 +69,8 @@ import Cores.Workflow.MergedRejectionRules
 import Cores.Workflow.Faults.MergedReturns
 import Cores.Workflow.Faults.MergedRejection
 import Cores.Workflow.Faults.MergedStands
+import Cores.Workflow.Faults.SilentRound
+import Cores.Workflow.Faults.OnMainOutside
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk
@@ -141,6 +143,26 @@ import Cores.Workflow.MergedNeverBackWalk
 import Cores.Workflow.MergedNeverBackReport
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.MergedSentBack
+import Cores.Workflow.Witnesses.Round
+import Cores.Workflow.Round
+import Cores.Workflow.Faults.RoundEarlierRun
+import Cores.Workflow.Faults.RoundMergeUnapproved
+import Cores.Workflow.Faults.RoundToldTwice
+import Cores.Workflow.Faults.RoundEndedWaits
+import Cores.Workflow.Faults.RoundMergedReturns
+import Cores.Workflow.MergeKept
+import Cores.Workflow.Faults.RoundRerunsDropped
+import Cores.Workflow.Faults.RoundTakeThrough
+import Cores.Workflow.Faults.RoundRejoinKeeps
+import Cores.Workflow.Faults.RoundInputKeeps
+import Cores.Workflow.Faults.RoundSettleSkips
+import Cores.Workflow.MergeProgress
+import Cores.Workflow.StepKeepsMerge
+import Cores.Workflow.Faults.StepLeavesMerge
+import Cores.Workflow.StaleGate
+import Cores.Workflow.Faults.StaleNarrowed
+import Cores.Workflow.Faults.StaleBroad
+import Cores.Workflow.Faults.StaleReviewerDropped
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

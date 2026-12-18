@@ -78,7 +78,7 @@ theorem open_notice_breaks_workflow_obligation_created : ¬ WorkflowCreated open
   intro h
   obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp pass_notice_made
   obtain ⟨⟨-, -, -, hw, -⟩, -⟩ := (h defaultLimits opening passed).2.2.1 inv_empty passNotice x hx rfl
-  rcases hw with ⟨hk, -⟩ | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  rcases hw with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> exact absurd hk (by decide)
 
 /-- Control: on the planner's pass the copy makes the implementer's step entry alone, and
 `openNotice` makes it and the notice entry beside it. -/

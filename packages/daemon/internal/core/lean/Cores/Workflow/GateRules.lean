@@ -74,12 +74,12 @@ instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instan
 
 /-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
 (`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
-main (`onMainByOwnPullRequest`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
+main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
 and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
 current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
 each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMainByOwnPullRequest t = true ∨ AttestationComplete s t)
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -184,7 +184,7 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && !onMainByOwnPullRequest t && ready &&
+  if !implements t && !onMain t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t then
     return .yield (rejoinAttester st ti)
@@ -195,10 +195,12 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+  if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+    return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
@@ -247,14 +249,14 @@ def WorkRejected (s : State) (t : Task) : Prop :=
 request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570: such a task stands as on main and its gate opens on its
 own merge). -/
 def ReviewLets (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing → onMainByOwnPullRequest t = false →
+  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
 /-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
 2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready and no longer current, passed or running
 with no wait and an unblocked join. -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMainByOwnPullRequest t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ onMain t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
@@ -265,15 +267,16 @@ def WaitsSettled (s : State) (t : Task) : Prop :=
 /-- doc.go lines 657-658: such a task that implements nothing and whose own pull request did not merge to main (LEGION
 2026-12-17 22:52Z), its work failed or requested changes or its join no longer current. -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMainByOwnPullRequest t = false ∧ WaitsSettled s t ∧
+  implements t = false ∧ onMain t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ joinedCurrent s.tasks t = false)
 
 /-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
-own pull request merged to main. -/
+own pull request merged to main; since S3 not at its merge while a stale step still has to pass again there (LEGION
+2026-12-18 16:27Z, decision (b): the merge waits until every owed rerun passed again; A8). -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ onMainByOwnPullRequest t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
-    ReviewLets s t
+    ¬ (implements t = false ∧ onMain t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ReviewLets s t ∧ ¬ ((stepAt t t.«at»).1.phase = Merging ∧ t.reruns ≠ [])
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -286,10 +289,11 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. -/
+asked. Since LEGION's answer (a) of 2026-12-18 16:54Z the rejoin is a return out of wherever `t` stood, so it leaves its
+owed reruns behind (`reruns := []`, LEGION's Q2). -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1 }
+           joinAttempt := t.joinAttempt + 1, reruns := [] }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=
@@ -433,9 +437,9 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone q.tasks t &&
+    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent t && inputsDone q.tasks t &&
         joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMainByOwnPullRequest t = true ∨ AttestationComplete q t)) := by
+        (onMain t = true ∨ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete
       simp only [Bool.or_eq_true, Bool.and_eq_true]
@@ -447,8 +451,8 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
         · exact Or.inl h
         · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
     rw [hconj]
-    have hQ : (onMainByOwnPullRequest t = true ∨ AttestationComplete (queueAttestationRead F F.s t).s t) ↔
-        (onMainByOwnPullRequest t = true ∨ AttestationComplete F.s t) := by
+    have hQ : (onMain t = true ∨ AttestationComplete (queueAttestationRead F F.s t).s t) ↔
+        (onMain t = true ∨ AttestationComplete F.s t) := by
       rcases queue_state F F.s t with h | h
       · rw [h]
       · rw [h, complete_lastEffect]

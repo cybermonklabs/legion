@@ -281,7 +281,7 @@ standing, which found every input its attesters need, or its own pull request me
 its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the one case in which a
 merged pull request lets a task through the gate. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
-    onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = true ∨
+    onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
       ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
   ((gate_iff st ti).1 h).2.imp id readFound_of_complete
 

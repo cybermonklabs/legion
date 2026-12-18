@@ -50,7 +50,7 @@ needs are done (its read would be due), no read of its own current head stands, 
 the current generation (the runs `s` holds), and its own pull request did not merge to main. -/
 def Unread (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧
-    (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMainByOwnPullRequest t = false
+    (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false
 
 /-- LEGION's case of 2026-12-17 06:33Z: `t` is `Unread`, passed, and implements. -/
 def UnreadCase (s : State) (t : Task) : Prop :=
@@ -134,12 +134,12 @@ theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := 
 task's own head's read stands and lacks an input, its own pull request did not merge to main, and it passed or waits
 for attestation at the merge's gate (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z; "to main", the spec's v105). -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The return cases the decisions add (06:33Z passed, 08:05Z at the merge's gate), as the copy reads them. -/
 def unreadCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     implements t && unreadable s t
 
@@ -164,7 +164,7 @@ theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackin
   generalize readLacksInput s t = r
   generalize unreadable s t = u
   generalize implements t = i
-  generalize onMainByOwnPullRequest t = m
+  generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   revert a l r u i m p g
@@ -211,7 +211,7 @@ holds no task, as it counts as done for every task that needs it and for the mer
 on main (LEGION's decision of 2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/
 theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hm : onMainByOwnPullRequest (st.s.tasks.getD j default) = true)
+    (hm : onMain (st.s.tasks.getD j default) = true)
     (ho : ownHeadCovered (st.s.tasks.getD j default) = false) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧

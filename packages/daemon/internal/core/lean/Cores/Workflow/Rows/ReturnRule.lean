@@ -186,7 +186,8 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
            simp only [hmo]
            try simp only [count_ite', count_mk]
            first | omega | (split <;> omega))
-        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm) (hr _ _ _ _ _ _ _ _ _)
+        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm)
+            (Nat.lt_of_lt_of_le (hr _ _ _ _ _ _ _ _ _) (count_afterEntry_ge _ _ _ _))
 
 /-! ## The theorem -/
 

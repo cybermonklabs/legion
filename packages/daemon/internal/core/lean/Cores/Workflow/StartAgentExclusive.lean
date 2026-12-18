@@ -223,7 +223,7 @@ theorem find?_put {l : List AgentOccupant} {v : AgentOccupant} {p : AgentOccupan
       apply hp
       have := byTask_eq.1 heq
       rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at this
-    rw [List.set_eq_take_append_cons_drop, if_pos hi]
+    rw [List.set_eq_take_append_cons_drop, ite_eq_left hi]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
     rw [List.find?_append, List.find?_append, List.find?_cons, List.find?_cons, hv, hli]
 
@@ -389,12 +389,12 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   · rename_i hg
     have hg' : (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [if_pos hg']
+    rw [ite_eq_left hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
   · rename_i hg
     have hg' : ¬ (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [if_neg hg']
+    rw [ite_eq_right hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-! ## A free hand-off reads every occupant -/
@@ -412,7 +412,7 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
   · exfalso
     have hR : RunsUnder s t.id i := by
       unfold RunsUnder
-      rw [if_pos hk]
+      rw [ite_eq_left hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
     have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
