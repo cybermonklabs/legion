@@ -198,13 +198,14 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		record.stateRows = storeCount(t, s, "SELECT count() FROM events.legion_state_events FINAL WHERE project = "+clickHouseString(project))
 	}
 	before := streamCountOn(t, s.JS, subjects)
+	var sequence uint64
 	switch publish.Route {
 	case "listener-publish":
 		record.duplicate, record.stamped = l.publish(t, publish)
 	case "github-webhook":
 		record.duplicate = l.deliver(t, publish, len(subjects))
 	case "github-workflow-job":
-		record.ciResult = l.deliverWorkflowJob(t, publish)
+		record.ciResult, sequence = l.deliverWorkflowJob(t, publish)
 		record.duplicate = record.ciResult == "duplicate"
 	default:
 		t.Fatalf("%s: the listener serves no route %s", publish.Path, publish.Route)
@@ -213,9 +214,14 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 	var sent telemetrytest.Sent
 	for _, subject := range subjects {
 		sent.Stored += int(after[subject] - before[subject])
+		// A repository's workflow_job deliveries share one subject, so the CI lane's copy is the
+		// one at the sequence its line names: for a duplicate, the copy the stream already held.
 		held, err := s.JS.GetLastMsg(streamOf(subject), subject)
+		if sequence != 0 {
+			held, err = s.JS.GetMsg(streamOf(subject), sequence)
+		}
 		if err != nil {
-			t.Fatalf("%s: read back the last message on %s: %v", record.path, subject, err)
+			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last): %v", record.path, subject, sequence, err)
 		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(held.Data, &envelope); err != nil {
@@ -392,26 +398,32 @@ var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)
 
 // deliverWorkflowJob posts a github-workflow-job publish to the listener's GitHub route as GitHub
 // sends it, its body as sent (telemetrytest.Publish.WorkflowJobBody), signed, and answers the CI
-// lane's result for the delivery, read from its line. The route answers "ok" alone.
-func (l *listenerSender) deliverWorkflowJob(t testing.TB, publish telemetrytest.Publish) string {
+// lane's result for the delivery and the stream sequence of the copy it stored or found, read
+// from its line. The route answers "ok" alone.
+func (l *listenerSender) deliverWorkflowJob(t testing.TB, publish telemetrytest.Publish) (string, uint64) {
 	t.Helper()
 	body, err := publish.WorkflowJobBody()
 	if err != nil {
 		t.Fatalf("%s: %v", publish.Path, err)
 	}
 	mark := l.postGitHub(t, publish.Path, contracts.GithubWorkflowJob, publish.Delivery, body)
-	result := testwait.Until(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() (string, bool) {
+	line := testwait.Until(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() ([]string, bool) {
 		for line := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
 			if match := ciLaneLine.FindStringSubmatch(line); match != nil && match[2] == publish.Delivery {
-				return match[1], true
+				return match, true
 			}
 		}
-		return "", false
+		return nil, false
 	})
+	result := line[1]
+	sequence, err := strconv.ParseUint(line[4], 10, 64)
+	if err != nil || sequence == 0 {
+		t.Fatalf("%s: the CI lane's line names sequence %q: %v", publish.Path, line[4], err)
+	}
 	if result == "marker" && publish.Marker == "" || result == "stored" && publish.Marker != "" {
 		t.Errorf("%s: the CI lane %s the delivery of %d bytes, and the case says marker %q", publish.Path, result, len(body), publish.Marker)
 	}
-	return result
+	return result, sequence
 }
 
 // githubWebhookSecret is the secret githubWebhookEnv gives the listener's GitHub route.
@@ -550,10 +562,18 @@ func requireCIStreamAsFound(t *testing.T, listener *listenerProcess) {
 	var differences []string
 	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
 		if strings.Contains(line, "the listener uses it as the hub holds it") {
-			differences = append(differences, strings.TrimSpace(line))
+			// The listener writes JSON lines; the message alone is logged, so a log collector that
+			// parses a JSON line keeps this one as text.
+			var record struct {
+				Msg string `json:"msg"`
+			}
+			if json.Unmarshal([]byte(line), &record) != nil || record.Msg == "" {
+				record.Msg = strings.TrimSpace(line)
+			}
+			differences = append(differences, record.Msg)
 		}
 	}
-	t.Logf("the listener logged %q; the ways the CI stream it found differs from its topology row:\n%s", on, strings.Join(differences, "\n"))
+	t.Logf("the listener logged %q; the ways the CI stream it found differs from its topology row: %q", on, differences)
 	if len(differences) == 0 {
 		t.Errorf("the listener logged no way the CI stream differs from its row, though the store's single server holds one copy of the row's three: its check of the stream was not read")
 	}
