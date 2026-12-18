@@ -663,6 +663,23 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **Board moves between equal neighbours.**
+  Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
+  this build registers 1 (`processes.RankLockOrder`).
+  A move between two neighbours of one rank, in any projects, rewrites the run of that rank from the second neighbour on, so it takes the owner locks of the run and only then tries the board rank key of each project it rewrites (`boardrank.TryRankKeys`);
+  where one is held it rolls back, waits for that key alone in a transaction of its own (`boardrank.WaitKey`) and starts again.
+  It never waits for a rank key while it holds an owner lock, so it forms no cycle with a writer of either build, which takes its own project's rank lock before its owner locks.
+  It reads the run's new ranks under those locks (`boardrank.Allocate`) and writes them in the PATCH's write phase, just before the issue's own update (`boardrank.WriteRun`), so its transaction holds no transaction id through the close's document work, a session's write advice or the external-link read.
+  A move that names one neighbour also takes the owner lock of the issue on that neighbour's other side, where it lands (`boardrank.Plan.Owners`), so a move rewriting that issue at the same time finishes first;
+  where another issue stands there under its locks, it plans again (`boardrank.ErrPlanChanged`), and a move whose place changed three times under it answers 409 RANK_CONTENDED and changes nothing.
+  A process with no registration row, or a row at 0, counts as an earlier build.
+  While such a process is live (`processes.EarlierRankLockOrder`, over `processes.LiveWindow`), a move between equal neighbours answers 409 RANK_CONTENDED before it takes any lock and changes nothing;
+  every other move, and every create, takes the rank lock as before.
+  Admission writes the row in the same statement as `server_processes`, and deregistration and prune delete both in one statement;
+  the table has no foreign key, so its migration takes no lock on `server_processes`.
+  `twobuild_ranks_across_projects_test.go` (tag `twobuild`) holds this beside the rank-first release, legion-envoy-v35.129.0 (`RANK_FIRST_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which takes its project's rank lock before its owner locks:
+  its move holding that lock while this build's equal move is refused before any lock, two equal moves of this build whose runs cross two projects, and that release starting, or serving with a lapsed row, while an equal move holds one owner lock and waits for another, each with no deadlock in either build's log.
+
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.

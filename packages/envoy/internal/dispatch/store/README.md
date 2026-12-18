@@ -148,7 +148,7 @@ Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE I
 The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
 It refuses a UNIQUE build.
 `graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
-The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql) and [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
+The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
