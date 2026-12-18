@@ -14,6 +14,7 @@ import {
   holdFirstRequest,
   openSpec,
   paste,
+  pickVersion,
   typeAtEnd,
 } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -254,7 +255,7 @@ test("a linked picture written through the documents API opens its link, a linke
 
     // A past version is the read-only view, which opens a link on a plain click: the web picture's,
     // and the link around the picture that failed.
-    await page.getByRole("combobox", { name: "Version" }).selectOption(String(written));
+    await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
     const pastPicture = versionView.getByRole("img", { name: "build status" });
     await expectLoaded(pastPicture);
@@ -329,7 +330,7 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
 
     // So does a plain click in a past version.
     await openSpec(page, issue.key, "Below the picture.");
-    await page.getByRole("combobox", { name: "Version" }).selectOption(String(written));
+    await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
     const pastPicture = versionView.getByRole("img", { name: "other badge" });
     await expectLoaded(pastPicture);
@@ -435,7 +436,7 @@ test("a picture with no link, and one linked to javascript:, have no link to fol
 
     await openSpec(page, issue.key, "Below the pictures.");
     await expectNothingToFollow(documentEditor(page));
-    await page.getByRole("combobox", { name: "Version" }).selectOption(String(written));
+    await pickVersion(page, written);
     await expectNothingToFollow(page.getByTestId("version-view"));
     await page.goto(`/issues/${issue.key}/conversation`);
     const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
