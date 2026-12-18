@@ -34,10 +34,24 @@ export const BOARD_MARKS: readonly string[] = ["board-card", "board-empty"];
 /** A page that draws an error in place of the issue: its paint is the first screen by itself. */
 export const PAGE_ERROR_MARK = "issue-page-error";
 
-/** The page's latest trusted press, and the address it was made on. */
-let latestPress: { at: number; path: string } | undefined;
-/** The page's latest start of a first load, and its answer; none before the page's first. */
-let lastStart: { at: number; path: string; trigger: FirstLoadTrigger } | undefined;
+/** A trusted press: when, the address it was made on, and the address it moved the page to. That
+ *  is unknown (`undefined`) while the press's own task runs, and `null` where the address had not
+ *  moved by that task's end: React Router changes history in the press's handler, as
+ *  `holdRoutePress` in `lib/browser-timings.ts` reads it. */
+interface Press {
+  readonly at: number;
+  readonly from: string;
+  to: string | null | undefined;
+}
+
+/** The page's latest press. */
+let latestPress: Press | undefined;
+/** The latest start a load took, and when; none before the page's first. */
+let lastTaken: { at: number; path: string; trigger: FirstLoadTrigger } | undefined;
+/** A load its view stopped in this task, which leaves once the task's microtasks run unless the
+ *  same view starts it again first: React's StrictMode stops a mount's effect and runs it again
+ *  at once, in development (`main.tsx`). */
+let stopping: { key: string; resumed: boolean; stop: () => void } | undefined;
 let observingPresses = false;
 /** Each load still open, by what stops it without sending: `resetFirstLoads` runs them. */
 const openLoads = new Set<() => void>();
@@ -49,42 +63,75 @@ export function observeFirstLoadPresses(): void {
   if (observingPresses) return;
   observingPresses = true;
   const take = (event: Event) => {
-    if (event.isTrusted) latestPress = { at: event.timeStamp, path: location.pathname };
+    if (!event.isTrusted) return;
+    const press: Press = { at: event.timeStamp, from: location.pathname, to: undefined };
+    latestPress = press;
+    window.setTimeout(() => {
+      press.to = location.pathname === press.from ? null : location.pathname;
+    }, 0);
   };
   window.addEventListener("click", take, true);
   window.addEventListener("keydown", take, true);
-  // A history move has changed the address by the time its event runs: it moved the view.
+  // A history move has changed the address by the time its event runs.
   window.addEventListener("popstate", (event) => {
-    latestPress = { at: event.timeStamp, path: "" };
+    latestPress = { at: event.timeStamp, from: "", to: location.pathname };
   });
+}
+
+/** The address `press` moved the page to, or null where it moved none: while its task runs, the
+ *  address the page is at now where that is not the one it was made on. */
+function movedTo(press: Press): string | null {
+  if (press.to !== undefined) return press.to;
+  return location.pathname === press.from ? null : location.pathname;
+}
+
+/** The time of the press being handled now, for a view it opens without moving the address (the
+ *  Board, from the List's view control); undefined outside a trusted press's own task. */
+export function pressNow(): number | undefined {
+  const press = latestPress;
+  return press !== undefined && press.to === undefined ? press.at : undefined;
+}
+
+/** How the view at an address was reached, beside the presses `firstLoadTrigger` reads itself. */
+export interface FirstLoadReach {
+  /** The press that opened the view without moving the address (`pressNow`). */
+  readonly opening?: number;
+  /** The router pushed the address (react-router's PUSH): it is not the one the page loaded. */
+  readonly pushed?: boolean;
 }
 
 /**
  * Where the first load of the view at `path` starts, by the rule the page's visit timings follow
- * (`visitStart` in `lib/browser-timings.ts`): a load a press moved to, from that press; the page's
- * first load otherwise from the navigation, whatever was pressed on its own address during its
- * boot; any other, from now. A press moved the view when it came after the page's previous load
- * started (any press, before the page's first: a view that records nothing, such as the List or
- * the Inbox, may have drawn before it) and was made on another address, or, with
- * `pressOnSamePath`, on any address (the Board, which a press opens from the List without moving
- * the address).
+ * (`visitStart` in `lib/browser-timings.ts`): from the press that moved the page to `path`, or that
+ * opened the view on it (`reach.opening`), where no load has taken a start since that press; the
+ * page's first load otherwise from the navigation, unless the router pushed its address; any
+ * other, from now. A press that moved the page nowhere, or somewhere else, starts no load, however
+ * long the page waits for its next one. Each call takes a start, so a press starts one load at
+ * most: an address that changed with neither the tab nor the issue spends its press, and a later
+ * tab change on it starts from then. React runs an effect twice in development: a call for the
+ * same address within `SAME_LOAD_MS` takes the start the first took, unless a press since moved
+ * the page there or opened the view.
  */
-export function firstLoadTrigger(path: string, pressOnSamePath = false): FirstLoadTrigger {
+export function firstLoadTrigger(path: string, reach: FirstLoadReach = {}): FirstLoadTrigger {
   const now = performance.now();
-  const previous = lastStart;
-  if (previous !== undefined && previous.path === path && now - previous.at < SAME_LOAD_MS) {
+  const previous = lastTaken;
+  const press = latestPress;
+  const pressAt =
+    reach.opening ?? (press !== undefined && movedTo(press) === path ? press.at : undefined);
+  const pressed =
+    pressAt !== undefined && (previous === undefined || pressAt > previous.at)
+      ? pressAt
+      : undefined;
+  if (pressed === undefined && previous?.path === path && now - previous.at < SAME_LOAD_MS) {
     return previous.trigger;
   }
-  const press = latestPress;
   const trigger: FirstLoadTrigger =
-    press !== undefined &&
-    (previous === undefined || press.at > previous.at) &&
-    (pressOnSamePath || press.path !== path)
-      ? { kind: "press", timeStamp: press.at }
-      : previous === undefined
+    pressed !== undefined
+      ? { kind: "press", timeStamp: pressed }
+      : previous === undefined && reach.pushed !== true
         ? { kind: "navigation" }
         : { kind: "push", timeStamp: now };
-  lastStart = { at: now, path, trigger };
+  lastTaken = { at: now, path, trigger };
   return trigger;
 }
 
@@ -93,7 +140,8 @@ export function firstLoadTrigger(path: string, pressOnSamePath = false): FirstLo
 export function resetFirstLoads(): void {
   for (const abort of [...openLoads]) abort();
   latestPress = undefined;
-  lastStart = undefined;
+  lastTaken = undefined;
+  stopping = undefined;
 }
 
 interface Paint extends ElementPaint {
@@ -120,10 +168,19 @@ function inActivePanel(element: Element): boolean {
  * the record waits for it until the cap. Where the browser has no Element Timing, or the page was
  * hidden during the load and so painted nothing, no first screen can be read: the record ends with
  * its reads and says so (`first_screen_readable: false`). A load the reader leaves, by the answer
- * or by leaving the page, is sent as `ended: "left"`. The record is written as a
+ * or by leaving the page, is sent as `ended: "left"`: by the answer once the task's microtasks
+ * have run, since a start of the same view from the same start in that task is StrictMode's
+ * second run of the effect, and goes on with the load. The record is written as a
  * `performance.mark` always, and sent to RUM where RUM tracks.
  */
 export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): () => void {
+  const key = JSON.stringify([view, trigger]);
+  if (stopping?.key === key) {
+    stopping.resumed = true;
+    const { stop } = stopping;
+    stopping = undefined;
+    return stop;
+  }
   const start = trigger.kind === "navigation" ? 0 : trigger.timeStamp;
   const begun = performance.now();
   const elementTiming =
@@ -257,7 +314,14 @@ export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): 
   window.addEventListener("pagehide", leave);
   openLoads.add(close);
   timer = setTimeout(check, CHECK_MS);
-  return () => {
-    if (openLoads.has(close)) leave();
+  const stop = () => {
+    if (!openLoads.has(close)) return;
+    const held = { key, resumed: false, stop };
+    stopping = held;
+    queueMicrotask(() => {
+      if (stopping === held) stopping = undefined;
+      if (!held.resumed && openLoads.has(close)) leave();
+    });
   };
+  return stop;
 }

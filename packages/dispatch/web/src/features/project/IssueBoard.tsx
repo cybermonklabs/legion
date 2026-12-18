@@ -14,7 +14,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, NavigationType, useNavigationType } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
@@ -398,16 +398,16 @@ function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element |
  * as the board is mounted.
  */
 export function IssueBoard({
-  openedFromList = false,
+  openedBy,
   project,
   showEdges = false,
   lanes = false,
 }: {
-  /** The reader opened the Board from the List on this page, by its button or `v`: a press that
-   *  moved the view without moving the address, so the Board's first load starts at it. A Board
-   *  the page opened on starts at the navigation, or at a press on another address
-   *  (`firstLoadTrigger`). */
-  openedFromList?: boolean;
+  /** The time of the press that opened the Board from the List on this page, by its button or
+   *  `v` (`pressNow`): it moved the view without moving the address, so the Board's first load
+   *  starts at it where no load has started since. A Board the page opened on starts at the
+   *  navigation, or at a press that moved the page to its address (`firstLoadTrigger`). */
+  openedBy?: number;
   project: string;
   /** Render Icebox and Done as full columns instead of collapsed rails. */
   showEdges?: boolean;
@@ -504,9 +504,14 @@ export function IssueBoard({
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
+  const pushed = useNavigationType() === NavigationType.Push;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the Board's mount is the trigger (`ProjectPage` keys it by its project); its lanes, opening press and address are read as they stand
   useEffect(
     () =>
-      startFirstLoad({ kind: "board", lanes, project }, firstLoadTrigger(pathname, openedFromList)),
+      startFirstLoad(
+        { kind: "board", lanes, project },
+        firstLoadTrigger(pathname, { opening: openedBy, pushed })
+      ),
     []
   );
   useEffect(() => {

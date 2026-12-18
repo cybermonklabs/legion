@@ -11,6 +11,7 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
@@ -63,11 +64,12 @@ export function ProjectPage(): ReactNode {
     (stored) => (stored === "board" ? "board" : "list"),
     (view) => view
   );
-  // Whether the reader picked the view on this page: a Board picked from the List starts its
-  // first load at that press, which moved the view and not the address (`IssueBoard`).
-  const [viewPicked, setViewPicked] = useState(false);
+  // The press that opened the Board from the List, if one did: the Board's first load starts at
+  // it, as it moved the view and not the address (`IssueBoard`). Every other pick clears it, so a
+  // Board that a preference set in another browser tab opens takes no earlier press.
+  const [boardPress, setBoardPress] = useState<number | undefined>(undefined);
   const pickView = (view: IssueView) => {
-    setViewPicked(true);
+    setBoardPress(view === "board" && issueView !== "board" ? pressNow() : undefined);
     setIssueView(view);
   };
   const [showEdges, setShowEdges] = useUserPreference(
@@ -304,7 +306,7 @@ export function ProjectPage(): ReactNode {
             <IssueBoard
               key={route.project}
               lanes={lanes}
-              openedFromList={viewPicked}
+              openedBy={boardPress}
               project={route.project}
               showEdges={showEdges}
             />

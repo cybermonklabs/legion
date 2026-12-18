@@ -10,7 +10,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import {
+  Navigate,
+  NavigationType,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 
 import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
@@ -322,19 +328,28 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // among them. The record itself starts once the issue's read has answered, as the tab is only
   // known then (a document's address names Spec or Artifacts by the issue's documents). A change
   // of tab or issue stops the record before and starts the next; an address replaced on the same
-  // tab keeps it.
+  // tab keeps it, and spends the start read for that address, so a later change of tab with no
+  // change of address starts from then.
   const { pathname } = usePageAddress();
+  const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   useEffect(() => {
-    loadTrigger.current = firstLoadTrigger(pathname);
-  }, [pathname]);
+    loadTrigger.current = firstLoadTrigger(pathname, { pushed });
+  }, [pathname, pushed]);
   const answered = issue.data !== undefined || issue.isError;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
     const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
     loadTrigger.current = undefined;
     return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
   }, [answered, route.key, activeTab]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
+  useEffect(() => {
+    // After the effect above: an address the issue's answer met that started no record spends
+    // its start.
+    if (answered) loadTrigger.current = undefined;
+  }, [answered, pathname]);
   // Keep the margin's opening reads with the document while this page still waits to mount it:
   // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
   // error or an item landing has no document to wait for.

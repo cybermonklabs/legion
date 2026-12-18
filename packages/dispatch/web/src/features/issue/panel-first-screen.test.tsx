@@ -282,7 +282,7 @@ function renderTab(
       callbacks.onSynced();
     }
   };
-  return { sync, view };
+  return { queryClient, sync, view };
 }
 
 const cases = ISSUE_TABS.flatMap((tab) => [
@@ -398,6 +398,58 @@ test("the spec's own document address starts one record, of Spec", async () => {
   } finally {
     view.unmount();
     started.mockRestore();
+  }
+});
+
+// An address replaced on the same tab keeps the record, and spends the start read for it: a later
+// change of tab with no change of address starts from that change, not from the replace.
+test("a tab change with no address change, after a replace on the same tab, starts from the change", async () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  // The clock is moved on by hand: a start taken again for the same address within 100 ms is
+  // React's second run of an effect (`SAME_LOAD_MS` in `lib/first-load.ts`).
+  const realNow = performance.now.bind(performance);
+  let skipped = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
+  const navigator: { current?: NavigateFunction } = {};
+  const { queryClient, sync, view } = renderTab("spec", true, navigator);
+  const startsOf = (tab: string) =>
+    started.mock.calls.filter(([load]) => load.kind === "issue" && load.tab === tab);
+  try {
+    await waitFor(() => expect(startsOf("spec")).toHaveLength(1));
+    // The spec's own document address draws Spec too, so the record goes on.
+    act(() => navigator.current?.(`/issues/CORE-1/artifacts/${SPEC.slug}`, { replace: true }));
+    expect(startsOf("spec")).toHaveLength(1);
+    skipped = 1_000;
+    // The document at the address is no longer the spec: the same address draws Artifacts.
+    const changed = performance.now();
+    act(() =>
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (issue) =>
+        issue === undefined
+          ? issue
+          : {
+              ...issue,
+              artifacts: (issue.artifacts ?? []).map((artifact) =>
+                artifact.id === SPEC.id ? { ...artifact, primary: false } : artifact
+              ),
+            }
+      )
+    );
+    await waitFor(
+      () => {
+        sync();
+        expect(startsOf("artifacts")).toHaveLength(1);
+      },
+      { timeout: 10_000 }
+    );
+    const trigger = startsOf("artifacts")[0]?.[1];
+    expect(trigger?.kind).toBe("push");
+    expect(trigger?.kind === "push" ? trigger.timeStamp : Number.NaN).toBeGreaterThanOrEqual(
+      changed
+    );
+  } finally {
+    view.unmount();
+    started.mockRestore();
+    clock.mockRestore();
   }
 });
 

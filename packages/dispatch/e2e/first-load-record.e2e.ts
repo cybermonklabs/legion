@@ -196,12 +196,15 @@ test("with RUM off, presses start their loads, a document address records its ta
 
   // The new issue page draws no tab panel, so it records no tab's load. Leaving it for Settings
   // ends any record it had started as left, so one would be written by the time Settings draws.
+  // The page leaves once the issue has answered and drawn, so a record that starts then is seen
+  // too: its title names the issue only from that render.
   const outline = await asUser(browser, "alice");
   await withIssuePage(outline, "alice");
   const outlinePage = await outline.newPage();
   await outlinePage.setViewportSize({ height: 900, width: 1440 });
   await outlinePage.goto(`/issues/${seeded.issue}`);
   await expect(outlinePage.locator("[data-issue-page]")).toBeVisible();
+  await expect(outlinePage).toHaveTitle(`${seeded.issue} · ${issue.title} · Dispatch`);
   await openRail(outlinePage);
   await outlinePage
     .getByRole("navigation", { name: "Navigation" })
