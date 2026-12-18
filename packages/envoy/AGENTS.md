@@ -23,3 +23,6 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
   a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
+
+- Another server's words print through the redaction rule for remote text (`redact.Remote`): ordinary words print beside a clean address, and words the rule cannot read as clean do not, so they print as `redact.WordsNotReadable`.
+  A client reads an HTTP answer only through `redact.ReadAnswer` or `redact.StreamAnswer`, and holds another party's words in `redact.RemoteText`.
