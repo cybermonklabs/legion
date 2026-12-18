@@ -4,10 +4,12 @@ go_library(
     name = "tools",
     srcs = [
         "all.go",
+        "biome.go",
         "depcruise.go",
         "docker.go",
         "exec.go",
         "golangci.go",
+        "golangci_warm.go",
         "jsenv.go",
         "knip.go",
         "markdownlint.go",
@@ -32,12 +34,14 @@ go_test(
     name = "tools_test",
     srcs = [
         "all_test.go",
+        "biome_test.go",
         "depcruise_test.go",
         "docker_linux_test.go",
         "docker_unix_test.go",
         "env_test.go",
         "exec_linux_test.go",
         "exec_test.go",
+        "golangci_test.go",
         "knip_test.go",
         "markdownlint_test.go",
         "ryl_test.go",
@@ -54,6 +58,7 @@ go_test(
         anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//:.biome-quality.json",  # keep
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep

@@ -33,7 +33,7 @@ The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 16 ([legs from the selection](#legs-from-the-selection)).
 The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `quality`, `private-names`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`quality` holds the pull-request quality report, which no job needs; `pr-title` holds the text check alone, and `targets` neither produces nor waits for the report.
+`quality` holds the pull-request quality report, which `ci-ok` needs; `pr-title` holds the text check alone, and `targets` neither produces nor waits for the report.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
 The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) gives the required declarations.
@@ -351,7 +351,7 @@ The inventory holds every test file to a target and each `ci-inner` target to it
 
 A run whose group the queue no longer holds selects nothing: `targets`' step "Stop when the queue no longer holds this run's group" ends the job before the base and the selection ([the held check](group-held.md#a-group-the-queue-let-go)).
 Changelog-fragment warnings remain a nonblocking step of `targets`.
-The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to the `quality` job, not selection.
+The [quality report](ci-job-lint.md#the-quality-report), its Go and golangci-lint cache restore, Bun install, worktree, harness wait and artifact upload belong to the `quality` job, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
 `targets` uses `contents: read` alone; the `gate` job, before it on a pull request, holds `pull-requests: read` for its read of the pull request and `actions: write` for `cancel-runs.sh` alone, which cancels runs of its own pull request.
@@ -364,8 +364,8 @@ It runs on every route that starts every job, and on no dispatch that names a jo
 A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
-The `ci-ok` job needs every other ci.yaml job but `quality`, the advisory quality report, whose check no ruleset requires.
-Its `CI_OK_EXEMPT` names `quality` for the CI reading (ci-test-results' pinned `ci-reading-v23.py`), whose critical path judges every job but those the list names; a report that ended last would otherwise read as the run's path.
+The `ci-ok` job needs every other ci.yaml job, `quality` among them: on a pull request the quality report is a ratchet whose failure fails `ci-ok` ([the quality report](ci-job-lint.md#the-quality-report)), and on every other event its job is skipped by its own `if:`.
+Its `CI_OK_EXEMPT` is an empty list for the CI reading (ci-test-results' pinned `ci-reading-v23.py`), whose critical path judges every job but those the list names.
 Of `private-names` it reads the result only on the merge bot's staging dispatch; `daily-report` runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.

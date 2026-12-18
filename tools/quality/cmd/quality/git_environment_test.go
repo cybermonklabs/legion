@@ -27,8 +27,10 @@ func TestMainGuardsTheReportsGitCalls(t *testing.T) {
 		// Production report Git calls inherit its guarded process, not testgit.Env.
 		useTools(t, &fakeTool{name: census.ShellCheck})
 		failed, _, result, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
-		if err != nil || failed {
-			t.Fatalf("report under inherited overrides = failed %v, %v", failed, err)
+		// The fixture's one new finding fails the report; a report that read another repository
+		// would not hold it.
+		if err != nil || !failed {
+			t.Fatalf("report under inherited overrides = failed %v, %v; want failed for the fixture's new finding", failed, err)
 		}
 		if result.Base != os.Getenv("QUALITY_TEST_GIT_ENV_BASE") {
 			t.Fatalf("report read base %s from another repository", result.Base)

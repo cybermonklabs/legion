@@ -246,8 +246,9 @@ func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
 	}
 }
 
-// TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles: a PARTIAL row shows what it read, names
-// each file it did not, and makes the check neutral, never success and never failure.
+// TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles: a PARTIAL row shows what it read and names
+// each file it did not. A new finding in what it read fails the check; with none, the row makes
+// the check neutral, never success.
 func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	row := ranRow(census.Tsc, 1, 0, 0)
 	row.Status = run.StatusPartial
@@ -261,8 +262,12 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	if lineHolding(summary, "`scripts/loose.ts`") == "" {
 		t.Error("the summary does not name the file tsc did not read")
 	}
+	if !Failed(r) || Conclusion(r) != ConclusionFailure {
+		t.Errorf("Failed = %v, Conclusion = %q; want a PARTIAL row with a new finding failed, and failure", Failed(r), Conclusion(r))
+	}
+	r.Rows[0].Delta.New = nil
 	if Failed(r) || Conclusion(r) != ConclusionNeutral {
-		t.Errorf("Failed = %v, Conclusion = %q; want a PARTIAL row not failed and neutral", Failed(r), Conclusion(r))
+		t.Errorf("Failed = %v, Conclusion = %q; want a PARTIAL row with no new finding not failed, and neutral", Failed(r), Conclusion(r))
 	}
 	r.Rows = append(r.Rows, run.Row{Tool: census.Ryl, Status: run.StatusFailed, Reason: "x"})
 	if !Failed(r) || Conclusion(r) != ConclusionFailure {
@@ -270,13 +275,17 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	}
 }
 
-// TestConclusionIsFailureForAFailedRowAndTheCensus: a tool that could not read its input, a path
-// with no class and a class value the table does not hold each fail the check; a new finding never
-// does.
-func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
-	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
-	if got := Conclusion(clean); got != ConclusionSuccess {
-		t.Errorf("Conclusion of a clean report with new findings = %q, want success", got)
+// TestConclusionIsFailureForAFailedRowTheCensusAndANewFinding: a tool that could not read its
+// input, a path with no class, a class value the table does not hold and a finding the head adds
+// each fail the check; findings the base already has, fixed or unchanged, do not.
+func TestConclusionIsFailureForAFailedRowTheCensusAndANewFinding(t *testing.T) {
+	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 2, 3)}}
+	if got := Conclusion(clean); got != ConclusionSuccess || Failed(clean) {
+		t.Errorf("a report with fixed and unchanged findings alone: Conclusion %q, Failed %v; want success, not failed", got, Failed(clean))
+	}
+	added := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 2, 3), ranRow(census.Golangci, 1, 0, 0)}}
+	if got := Conclusion(added); got != ConclusionFailure || !Failed(added) {
+		t.Errorf("a new finding: Conclusion %q, Failed %v; want failure, and failed", got, Failed(added))
 	}
 	failedRow := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Sqruff, Status: run.StatusFailed, Reason: "sqruff could not read: a.sql:1 Unparsable section"}}}
 	if got := Conclusion(failedRow); got != ConclusionFailure || !Failed(failedRow) {
@@ -289,6 +298,31 @@ func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 	} {
 		if got := Conclusion(Report{Census: c, Rows: []run.Row{ranRow(census.Ryl, 0, 0, 0)}}); got != ConclusionFailure {
 			t.Errorf("%s: Conclusion = %q, want failure", name, got)
+		}
+	}
+}
+
+// TestSummarySaysTheVerdictAndWhy: the summary's verdict line says whether the head adds findings,
+// a tool gave no result or the census fails, or that the check passed or is neutral.
+func TestSummarySaysTheVerdictAndWhy(t *testing.T) {
+	partial := ranRow(census.Tsc, 0, 0, 1)
+	partial.Status = run.StatusPartial
+	failedCensus := cleanCensus()
+	failedCensus.Unclassified = []string{"a.qrk"}
+	for _, c := range []struct {
+		name string
+		r    Report
+		want string
+	}{
+		{"clean", Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 1, 1)}}, "**Success**: no new finding."},
+		{"partial", Report{Census: cleanCensus(), Rows: []run.Row{partial}}, "**Neutral**: no new finding in what the tools read, and a PARTIAL row did not read all of the change."},
+		{"new", Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 1, 0, 0)}}, "**Failure**: the head adds findings its base does not have (each tool's New column, and its list below)."},
+		{"new, failed and census", Report{Census: failedCensus, Rows: []run.Row{
+			ranRow(census.Ryl, 2, 0, 0), {Tool: census.Sqruff, Status: run.StatusFailed},
+		}}, "**Failure**: the head adds findings its base does not have (each tool's New column, and its list below); a tool gave no result (its FAILED row says why); the census fails (the notes below name the paths)."},
+	} {
+		if lineHolding(Markdown(c.r, SummaryLimit), c.want) == "" {
+			t.Errorf("%s: the summary has no line %q:\n%s", c.name, c.want, Markdown(c.r, SummaryLimit))
 		}
 	}
 }
@@ -338,9 +372,9 @@ func TestSummaryCapsTheCensusNamesSoTheTableStays(t *testing.T) {
 }
 
 func TestFailedIsTrueForAnUnknownClassValue(t *testing.T) {
-	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
+	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 3, 3)}}
 	if Failed(r) {
-		t.Fatal("Failed is true for a clean census and a row that ran with new findings")
+		t.Fatal("Failed is true for a clean census and a row that ran with no new finding")
 	}
 	r.Census.Unknown = map[string][]string{"qrk": {"planted/a.qrk"}}
 	if !Failed(r) {
@@ -353,6 +387,7 @@ func TestFailedReadsTheRowsAndTheCensus(t *testing.T) {
 		"a FAILED row":               func(r *Report) { r.Rows[1].Status = run.StatusFailed },
 		"an unclassified path":       func(r *Report) { r.Census.Unclassified = []string{"planted/unclassified.qrk"} },
 		"a census that read no path": func(r *Report) { r.Census = census.Census{} },
+		"a new finding":              func(r *Report) { r.Rows[1] = ranRow(census.Sqruff, 1, 0, 0) },
 	} {
 		r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 0, 0), ranRow(census.Sqruff, 0, 0, 0)}}
 		change(&r)

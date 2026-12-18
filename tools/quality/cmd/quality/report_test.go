@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -72,7 +73,7 @@ func (f *fakeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run
 	return res, nil
 }
 
-// useTools makes the report run tools in place of the real eight for one test.
+// useTools makes the report run tools in place of the real ones for one test.
 func useTools(t *testing.T, ts ...run.Tool) {
 	t.Helper()
 	saved := toolSet
@@ -259,9 +260,13 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 }
 
 // TestReportWritesTheChecksConclusion: the post step reads conclusion beside check-summary.md. A
-// PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
-// failure and exits 1, and so is a path with no class.
+// report with no new finding is success and exits 0, a PARTIAL row with none is neutral and exits
+// 0; a new finding, a FAILED row (a tool that could not read its input) and a path with no class
+// are each failure and exit 1.
 func TestReportWritesTheChecksConclusion(t *testing.T) {
+	clean := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
 	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
 	}
@@ -275,10 +280,11 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
+		{"clean", clean, map[string]string{"a.sh": "echo\n"}, 0, "success"},
 		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
+		{"new finding", nil, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
 		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
-		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
+		{"unclassified path", clean, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useTools(t, &fakeTool{name: census.ShellCheck, run: c.run})
@@ -302,8 +308,9 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 	out := t.TempDir()
 	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 	failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v", failedRow, err)
+	// Each fake finds one finding on a.sh, which the base does not hold: the report fails for it.
+	if err != nil || !failedRow {
+		t.Fatalf("failed %v, err %v; want failed for the new findings", failedRow, err)
 	}
 	if r.Schema != report.Schema || len(r.Rows) != 2 || r.Census.Tracked != 3 {
 		t.Fatalf("report.json %+v", r)
@@ -357,8 +364,8 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 			out := t.TempDir()
 			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 			failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
-			if err != nil || failedRow {
-				t.Fatalf("failed %v, err %v", failedRow, err)
+			if err != nil || !failedRow {
+				t.Fatalf("failed %v, err %v; want failed for the head's new findings", failedRow, err)
 			}
 			read := func(path string) string {
 				t.Helper()
@@ -838,7 +845,11 @@ func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
 // runner took the job, however long the job waited for one, and a whole-tree tool runs either way:
 // that wait says how full the shared pool was, not anything about the change.
 func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Golangci, units: []string{"."}})
+	// Clean tools: a new finding fails the report, and the test is about the deadline alone.
+	clean := func(_ context.Context, _ run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+		return run.Result{Version: "1.0.0", Inputs: max(len(side.Files), len(plan.Units))}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: clean}, &fakeTool{name: census.Golangci, units: []string{"."}, run: clean})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "a.go": "package a\n"})
 	for _, wait := range []time.Duration{time.Minute, 7*time.Minute + 12*time.Second} {
 		t.Run(fmt.Sprintf("waited %s", wait), func(t *testing.T) {
@@ -1050,6 +1061,39 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
 	}
 	return func(k string) string { return env[k] }, srv.Client()
+}
+
+// TestGolangciRunsBesideTheOtherTools: golangci-lint's row runs while the other tools' rows run,
+// so the report's time is the longer of the two lanes, not their sum. Its fake waits until ryl's
+// has started, which a report that ran the rows one after another, golangci-lint first, never
+// reaches.
+func TestGolangciRunsBesideTheOtherTools(t *testing.T) {
+	rylStarted := make(chan struct{})
+	var once sync.Once
+	golangci := func(ctx context.Context, _ run.Env, _ run.Side, plan run.Plan) (run.Result, error) {
+		select {
+		case <-rylStarted:
+			return run.Result{Version: "1.0.0", Inputs: len(plan.Units)}, nil
+		case <-time.After(20 * time.Second):
+			return run.Result{}, &run.Unreadable{Reason: "ryl did not start while golangci-lint ran"}
+		case <-ctx.Done():
+			return run.Result{}, ctx.Err()
+		}
+	}
+	ryl := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		once.Do(func() { close(rylStarted) })
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: golangci}, &fakeTool{name: census.Ryl, run: ryl})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	if err != nil || failedRow {
+		t.Fatalf("failed %v, err %v; rows %+v", failedRow, err, r.Rows)
+	}
+	// The rows keep the summary's order whichever lane ends first.
+	if len(r.Rows) != 2 || r.Rows[0].Tool != census.Golangci || r.Rows[1].Tool != census.Ryl {
+		t.Fatalf("rows %+v, want golangci-lint then ryl", r.Rows)
+	}
 }
 
 // TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and

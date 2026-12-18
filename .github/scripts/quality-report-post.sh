@@ -12,10 +12,11 @@
 # ever not the pull request's head, which the `quality` job writes into provenance.json: every
 # post would then be refused by name rather than land on a commit no ruleset reads.
 #
-# What it posts, as the lint job posted it before the cut: the conclusion the report wrote
-# (success, or neutral where a tool did not read some changed files; anything else, a missing file
-# included, is posted as failure), the report's check-summary.md as the summary, and the external
-# id `quality-report:<run id>`.
+# What it posts: the conclusion the report wrote (success where the head adds no finding its base
+# does not have, neutral where it adds none and a tool did not read some changed files; anything
+# else, a missing file included, is posted as failure), the report's check-summary.md as the
+# summary, and the external id `quality-report:<run id>`. The quality job's own result, which ci-ok
+# needs, is the same verdict: the report's exit status.
 #
 # Its inputs, from the step's env:
 #   REPORT_DIR         the directory the artifact was downloaded to. It holds provenance.json
@@ -72,11 +73,11 @@ if [ -f "$REPORT_DIR/conclusion" ]; then
   conclusion=$(tr -d '[:space:]' < "$REPORT_DIR/conclusion")
 fi
 case $conclusion in
-  success) title='Report only' ;;
-  neutral) title='A tool did not read some changed files' ;;
+  success) title='No finding the base does not have' ;;
+  neutral) title='No new finding, and a tool did not read some changed files' ;;
   *)
     conclusion=failure
-    title='A tool could not run, ran out of time or could not read its input, a path has no class, or the report did not finish'
+    title='A finding the base does not have, a tool that could not run, ran out of time or could not read its input, a path with no class, or a report that did not finish'
     ;;
 esac
 

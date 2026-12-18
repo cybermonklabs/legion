@@ -14,7 +14,7 @@ import (
 // adapter, or an adapter of no census tool, is a defect of this package, and All panics naming it.
 func All() []run.Tool {
 	adapters := map[string]run.Tool{}
-	for _, t := range []run.Tool{NewGolangci(), NewTsc(), NewDepcruise(), NewKnip(), NewShellCheck(), NewSqruff(), NewRyl(), NewMarkdownlint()} {
+	for _, t := range []run.Tool{NewGolangci(), NewTsc(), NewDepcruise(), NewKnip(), NewBiome(), NewShellCheck(), NewSqruff(), NewRyl(), NewMarkdownlint()} {
 		adapters[t.Name()] = t
 	}
 	all := make([]run.Tool, 0, len(census.ToolNames))

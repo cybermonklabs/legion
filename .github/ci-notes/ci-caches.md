@@ -76,18 +76,20 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Four Go families are keyed on the runner's OS and architecture and the Go version the family's
+Five Go families are keyed on the runner's OS and architecture and the Go version the family's
 module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
 
 - go-daemon: ci.yaml's test-x86_64 legs, for targets that run host Go, and release.yaml's
   `legion_build`.
-- go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs,
-  and release-envoy-listener.yaml's build, docker and dispatch_grant jobs.
+- go-envoy: the browser embedder and nightly re-record jobs, and release-envoy-listener.yaml's
+  build, docker and dispatch_grant jobs.
 - go-envoy-test: ci.yaml's test-x86_64 legs, for targets that run host Go, and its test-arm64 leg
   whose part holds readme_guard; and the browser multiprocess job, which builds the previous
   release's Dispatch server with cgo enabled.
 - go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
   module's host-Go provider build (host_pulumilive_test).
+- go-quality: ci.yaml's quality job, for the quality report's golangci-lint
+  (#what-the-go-quality-fill-builds).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -105,16 +107,17 @@ targets hold no go_test, and those whose harness names go put a stand-in go on P
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So a family is filled on the architectures its readers run on: go-daemon and
-go-envoy-infra on ubuntu-24.04 alone, and go-envoy and go-envoy-test on each runner of their fill
-job's matrix. A leg builds what that runner's readers
+go-envoy-infra on ubuntu-24.04 alone, go-quality on ubuntu-24.04-arm alone, and go-envoy and
+go-envoy-test on each runner of their fill job's matrix. A leg builds what that runner's readers
 build: go-daemon builds the daemon module's test binaries (#what-the-go-daemon-fill-builds);
 go-envoy-test's arm64 leg builds only its one reader's command and no test binary
 (#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader);
-and go-envoy-infra builds the release's vet and test binaries
-(#the-go-envoy-infra-fill-and-the-hash-in-its-key).
+go-envoy-infra builds the release's vet and test binaries
+(#the-go-envoy-infra-fill-and-the-hash-in-its-key); and go-quality runs the report's golangci-lint
+over every Go module (#what-the-go-quality-fill-builds).
 
-One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy
-and go-envoy-test; the infra module's for go-envoy-infra.
+One Go setup per leg: the daemon's go.mod for go-daemon and go-quality; the envoy module's for
+go-envoy and go-envoy-test; the infra module's for go-envoy-infra.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -188,8 +191,10 @@ It built more for readers that read no family now:
 go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
-runner: its readers are ci.yaml's quality job, for the quality report, on ubuntu-24.04-arm, and
-dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's re-record job, on ubuntu-24.04.
+runner: its readers are dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's
+re-record job, on ubuntu-24.04, and release-envoy-listener.yaml's build, docker and dispatch_grant
+jobs, whose docker job runs on both runners. ci.yaml's quality job read it for the quality report
+until go-quality, which holds what that report's golangci-lint reads.
 
 The envoy job builds the three binaries scripts/e2e-local.sh builds when it is run by hand: the
 listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
@@ -281,6 +286,26 @@ A plain build compiles each package the command imports, and its main package, a
 Measured at d25b9ad6062 on a linux/amd64 devbox with `GOMAXPROCS=4`, not a runner, from an empty build cache, while the leg also built spec-check: the two commands' build took 173 s and left 1,332 MB of build cache, where the `go build -o /dev/null ./...` the leg ran before took 192 s with `GOMAXPROCS=8` and left 1,732 MB (at 61f720e0f08).
 After it, readme_guard's `go build -o <file> ./cmd/dispatch` wrote no new build cache output.
 Not measured: the Dispatch server's build alone, the arm64 entry's size and the leg's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
+
+## What the go-quality fill builds
+
+go-quality is the quality report's: ci.yaml's quality job, on ubuntu-24.04-arm, restores it before the report builds golangci-lint and runs it on the pull request's base and head ([the quality report](ci-job-lint.md#the-quality-report)).
+It keys on packages/daemon/go.mod's Go, the Go that job sets up, and its fill runs on that runner alone.
+Each push to main fills it again from its newest entry.
+
+The fill runs `quality warm` over main's tree: golangci-lint, installed and run as the report runs it (`tools/quality/internal/tools/golangci_warm.go`), over every package of every Go module, keeping no finding.
+The entry holds the module cache, the Go build cache and golangci-lint's analysis cache, `~/.cache/golangci-lint`.
+golangci-lint loads each dependency of a package it reads from the Go build's export data, and keys its analysis of a package on the package's files relative to its module and on its imports' keys.
+The report runs go with `GOFLAGS=-trimpath`, which keeps the tree's path out of the Go build's keys, so the report's base tree, a worktree in a temporary directory, and its head tree, `$RUNNER_TEMP/quality-head`, read what the fill wrote for every package main has not changed since.
+Measured on a development machine over packages/envoy, at an identical copy of the tree that filled both caches: golangci-lint took 44 s with `-trimpath` against 651 s with both caches empty (8 cores), and 339 s without it against 1,283 s (4 cores); with golangci-lint's cache warm and the build cache empty it took 563 s, so the entry holds both.
+
+golangci-lint's cache is Go's own cache code, with its file names, its mark of a used entry and its five-day trim, so the fill runs go-cache-working-set.sh over it as over the build cache ([why](#why-each-fill-keeps-only-what-its-own-build-used)): each entry holds what that fill's run read.
+A run over every module reads nearly every package, so the entry is large: from empty caches the run left 10.8 GB of build cache, most of it the compiled archives of a few large packages, and 200 MB of analysis cache, which tar and zstd at level 3 made 2.0 GB.
+go-envoy-test's 1.3 GB entry restored in 42 and 45 s (release-envoy-listener.md), the order of time this restore costs the quality job.
+
+The run's bound is 60 minutes, and the job's 75 adds the restore, the marks, the deletes and the save: from empty caches the run took 1,296 s on 8 cores of a heavily shared development machine, and the 4-core runner's first fill is unmeasured.
+A run its bound ends still saves what it read, then fails its job by name, so a first fill that runs out of time leaves the next one an entry to go on from, not nothing; it reads the modules in the same order each time, and reads again from the cache what an earlier run read.
+A fill from its newest entry reads only what main changed since it.
 
 ## Why the fills delete the module zips
 
@@ -374,7 +399,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-envoy and go-envoy-test that the fills replaced are
+The entries of go-daemon, go-envoy, go-envoy-test and go-quality that the fills replaced are
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used

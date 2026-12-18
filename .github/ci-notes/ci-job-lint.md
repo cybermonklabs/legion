@@ -4,7 +4,7 @@ The lint job and its workflow are gone: each of its checks is a Bazel test, whic
 `.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
-The quality report runs in its own job, `quality`; the sections here describe checks that outlived the lint job.
+The quality report runs in its own job, `quality`, which `ci-ok` needs; the sections here describe checks that outlived the lint job.
 
 ## Where each check runs now
 
@@ -69,20 +69,57 @@ A dispatch (a named job, a release comparison, the train or main) starts no `pr-
 Its name keeps the dispatch's own, so no check run of a dispatch carries the plain `pr-title` whether GitHub names the skipped job or not.
 A run of another label's event than `merge-window:held` starts neither `pr-title` nor `quality` ([the pull-request gate](ci-job-targets.md#the-pull-request-gate)).
 
-On every pull request, including a draft, the `quality` job runs the quality report independently of `targets` and of `pr-title`.
-No job needs it: `ci-ok` and the required `pr-title`, which checks the pull request's text alone, finish without waiting for the report.
-When the report ran in `pr-title`, that job's 90th percentile on the passing pull-request runs of 2026-12-17 was 14.18 minutes, mostly the report's wait, and `ci-ok` waited for it.
-Every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure fails no job and no check; the report's verdict is the `quality-report` check below.
-Cancellation still stops the report's wait; the job runs on no event but a pull request.
+On every pull request, including a draft, the `quality` job runs the quality report, and `ci-ok` needs it: the report is the ratchet the repository's linting and its size and complexity limits are held to.
+The job fails when the head adds a finding its base does not have, by each tool's own comparison of the two sides, and when the report gave no result: a setup step that failed, a tool that could not read its input, ran past its deadline, ran at a version other than its pin or could not run, a path with no class, or a report its bound ended.
+A finding the base already has never fails it.
+On every event but a pull request the job is skipped by its own `if:`, which `ci-ok` reads as any other skip ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
+
+A finding is the same finding on both sides when its tool, rule, path, message and anchor match (`tools/quality/internal/diag`), with each run of digits in the message read as one mark, so "Function 'serve' is too long (85 > 60)" stays the finding it was when the change makes it 97 lines long.
+The anchor is the flagged line's text, so a line moved by the change keeps its finding and a line it edits makes the finding new.
+A golangci-lint funlen, gocognit or cyclop finding is keyed by the function its message names rather than by its first line, so a change of the function's signature keeps it, and a revive file-length-limit finding names no line.
+Biome's cognitive-complexity finding is keyed by the function's name where Biome's span is a name.
+A PARTIAL row, a tool that read some of the change but not all of it, with no new finding in what it read, is neutral and passes; its summary names each file the tool did not read, such as a test file behind a build tag.
+
+### What it measured while it was advisory
+
+The 260 completed pull-request runs of ci.yaml created 2026-12-18 02:46Z to 05:45Z left 162 reports that ran to their end; the rest were cancelled by a newer push.
+Their wall time was 306 s at the median, 846 s at the 90th percentile and 855 s at most.
+22 of them ran past the report's 14-minute deadline and 9 had a tool's own deadline end its row, 26 reports in all, and 5 had their whole-tree tools skipped because their job waited more than 5 minutes for a runner: 31 reports, 19%, failed for a reason that was not the change.
+None reached the 15-minute bound of the pool, and no setup step failed in them or in the 9 runs cancelled before their report started.
+8 more failed on the change itself: 6 heads whose Go did not type-check, a YAML file that did not parse and a test file no tsc program holds.
+61 held a new finding, in 41 of the 98 pull requests.
+
+| Tool | Selected | ran | PARTIAL | FAILED | Reports with a new finding | New findings | p50 s | p90 s | max s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| golangci-lint | 124 | 74 | 32 | 18 | 37 | 258 | 234 | 639 | 789 |
+| tsc | 70 | 43 | 2 | 25 | 15 | 1007 | 226 | 397 | 551 |
+| dependency-cruiser | 70 | 47 | 0 | 23 | 1 | 2 | 25 | 27 | 29 |
+| knip | 70 | 47 | 0 | 23 | 8 | 55 | 22 | 23 | 24 |
+| shellcheck | 64 | 45 | 0 | 19 | 22 | 217 | 11 | 46 | 67 |
+| sqruff | 29 | 16 | 0 | 13 | 2 | 320 | 3 | 4 | 6 |
+| ryl | 95 | 74 | 0 | 21 | 0 | 0 | 0 | 2 | 5 |
+| markdownlint | 98 | 76 | 0 | 22 | 9 | 22 | 1 | 3 | 4 |
+
+The deadline cases were golangci-lint followed by tsc on one 4-core runner: the job that hit the deadline in run 50226337806 used 2,660 s of CPU in 845 s.
+golangci-lint started each report with an empty analysis cache, and its base side analysed every package the change's packages import.
+Two changes take that cost out:
+
+- golangci-lint reads caches filled on main: go-quality, the Go build cache and golangci-lint's analysis cache that ci-caches.yaml fills with `quality warm` over main's tree ([the fill](ci-caches.md#what-the-go-quality-fill-builds)).
+  The report runs go with `GOFLAGS=-trimpath`, which keeps the tree's path out of the Go build's keys, so its base and head trees, at other paths than the fill's, read what the fill wrote.
+- golangci-lint runs beside the other tools rather than before them (`rows` in `tools/quality/cmd/quality/report.go`): it reads only Go, which no other tool reads.
+
+The runner-wait skips are gone too: since INFRA-7852 a runner wait sheds no tool ([below](#the-job)).
+
+tsc is not changed: in the sample its rows took up to 767 s, with 10 to 24 programs each checked twice on each side (tsc_identity.go), and its 6-minute deadline for each side ended the 24-program row; that case fails the report as before.
+
+### The job
 
 The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
-A failed fetch loses the report alone, since the base writer then refuses the shallow checkout.
-It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
+It restores go-quality, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool, whose wait is the job's verdict.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
-All eight tools and the base/head original/twin comparisons are unchanged.
-The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `quality`.
-The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
+No step carries `continue-on-error`: a failed setup step fails the job and skips the report, whose wait then finds nothing queued and fails too, and the provenance and upload steps run after any failure, so the publisher posts it.
+The pool keeps its 15-minute bound and the report its 14-minute deadline.
 
 The job has a provisional 25-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
 The known bounds total 20 minutes: the history fetch's 2, the base writer's 1, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
@@ -92,13 +129,10 @@ Setup that takes longer can still narrow the report's deadline, which the report
 
 Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
 A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
-golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
-On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
+On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted and golangci-lint's cache empty, the three legs of scratch run 49746656861 measured golangci-lint's base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
 The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
 With 9 minutes, the report over that merge, run as `pr-title` ran it then, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
 At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
-The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
-Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
 
 When the report cannot read when the job started, from the job's record or its Runner.Worker process, nothing keeps it inside the job's limit, so it runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
 Each of them that the change selects is a FAILED row that names why, "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
@@ -107,7 +141,7 @@ Such a row used to read "skipped" and the conclusion stayed success, so a change
 How long the job waited for its runner sheds no tool. The report used to skip its whole-tree tools when that wait passed 5 minutes (`--busy-limit`), and since #9835 each skipped tool failed the report: #10129's report at `a2b322a8` failed "tsc: could not run: the job waited 7m14s for a runner, above the 5m limit" (run 50122985791), on a change it never ran tsc on.
 That wait says how full the shared runner pool was when the job was queued, not anything about the change, and the job's own limit counts from its start (`--job-timeout`, from the record's `started_at`), so a long wait does not shorten the time the tools have.
 The report therefore runs every selected tool whatever the wait, inside the job's limit and its own 14-minute deadline, and its conclusion is the change's (INFRA-7852).
-The cost is the relief the skip gave the pool: while the pool is full, a `pr-title` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more. The skip fired on 3 of the 113 reports #9835 sampled.
+The cost is the relief the skip gave the pool: while the pool is full, a `quality` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more. The skip fired on 3 of the 113 reports #9835 sampled.
 
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
@@ -117,7 +151,30 @@ No type-check result or previous report is reused: both sides still run the stri
 
 The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
 Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
-After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+After CI finishes, main's quality-report-post.yaml checks that provenance and posts the `quality-report` check on a same-repository pull request's head, with the report's conclusion; no ruleset requires that check, since `ci-ok` already needs the job.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
 The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.
+
+### The size and complexity limits
+
+The report's golangci-lint reads `.golangci.yml` and its Biome reads `.biome-quality.json`, each from the base.
+The count is what each rule found on main 91611d77 at its limit, which the ratchet leaves until a change fixes it.
+funlen's, cyclop's and nestif's limits are golangci-lint's defaults; cognitive complexity 15 is Biome's default (`biome explain noExcessiveCognitiveComplexity`), and gocognit takes the same limit so the two languages share one.
+The 1,000-line file limit has no tool default: 255 Go files and 56 TypeScript files outside tests exceed it, against 867 and 243 at 500 lines.
+Function size and complexity are not held in test files (`_test.go`; `*.test.*` and `*.spec.*` in TypeScript), where a table of cases is long and every assertion is a branch: tests held 76% of cyclop's findings at its limit, 78% of gocognit's, 85% of funlen's by lines and 78% of Biome's function-length ones; Biome's cognitive complexity follows Go's rule there, though tests held 40% of its findings.
+
+| Tool | Rule | Limit | Findings on main |
+| --- | --- | --- | ---: |
+| golangci-lint | funlen | 60 lines or 40 statements (tests exempt) | 1,618 |
+| golangci-lint | gocognit | cognitive complexity 15 (tests exempt) | 3,113 |
+| golangci-lint | cyclop | cyclomatic complexity 10 (tests exempt) | 4,441 |
+| golangci-lint | nestif | nested `if` complexity 5 | 645 |
+| golangci-lint | revive file-length-limit | 1,000 lines | 833 |
+| Biome | complexity/noExcessiveCognitiveComplexity | 15 (tests exempt) | 1,837 |
+| Biome | complexity/noExcessiveLinesPerFunction | 60 lines (tests exempt) | 1,964 |
+| Biome | complexity/noExcessiveNestedTestSuites | Biome's 5 | 0 |
+| Biome | style/noExcessiveLinesPerFile | 1,000 lines | 370 |
+
+Biome is the report's ninth tool: it reads the changed TypeScript and JavaScript files, copied into a tree of their own so no `biome.json` of the source tree is read, with the head's Biome, the one the root bun.lock pins.
+Its rules are only those above: the root biome.json's rules hold every file at zero findings in the Biome tree check.

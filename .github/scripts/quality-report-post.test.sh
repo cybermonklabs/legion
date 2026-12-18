@@ -78,7 +78,7 @@ check "with the external id quality-report:<run id>" "$(is "$(field .external_id
 check "with the report's conclusion" "$(is "$(field .conclusion)" neutral)"
 check "with the report's summary" "$(contains "$(field .output.summary)" '## Quality report')"
 check "linking the triggering run" "$(is "$(field .details_url)" https://github.com/o/r/actions/runs/41)"
-check "with the neutral title" "$(is "$(field .output.title)" 'A tool did not read some changed files')"
+check "with the neutral title" "$(is "$(field .output.title)" 'No new finding, and a tool did not read some changed files')"
 
 echo "case: numeric provenance also posts a neutral report"
 artifact "{\"run_id\": 41, \"run_attempt\": 2, \"head_sha\": \"$head_sha\"}" neutral
@@ -93,6 +93,7 @@ post
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "with the success conclusion" "$(is "$(field .conclusion)" success)"
+check "with the success title" "$(is "$(field .output.title)" 'No finding the base does not have')"
 
 echo "case: a report that left no conclusion is posted as failure"
 artifact "{\"run_id\": \"41\", \"run_attempt\": \"2\", \"head_sha\": \"$head_sha\"}"
@@ -100,15 +101,15 @@ post
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "with the failure conclusion" "$(is "$(field .conclusion)" failure)"
-check "with the failure title" "$(is "$(field .output.title)" 'A tool could not run, ran out of time or could not read its input, a path has no class, or the report did not finish')"
+check "with the failure title" "$(is "$(field .output.title)" 'A finding the base does not have, a tool that could not run, ran out of time or could not read its input, a path with no class, or a report that did not finish')"
 
-echo "case: a report that concluded failure, as a tool that could not run makes it, is posted as failure"
+echo "case: a report that concluded failure, as a new finding or a tool that could not run makes it, is posted as failure"
 artifact "{\"run_id\": \"41\", \"run_attempt\": \"2\", \"head_sha\": \"$head_sha\"}" failure
 post
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "with the failure conclusion" "$(is "$(field .conclusion)" failure)"
-check "with a title that names a tool that could not run" "$(contains "$(field .output.title)" 'A tool could not run')"
+check "with a title that names a new finding and a tool that could not run" "$(contains "$(field .output.title)" 'A finding the base does not have, a tool that could not run')"
 
 echo "case: refused: the artifact names another run"
 artifact "{\"run_id\": \"40\", \"run_attempt\": \"2\", \"head_sha\": \"$head_sha\"}" success

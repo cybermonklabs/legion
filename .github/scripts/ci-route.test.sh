@@ -27,10 +27,11 @@
 # first attempt, carries its intent in the run's title, and is never cancelled. On every route that
 # writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
 # (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
-# Pull-request fixtures also hold the quality producer and its setup, wait and artifact to the
-# quality job, which ci-ok does not need, and pr-title to its text check alone. Each variable a
-# test job's step gives a pull request a value no merge group gives it is in ci-targets/targets.py's
-# PULL_REQUEST_VALUES, whose readers a change to what a run executes selects on the pull request.
+# Pull-request fixtures also hold the quality report and its setup and artifact to the quality
+# job, which ci-ok needs and whose failed step fails it, and pr-title to its text check alone.
+# Each variable a test job's step gives a pull request a value no merge group gives it is in
+# ci-targets/targets.py's PULL_REQUEST_VALUES, whose readers a change to what a run executes
+# selects on the pull request.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -679,15 +680,16 @@ def quality_kind(job, step):
         return "title"
     if "quality/quality report" in command:
         return "producer"
-    if "harness-pool/quality" in command and " wait " in command:
+    if "harness-pool/quality" in command and re.search(r"harness-pool\.sh wait\b", command):
         return "wait"
     if "provenance.json" in command:
         return "provenance"
     if action == "actions/upload-artifact" and (step.get("with") or {}).get("name") == "quality-report":
         return "upload"
-    # The report's own native Go cache; the test legs restore go-envoy-test for their host-go tests.
+    # The report's own Go and golangci-lint cache; the test legs restore go-envoy-test for their
+    # host-go tests.
     if job in {"targets", "pr-title", "quality"} and action == "actions/cache/restore" and \
-            str((step.get("with") or {}).get("key", "")).startswith("go-envoy-"):
+            str((step.get("with") or {}).get("key", "")).startswith("go-quality-"):
         return "restore"
     if job in {"targets", "pr-title", "quality"} and "bun install" in command:
         return "dependencies"
@@ -735,13 +737,16 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
 class QualityReport(unittest.TestCase):
     REPORT = ["history", "base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
+    # The steps that run after a failed one: the wait, whose exit status is the verdict and which
+    # fails over no report queued, and the provenance and upload, so the publisher posts the failure.
+    AFTER_FAILURE = ["wait", "provenance", "upload"]
 
     def trace(self, document, case, name, **kwargs):
         return [kind for _, kind, _ in walked_steps(document, case, name, **kwargs)[0] if kind]
 
     def assert_placement(self, document, case):
         # The report's steps are the quality job's alone, and pr-title holds the text check and the
-        # history a merge group's check reads, so the required check waits for no report.
+        # history a merge group's check reads; ci-ok needs both.
         for name, job in document["jobs"].items():
             kinds = [quality_kind(name, step) for step in job.get("steps") or [] if quality_kind(name, step)]
             self.assertEqual(kinds, {"quality": self.REPORT, "pr-title": ["history", "title"]}.get(name, []), name)
@@ -756,7 +761,7 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(self.trace(document, case, "quality"),
                          self.REPORT if case.event == "pull_request" and not case.other_label else [], case.name)
         self.assertEqual(needs_of(document["jobs"]["quality"]), [])
-        self.assertNotIn("quality", needs_of(document["jobs"]["ci-ok"]))
+        self.assertIn("quality", needs_of(document["jobs"]["ci-ok"]))
 
     def test_the_title_and_the_report_run_in_their_own_jobs(self):
         document = load(CI_TEXT)
@@ -764,10 +769,11 @@ class QualityReport(unittest.TestCase):
             with self.subTest(case=case.name):
                 self.assert_placement(document, case)
 
-    def test_a_failed_history_fetch_fails_a_merge_groups_text_check_and_spares_the_report(self):
+    def test_a_failed_history_fetch_fails_the_text_check_of_a_merge_group_and_the_report(self):
         # A merge group's text check reads the group's range from the history, so a failed fetch
         # fails pr-title before the check runs on a history it could not read. The report's fetch
-        # feeds the report alone, which never fails its job.
+        # feeds its base writer, so a failed fetch is a report that gave no result: it fails the
+        # quality job, whose provenance and upload still run for the publisher.
         document = load(CI_TEXT)
         group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
         active, failure = walked_steps(document, group, "pr-title", failed={"history"})
@@ -775,26 +781,40 @@ class QualityReport(unittest.TestCase):
         self.assertNotIn("title", [kind for _, kind, _ in active])
         pull = next(case for case in CASES if case.name == "pull request")
         active, failure = walked_steps(document, pull, "quality", failed={"history"})
-        self.assertFalse(failure)
-        self.assertEqual([kind for _, kind, _ in active if kind in {"wait", "provenance", "upload"}],
-                         ["wait", "provenance", "upload"])
-        # The control: without its continue-on-error the report's failed fetch would fail its job.
+        self.assertTrue(failure)
+        self.assertNotIn("producer", [kind for _, kind, _ in active])
+        self.assertEqual([kind for _, kind, _ in active if kind in self.AFTER_FAILURE], self.AFTER_FAILURE)
+        # The control: a continue-on-error on the fetch would let the job pass without a report.
         step = next(step for step in document["jobs"]["quality"]["steps"]
                     if quality_kind("quality", step) == "history")
-        step.pop("continue-on-error")
-        self.assertTrue(walked_steps(document, pull, "quality", failed={"history"})[1])
+        step["continue-on-error"] = True
+        self.assertFalse(walked_steps(document, pull, "quality", failed={"history"})[1])
 
-    def test_report_and_setup_failures_do_not_fail_the_job(self):
+    def test_every_report_and_setup_failure_fails_the_job_and_still_uploads(self):
         document = load(CI_TEXT)
         case = next(case for case in CASES if case.name == "pull request")
         for kind in self.REPORT:
             with self.subTest(failed=kind):
                 active, failure = walked_steps(document, case, "quality", failed={kind})
-                self.assertFalse(failure)
-                self.assertEqual([k for _, k, _ in active if k in {"wait", "provenance", "upload"}],
-                                 ["wait", "provenance", "upload"])
-                if kind in {"base", "setup-go", "dependencies"}:
+                self.assertTrue(failure)
+                self.assertEqual([k for _, k, _ in active if k in self.AFTER_FAILURE], self.AFTER_FAILURE)
+                if self.REPORT.index(kind) < self.REPORT.index("producer"):
                     self.assertNotIn("producer", [k for _, k, _ in active])
+
+    def test_no_step_of_the_quality_job_spares_a_failure(self):
+        # A continue-on-error, a true or an expression, on any step would let a report that gave no
+        # result, or found a new finding, pass the job.
+        for step in load(CI_TEXT)["jobs"]["quality"]["steps"]:
+            self.assertNotIn("continue-on-error", step, step.get("name") or step.get("uses"))
+        self.assertNotIn("continue-on-error", load(CI_TEXT)["jobs"]["quality"])
+        # The control: a spared wait, whose exit status is the report's, passes the job on exit 1.
+        case = next(case for case in CASES if case.name == "pull request")
+        document = load(CI_TEXT)
+        wait = next(step for step in document["jobs"]["quality"]["steps"]
+                    if quality_kind("quality", step) == "wait")
+        self.assertTrue(walked_steps(document, case, "quality", failed={"wait"})[1])
+        wait["continue-on-error"] = True
+        self.assertFalse(walked_steps(document, case, "quality", failed={"wait"})[1])
 
     def test_cancellation_starts_no_report_step(self):
         document = load(CI_TEXT)
@@ -803,16 +823,16 @@ class QualityReport(unittest.TestCase):
                 with self.subTest(case=case.name, job=name):
                     self.assertEqual(self.trace(document, case, name, cancelled=True), [])
 
-    def test_moved_skipped_draft_waited_for_and_duplicate_producers_are_caught(self):
+    def test_moved_skipped_draft_unneeded_and_duplicate_producers_are_caught(self):
         for mutation, case_name in (("back into pr-title", "pull request"), ("into targets", "pull request"),
-                                    ("skip draft", "draft pull request"), ("needed by ci-ok", "pull request"),
+                                    ("skip draft", "draft pull request"), ("not needed by ci-ok", "pull request"),
                                     ("duplicate producer", "pull request")):
             with self.subTest(mutation=mutation):
                 document = load(CI_TEXT)
                 job = document["jobs"]["quality"]
                 report = [step for step in job["steps"] if quality_kind("quality", step) in self.REPORT[1:]]
                 if mutation == "back into pr-title":
-                    # The layout this replaced: the report in the required job, after its text check.
+                    # The layout before the quality job: the report in pr-title, after its text check.
                     job["steps"] = [step for step in job["steps"] if step not in report]
                     document["jobs"]["pr-title"]["steps"].extend(report)
                 elif mutation == "into targets":
@@ -820,22 +840,14 @@ class QualityReport(unittest.TestCase):
                     document["jobs"]["targets"]["steps"].extend(report)
                 elif mutation == "skip draft":
                     job["if"] = "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
-                elif mutation == "needed by ci-ok":
-                    document["jobs"]["ci-ok"]["needs"].append("quality")
+                elif mutation == "not needed by ci-ok":
+                    document["jobs"]["ci-ok"]["needs"].remove("quality")
                 else:
                     producer = next(step for step in job["steps"] if quality_kind("quality", step) == "producer")
                     job["steps"].insert(job["steps"].index(producer) + 1, dict(producer))
                 case = next(case for case in CASES if case.name == case_name)
                 with self.assertRaises(AssertionError):
                     self.assert_placement(document, case)
-
-    def test_a_blocking_report_control_is_caught(self):
-        case = next(case for case in CASES if case.name == "pull request")
-        document = load(CI_TEXT)
-        producer = next(step for step in document["jobs"]["quality"]["steps"]
-                        if quality_kind("quality", step) == "producer")
-        producer.pop("continue-on-error")
-        self.assertTrue(walked_steps(document, case, "quality", failed={"producer"})[1])
 
     def test_report_artifact_keeps_pr_head_provenance_and_upload_contract(self):
         steps = load(CI_TEXT)["jobs"]["quality"]["steps"]
@@ -901,14 +913,15 @@ class QualityGoCache(unittest.TestCase):
         self.assertEqual(setup["id"], "setup-go")
         self.assertIs(setup["with"]["cache"], False)
         restore = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache/restore@"))
-        key = "go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}"
+        key = "go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}"
         self.assertEqual(restore["with"], {
-            "path": "~/go/pkg/mod\n~/.cache/go-build\n",
+            "path": "~/go/pkg/mod\n~/.cache/go-build\n~/.cache/golangci-lint\n",
             "key": key,
             "restore-keys": key + "-",
         })
-        producer = load((REPO / ".github/workflows/ci-caches.yaml").read_text())["jobs"]["envoy"]["steps"]
-        saved = next(step for step in producer if str(step.get("uses", "")).startswith("actions/cache/save@"))
+        producer = load((REPO / ".github/workflows/ci-caches.yaml").read_text())["jobs"]["quality"]
+        self.assertEqual(producer["runs-on"], load(CI_TEXT)["jobs"]["quality"]["runs-on"])
+        saved = next(step for step in producer["steps"] if str(step.get("uses", "")).startswith("actions/cache/save@"))
         self.assertEqual(saved["with"]["path"], restore["with"]["path"])
         self.assertEqual(saved["with"]["key"], key + "-${{ github.sha }}")
 
@@ -931,7 +944,7 @@ class QualityGoCache(unittest.TestCase):
                     # The job runs on pull requests alone, so the restore reaches a merge group
                     # only where both conditions widen.
                     document["jobs"]["quality"]["if"] = "github.event_name != 'workflow_dispatch'"
-                    restore.pop("if")
+                    restore.pop("if", None)
                 case = next(case for case in CASES if case.name == case_name)
                 with self.assertRaises(AssertionError):
                     self.assert_restore_before_quality_go(document, case)
@@ -1140,12 +1153,13 @@ class Shape(unittest.TestCase):
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
-    def test_ci_ok_needs_every_job_but_the_report_and_no_job_writes_checks(self):
+    def test_ci_ok_needs_every_job_and_no_job_writes_checks(self):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
+        # quality is the pull request's ratchet, skipped by its own if: on every other event.
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", "quality"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report", "quality"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
@@ -1155,8 +1169,6 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
-        "quality": "the advisory quality report, whose check quality-report-post.yaml posts after the run and "
-                   "no ruleset requires, so the verdict does not wait for it",
     }
 
     def verdict_faults(self, document):
@@ -1180,10 +1192,10 @@ class Shape(unittest.TestCase):
                 dropped = load(CI_TEXT)
                 dropped["jobs"]["ci-ok"]["needs"].remove(name)
                 self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
-        # The report put back on the verdict's clock is named.
-        waited = load(CI_TEXT)
-        waited["jobs"]["ci-ok"]["needs"].append("quality")
-        self.assertEqual(self.verdict_faults(waited), ["quality is exempt and in ci-ok's needs"])
+        # The ratchet taken back off the verdict's clock is named.
+        unwaited = load(CI_TEXT)
+        unwaited["jobs"]["ci-ok"]["needs"].remove("quality")
+        self.assertEqual(self.verdict_faults(unwaited), ["quality is neither in ci-ok's needs nor exempt"])
 
     def reading_exempt(self, text):
         """CI_OK_EXEMPT as the CI reading's critical path reads it (ci-test-results' pinned ci-reading-v23.py,
@@ -1198,10 +1210,10 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.reading_exempt(CI_TEXT), set(self.VERDICT_EXEMPT) - {"ci-ok"})
         self.assertEqual(json.loads(load(CI_TEXT)["jobs"]["ci-ok"]["env"]["CI_OK_EXEMPT"]),
                          sorted(set(self.VERDICT_EXEMPT) - {"ci-ok"}))
-        # The control: a list that leaves quality out is named.
-        dropped = CI_TEXT.replace("CI_OK_EXEMPT: '[\"quality\"]'", "CI_OK_EXEMPT: '[]'", 1)
-        self.assertNotEqual(dropped, CI_TEXT)
-        self.assertNotEqual(self.reading_exempt(dropped), set(self.VERDICT_EXEMPT) - {"ci-ok"})
+        # The control: a list that names a job ci-ok needs is named.
+        widened = CI_TEXT.replace("CI_OK_EXEMPT: '[]'", "CI_OK_EXEMPT: '[\"quality\"]'", 1)
+        self.assertNotEqual(widened, CI_TEXT)
+        self.assertNotEqual(self.reading_exempt(widened), set(self.VERDICT_EXEMPT) - {"ci-ok"})
 
 
 SOURCE_CHECKOUT = "Check out this run's commit from the targets job's checkout"

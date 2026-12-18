@@ -116,6 +116,31 @@ func TestKeyIgnoresLine(t *testing.T) {
 	}
 }
 
+// A metric linter's message carries what it measured; a function the base already flags stays the
+// same finding while it grows, and a function of another name, or a measure in another place of the
+// message, is another finding.
+func TestKeyReadsEachRunOfDigitsInTheMessageAsOne(t *testing.T) {
+	f := diag.Finding{Tool: "golangci-lint", Rule: "funlen", Path: "a.go", Line: 3, Message: "Function 'serve' is too long (85 > 60)", Anchor: "func serve() {"}
+	grown := f
+	grown.Message = "Function 'serve' is too long (1204 > 60)"
+	if f.Key() != grown.Key() {
+		t.Fatalf("a function that grew has keys %q and %q", f.Key(), grown.Key())
+	}
+	for _, message := range []string{"Function 'serve2' is too long (85 > 60)", "Function 'serve' is too long (85 >)", "Function 'serve' has too many statements (85 > 60)"} {
+		other := f
+		other.Message = message
+		if other.Key() == f.Key() {
+			t.Errorf("%q and %q have one key", f.Message, message)
+		}
+	}
+	// The anchor is the flagged line's text, where a number is code: it is not read as a mark.
+	anchored := f
+	anchored.Anchor = "func serve2() {"
+	if anchored.Key() == f.Key() {
+		t.Errorf("anchors %q and %q have one key", f.Anchor, anchored.Anchor)
+	}
+}
+
 func TestAnchorAtTrimsTheFlaggedLine(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "dir/a b.sh", "first\n\t  echo $1  \r\nlast")

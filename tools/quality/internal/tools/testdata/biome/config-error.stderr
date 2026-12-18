@@ -1,0 +1,69 @@
+/tmp/biome-quality-3B5rl7/capture/bad.json:1:56 deserialize ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Found an unknown key `noSuchRule`.
+  
+  > 1 │ { "root": true, "linter": { "rules": { "complexity": { "noSuchRule": "error" } } } }
+      │                                                        ^^^^^^^^^^^^
+    2 │ 
+  
+  i Known keys:
+  
+  - recommended
+  - preset
+  - noAdjacentSpacesInRegex
+  - noArguments
+  - noBannedTypes
+  - noCommaOperator
+  - noDivRegex
+  - noEmptyTypeParameters
+  - noExcessiveCognitiveComplexity
+  - noExcessiveLinesPerFunction
+  - noExcessiveNestedTestSuites
+  - noExtraBooleanCast
+  - noFlatMapIdentity
+  - noForEach
+  - noImplicitCoercions
+  - noImportantStyles
+  - noRedundantDefaultExport
+  - noStaticOnlyClass
+  - noThisInStatic
+  - noUselessCatch
+  - noUselessCatchBinding
+  - noUselessConstructor
+  - noUselessContinue
+  - noUselessEmptyExport
+  - noUselessEscapeInRegex
+  - noUselessFragments
+  - noUselessLabel
+  - noUselessLoneBlockStatements
+  - noUselessRename
+  - noUselessReturn
+  - noUselessStringConcat
+  - noUselessStringRaw
+  - noUselessSwitchCase
+  - noUselessTernary
+  - noUselessThisAlias
+  - noUselessTypeConstraint
+  - noUselessUndefined
+  - noUselessUndefinedInitialization
+  - noVoid
+  - useArrayFind
+  - useArrowFunction
+  - useDateNow
+  - useFlatMap
+  - useIndexOf
+  - useLiteralKeys
+  - useMaxParams
+  - useNumericLiterals
+  - useOptionalChain
+  - useRegexLiterals
+  - useSimpleNumberKeys
+  - useSimplifiedLogicExpression
+  - useWhile
+  
+
+configuration ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Biome exited because the configuration resulted in errors. Please fix them.
+  
+

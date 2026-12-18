@@ -111,9 +111,10 @@ func jsPackageAt(root string) bool {
 }
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
-// dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile --ignore-scripts`, which runs no dependency's install script and no root
-// postinstall; then, where packages/contracts/package.json exists, `bun
+// dependency-cruiser and Knip) and for Biome, which runs the head's node_modules copy, once per
+// root for the life of the process: `bun install --frozen-lockfile --ignore-scripts`, which runs
+// no dependency's install script and no root postinstall; then, where
+// packages/contracts/package.json exists, `bun
 // packages/contracts/scripts/gen-api.ts` where the tree holds that generator, the check that
 // packages/contracts/src/dispatch-api.generated.ts exists, and `bun run --cwd packages/contracts
 // build`. A failed step is *run.Unreadable, a failed render among them even where an earlier

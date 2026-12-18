@@ -258,11 +258,95 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # go-quality: the quality report's golangci-lint over main's tree, on the runner of its one
+  # reader, ci.yaml's quality job: the Go build cache and golangci-lint's analysis cache.
+  # why: .github/ci-notes/ci-caches.md#what-the-go-quality-fill-builds
+  quality:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04-arm
+    # The run's bound below plus about 10 minutes for the restore, the marks, the deletes and the
+    # save. A fill from an empty cache runs golangci-lint over every Go module of the tree; each
+    # later fill reads only what main changed since the entry it restored.
+    timeout-minutes: 75
+    outputs:
+      # The key it saved, named by family and architecture as the other fills' are.
+      go-quality-arm64: ${{ steps.go-quality-saved.outputs.go-quality-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The quality job's Go: the report builds golangci-lint and runs it with this go.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The newest entry of the family. Before any step that runs go: Go's module files are
+      # read-only, so a restore after one misses.
+      - id: go-quality
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # golangci-lint's cache is Go's own cache code, with Go's file names, marks and trim, so the
+      # same script keeps in it only what this run read.
+      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
+      - name: Mark the restored build and analysis caches' entries unused until the run uses them
+        run: |
+          .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-quality-working-set"
+          GOCACHE=$HOME/.cache/golangci-lint .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/golangci-lint-working-set"
+
+      # A run that its bound ends still saves what it read, so the next fill starts from it rather
+      # than from nothing again; the last step fails the job for it after the save.
+      - name: Run the quality report's golangci-lint over every Go module of the tree
+        id: warm
+        timeout-minutes: 60
+        continue-on-error: true
+        run: |
+          go -C tools/quality/cmd/quality build .
+          tools/quality/cmd/quality/quality warm --repo "$GITHUB_WORKSPACE"
+
+      - name: Delete the entries the run did not use, and the module zips
+        run: |
+          .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-quality-working-set"
+          GOCACHE=$HOME/.cache/golangci-lint .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/golangci-lint-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the go-quality key this job saved
+        id: go-quality-saved
+        env:
+          KEY: ${{ steps.go-quality.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-quality-arm64=$KEY" >>"$GITHUB_OUTPUT"
+
+      - name: Fail the fill whose run did not finish
+        if: steps.warm.outcome != 'success'
+        env:
+          OUTCOME: ${{ steps.warm.outcome }}
+        run: |
+          echo "::error::quality warm ended $OUTCOME: the entry saved holds what it read before then, and the next fill goes on from it"
+          exit 1
+
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test]
+    needs: [daemon, envoy, envoy-test, quality]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -273,6 +357,7 @@ jobs:
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
+          - { job: quality, family: go-quality, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

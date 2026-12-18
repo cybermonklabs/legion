@@ -100,10 +100,18 @@ func ParseJSON(data []byte) (Report, error) {
 	return r, nil
 }
 
-// Failed reports whether the report failed, which its exit status says: a FAILED row or a census
-// that fails (census.Census.Failed). A new finding never fails it.
+// Failed reports whether the report failed, which its exit status says: a FAILED row, a census
+// that fails (census.Census.Failed), or a finding the head adds that the base does not have (a New
+// finding of a row that ran, a PARTIAL row's among them). A finding the base already has never
+// fails it.
 func Failed(r Report) bool {
-	return r.Census.Failed() || hasStatus(r, run.StatusFailed)
+	return r.Census.Failed() || hasStatus(r, run.StatusFailed) || addsFindings(r)
+}
+
+// addsFindings reports whether any tool's row holds a finding the head adds that the base does
+// not have.
+func addsFindings(r Report) bool {
+	return slices.ContainsFunc(r.Rows, func(row run.Row) bool { return len(row.Delta.New) > 0 })
 }
 
 // The conclusions of the quality-report check run.
@@ -115,9 +123,9 @@ const (
 
 // Conclusion is the quality-report check's conclusion. It is failure when the report failed
 // (Failed): a FAILED row, whose tool could not read its input, ran past its deadline, was not at
-// its pin or could not run, or a census that fails. It is neutral when a row is PARTIAL and none
-// is FAILED: a tool ran and read some of the change but not all of it, so the report is neither
-// clean nor failed. Otherwise it is success; a new finding never changes it.
+// its pin or could not run, a census that fails, or a new finding. It is neutral when a row is
+// PARTIAL and the report did not fail: a tool ran and read some of the change but not all of it,
+// and found nothing new in what it read. Otherwise it is success.
 func Conclusion(r Report) string {
 	switch {
 	case Failed(r):
@@ -280,7 +288,8 @@ func summaryLines(r Report) []line {
 		}
 	}
 	add("## Quality report", "",
-		"Report only: a new finding does not fail this check.", "",
+		"A finding the head adds that its base does not have fails this check; a finding the base already has never does.", "",
+		verdict(r), "",
 		fmt.Sprintf("Base %s, head %s.", code(short(r.Base)), code(short(r.Head))), "",
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
@@ -360,6 +369,28 @@ func summaryLines(r Report) []line {
 		add("")
 	}
 	return out
+}
+
+// verdict is the summary's line that says what the check concluded and why. Like every line of the
+// summary, it names no tool beside another and sums no counts: each tool's row holds its own.
+func verdict(r Report) string {
+	var why []string
+	if addsFindings(r) {
+		why = append(why, "the head adds findings its base does not have (each tool's New column, and its list below)")
+	}
+	if hasStatus(r, run.StatusFailed) {
+		why = append(why, "a tool gave no result (its FAILED row says why)")
+	}
+	if r.Census.Failed() {
+		why = append(why, "the census fails (the notes below name the paths)")
+	}
+	switch {
+	case len(why) > 0:
+		return "**Failure**: " + strings.Join(why, "; ") + "."
+	case hasStatus(r, run.StatusPartial):
+		return "**Neutral**: no new finding in what the tools read, and a PARTIAL row did not read all of the change."
+	}
+	return "**Success**: no new finding."
 }
 
 // ordered is the rows in the order of census.ToolNames, then any other tool in its given order.

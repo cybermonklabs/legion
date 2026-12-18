@@ -12,6 +12,7 @@ const (
 	Tsc          = "tsc"
 	Depcruise    = "dependency-cruiser"
 	Knip         = "knip"
+	Biome        = "biome"
 	ShellCheck   = "shellcheck"
 	Sqruff       = "sqruff"
 	Ryl          = "ryl"
@@ -20,7 +21,7 @@ const (
 
 // ToolNames lists every tool of the report, in the order the summary prints them; tools.All()
 // builds the adapters in this order.
-var ToolNames = []string{Golangci, Tsc, Depcruise, Knip, ShellCheck, Sqruff, Ryl, Markdownlint}
+var ToolNames = []string{Golangci, Tsc, Depcruise, Knip, Biome, ShellCheck, Sqruff, Ryl, Markdownlint}
 
 // Class is one value of quality-class: the tools that read its files, or the reason none does.
 // A class has tools or a reason, never both and never neither.
@@ -30,7 +31,7 @@ type Class struct {
 	Reason string
 }
 
-var jsTools = []string{Tsc, Depcruise, Knip}
+var jsTools = []string{Tsc, Depcruise, Knip, Biome}
 
 var table = []Class{
 	{Name: "go", Tools: []string{Golangci}},

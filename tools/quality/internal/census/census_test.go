@@ -92,8 +92,20 @@ func TestClassesOfReadsTheTable(t *testing.T) {
 	if got := ClassesOf(Golangci); !reflect.DeepEqual(got, []string{"go", "go-module"}) {
 		t.Errorf("ClassesOf(%q) = %v, want [go go-module], the rows that name it in the table's order", Golangci, got)
 	}
+	if got := ClassesOf(Biome); !reflect.DeepEqual(got, []string{"typescript", "javascript"}) {
+		t.Errorf("ClassesOf(%q) = %v, want [typescript javascript]", Biome, got)
+	}
 	if got := ClassesOf("no-such-tool"); got != nil {
 		t.Errorf("ClassesOf of a name no row holds = %v, want nil", got)
+	}
+}
+
+// TestToolNamesIsTheSummaryOrder: the summary prints the nine tools in this order, each file-class
+// group's tools together, Biome after the whole-tree TypeScript tools.
+func TestToolNamesIsTheSummaryOrder(t *testing.T) {
+	want := []string{"golangci-lint", "tsc", "dependency-cruiser", "knip", "biome", "shellcheck", "sqruff", "ryl", "markdownlint"}
+	if !reflect.DeepEqual(ToolNames, want) {
+		t.Fatalf("ToolNames = %v, want %v", ToolNames, want)
 	}
 }
 

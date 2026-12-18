@@ -1,5 +1,8 @@
-# golangci-lint's configuration for the quality report (tools/quality): the standard profile,
-# with no cap on the findings it lists.
+# golangci-lint's configuration for the quality report (tools/quality): the standard profile and
+# the size and complexity limits, with no cap on the findings it lists. The report fails a pull
+# request only on a finding its base does not have, so the findings main already holds wait for a
+# change that fixes them; .github/ci-notes/ci-job-lint.md#the-size-and-complexity-limits gives each
+# limit and the findings it left on main.
 version: "2"
 run:
   # Paths in findings are relative to the module directory the report runs in, not to this file,
@@ -7,6 +10,37 @@ run:
   relative-path-mode: wd
 linters:
   default: standard
+  enable:
+    - cyclop
+    - funlen
+    - gocognit
+    - nestif
+    - revive
+  settings:
+    cyclop:
+      max-complexity: 10
+    funlen:
+      lines: 60
+      statements: 40
+    gocognit:
+      min-complexity: 15
+    nestif:
+      min-complexity: 5
+    revive:
+      # The file's length alone: no other revive rule is part of the policy.
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 1000
+  exclusions:
+    rules:
+      # A test's table of cases and its assertions are long and branch on every check: tests held
+      # 76 to 85 percent of these three linters' findings on main.
+      - path: _test\.go$
+        linters:
+          - cyclop
+          - funlen
+          - gocognit
 issues:
   # A capped list reads as fewer findings than the code holds.
   max-issues-per-linter: 0

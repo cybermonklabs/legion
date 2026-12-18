@@ -10,6 +10,7 @@ go_library(
         "signals.go",
         "signals_plan9.go",
         "signals_unix.go",
+        "warm.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],

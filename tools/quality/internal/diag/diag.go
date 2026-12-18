@@ -28,9 +28,32 @@ type Delta struct {
 
 // Key is a finding's identity on both sides: its tool, rule, path, message and anchor, joined
 // with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
-// finding.
+// finding. Each run of digits in the message reads as one '#': a message that measures what it
+// flags ("Function 'f' is too long (85 > 60)", "This file has too many lines (1204)") keeps its
+// identity while the measure moves, so a finding the base already has is never new for growing.
 func (f Finding) Key() string {
-	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor}, "\x00")
+	return strings.Join([]string{f.Tool, f.Rule, f.Path, countless(f.Message), f.Anchor}, "\x00")
+}
+
+// countless is s with each run of ASCII digits replaced by one '#'.
+func countless(s string) string {
+	if !strings.ContainsAny(s, "0123456789") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inRun := false
+	for i := range len(s) {
+		digit := '0' <= s[i] && s[i] <= '9'
+		switch {
+		case !digit:
+			b.WriteByte(s[i])
+		case !inRun:
+			b.WriteByte('#')
+		}
+		inRun = digit
+	}
+	return b.String()
 }
 
 // Compare matches base and head findings as multisets of Key, after mapping each base Path

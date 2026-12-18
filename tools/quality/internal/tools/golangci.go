@@ -225,11 +225,19 @@ type golangciCall struct {
 	GoWork   string
 }
 
+// golangciGoFlags is the GOFLAGS of every go list and golangci-lint run, in place of the caller's.
+// -trimpath takes each package's directory out of the keys of the Go build actions that load it,
+// so a build cache filled over one checkout serves the report's trees at other paths. Over
+// packages/envoy, at an identical copy of the tree that filled both caches, golangci-lint took
+// 44 s with it against 651 s with both caches empty (8 cores), and 339 s without it against
+// 1283 s (4 cores). It changed no finding.
+const golangciGoFlags = "-trimpath"
+
 // run runs name with args in the directory of the call's module under the tree root, with GOWORK
-// set to GoWork and GOFLAGS cleared, and returns what command returns. It resolves no symbolic
-// link of root: each caller passes the tree it reads paths against.
+// set to GoWork and GOFLAGS set to golangciGoFlags, and returns what command returns. It resolves
+// no symbolic link of root: each caller passes the tree it reads paths against.
 func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
-	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS=" + golangciGoFlags}, name, args...)
 }
 
 // golangciCalls groups the units of a plan that exist on side by the module that holds each
@@ -652,12 +660,41 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 			typecheck = append(typecheck, fmt.Sprintf("%s:%d: %s", file, issue.Pos.Line, strings.TrimSpace(issue.Text)))
 			continue
 		}
-		findings = append(findings, diag.Finding{Tool: census.Golangci, Rule: issue.FromLinter, Path: file, Line: issue.Pos.Line, Message: issue.Text})
+		findings = append(findings, golangciFinding(issue.FromLinter, file, issue.Pos.Line, issue.Text))
 	}
 	if len(typecheck) > 0 {
 		return nil, &run.Unreadable{Reason: "golangci-lint could not type-check its input: " + strings.Join(typecheck, "; ")}
 	}
 	return findings, nil
+}
+
+// golangciFunctionLinters are the linters whose finding is about a whole function, which the
+// message names ("Function 'serve' is too long (85 > 60)", "cognitive complexity 31 of func
+// `serve` is high (> 15)", "calculated cyclomatic complexity for function serve is 12, max is 10").
+var golangciFunctionLinters = map[string]bool{"funlen": true, "gocognit": true, "cyclop": true}
+
+// golangciFunctionAnchor is the Anchor of a golangciFunctionLinters finding: its identity is the
+// function the message names, so the text of the function's first line, which run.Execute would
+// make the anchor, is not part of it, and a change of the function's signature is not a new
+// finding. Renaming the function is.
+const golangciFunctionAnchor = "(the function the message names)"
+
+// golangciFileLength is the prefix of revive's file-length-limit message, a finding about a whole
+// file that revive places on the file's last line.
+const golangciFileLength = "file-length-limit:"
+
+// golangciFinding is one golangci-lint issue as a finding. A golangciFunctionLinters finding takes
+// golangciFunctionAnchor; a revive file-length-limit finding names no line (Line 0), so neither
+// the file's last line nor its text is part of its identity.
+func golangciFinding(linter, file string, line int, text string) diag.Finding {
+	f := diag.Finding{Tool: census.Golangci, Rule: linter, Path: file, Line: line, Message: text}
+	switch {
+	case golangciFunctionLinters[linter]:
+		f.Anchor = golangciFunctionAnchor
+	case linter == "revive" && strings.HasPrefix(text, golangciFileLength):
+		f.Line = 0
+	}
+	return f
 }
 
 // golangciInstall returns golangci-lint from

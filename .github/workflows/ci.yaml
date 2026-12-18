@@ -319,8 +319,10 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-  # The pull request's quality report, a draft's too: advisory, so ci-ok needs none of it and none
-  # of its steps fails the job; quality-report-post.yaml posts its check after the run.
+  # The pull request's quality report, a draft's too: the ratchet ci-ok needs. A finding the head
+  # adds that its base does not have fails the job, and so does a report that gave no result: a
+  # setup step that failed, a tool that could not run, or a report its bound ended.
+  # quality-report-post.yaml posts its check after the run.
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   quality:
     if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
@@ -338,25 +340,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A failed fetch loses the report alone: the base writer then refuses the shallow checkout.
       - name: Fetch HEAD's and main's history, without their files
-        continue-on-error: true
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
 
-      # Every step below is the quality report's, and none fails the job. The base is the one base
-      # writer's answer over the commit targets checks out.
+      # The base is the one base writer's answer over the commit targets checks out.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
-        id: quality-base
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
         timeout-minutes: 1
         run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"
 
       - id: setup-go
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -365,39 +359,31 @@ jobs:
           cache: false
 
       # Restore before Go creates read-only module files that can prevent a later restore.
-      # ci-caches.yaml's envoy job fills this native compiler cache on main.
-      - name: Restore the quality report's native Go cache
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
+      # ci-caches.yaml's quality job fills it on main: golangci-lint's analysis cache and the Go
+      # builds golangci-lint reads, over main's tree.
+      # why: .github/ci-notes/ci-caches.md#what-the-go-quality-fill-builds
+      - name: Restore the quality report's Go and golangci-lint caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+            ~/.cache/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       - name: Setup Bun
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
         uses: ./.github/actions/setup-bun
 
       - name: Install the dependencies the quality report's tools read
-        id: quality-dependencies
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # Started only where its base, its Go and its dependencies are in place: with no base the
-      # report would choose one of its own. quality-report-post.yaml posts its check.
+      # The harness pool runs the report under its 15-minute bound; the report's 14-minute deadline
+      # ends it first.
       - name: Start the quality report on the base and the head
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.quality-base.outcome == 'success' && steps.setup-go.outcome == 'success' && steps.quality-dependencies.outcome == 'success' }}
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
         run: |
-          if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
           go -C tools/quality/cmd/quality build .
           git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
           BASE=$(cat "$RUNNER_TEMP/base.txt")
@@ -405,15 +391,16 @@ jobs:
           # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
           HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --base "$BASE" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
 
+      # The verdict: the report's exit status, 1 for a new finding or no result. A wait that finds
+      # no report queued, after a failed step, fails too.
       - name: Wait for the quality report and judge it
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" exec .github/scripts/harness-pool.sh wait --allow-none
+        if: ${{ !cancelled() }}
+        run: HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" exec .github/scripts/harness-pool.sh wait
 
-      # The publisher refuses an artifact whose provenance names another run, attempt or head.
+      # The publisher refuses an artifact whose provenance names another run, attempt or head. After
+      # a failed step too, so the publisher posts the failure.
       - name: Record the run, attempt and head the quality report is of
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -424,8 +411,7 @@ jobs:
       # overwrite: a re-run of the job replaces the report an earlier attempt uploaded, whose
       # provenance names that attempt, so the publisher reads this attempt's.
       - name: Keep the quality report for its publisher
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: quality-report
@@ -1017,15 +1003,15 @@ jobs:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    needs: [gate, targets, pr-title, quality, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # No step reads this: the CI reading's parse_exempt (pinned ci-reading-v23.py) does, so its critical
-      # path leaves out the jobs ci-ok does not need; ci-route.test.sh holds the list to them.
-      CI_OK_EXEMPT: '["quality"]'
+      # path leaves out the jobs ci-ok does not need, none now; ci-route.test.sh holds the list to them.
+      CI_OK_EXEMPT: '[]'
     permissions:
       contents: read
       # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.

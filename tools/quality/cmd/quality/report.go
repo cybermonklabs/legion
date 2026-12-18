@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -59,11 +60,11 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Use:   "report",
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
-			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
-			"past its deadline, ran at a version other than its pin or could not run (the job's start is unknown, so nothing keeps it " +
-			"inside the job's limit), or when a path has no class or one the census table does not " +
-			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
-			"not read all of the change), and success otherwise.",
+			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when the head adds a finding " +
+			"its base does not have, when a tool could not read its input, ran past its deadline, ran at a version other than its pin or " +
+			"could not run (the job's start is unknown), or when a path has no class or one the census table does not hold; a finding " +
+			"the base already has never makes it exit 1. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool " +
+			"that did not read all of the change) that found nothing new, and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// The read of the job's record alone needs the token: it is read here and taken out of this process's
@@ -94,7 +95,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.repo, "repo", "", "the repository's root (default: the root of the working directory's repository)")
 	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
-	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
+	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: every tool of the report)")
 	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of the whole report, from its start")
 	fl.DurationVar(&f.jobTimeout, "job-timeout", 0, "the job's timeout-minutes: the report ends where it leaves the steps after it 3m (default: none known)")
 	return cmd
@@ -399,19 +400,31 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 
 // rows is each tool's row: FAILED "could not run" with its reason for a tool jobLimits skipped, so
 // a tool that never ran fails the report rather than reading as clean; FAILED with ctx's cause
-// when the report's deadline ended before it started; else what Execute read.
+// when the report's deadline ended before it started; else what Execute read. golangci-lint runs
+// beside the other tools, which run one after another: it reads only Go, which no other tool
+// reads, and golangci-lint followed by tsc ran past the report's deadline in 22 of 162 measured
+// reports (.github/ci-notes/ci-job-lint.md, "The quality report"). The Env's memoized reads take a
+// lock, and each tool writes only its own files.
 func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
-	var out []run.Row
-	for _, t := range all {
+	row := func(t run.Tool) run.Row {
 		switch {
 		case skipped[t.Name()] != "":
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]})
+			return run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]}
 		case selected[t.Name()] && ctx.Err() != nil:
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
-		default:
-			out = append(out, run.Execute(ctx, t, env, changes))
+			return run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()}
 		}
+		return run.Execute(ctx, t, env, changes)
 	}
+	out := make([]run.Row, len(all))
+	var beside sync.WaitGroup
+	for i, t := range all {
+		if t.Name() == census.Golangci {
+			beside.Go(func() { out[i] = row(t) })
+			continue
+		}
+		out[i] = row(t)
+	}
+	beside.Wait()
 	return out
 }
 
