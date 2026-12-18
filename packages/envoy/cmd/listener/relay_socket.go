@@ -18,7 +18,8 @@ package main
 //   - {"op":"unsub","sid":<int>} ends that subscription;
 //   - {"op":"pub","subject":<s>,"data":<base64>} publishes data on s, which must be the receipt
 //     subject of a frame this socket forwarded in the last relaySocketReplyWindow and data one of
-//     the relay's reply words (received, progress, done, nak), else
+//     the relay's reply words (received, progress, done, nak), a refusal's class that parses
+//     (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), else
 //     {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
@@ -45,7 +46,7 @@ package main
 // withholds (edgeFrameVerdict, edge_frames.go): one the relay's Envoy-Subject header and its
 // envelope give no project of the token the socket was opened with, whatever published it. Such
 // a frame is answered done on its receipt subject, so the relay that sent it acknowledges its
-// message undelivered, and counted in envoy_edge_github_withheld_total{reason="project_not_held"}.
+// message undelivered, and counted in envoy_edge_github_withheld_total under the verdict's reason.
 // A GitHub frame this replica has no fresh repository answer to judge by is answered nak instead,
 // so the relay sends it again after the nak delay and, when its own answer is no fresher, withholds
 // it itself with the gap mark (sessionRelays.edgeWithholds).
@@ -69,7 +70,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,8 +161,9 @@ const (
 	relaySocketFlushWait = 5 * time.Second
 	// relaySocketCheckWait bounds one ask of the broker.
 	relaySocketCheckWait = 10 * time.Second
-	// relaySocketCloseGrace is how long a socket the server closed waits for its client's close
-	// frame before it drops the connection, so the close frame is read before the connection ends.
+	// relaySocketCloseGrace is how long a socket the server closed waits for its close frame to be
+	// written and its client's answer before it drops the connection, so the close frame is read
+	// before the connection ends.
 	relaySocketCloseGrace = time.Second
 	// relaySocketPongFloor is the least the reader waits for a frame or a pong before it takes
 	// the client for gone, whatever relaySocketCheckEvery a test gives it.
@@ -178,6 +179,8 @@ const (
 
 	relaySocketReasonExpired           = "credential_expired"
 	relaySocketReasonRefused           = "credential_refused"
+	relaySocketReasonMembershipHeld    = "membership_held"
+	relaySocketReasonDeadlinePassed    = "deadline_passed"
 	relaySocketReasonBrokerUnavailable = "broker_unavailable"
 	relaySocketReasonNATSUnavailable   = "nats_unavailable"
 	relaySocketReasonSlowConsumer      = "slow_consumer"
@@ -202,14 +205,7 @@ var relaySocketCheckBuild string
 // relaySocketCheckInterval is relaySocketCheckBuild when a build set it, and relaySocketCheckDefault
 // otherwise. A build that set it to anything but a positive duration is a broken build, and stops.
 func relaySocketCheckInterval() time.Duration {
-	if relaySocketCheckBuild == "" {
-		return relaySocketCheckDefault
-	}
-	every, err := time.ParseDuration(relaySocketCheckBuild)
-	if err != nil || every <= 0 {
-		panic("main.relaySocketCheckBuild is " + strconv.Quote(relaySocketCheckBuild) + ", which is no positive duration")
-	}
-	return every
+	return listenerBuildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
 }
 
 // relaySockets is an edge listener's relay sockets: the route that opens them and every one this
@@ -389,8 +385,9 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
 // replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It returns once each close frame is written, or its connection dropped for a client that reads
-// nothing, within relaySocketCloseGrace (end). It is safe to call more than once.
+// It waits for each close frame to be written or its connection to be dropped (end).
+// Each socket's close-write grace starts after its unsubscribes, drop and logging.
+// It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
@@ -664,10 +661,11 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
-// published on the sockets' connection and flushed before the reader reads on. A pub of another
-// subject or another body is refused publish_not_granted, so a client publishes nothing but
-// receipts, each a word long.
+// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
+// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
+// replies the relay reads and no other, published on the sockets' connection and flushed before
+// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
+// a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
@@ -684,13 +682,18 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 }
 
 // relayReceiptBody reports whether data is one of the replies the owning relay reads (onReply),
-// read as onReply reads it.
+// read as onReply reads it: a reply word, or a refusal summary or a refusal's class by the same
+// parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 		return true
 	}
-	return false
+	if _, summary := parseRelayRefusalSummary(data); summary {
+		return true
+	}
+	_, class := parseRelayRefusedClass(data)
+	return class
 }
 
 // forward takes one message of a subscription, on the subscription's own goroutine: a relay frame
@@ -744,9 +747,11 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
+	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
+	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
 	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(answer)); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
-			slog.String("session_id", socket.session), slog.String("error", err.Error()))
+			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}
 }
 
@@ -890,20 +895,21 @@ func (socket *relaySocket) refuse(sid *int64, code string) {
 }
 
 // endNATS ends the socket 1013 over a NATS call that did not complete, which says nothing about
-// the session: its client opens it again after 5 s, on whichever replica answers.
+// the session: its client opens it again after 5 s, on whichever replica answers. The sockets'
+// connection keeps no reconnect buffer (bus.Connect), so nats.go refuses a publish at once while
+// it reconnects, and the line names that refusal as the reconnect it is (bus.Reconnecting).
 func (socket *relaySocket) endNATS(step string, err error) {
 	socket.sockets.logger.Warn("listener: the relay socket could not reach NATS; it is closed",
-		slog.String("session_id", socket.session), slog.String("step", step), slog.String("error", err.Error()))
+		slog.String("session_id", socket.session), slog.String("step", step), slog.String("error", bus.Reconnecting(err).Error()))
 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 }
 
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it drops the connection at once. Otherwise it
-// writes the close frame of code and drops the connection once the client has answered it or
-// relaySocketCloseGrace has passed since end began, so a close and a stop are bounded by the grace
-// whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
+// unsubscribes, drop and logging, the close frame's write and the client's answer share
+// relaySockets.closeGrace from then, whatever the client reads.
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)
@@ -1017,24 +1023,44 @@ func (socket *relaySocket) subscribed() bool {
 //     answers it live with an exp that has passed: the broker writes exp as the whole second at
 //     or before the true expiry, and holds the token live until that true expiry, up to a second
 //     later, which the expiry's timer (watch) would otherwise miss until the next tick;
+//   - the broker answers the token's person held (ciphertoken.Caller.Held): 4403 membership_held,
+//     the class apiAuth refuses such a token's upgrade 401 MEMBERSHIP_HELD under
+//     (refuseHeldBrokerToken), so a socket closes at its next check after the broker answers the
+//     hold (Dispatch's own socket reads no hold yet: its heartbeat asks only whether the token is
+//     live, callerStillResolves);
+//   - the broker answers the person not held only until a deadline that has passed
+//     (ciphertoken.Verifier.Lapsed): 1013 deadline_passed, the class apiAuth answers such a
+//     token's upgrade 503 under (refuseLapsedBrokerToken), so the client comes back rather than
+//     discards a token that works again once the broker answers a later deadline;
 //   - the broker no longer holds it live before its expiry (a revoke, a login ended early), or
 //     holds it as something no session's token is: 4403;
 //   - the answer names another caller than the one the socket was admitted as (its session, its
 //     person or service, its project scope and its projects): 4403. The admitted caller passed the
 //     edge's admission (EdgeAdmits) in apiAuth, which reads no field but these, so an answer equal
-//     to it passes that admission too;
+//     to it passes that admission too, and one that also passes the two checks above passes every
+//     check apiAuth makes of the broker's answer;
 //   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
 func (socket *relaySocket) verdict() (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
 	defer cancel()
-	caller, until, err := socket.sockets.brokers.verifier.Load().LiveUntil(ctx, socket.check)
+	verifier := socket.sockets.brokers.verifier.Load()
+	caller, until, err := verifier.LiveUntil(ctx, socket.check)
 	var why string
 	switch {
 	case err == nil:
 		if !until.IsZero() && !socket.sockets.now().Before(until) {
 			return relaySocketCloseExpired, relaySocketReasonExpired
 		}
-		if sameRelayCaller(caller, socket.admitted) {
+		switch {
+		case caller.Held:
+			socket.sockets.logger.Warn("listener: the broker answers the relay socket's person held; it is closed",
+				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonMembershipHeld))
+			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
+		case verifier.Lapsed(caller):
+			socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
+				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
+			return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
+		case sameRelayCaller(caller, socket.admitted):
 			return 0, ""
 		}
 		why = "the broker's answer names another caller than the socket was opened as"

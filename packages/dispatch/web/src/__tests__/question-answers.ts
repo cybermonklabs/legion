@@ -43,19 +43,22 @@ const namedAsk = {
 
 /**
  * Answers the reads a `#q2` is named through, for the text of one record alone: that record's
- * question map declares the ask above as `q2`, and the ask's own read says what it asks. Every
- * other record's map declares nothing, so a mount that hands its construct the wrong record, or
- * none, leaves `#q2` as the words written - which is what each row that uses this tells apart.
+ * text is bound to the document `the-document`, whose map declares the ask above as `q2`, and the
+ * ask's own read says what it asks. A text reads the map of its source and then the map of the
+ * document that read names (`useQuestionMap`), so the two answer the same map. Every other
+ * record's text is bound to `another-document`, whose map declares nothing, so a mount that hands
+ * its construct the wrong record, or none, leaves `#q2` as the words written - which is what each
+ * row that uses this tells apart.
  */
 export function answerQuestionOf(kind: string, id: string): { restore(): void } {
   const questions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (asked, askedId) =>
-      asked === kind && askedId === id
+      (asked === kind && askedId === id) || (asked === "artifact" && askedId === "the-document")
         ? {
             document: "the-document",
             questions: [{ ask: NAMED_ASK_ID, block_id: "q2", reference: NAMED_ASK }],
           }
-        : { document: "the-document", questions: [] }
+        : { document: "another-document", questions: [] }
   );
   const ask = spyOn(api, "getAsk").mockResolvedValue(namedAsk);
   return {

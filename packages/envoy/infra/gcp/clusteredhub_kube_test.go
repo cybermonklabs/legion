@@ -2,6 +2,8 @@ package gcp_test
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"slices"
 	"testing"
 
@@ -9,9 +11,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+func TestMain(m *testing.M) {
+	code := cmdtest.Main(m)
+	if err := natschart.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 const (
 	kubernetesProviderType = "pulumi:providers:kubernetes"
@@ -74,6 +89,7 @@ func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 // ConfigMap in place rather than deleting and recreating it under the running pods. Every
 // Kubernetes child, the chart and the priority class read among them, runs on that provider.
 func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	m := runClusteredHub(t, args)
@@ -103,21 +119,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
-}
-
-// The chart is nats 2.15.1 from the NATS project's repository, installed under the release name
-// name, so the chart's selector labels are clusteredHubSelector's, in the hub's namespace.
-func TestClusteredNatsHubInstallsThePinnedChart(t *testing.T) {
-	m := runClusteredHub(t, clusteredArgs())
-	chart := m.Named(t, chartType, "envoy-nats").Inputs.Mappable()
-	delete(chart, "values")
-	require.Equal(t, map[string]any{
-		"chart":          "nats",
-		"version":        "2.15.1",
-		"repositoryOpts": map[string]any{"repo": "https://nats-io.github.io/k8s/helm/charts/"},
-		"name":           "envoy-nats",
-		"namespace":      "envoy",
-	}, chart)
 }
 
 // wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
@@ -183,6 +184,7 @@ func wantChartValues(authConf string) map[string]any {
 // The chart's values, whole: wantChartValues says what each is for. auth.conf is the resolver's
 // rendering, the one TestClusteredNatsHubRendersTheVMHubsAuthorization holds to gcp:NatsHub's.
 func TestClusteredNatsHubChartValues(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
@@ -195,6 +197,7 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 // unset, the claim names no class (the cluster's default), as TestClusteredNatsHubChartValues
 // pins.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
 	args.DiskSizeGb = pulumi.IntRef(40)
@@ -221,6 +224,7 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 // gives ⌊0.8 × 4608⌋ = 3686MiB. Without streamMaxBytes, TestClusteredNatsHubChartValues pins
 // 1638MiB for 2Gi.
 func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	for _, row := range []struct {
@@ -251,6 +255,7 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 // the class first, on its own provider, with the chart waiting on the read, so a class the cluster
 // lacks fails the preview. Unset, nothing is read and the pods name no class.
 func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
+	t.Parallel()
 	defaults := runClusteredHub(t, clusteredArgs())
 	require.Zero(t, countRegistrations(defaults, priorityClassType))
 	require.NotContains(t, chartValues(t, defaults)["podTemplate"].(map[string]any)["merge"], "spec")
@@ -300,6 +305,7 @@ func podAnnotations(values map[string]any) map[string]any {
 // (a lower max_file_store, refused, would block every later reload, a users change's included).
 // Without a session user the pods carry the store's annotation alone.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
+	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
 
@@ -343,6 +349,7 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 // the chart's ConfigMap, Services and budget, as the chart renders it. Chart children are not
 // registered under the mocks, so the transform is called directly.
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
 
@@ -408,6 +415,7 @@ var (
 // from the monitor namespaces; and the exporter's port
 // from the metrics namespaces, GMP's by default. Nothing else reaches them.
 func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.MonitorNamespaces = []string{"monitoring"}
 	require.Equal(t, []any{
@@ -423,6 +431,7 @@ func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 // With no monitor namespace the policy has no monitoring rule, since a rule with an empty from
 // admits every source; without tailnet no pod but the clients' reaches NATS's client port.
 func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, []any{
 		namespaceRule(4222, "envoy", "dispatch"),
 		podRule(4222, tailnetPodLabels),
@@ -441,8 +450,15 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 }
 
 // Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels and scrapes the exporter's named port every 30 s.
+// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s, and its
+// metricRelabeling is exactly three rules, in order: a replace that marks each series of the OSS
+// Verify find-index runner's one consumer, ossv-find-builder, with __tmp_kept_consumer, a drop of
+// each consumer series without that mark, and a labeldrop of the mark and consumer_desc.
+// TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone applies them to
+// written series and TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender to what
+// the exporter serves.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	r := m.Named(t, podMonitoringType, "envoy-nats")
 	requireClusteredKubernetesChild(t, r)
@@ -451,8 +467,23 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 		"kind":       "PodMonitoring",
 		"metadata":   map[string]any{"name": "envoy-nats", "namespace": "envoy"},
 		"spec": map[string]any{
-			"selector":  map[string]any{"matchLabels": hubPodLabels},
-			"endpoints": []any{map[string]any{"port": "prom-metrics", "interval": "30s"}},
+			"selector": map[string]any{"matchLabels": hubPodLabels},
+			"endpoints": []any{map[string]any{
+				"port": "prom-metrics", "interval": "30s",
+				"metricRelabeling": []any{
+					map[string]any{
+						"action": "replace", "sourceLabels": []any{"__name__", "consumer_name"},
+						"regex":       "nats_consumer_[^;]+;ossv-find-builder",
+						"targetLabel": "__tmp_kept_consumer", "replacement": "kept",
+					},
+					map[string]any{
+						"action": "drop", "sourceLabels": []any{"__name__", "__tmp_kept_consumer"}, "regex": "nats_consumer_.+;",
+					},
+					map[string]any{
+						"action": "labeldrop", "regex": "__tmp_kept_consumer|consumer_desc",
+					},
+				},
+			}},
 		},
 	}, r.Inputs.Mappable())
 }

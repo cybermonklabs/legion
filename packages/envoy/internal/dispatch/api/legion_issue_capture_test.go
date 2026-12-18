@@ -12,16 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The test reads a
-// capture of one daemon's GET /legion/v1/state (curl -sS "$LEGION_DAEMON_URL/legion/v1/state" >
-// "$TMPDIR/state.json"), which LEGION_STATE_CAPTURE names, serves its bytes unchanged as the
-// project's daemon, lets the base's own whole read record it, and holds the route's answer for
-// every issue of the file to the file's own record of that issue. CI has no capture, so the test
-// skips there (packages/envoy/scripts/database-skips.sh names it in EXPECTED_SKIPS); it has no
-// build tag, so the race build still compiles it.
+// capture of one daemon's GET /legion/v1/state, which LEGION_STATE_CAPTURE names: `legion state
+// --json --operator-token-file <file> > "$TMPDIR/state.json"` writes the state as the daemon
+// LEGION_DAEMON_URL names serves it, read with the operator's bearer, since the route answers no
+// caller without a credential of the daemon (daemon API contract entry 20261130025255). The test
+// serves the capture's bytes unchanged as the project's daemon, lets the base's own whole read
+// record it, and holds the route's answer for every issue of the file to the file's own record of
+// that issue. CI has no capture, so the test skips there (packages/envoy/scripts/database-skips.sh
+// names it in EXPECTED_SKIPS); it has no build tag, so the race build still compiles it.
 
 // capturedState is the part of a daemon's state the comparison reads, decoded from the capture in
 // the daemon's own wire shape (packages/daemon/internal/api/state.go's State, Issue, ClaimView,
@@ -115,7 +117,10 @@ func capturedJSON(raw json.RawMessage) (any, error) {
 	return value, err
 }
 
-// compareCapturedIssue holds key's answer to the capture's record of it, C-1 to C-6.
+// compareCapturedIssue holds key's answer to the capture's record of it, C-1 to C-6. C-6 compares
+// the answer's waiting_on with the capture's waitingOn through the seven members the answer names
+// (answerWaitOf): the capture's gateVersion with the answer's gate_version, and so on, and no
+// member of another name.
 func compareCapturedIssue(report *captureDisagreements, key string, issue capturedIssue, blockedBy []string, answer wireLegionIssue) {
 	report.t.Helper()
 	if !answer.Configured {
@@ -170,29 +175,36 @@ func compareCapturedIssue(report *captureDisagreements, key string, issue captur
 		report.add("C-6 %s: decode the capture's waitingOn %s: %v", key, issue.WaitingOn, err)
 		return
 	}
+	if daemon, isObject := wantWait.(map[string]any); isObject {
+		wantWait = answerWaitOf(daemon)
+	}
 	gotWait, err := capturedJSON(state.WaitingOn)
 	if err != nil {
 		report.add("C-6 %s: decode the answer's waiting_on %s: %v", key, state.WaitingOn, err)
 		return
 	}
 	if !reflect.DeepEqual(gotWait, wantWait) {
-		report.add("C-6 %s: waiting_on decodes to %v, want the capture's %v", key, gotWait, wantWait)
+		report.add("C-6 %s: waiting_on decodes to %v, want the capture's waitingOn %s under the answer's names, %v", key, gotWait, issue.WaitingOn, wantWait)
 	}
 }
 
 // TestTheLegionReadMatchesACapturedDaemonState is a-c-real-state. It seeds the capture's project
 // and one Dispatch issue for every captured key, names a server of the file's bytes as the
-// project's daemon, and makes the base's whole read of it, the sampler's pass, which records the
-// rows the route reads as production records them. Then for every captured issue it compares the
-// route's answer with the capture (C-1 to C-6), and each card of one board answer with that
-// issue's answer (C-7). It prints how many issues it compared, which is how many the file holds,
-// the file's size, how many issues carry a waitingOn, and the median and largest time of one GET.
+// project's daemon through the settings API, and reads it whole, at the URL that API stored
+// (legion.GetSettings), through the Legion intake's own whole read (legion.ReadWhole), which
+// records the rows the route reads as production records them. The capture must carry
+// `daemon.stateSeq`, `daemon.stateId` and `settings.dispatch_url`: a whole read of a state without
+// one of them is a failed read (ErrNoStateSeq, ErrNoStateID, ErrNoDispatchURL), and the test stops
+// there. Then for every captured issue it compares the route's answer with the capture (C-1 to
+// C-6), and each card of one board answer with that issue's answer (C-7). It prints how many
+// issues it compared, which is how many the file holds, the file's size, how many issues carry a
+// waitingOn, and the median and largest time of one GET.
 func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("LEGION_STATE_CAPTURE")
 	if path == "" {
 		t.Skip(`LEGION_STATE_CAPTURE is unset: it names a capture of a daemon's GET /legion/v1/state ` +
-			`(curl -sS "$LEGION_DAEMON_URL/legion/v1/state" > "$TMPDIR/state.json"), which CI does not have`)
+			`(legion state --json --operator-token-file <file> > "$TMPDIR/state.json"), which CI does not have`)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -227,9 +239,9 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)
 	}))
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	nameLegionDaemon(t, handler, project, daemon.URL)
-	legion.NewSampler(database.Pool).Pass(t.Context())
+	readLegionWhole(t, database, project)
 	var ok bool
 	var failure *string
 	if err := database.Pool.QueryRow(t.Context(), `

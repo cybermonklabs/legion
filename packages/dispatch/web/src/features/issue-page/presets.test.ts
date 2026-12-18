@@ -6,7 +6,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { deletedLineText } from "../refs/post-marks";
 import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, type NodeType, type Preset } from "./page-words";
-import { filterSignals, presetView } from "./presets";
+import { filterSignals, isFilter, presetView } from "./presets";
 import { parentLinkWords } from "./projection-fixture";
 import { type DrawnRow, NOTHING_OPENED, treeRows } from "./tree-fold";
 import { everythingOpened } from "./tree-keys";
@@ -239,10 +239,11 @@ test("a waiting decision outside the review list is not counted as to review", (
   });
 });
 
-// R2, R9: the Decisions filter draws a person's answer as the decision and the section of
-// decisions.md that restates it as no entry, so its count holds the answer and not the section.
-// A decision under a question nobody answered restates nothing, and is counted.
-test("the Decisions count leaves out a section that restates a person's answer", () => {
+// R2, R9: a person's decision is the answered question itself, so no decision node restates it,
+// and a decision under an answered question is an agent's own that settles it: the Decisions
+// count holds the answer and that decision each as an entry, as it holds a decision under a
+// question nobody answered and one under the issue.
+test("the Decisions count holds an agent's decision under an answered question as its own entry", () => {
   const answer = {
     at: "2026-11-14T08:00:00Z",
     by: { id: "alice", kind: "user" as const },
@@ -254,7 +255,7 @@ test("the Decisions count leaves out a section that restates a person's answer",
     node("ask-2", "ask", [node("decision-2", "decision")], { question: true, state: "open" }),
     node("decision-3", "decision"),
   ]);
-  expect(filterSignals(root, "").decisions).toEqual({ count: 4 });
+  expect(filterSignals(root, "").decisions).toEqual({ count: 5 });
 });
 
 // R26, R18: the parent a filter draws as no row is one line on its child's row, and carries the
@@ -451,4 +452,20 @@ test("the words filter matches a deleted post by no words", () => {
     "deleted by": [],
     friday: ["comment-2"],
   });
+});
+
+// dispatch://INFRA-5702/spec#b-r-new-page (R2): Dashboard is a control of the row and no filter,
+// as Conversation is none: the row's filter rule leaves both out, and every filter is one.
+test("Dashboard and Conversation are no filter, and the four views are", () => {
+  expect(isFilter("dashboard")).toBe(false);
+  expect(isFilter("conversation")).toBe(false);
+  for (const filter of ["spec", "verification", "plan", "decisions"] as const) {
+    expect(isFilter(filter), filter).toBe(true);
+  }
+});
+
+// dispatch://INFRA-5704/spec#b-r-control (R1): Threads is a control of the row and no filter, so
+// the row's filter rule leaves it out as it leaves Dashboard out.
+test("Threads is no filter", () => {
+  expect(isFilter("threads")).toBe(false);
 });

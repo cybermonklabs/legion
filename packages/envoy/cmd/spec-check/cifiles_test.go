@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/.changes/unreleased/pr4183-Added-20261116-091606.yaml TestTheLimitsOfTheRuleAreOneTextInEachPlace reads that one fragment under ../..
-
 import (
 	"fmt"
 	"io/fs"
@@ -36,7 +34,7 @@ func TestCIFilesThatCompare(t *testing.T) {
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
-			files := readCIFiles(t, filepath.Join("testdata", "ci-files", row.fixture))
+			files := readCIFiles(t, ciFiles(t, row.fixture))
 			if got := ciFilesThatCompare(files); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("ciFilesThatCompare(%s) = %q, want %q", row.fixture, got, row.want)
 			}
@@ -619,8 +617,8 @@ func TestCIFilesThatCompareLeavesAFormOutsideTheClaim(t *testing.T) {
 
 // limitPlaces is each text that states the limits of the guard's rule: the doc of
 // ciFilesThatCompare, the package doc, the doc of TestCIFilesThatCompareLeavesAFormOutsideTheClaim,
-// and the changelog fragment of #4183. The release that folds the fragment into the
-// changelog takes it off this list.
+// and the changelog fragment of #4183, which stays where it is: no release moves or deletes a
+// fragment (.github/scripts/release-push.sh, the notes of fold-notes and of group_commits).
 var limitPlaces = []string{
 	"cifiles.go",
 	"main.go",

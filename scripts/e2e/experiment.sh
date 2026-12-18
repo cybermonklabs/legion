@@ -2,7 +2,8 @@
 # The live proof that a project's declared experiment draws a group for each new issue, and that
 # the group sets how the issue is done: the experiment `planning` gives its arm `a` the plan
 # `owner`, where the issue's owner gives its plan as today, and its arm `b` the plan `default`,
-# where the issue runs the project's default steps and Legion takes no plan from its owner. The
+# where the issue runs the project's default steps. Legion takes from that issue's owner only a
+# version that changes nothing but the text of its running task `default`. The
 # driver (packages/daemon/internal/daemon/plan_experiment_live_test.go, which this script builds
 # with `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy
 # on a database of its own, with its events on the run's own broker, and boots the whole daemon
@@ -41,8 +42,8 @@
 # create) and drops it on exit. That server must be this machine's: prerequisites reads the DSN
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
-# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. EXPERIMENT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
+# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the one built
+# at packages/envoy's pin. EXPERIMENT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
 # /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
 # deployed Dispatch. A measured run took 40 seconds with a warm Go build cache: 15 to build the

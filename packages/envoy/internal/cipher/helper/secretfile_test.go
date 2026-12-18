@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.
@@ -182,11 +184,12 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	f := newFakeBroker(t)
 	dir := filepath.Join(t.TempDir(), secret)
 	path := filepath.Join(dir, "machine.json")
-	first := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client()}
+	first := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(first.Close)
 	if _, err := first.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, first)
 	waitFor(t, func() bool { return first.LoginStatus().State == "issued" })
 	if err := os.WriteFile(filepath.Join(dir, ".machine-1.json.tmp"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -241,7 +244,7 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 		"an empty file":            {empty, "is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: c.file, MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: c.file, MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 			t.Cleanup(b.Close)
 			_, err := b.Login(context.Background(), "helper-host")
 			if err == nil {
@@ -251,7 +254,7 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 		})
 	}
 	// The control: an operator file with a login in it, in the same directory, lets the login start.
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: filepath.Join(dir, "operator"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: filepath.Join(dir, "operator"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := os.WriteFile(b.OperatorFile, []byte("ada@example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -281,7 +284,7 @@ func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 	write := func(t *testing.T, name string, data []byte, mode os.FileMode) string {
 		t.Helper()
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, data, mode); err != nil {
+		if err := testexec.WriteFile(p, data, mode); err != nil {
 			t.Fatal(err)
 		}
 		return p

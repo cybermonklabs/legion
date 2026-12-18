@@ -2,36 +2,21 @@ import { resolve as resolvePath } from "node:path";
 import type {
   Artifact,
   ArtifactBlock,
-  AskWithTrees,
+  EditBlockPrecondition,
   EditOp,
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
-import { typedBlockIdAttribute } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
-import {
-  dispatchChildRef,
-  dispatchDocumentRef,
-  dispatchIssueRef,
-  documentLabel,
-  issueTopic,
-  parseDispatchRef,
-} from "../dispatch-owner";
-import { shownPictureLine } from "../dispatch-picture-tools";
-import {
-  oversizePictureText,
-  PICTURE_SHOWN_MAX_BYTES,
-  PICTURE_SNIFF_BYTES,
-  readPictureHead,
-  sniffPictureType,
-  toolImage,
-} from "../dispatch-pictures";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
+import { readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
+import { leftOutAt, leftOutWords } from "./as-of";
 import {
   askOnceWithinDryRun,
   type CommandContext,
@@ -43,10 +28,17 @@ import {
   optionalNumber,
   optionalPrecondition,
   optionalString,
-  type ResolvedArtifact,
+  type ReadingContext,
   stringArg,
 } from "./context";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import {
+  OPEN_BLOCK_ASK_THE_HUMAN,
+  OPEN_BLOCK_WAIVED,
+  refuseOpenDecisionBlocks,
+  refuseRemovingOpenDecisionBlocks,
+} from "./decision-blocks";
+import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
+import { dispatchAnswered, refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -54,8 +46,10 @@ import {
   followedAskDetails,
   notSubscribed,
   resolvedTopic,
+  withWriteRecipients,
   writeResultDetails,
 } from "./results";
+import { approvalFormLines } from "./spec-form";
 import {
   artifactTextCheck,
   documentFileBytes,
@@ -63,122 +57,21 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
+import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
-
-/** The asks of the document's `ask` blocks. An issue lists them under the issue, since the artifact
- * route refuses an issue document; an unlinked document lists its own. */
-async function blockAsks(
-  client: DispatchClient,
-  resolved: ResolvedArtifact,
-  state?: "all" | "open" | "answered"
-): Promise<Array<AskWithTrees & { readonly block_id: string }>> {
-  const asks = await (resolved.issue === undefined
-    ? client.getArtifactAsks(resolved.artifact.id, state)
-    : client.listIssueAsks(resolved.issue.key, state));
-  return asks.filter(
-    (ask): ask is AskWithTrees & { readonly block_id: string } =>
-      typeof ask.block_id === "string" && ask.block_artifact?.id === resolved.artifact.id
-  );
-}
-/**
- * dispatch_doc_read of an uploaded file or image. Dispatch serves a file's content only as the
- * bytes of one of its versions (its `/text` route answers a file 400 NOT_DOCUMENT), so this reads
- * the version asked for, or the latest. A picture a model takes (an image artifact whose bytes are
- * a PNG, JPEG, GIF or WebP of at most `PICTURE_SHOWN_MAX_BYTES`) comes back as an image block with
- * its name, type, version and size as the text, then the line naming it by its address
- * (`dispatch://<owner>/artifact/<slug>@v<N>`, `owner` an issue key, a project key or
- * `agent/<session id>`) as `dispatch_read` does, which a host reads back from a transcript; a
- * larger picture is described without its bytes being fetched when Dispatch states its size. Any
- * other file comes back as text when it is UTF-8, and is described with the route that serves its
- * bytes when it is not. The header names the version read by its hash, on the line under its
- * first: the latest version's `Document token:` line, as a document read prints its token, which
- * the upload of the next version names as its precondition; a named version's `Content: sha256:`
- * line, as a named document version's read prints its hash. It goes in the header, never after
- * the text, so the text after the header is the stored file unchanged, a leading byte order mark
- * included (the decoder keeps it), and a script or patch read back ends where the file ends. The
- * dispatch command changes two things, as it does for every output it prints: it adds one line
- * feed after a file that ends without one, and under Claude Code or Codex it cuts an output past
- * 25,000 characters and writes the whole of it to a file it names (`fitOutput` in
- * dispatch-cli.ts). Dispatch states both beside the version in the artifact's
- * version list, so no other read is made for them, and a Dispatch or a version that states none
- * prints no line: such a Dispatch takes no token on a file's upload. A file carries no anchors or
- * approval, so nothing else is read. A picture is shown whatever `shown` holds, and joins it
- * under its address, so the session's later reads name it instead of sending it.
- */
-async function readUploadedFile(
-  client: DispatchClient,
-  artifact: Artifact,
-  details: Record<string, unknown>,
-  requested: number | undefined,
-  owner: string,
-  shown: Set<string> | undefined
-): Promise<DispatchToolResult> {
-  const versions = artifact.versions ?? [];
-  const latest = Math.max(0, ...versions.map((version) => version.number));
-  const number = requested ?? latest;
-  const of = number === latest ? "" : ` of ${latest}`;
-  const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
-  const stated = versions.find((version) => version.number === number);
-  const hashLine =
-    requested === undefined
-      ? stated?.token === undefined
-        ? ""
-        : `\nDocument token: ${stated.token}`
-      : stated?.sha256 === undefined
-        ? ""
-        : `\nContent: sha256:${stated.sha256}`;
-  const tooLarge = (mime: string, bytes: number): DispatchToolResult => ({
-    text:
-      `${oversizePictureText(artifact.name, bytes)}, so dispatch doc-read cannot show this ` +
-      `uploaded ${mime} picture (version ${number}${of}). ${bytesRoute}${hashLine}`,
-    details,
-  });
-  if (
-    artifact.kind === "image" &&
-    stated?.size !== undefined &&
-    stated.size > PICTURE_SHOWN_MAX_BYTES
-  ) {
-    return tooLarge(stated.mime ?? "image", stated.size);
-  }
-  const file = await client.fileVersion(artifact.id, number);
-  const size = `${file.bytes.length.toLocaleString("en-US")} bytes`;
-  if (artifact.kind === "image") {
-    const image = toolImage(file.bytes);
-    if (image !== undefined) {
-      const address = `dispatch://${owner}/artifact/${artifact.slug}@v${number}`;
-      shown?.add(address);
-      return {
-        text:
-          `Picture ${artifact.name}: ${image.mimeType}, version ${number}${of}, ${size}.${hashLine}\n` +
-          shownPictureLine(1, address, artifact.name, image.mimeType, file.bytes.length),
-        details,
-        images: [image],
-      };
-    }
-    if (sniffPictureType(file.bytes) !== undefined) return tooLarge(file.mime, file.bytes.length);
-  }
-  let text: string;
-  try {
-    // ignoreBOM keeps a leading byte order mark as text, so the text encodes back to the stored
-    // bytes.
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes);
-  } catch {
-    return {
-      text:
-        `${artifact.name} is an uploaded ${file.mime} file (version ${number}${of}, ${size}) that is not ` +
-        `UTF-8 text, so dispatch doc-read cannot show it. ${bytesRoute}${hashLine}`,
-      details,
-    };
-  }
-  return {
-    text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
-    details,
-  };
-}
+import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
  *  apart without printing the document twice. */
 const BLOCK_OPENING_CHARS = 60;
+
+/** A table row's or cell's id as `dispatch doc-read --blocks` prints it: "no id yet" for one that
+ *  Dispatch gave no id, and the words for one the answer left out (`leftOutWords`), as an answer
+ *  at a cut does, since no record at the cut gives the ids of a table's rows and cells. */
+function tablePartId(id: string | undefined, asOf: string | undefined): string {
+  if (id === undefined) return `id ${leftOutWords(asOf)}`;
+  return id === "" ? "no id yet" : `id ${id}`;
+}
 
 /**
  * `dispatch doc-read --blocks`: the live document's blocks in document order, one line each, a
@@ -190,13 +83,15 @@ const BLOCK_OPENING_CHARS = 60;
  * said to report none, never answered from the markdown, since a column read from the markdown is
  * not the index `delete_column` takes once a cell spans columns. The markdown, the blocks, the
  * token and the version come from one answer (`liveBlocks`), so no write between two reads can
- * leave the offsets slicing text they were not computed over.
+ * leave the offsets slicing text they were not computed over. At `read`'s cut each member the
+ * answer left out prints as left out at that cut.
  */
 async function listDocumentBlocks(
   client: DispatchClient,
-  artifact: Artifact
+  artifact: Artifact,
+  read: AsOfRead = {}
 ): Promise<{ text: string; token: string | undefined; version: number | null }> {
-  const live = await liveBlocks(client, artifact);
+  const live = await liveBlocks(client, artifact, read);
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
   const lines = [
@@ -213,17 +108,25 @@ async function listDocumentBlocks(
       points.length > BLOCK_OPENING_CHARS
         ? `${points.slice(0, BLOCK_OPENING_CHARS).join("")}…`
         : flat;
-    const { comments, asks } = block.references;
-    lines.push(
-      `${indent}${block.id} ${block.type} (${block.token ?? "no token"}; ${comments} comment${comments === 1 ? "" : "s"}, ${asks} ask${asks === 1 ? "" : "s"}): ${opening}`
-    );
-    // Every pointer a typed block holds, in the order its type declares them: a reader follows
-    // these between documents, and a `block[]` attribute a type declares later must not go
-    // silently unprinted. A pointer is what the schema declares `block[]`, never what reads like
-    // one: a check's `run` may quote a `dispatch://` URL, and it is a command, not a pointer.
-    // Every attribute of a block is in `dispatch read` of its reference.
+    // At a cut a block's token and anchored counts are left out, and so is the id of an untyped
+    // block of a version no index holds: none prints as a value, nor as "no token".
+    const { asOf } = read;
+    const id: string | undefined = block.id;
+    const shownId = id === undefined ? `(id ${leftOutWords(asOf)})` : id;
+    const token = block.token ?? (asOf === undefined ? "no token" : `token ${leftOutAt(asOf)}`);
+    const references: ArtifactBlock["references"] | undefined = block.references;
+    const anchored =
+      references === undefined
+        ? `anchored comments and asks ${leftOutWords(asOf)}`
+        : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
+    lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
+    // Every block[] pointer and issue scalar, in the order its type declares them, so a later
+    // reference attribute does not go silently unprinted. The kind comes from the schema, not
+    // from text that looks like a reference: a check's run may quote a dispatch:// URL, but is
+    // a command. An issue scalar names a source workflow, not a block or execution assignment.
+    // Every block attribute is also in dispatch read of the block's reference.
     for (const attribute of block.attributes ?? []) {
-      if (attribute.kind === "block[]" && attribute.value !== "") {
+      if ((attribute.kind === "block[]" || attribute.kind === "issue") && attribute.value !== "") {
         lines.push(`${indent}  ${attribute.name}: ${attribute.value}`);
       }
     }
@@ -234,13 +137,11 @@ async function listDocumentBlocks(
         );
       } else {
         for (const row of block.table.rows ?? []) {
-          lines.push(
-            `${indent}  row ${row.index}, ${row.id === "" ? "no id yet" : `id ${row.id}`}`
-          );
+          lines.push(`${indent}  row ${row.index}, ${tablePartId(row.id, asOf)}`);
           for (const cell of row.cells ?? []) {
             const under = cell.header === "" ? "" : `, under ${JSON.stringify(cell.header)}`;
             lines.push(
-              `${indent}    row ${cell.row} column ${cell.column}, ${cell.id === "" ? "no id yet" : `id ${cell.id}`}${under}: ${cell.text === "" ? "(empty)" : cell.text}`
+              `${indent}    row ${cell.row} column ${cell.column}, ${tablePartId(cell.id, asOf)}${under}: ${cell.text === "" ? "(empty)" : cell.text}`
             );
           }
         }
@@ -250,159 +151,35 @@ async function listDocumentBlocks(
   }
   return { text: lines.join("\n"), token: live.token, version: live.version };
 }
+
 /**
- * Refuses an approval request while the document holds an open decision block. A request names
- * the latest version, and a new version moves it to that version and leaves it waiting on its
- * agent, so a request over a block the human has yet to answer leaves their turn the moment they
- * answer it. The live document's `ask` blocks are judged by the latest version, the one the
- * request would name: a block that version shows open counts as open even when its ask is already
- * answered or closed, since that answer reaches a version only when the document settles, about
- * two seconds later, or with the agent's next edit, whichever is first. An answered block already
- * carries its own record, so no edit is needed for that; a waiver carries none, so the agent's
- * next edit is where the human's decision gets written into the text. A block not yet in that
- * version counts as open too. A block removed from the document is not judged here;
- * `refuseRemovingOpenDecisionBlocks` keeps one whose ask is open in it. A document already
- * approved at its latest version is left to the server, which answers with that approval.
+ * A `409 PRECONDITION_FAILED` naming the blocks an edit would remove that its block guard leaves
+ * out (`unguarded_blocks`), each at the token it carries now, with a line under Dispatch's own
+ * words that names each with that token and says how a guard names a block, and at which token.
+ * The token the refusal gives is one to compare with the token the caller's own read listed,
+ * never one to send, and Dispatch's refusal says how to answer it (`unguardedReason` in
+ * packages/envoy/internal/dispatch/docs/edits.go). Every other error is returned as it is, so a
+ * refusal naming no such block, an older server's among them, reads as Dispatch wrote it.
  */
-async function refuseOpenDecisionBlocks(
-  client: DispatchClient,
-  tool: string,
-  resolved: ResolvedArtifact
-): Promise<void> {
-  const artifact = resolved.artifact;
-  const latest = artifact.approval?.latest_version;
-  // No approval state means no document version to approve: the server's own refusal says so.
-  if (latest === undefined || latest < 1 || artifact.approval?.state === "approved") return;
-  const blocks = (await client.artifactBlocks(artifact.id)).filter((block) => block.type === "ask");
-  if (blocks.length === 0) return;
-  const [documentAsks, version] = await Promise.all([
-    blockAsks(client, resolved),
-    client.docRead(artifact.id, latest),
-  ]);
-  const asks = new Map(documentAsks.map((ask) => [ask.block_id, ask]));
-  const lines = version.markdown.split("\n");
-  // An answered block already carries its own record and settles into a version on its own; a
-  // waived one (resolved) gets the decision written in.
-  const stillOpen = (named: string, state: string): string =>
-    state === "answered"
-      ? `${named}, answered but still open in version ${latest}: it settles into a version on its own in about two seconds; wait for that version`
-      : `${named}, ${state} but still open in version ${latest}: write the decision into the text with dispatch doc-edit, which writes a version that carries it`;
-  const open = blocks.flatMap((block): string[] => {
-    const ask = asks.get(block.id);
-    // The block's opening lines, `:::ask{<id> … state="…"}`, the id as the renderer writes it
-    // (`typedBlockIdAttribute`: `#<id>`, or `id="…"` for an id the shortcut cannot hold). Every
-    // match counts, so a line that quotes the opener (in code, say) can add an open block but
-    // never hide one; a block none of whose lines carries a state is open.
-    const id = typedBlockIdAttribute(block.id);
-    const openers = lines.filter(
-      (line) => line.includes(`ask{${id} `) || line.includes(`ask{${id}}`)
-    );
-    const states = openers.map((line) => /\bstate="(\w+)"/.exec(line)?.[1]);
-    const named =
-      ask === undefined
-        ? `block ${block.id}`
-        : `${JSON.stringify(ask.question)} (block ${block.id}, ask ${ask.id})`;
-    if (states.length === 0) return [`${named}, which version ${latest} does not hold yet`];
-    if (!states.includes("open") && states.some((state) => state !== undefined)) return [];
-    if (ask !== undefined) return ask.state === "open" ? [named] : [stillOpen(named, ask.state)];
-    // A block copied from another document's ask opens none: settlement names that ask in
-    // `copied_from`, its document in `copied_from_document`, and writes its state into the block,
-    // which this version shows open, so the source is where it is answered. The document is named
-    // as the dashboard's decision card names it, its issue key and slug or its project's
-    // `<project>/<slug>`, so the ask's address is the line's one link.
-    const attribute = (name: string): string | undefined =>
-      openers
-        .map((line) => new RegExp(`\\b${name}="([^"]+)"`).exec(line)?.[1])
-        .find((value) => value !== undefined);
-    const sourceId = attribute("copied_from");
-    const document = attribute("copied_from_document");
-    if (sourceId === undefined || document === undefined) {
-      return [`${named}, whose ask Dispatch has not opened yet`];
-    }
-    const source = parseDispatchRef(document);
-    const where =
-      source === null
-        ? document
-        : source.owner.kind === "project"
-          ? documentLabel(source.owner.project, source.id)
-          : `${source.owner.issue} ${source.id}`;
-    const ref =
-      source?.owner.kind === "issue"
-        ? dispatchChildRef(dispatchIssueRef(source.owner.issue), "ask", sourceId)
-        : dispatchChildRef(document, "ask", sourceId);
-    return [`${named}, a copy of ask ${ref}, which is open on ${where}: answer it there`];
-  });
-  if (open.length === 0) return;
-  const count = open.length === 1 ? "1 open decision block" : `${open.length} open decision blocks`;
-  throw new Error(
-    [
-      `dispatch ${commandName(tool)} was not called: ${artifact.name} (version ${latest}) has ${count}. Answering one writes a new version, which would move this request to that version and leave it waiting on you.`,
-      ...open.map((line) => `- ${line}`),
-      "Do not request approval over an open block, even when a human asked for it. Tell the human which block is open and ask them to answer it or to waive it. Once it is answered, it settles into a version on its own in about two seconds. When the human approved an earlier version and their answer is the whole change since it, Dispatch carries the approval to the new version in their name: request nothing. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval again once the human has agreed to every point in the new version, with a one-sentence --summary naming what changed since the earlier approval. On a document nobody has approved, wait for that version, then request. If they waive it, close the block with dispatch resolve-ask (--kind resolved, their words as the --reason), write their decision into the text with dispatch doc-edit, then request approval again once the human has agreed to every point in the new version. The call opens the request, or hands an open one back to the human.",
-    ].join("\n")
+function withUnguardedBlocks(error: unknown): unknown {
+  if (!dispatchAnswered(error, 409) || error.code !== "PRECONDITION_FAILED") return error;
+  const unguarded = error.unguardedBlocks ?? [];
+  if (unguarded.length === 0) return error;
+  return new DispatchServiceError(
+    error.code,
+    error.status,
+    `${error.message}\nBlock guard: this edit would remove ${guardedBlockList(unguarded, "block")}. A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`,
+    error
   );
 }
 
 /**
- * Refuses a document edit that would take a decision block out of the document while its ask is
- * open: a `delete` of the block or of a block holding it, or a `retype` of it into another type.
- * The edit writes its version at once; about two seconds later settlement retracts the ask in the
- * system's name and writes no version, so the human's question leaves the Inbox unanswered and an
- * approval request made after it names a version with no open block for
- * `refuseOpenDecisionBlocks` to find. An `insert` in the same batch that carries the block's id
- * does not exempt it: telling a block written back from an opener quoted in code needs the
- * server's parser, so the executor fails closed, as `refuseOpenDecisionBlocks` does for a quoted
- * opener. An open block is reworded with `replace`, moved with `move`, or, when this session asked
- * it, has its question, options, urgency or multiple changed with `dispatch_edit_ask`; each keeps
- * it. Costs nothing for an edit with no such operation, then one
- * `GET /artifacts/{id}/blocks`, and the owner's asks only when an operation reaches an `ask` block.
+ * `blocks`, one or more, as a `Block guard:` line names them: how many, as "a <kind>" or
+ * "<n> <kind>s", that the guard did not name them, and each block's id with its token.
  */
-async function refuseRemovingOpenDecisionBlocks(
-  client: DispatchClient,
-  tool: string,
-  resolved: ResolvedArtifact,
-  ops: readonly EditOp[]
-): Promise<void> {
-  const removing = ops.filter(
-    (operation) =>
-      operation.block !== undefined &&
-      (operation.op === "delete" || (operation.op === "retype" && operation.type !== "ask"))
-  );
-  if (removing.length === 0) return;
-  const artifact = resolved.artifact;
-  const blocks = await client.artifactBlocks(artifact.id);
-  const askBlocks = blocks.filter((block) => block.type === "ask");
-  const removed = new Set<string>();
-  for (const operation of removing) {
-    const target = blocks.find((block) => block.id === operation.block);
-    if (target === undefined) continue;
-    // A delete takes every block inside the one it names; a retype changes only that block.
-    for (const block of askBlocks) {
-      if (
-        block.id === target.id ||
-        (operation.op === "delete" && block.from >= target.from && block.to <= target.to)
-      ) {
-        removed.add(block.id);
-      }
-    }
-  }
-  if (removed.size === 0) return;
-  const asks = await blockAsks(client, resolved, "open");
-  const open = asks.filter((ask) => removed.has(ask.block_id));
-  if (open.length === 0) return;
-  const [what, question] =
-    open.length === 1
-      ? ["a decision block whose ask is", "question"]
-      : [`${open.length} decision blocks whose asks are`, "questions"];
-  throw new Error(
-    [
-      `dispatch ${commandName(tool)} was not called: it would remove ${what} still open, and the human's ${question} would leave their Inbox unanswered.`,
-      ...open.map(
-        (ask) => `- ${JSON.stringify(ask.question)} (block ${ask.block_id}, ask ${ask.id})`
-      ),
-      "A decision block leaves the document once its ask is answered or resolved. Until then, reword it with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
-    ].join("\n")
-  );
+function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string): string {
+  const count = blocks.length === 1 ? `a ${kind}` : `${blocks.length} ${kind}s`;
+  return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
 }
 
 /** `dispatch doc-edit`: apply one batch of block operations to a live document. */
@@ -413,12 +190,16 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   const summary = optionalString(args, "summary");
   const precondition = optionalPrecondition<EditPrecondition>(args);
   await refuseRemovingOpenDecisionBlocks(client, input.tool, resolved, ops);
-  const edited = await client.docEdit(resolved.artifact.id, {
-    ops,
-    ...(summary === undefined ? {} : { summary }),
-    ...(precondition === undefined ? {} : { precondition }),
-    actor,
-  });
+  const edited = await client
+    .docEdit(resolved.artifact.id, {
+      ops,
+      ...(summary === undefined ? {} : { summary }),
+      ...(precondition === undefined ? {} : { precondition }),
+      actor,
+    })
+    .catch((error: unknown) => {
+      throw withUnguardedBlocks(error);
+    });
   const retyped = ops.filter((operation) => operation.op === "retype").length;
   const versionText =
     edited.version === null ? "no new version" : `version ${edited.version.number}`;
@@ -483,42 +264,65 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // `Applied 2 ops` no longer reads the same whether the edit wrote a list or a paragraph of
   // dashes. A batch that changed nothing carries none, and an older server omits the field,
   // which reads as it always did. It is printed under the decision-block lines, since up to
-  // 2000 bytes of markdown between the first line and them would break the promise the tool
+  // 2,000 characters of markdown between the first line and them would break the promise the tool
   // description makes of them: that they come after the result's first line
   // (packages/contracts/src/dispatch-tools.ts).
   const written = edited.written;
   const writtenLines = written === undefined || written === "" ? [] : [written];
+  // The typed blocks a replace's with of blocks rewrote in place under their own ids that the
+  // edit's block guard did not name, each at the token it carried before the edit rewrote it; a
+  // block the edit would remove that the guard leaves out refuses it instead, named at the token
+  // it carries now (withUnguardedBlocks). The guard may still have covered one, through a block it
+  // names that holds it, so the line says only that the guard did not name it, and gives its
+  // token to compare with the one the caller's own read listed. An edit under no block guard, or
+  // an older server, carries none, and the result then prints no Block guard line.
+  const unguarded = edited.unguarded_blocks ?? [];
+  const unguardedLines =
+    unguarded.length === 0
+      ? []
+      : [
+          `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
+        ];
   // The token of the document this edit produced, rendered as dispatch_doc_read renders it:
   // the next guarded edit passes it as `precondition.document` with no read in between. A
   // Dispatch server predating it returns none, and the result reads as it always did.
   const tokenTrailer = edited.token === undefined ? [] : [`Document token: ${edited.token}`];
-  return {
-    text: [
-      `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
-      ...checkLines,
-      ...declinedLines,
-      ...writtenLines,
-      ...tokenTrailer,
-      ...adviceLines,
-    ].join("\n"),
-    details: writeResultDetails(resolved, {
-      applied: edited.applied,
-      ...(edited.version === null ? {} : { version: edited.version.number }),
-      ...(nothingChanged ? { changed: false } : {}),
-      ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
-      ...(edited.token === undefined ? {} : { token: edited.token }),
-      ...(edited.advice === undefined ? {} : { advice: edited.advice }),
-    }),
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        ...checkLines,
+        ...declinedLines,
+        ...unguardedLines,
+        ...writtenLines,
+        ...tokenTrailer,
+        ...adviceLines,
+      ].join("\n"),
+      details: writeResultDetails(resolved, {
+        applied: edited.applied,
+        ...(edited.version === null ? {} : { version: edited.version.number }),
+        ...(nothingChanged ? { changed: false } : {}),
+        ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
+        ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
+        ...(edited.token === undefined ? {} : { token: edited.token }),
+        ...(edited.advice === undefined ? {} : { advice: edited.advice }),
+      }),
+    },
+    edited
+  );
 }
 
-/** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content. */
-export async function docReadCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, ownerArguments, shown, documentOwner, resolveDocument } = context;
+/** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content; at a
+ *  cut, each of them as it stood then. */
+export async function docReadCommand(
+  context: ReadingContext<CommandContext>
+): Promise<DispatchToolResult> {
+  const { args, client, ownerArguments, shown, documentOwner, resolveDocument, reading } = context;
+  const { cut } = reading;
   const { agentArtifact } = ownerArguments;
   if (agentArtifact !== undefined) {
     // A conversation's upload is a file or picture; Dispatch keeps no document there.
-    const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug);
+    const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
     if (optionalBoolean(args, "blocks") === true) {
       throw new Error(
         `${artifact.name} is an uploaded ${artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
@@ -530,7 +334,8 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
       { session: agentArtifact.session, artifact: artifact.slug },
       optionalNumber(args, "version") ?? agentArtifact.version,
       `agent/${agentArtifact.session}`,
-      shown
+      shown,
+      cut
     );
   }
   const artifactReference =
@@ -539,6 +344,7 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
@@ -546,12 +352,13 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
         `${resolved.artifact.name} is an uploaded ${resolved.artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
       );
     }
-    const listed = await listDocumentBlocks(client, resolved.artifact);
+    const listed = await listDocumentBlocks(client, resolved.artifact, cut);
     // The token and the version come from the one answer the blocks came from, so the
     // trailer names the document this listing was read from and nothing else.
     const trailer = [
       ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
+      ...retired,
     ];
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
@@ -564,7 +371,24 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
           : { issue: resolved.issue?.key },
     };
   }
-  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
+  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name)
+  // keeps the file's versions, and Dispatch serves each of them as its bytes, as it serves a
+  // file's. Only a version stored as bytes carries sha256 in the artifact's list of versions (the
+  // contract model.Version.SHA256 states in packages/envoy), so such a version is read as a file
+  // is; every other version of a document is read as its text. At a cut Dispatch leaves out the
+  // kind of a document whose kind no record then gives (`Dispatch-As-Of-Absent`); where its newest
+  // version at the cut, the one of the highest number, stores bytes, it held them then, and its
+  // text route refuses it, so a read that names no version reads that newest version as a file too.
+  const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
+  const versions = resolved.artifact.versions ?? [];
+  const probed =
+    version !== undefined
+      ? versions.find((entry) => entry.number === version)
+      : kind === undefined
+        ? newestVersion(versions)
+        : undefined;
+  const storedAsBytes = probed?.sha256 !== undefined;
+  if (kind === "file" || kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
     return readUploadedFile(
       client,
@@ -577,11 +401,13 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
         : { issue: resolved.issue?.key },
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
-      shown
+      shown,
+      cut,
+      retired
     );
   }
-  const documentPromise = client.docRead(resolved.artifact.id, version);
-  const threadsPromise = openAnchoredThreads(client, resolved);
+  const documentPromise = client.docRead(resolved.artifact.id, version, cut);
+  const threadsPromise = openAnchoredThreads(client, resolved, cut);
   const threadsResultPromise = threadsPromise.then(
     (value) => ({ status: "fulfilled" as const, value }),
     (reason) => ({ status: "rejected" as const, reason })
@@ -592,14 +418,24 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
+  const approval = approvalLine(
+    resolved.artifact,
+    typeof resolved.issue?.closed_at === "string",
+    resolved.retired === true
+  );
+  // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
+  // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
+  // stored bytes, which are the record a person approved, and names none.
+  const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...("token" in document && document.token !== undefined
       ? [`Document token: ${document.token}`]
       : []),
+    ...settled,
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
+    ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
@@ -618,6 +454,20 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
   };
 }
 
+/** `dispatch request-approval`'s words around the open ask blocks it refuses over. */
+const APPROVAL_REQUEST_OPEN_BLOCKS = {
+  // kept for one release: stored-ask-state
+  decidedBy: "live",
+  effect:
+    "Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+  remedy:
+    "Do not request approval over an open block, even when a human asked for it. " +
+    OPEN_BLOCK_ASK_THE_HUMAN +
+    " Their answer is held on the ask, not in the text: Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text, so once every block is answered, request approval of the latest version, after any version a line above says to wait for. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval once the human has agreed to every point in the new version, with a one-sentence --summary naming what changed since any earlier approval. " +
+    OPEN_BLOCK_WAIVED +
+    ", write their decision into the text with dispatch doc-edit, then request approval again once the human has agreed to every point in the new version. The call opens the request, or hands an open one back to the human.",
+} as const;
+
 /** `dispatch request-approval`: ask the human to approve this version of a document. */
 export async function requestApprovalCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, ownerArguments, documentOwner, resolveDocument } = context;
@@ -627,13 +477,19 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
-  await refuseOpenDecisionBlocks(client, input.tool, resolved);
-  const includeVerification = optionalBoolean(args, "include_verification") === true;
-  const result = await client.requestApproval(resolved.artifact.id, {
-    actor,
-    summary: stringArg(args, "summary"),
-    ...(includeVerification ? { include_verification: true } : {}),
+  await refuseOpenDecisionBlocks(client, resolved, {
+    call: `dispatch ${commandName(input.tool)}`,
+    ...APPROVAL_REQUEST_OPEN_BLOCKS,
   });
+  const includeVerification = optionalBoolean(args, "include_verification") === true;
+  // A refusal keeps its code: 409 SPEC_FORM names each text that breaks the form, with its rule.
+  const result = await client
+    .requestApproval(resolved.artifact.id, {
+      actor,
+      summary: stringArg(args, "summary"),
+      ...(includeVerification ? { include_verification: true } : {}),
+    })
+    .catch((error: unknown) => Promise.reject(refusalWithCode(error)));
   // One line per requirement of the spec with no check, or the one line saying the spec
   // marks none, as Dispatch names them; never a missing plan task, since the plan comes
   // after the approval. A gap refuses nothing: the request is recorded, and a spec every
@@ -649,20 +505,24 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       : [
           `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")} Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.`,
         ];
+  const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
   if (result.ask === null) {
-    return {
-      text: [
-        `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the decision blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}; the human's own answer to a decision block carries the approval when that answer is the whole change.`,
-        ...coverageLines,
-      ].join("\n"),
-      details: {
-        ...(resolved.owner.kind === "project"
-          ? documentResultDetails(resolved.artifact)
-          : { issue: resolved.issue?.key }),
-        artifact: resolved.artifact.id,
-        version: result.version,
+    return withWriteRecipients(
+      {
+        text: [
+          `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+          ...trailing,
+        ].join("\n"),
+        details: {
+          ...(resolved.owner.kind === "project"
+            ? documentResultDetails(resolved.artifact)
+            : { issue: resolved.issue?.key }),
+          artifact: resolved.artifact.id,
+          version: result.version,
+        },
       },
-    };
+      result
+    );
   }
   const details = await followedAskDetails(client, result.ask, resolved.artifact);
   // A call that opened, reworded or handed back the request says so; one that found it already
@@ -673,13 +533,16 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   // Every branch here carries a question, a new request and a hand-back alike, so each names the
   // person it reaches. The settled branch above carries none and names nobody.
   const waitsOn = waitsOnPerson(result.ask);
-  return {
-    text: [
-      `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the decision blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. The human's own answer to a decision block carries the approval when that answer is the whole change since the approved version, and answers an open request Approve in their name: request nothing then.`,
-      ...coverageLines,
-    ].join("\n"),
-    details: { ...details, artifact: resolved.artifact.id, version: result.version },
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+        ...trailing,
+      ].join("\n"),
+      details: { ...details, artifact: resolved.artifact.id, version: result.version },
+    },
+    result
+  );
 }
 
 /** `dispatch plan-approve`: record the plan review's approval of an issue's plan. */
@@ -697,15 +560,45 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const resolved = await resolveDocument(planOwner, named ?? (byRole || "plan.md"));
   const version = numberArg(args, "version");
   const review = await client.planApprove(resolved.artifact.id, { actor, version });
-  return {
-    text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way.`,
-    details: {
-      issue: resolved.issue?.key,
-      artifact: resolved.artifact.id,
-      version: review.version,
+  return withWriteRecipients(
+    {
+      text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way.`,
+      details: {
+        issue: resolved.issue?.key,
+        artifact: resolved.artifact.id,
+        version: review.version,
+      },
     },
-  };
+    review
+  );
 }
+
+/** `dispatch artifact-rename`: correct a document's name; its slug, its reference and the part it
+ *  plays stay, so every reference to it still reads it. */
+export async function artifactRenameCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, actor, input, documentOwner, resolveDocument } = context;
+  const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
+  const renamed = await client.renameArtifact(resolved.artifact.id, {
+    name: stringArg(args, "name"),
+    actor,
+  });
+  const owner = resolvedTopic(resolved);
+  return withWriteRecipients(
+    {
+      text: `Renamed ${resolved.artifact.name} (document id ${renamed.id}) to ${renamed.name} on ${owner.label}; its slug stays ${renamed.slug}, so every reference to it still reads it.${await notSubscribed(owner, input.subscriptions)}`,
+      details: writeResultDetails(resolved, { artifact: renamed.id, name: renamed.name }),
+    },
+    renamed
+  );
+}
+
+/** What an upload's answer calls the kind Dispatch stored it as, before the stored word itself:
+ *  a writer who meant a document reads at once that it became a file. */
+const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
+  doc: "a document",
+  file: "a file",
+  image: "a picture",
+};
 
 /** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -746,11 +639,11 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // UTF-8, in the upload's order and words, so the bytes the file round trip is asked about below
   // are the bytes sent. A file documentFileRead passes with no bytes (one Dispatch stores as its
   // bytes, or a FIFO, a device or a socket) is not read here, is asked nothing, and goes up as the
-  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`:
-  // AskGate's, else the Markdown file's it checked once the flags were read, `runDispatchCli`),
-  // copied once into a plain buffer of their own, which a Blob takes; the file is read here only
-  // where the caller holds none of its bytes.
-  const file = path === undefined ? undefined : uploadedFile(input.cwd, path);
+  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`: the
+  // Markdown file's it checked once the flags were read, `runDispatchCli`), copied once into a
+  // plain buffer of their own, which a Blob takes; the file is read here only where the caller
+  // holds none of its bytes.
+  const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
   // The check of the text alone, the one the dry run makes (artifactTextCheck chooses it for both),
@@ -821,12 +714,13 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     if (held !== undefined) {
       // The kind Dispatch would store this upload as decides what the refusal may advise: an
       // upload of another kind than the name holds is refused under that name whatever it
-      // carries, so it is told to take another name. Only a path that is not Markdown has bytes
-      // to read, and only their first PICTURE_SNIFF_BYTES decide.
-      const kind = await uploadKindOf(path, (named) =>
-        input.uploadBytes === undefined
-          ? readPictureHead(resolvePath(input.cwd, named))
-          : Promise.resolve(input.uploadBytes.subarray(0, PICTURE_SNIFF_BYTES))
+      // carries, so it is told to take another name, save a Markdown upload over an issue's plan
+      // or Verification document held as a file or a picture, which Dispatch takes as that
+      // artifact's next version and makes a document, so it is told to send --force
+      // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
+      // their first PICTURE_SNIFF_BYTES decide.
+      const kind = await uploadKindOf(name, path, input.cwd, (named) =>
+        readPictureHead(resolvePath(input.cwd, named))
       );
       throw new ToolInputError(input.tool, [
         artifactNameExistsProblem(
@@ -840,19 +734,18 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     }
   }
   // A call with a path uploads that file, one with content stores that text, and one with
-  // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. The
-  // file's bytes, where the call holds them - a document's, read above, or those AskGate's check
-  // read - are sent as they were read, under the file's own type. The text is sent as given, or,
-  // where it differs from what Dispatch stores only in the order of a typed block's attributes,
-  // as Dispatch stores it, and the answer names each such block (the check's `reordered`).
-  const fileBytes = documentBytes ?? heldBytes;
+  // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. A
+  // document's bytes, read above, are sent as they were read, under the file's own type. The
+  // text is sent as given, or, where it differs from what Dispatch stores only in the order of a
+  // typed block's attributes, as Dispatch stores it, and the answer names each such block (the
+  // check's `reordered`).
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
   const artifactInput =
     file !== undefined
       ? {
           ...options,
-          file: fileBytes === undefined ? file : new Blob([fileBytes], { type: file.type }),
+          file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
         ? { ...options, content: sent }
@@ -871,28 +764,31 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     isPrimarySpec: result.artifact.primary || result.artifact.name === "spec.md",
     isPlan: documentPlaysPlan(result.artifact),
   });
-  return {
-    text: [
-      path === undefined && content === undefined
-        ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
-        : `Uploaded ${result.artifact.name} as version ${result.version.number} (artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
-      ...reordered,
-      ...adviceLines,
-    ].join("\n"),
-    details:
-      artifactOwner.kind === "project"
-        ? {
-            ...documentResultDetails(result.artifact),
-            version: result.version.number,
-            ...(result.advice === undefined ? {} : { advice: result.advice }),
-          }
-        : {
-            issue: issue(),
-            artifact: result.artifact.id,
-            version: result.version.number,
-            ...(result.advice === undefined ? {} : { advice: result.advice }),
-          },
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        path === undefined && content === undefined
+          ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
+          : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
+        ...reordered,
+        ...adviceLines,
+      ].join("\n"),
+      details:
+        artifactOwner.kind === "project"
+          ? {
+              ...documentResultDetails(result.artifact),
+              version: result.version.number,
+              ...(result.advice === undefined ? {} : { advice: result.advice }),
+            }
+          : {
+              issue: issue(),
+              artifact: result.artifact.id,
+              version: result.version.number,
+              ...(result.advice === undefined ? {} : { advice: result.advice }),
+            },
+    },
+    result
+  );
 }
 
 /** `text` as the end of a sentence: with a full stop added unless it already ends one. */
@@ -928,10 +824,8 @@ function endedSentence(text: string): string {
  * cannot run passes, with a warning that says why and what the call does, as the check's kind
  * says it: inline text that is `unchecked` the call uploads unchecked; a file the call asks about
  * once more, as this step asks, and uploads unchecked if that gets no answer either; and a
- * `failed` text it refuses until Dispatch answers. A dry run that failed there would let an
- * AskGate older than DISPATCH_DRY_RUN_LOCAL, which runs the call after a failed dry run, post this
- * write unreviewed; AskGate now sets that variable, under which this step does not run. A text
- * the CLI refuses once the flags are read (`runDispatchCli`) never reaches this step.
+ * `failed` text it refuses until Dispatch answers. A text the CLI refuses once the flags are read
+ * (`runDispatchCli`) never reaches this step.
  */
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {
   const { tool, args, cwd, uploadBytes, client, deadline, deadlineMs } = context;
@@ -940,7 +834,10 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   let bytes: Uint8Array | undefined;
   if (content === undefined && path !== undefined) {
     try {
-      bytes = await documentFileBytes(uploadedFile(cwd, path), uploadBytes);
+      bytes = await documentFileBytes(
+        uploadedFile(cwd, path, optionalString(args, "name")),
+        uploadBytes
+      );
     } catch (error) {
       // The call checks the file the same way before it asks anything, and throws this.
       return {

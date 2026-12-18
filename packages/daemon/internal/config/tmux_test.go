@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -83,10 +84,12 @@ func TestTheTmuxBlockTakesOverKubernetesOnlyWhenTheKeySaysSo(t *testing.T) {
 // A take_over naming anything but kubernetes is refused at load, naming the key and the value; so
 // is a pane variable that places the session a resume reads, one the runtime sets on a Claude Code
 // pane or on a resumed Oh My Pi pane, a launch secret's pointer, the table of every role's identity
-// each launch sets, and a value that is a URL carrying a password — each named with why, never
-// with its value.
+// each launch sets, and a value that is a URL carrying a password — each named by the entry's
+// position with why, never with its name or its value: a credential made only of letters, digits
+// and underscores passes the name rule, as the made-up one of the last row does.
 func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T) {
 	const password = "hunter2-load"
+	const credentialName = "madeUp_pane_credential_0123456789"
 	for _, tc := range []struct {
 		name, body, want string
 	}{
@@ -94,21 +97,25 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 			`runtime.tmux.take_over is "tmux": the one runtime whose claims the tmux runtime takes over is kubernetes`},
 		{"take_over not a string", "runtime: {tmux: {take_over: [kubernetes]}}\n", "runtime.tmux.take_over must be a string"},
 		{"Oh My Pi's session store", "runtime: {tmux: {pane_env: {OMP_SESSION_STORAGE: sql}}}\n",
-			"runtime.tmux.pane_env names OMP_SESSION_STORAGE: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
+			"runtime.tmux.pane_env entry 1: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
 		{"Oh My Pi's session database", "runtime: {tmux: {pane_env: {OMP_SESSION_SQL_DSN_FILE: /etc/acme/dsn}}}\n",
-			"runtime.tmux.pane_env names OMP_SESSION_SQL_DSN_FILE: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
+			"runtime.tmux.pane_env entry 1: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
 		{"Oh My Pi's agent directory", "runtime: {tmux: {pane_env: {PI_CODING_AGENT_DIR: /srv/agent}}}\n",
-			"runtime.tmux.pane_env names PI_CODING_AGENT_DIR: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
+			"runtime.tmux.pane_env entry 1: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
 		{"Claude Code's directory", "runtime: {tmux: {pane_env: {CLAUDE_CONFIG_DIR: /srv/claude}}}\n",
-			"runtime.tmux.pane_env names CLAUDE_CONFIG_DIR: the runtime sets it on every Claude Code pane itself, after the operator's variables"},
+			"runtime.tmux.pane_env entry 1: the runtime sets it on every Claude Code pane itself, after the operator's variables"},
 		{"what holds a resumed Oh My Pi to its session", "runtime: {tmux: {pane_env: {OMP_SESSION_EXCLUSIVE: \"0\"}}}\n",
-			"runtime.tmux.pane_env names OMP_SESSION_EXCLUSIVE: the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"},
+			"runtime.tmux.pane_env entry 1: the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"},
 		{"the Envoy bearer's pointer", "runtime: {tmux: {pane_env: {ENVOY_TOKEN_FILE: /etc/acme/envoy}}}\n",
-			"runtime.tmux.pane_env names ENVOY_TOKEN_FILE: it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
+			"runtime.tmux.pane_env entry 1: it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
 		{"the identities of the issue's roles", "runtime: {tmux: {pane_env: {LEGION_ROLE_IDENTITIES: '{\"implementer\":{\"name\":\"x\",\"email\":\"x@example.invalid\"}}'}}}\n",
-			"runtime.tmux.pane_env names LEGION_ROLE_IDENTITIES: every launch sets it (the identities of the issue's roles, which the push step reads)"},
+			"runtime.tmux.pane_env entry 1: every launch sets it (the identities of the issue's roles, which the push step reads)"},
+		{"the launch's role catalog", "runtime: {tmux: {pane_env: {LEGION_ROLE_PROFILE: legacy}}}\n",
+			"runtime.tmux.pane_env entry 1: every launch sets it (the role catalog the agent runs)"},
 		{"a URL with a password", "runtime: {tmux: {pane_env: {WIDGETS_DATABASE_URL: \"postgres://acme:" + password + "@db.internal.example/widgets\"}}}\n",
-			"runtime.tmux.pane_env names WIDGETS_DATABASE_URL: its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"},
+			"runtime.tmux.pane_env entry 1: its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"},
+		{"a URL with a password under a token-shaped name", "runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan, " + credentialName + ": \"postgres://acme:" + password + "@db.internal.example/widgets\"}}}\n",
+			"runtime.tmux.pane_env entry 2: its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, minimalFile+tc.body), noEnv)
@@ -117,6 +124,75 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 			}
 			if strings.Contains(err.Error(), password) {
 				t.Errorf("the refusal %q holds the value's password", err)
+			}
+			for i := 0; i+10 <= len(credentialName); i++ {
+				if strings.Contains(err.Error(), credentialName[i:i+10]) {
+					t.Errorf("the refusal %q holds %q of the token-shaped name", err, credentialName[i:i+10])
+				}
+			}
+		})
+	}
+}
+
+// `runtime.tmux.pane_env` may name PATH, which the runtime composes for no pane any more: the
+// value is carried through as written, reaches a pane through the export in its own command
+// (runtime/tmux's shimShellCommand) and rides no -e pair, and boot and `legion config check`
+// hold it to the daemon's launcher directory first (tmux.CheckLauncherFirst).
+func TestTheTmuxBlockTakesAPath(t *testing.T) {
+	const path = "/var/lib/legion/bin:/opt/toolchain/bin:/usr/bin"
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime:\n  tmux:\n    pane_env:\n      PATH: "+path+"\n      ELAN_HOME: /opt/elan\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := map[string]string{"PATH": path, "ELAN_HOME": "/opt/elan"}
+	if !reflect.DeepEqual(cfg.Runtime.Tmux.PaneEnv, want) {
+		t.Fatalf("runtime.tmux.pane_env = %+v, want %+v", cfg.Runtime.Tmux.PaneEnv, want)
+	}
+}
+
+// `runtime.tmux.pane_user` is the Unix user every pane runs as, as written; a file that names
+// none leaves every pane the daemon's own user. A name no host could have an account for is
+// refused at load, naming the key and what was written, so an operator reads it before a boot
+// that would answer that there is no such user; a value holding a token's run, which can be a
+// credential pasted where the name goes, is named by its line instead and never printed.
+func TestTheTmuxBlockReadsAPaneUser(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: legion-pane}}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.PaneUser != "legion-pane" {
+		t.Fatalf("Runtime.Tmux = %+v, want the pane user legion-pane", cfg.Runtime.Tmux)
+	}
+	cfg, err = LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan}}}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.PaneUser != "" {
+		t.Fatalf("Runtime.Tmux = %+v, want no pane user", cfg.Runtime.Tmux)
+	}
+
+	const shape = "which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
+	token := "ghp_" + strings.Repeat("A1", 18)
+	// The block is the line after minimalFile's last.
+	atItsLine := "runtime.tmux.pane_user at line " + strconv.Itoa(strings.Count(minimalFile, "\n")+1)
+	for _, tc := range []struct {
+		name, written, want string
+	}{
+		{"a name holding a path separator", "legion/pane", `runtime.tmux.pane_user is "legion/pane", ` + shape},
+		{"a name beginning with a digit", "0pane", `runtime.tmux.pane_user is "0pane", ` + shape},
+		{"a name in capitals", "LegionPane", `runtime.tmux.pane_user is "LegionPane", ` + shape},
+		{"a name of 33 characters", strings.Repeat("legion-", 4) + "panes", `runtime.tmux.pane_user is "` + strings.Repeat("legion-", 4) + `panes", ` + shape},
+		{"an empty name", `""`, `runtime.tmux.pane_user is "", ` + shape},
+		{"a name that is not a string", "[legion-pane]", "runtime.tmux.pane_user must be a string"},
+		{"a token pasted where the name goes", token, atItsLine + " is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: "+tc.written+"}}\n"), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("the refusal %q prints the token written as the pane user", err)
 			}
 		})
 	}

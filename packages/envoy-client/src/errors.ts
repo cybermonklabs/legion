@@ -22,9 +22,8 @@ function dispatchField(error: Error, field: "code" | "hint"): string | undefined
 /**
  * Coerce an unknown thrown value into a human-readable message.
  *
- * A refusal Dispatch decided reads `<CODE>: <message>`, because `skill://dispatch` has every agent
- * branch on an error's code rather than on its words, and the code was in no line the command
- * printed: a reader had to run the same call through curl to see it (reported by the tree of
+ * A refusal Dispatch decided reads `<CODE>: <message>`; the code was in no line the command
+ * printed, so a reader had to run the same call through curl to see it (reported by the tree of
  * dispatch://INFRA-1523). A message that already opens with its own code is left as it is, and
  * every other thrown value prints as it always did. Where Dispatch gave a hint beside its refusal,
  * it follows the message after "; ", since the hint says where to look next. Every text it
@@ -77,11 +76,8 @@ export function reachedNothing(error: unknown): boolean {
  * with its user info). Both live here, beside `messageFor`, since `./nats-credential`, which every
  * bundle reading `envoySettings` imports, uses them and imports nats.js's types alone.
  */
-export class LoggableError extends Error {
-  constructor(message: string) {
-    super(message);
-  }
-}
+
+export class LoggableError extends Error {}
 
 /** The refusals nats-server sends in its own fixed words (server/errors.go), which nats.js keeps
  *  as an `-ERR`'s whole text (protocol.js `toError`). A text that equals one of them, quotes

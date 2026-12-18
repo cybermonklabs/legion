@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // blockDoc is one version of a test document as a render hands it to the block index: its
@@ -78,7 +79,7 @@ func newParentDocument(t *testing.T, database *store.Store, name, slug string) p
 
 // writeVersion records one version of the document as a version write records it - its
 // markdown, its writer and its time - with the event that recorded it, and answers all three as
-// the rows hold them.
+// the rows hold them. The event is the issue's, or for a document no issue holds, the document's.
 func (d parentDocument) writeVersion(t *testing.T, number int, markdown string, writer model.Actor) versionRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -111,9 +112,9 @@ func (d parentDocument) writeVersion(t *testing.T, number int, markdown string, 
 		t.Fatalf("encode the version event's payload: %v", err)
 	}
 	if err := d.database.Pool.QueryRow(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ($1, $2, 'artifact.version', $3, $4, false) returning id
-	`, d.issue, number, actor, payload).Scan(&record.event); err != nil {
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+		values (nullif($1::text, ''), case when $1::text = '' then $5::uuid end, $2, 'artifact.version', $3, $4, false) returning id
+	`, d.issue, number, actor, payload, d.artifact).Scan(&record.event); err != nil {
 		t.Fatalf("record the event of version %d: %v", number, err)
 	}
 	return record
@@ -132,7 +133,7 @@ func (d parentDocument) indexVersion(t *testing.T, number int, doc blockDoc, rec
 		t.Fatalf("begin the index of version %d: %v", number, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, doc.markdown, doc.blocks, nil, nil, "")
+	_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, doc.markdown, doc.blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)
 	}
@@ -170,7 +171,7 @@ func (d parentDocument) tupleCount(t *testing.T) int64 {
 
 // tuplesAfter is every tuple appended after seq, in log order, as q sees the log: what one
 // transaction stated.
-func (d parentDocument) tuplesAfter(t *testing.T, q Queryer, seq int64) []graphstore.Tuple {
+func (d parentDocument) tuplesAfter(t *testing.T, q store.Queryer, seq int64) []graphstore.Tuple {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted
@@ -399,6 +400,7 @@ func moverUnderRight() blockDoc {
 // block one version drops and the next restores joins the document a second time, on its new
 // row, and no block that stayed joins it twice.
 func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
@@ -462,7 +464,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 	// The block's node carries the same cause, and the write that made it names the version's
 	// writer and time.
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, nested.address("leaf"))
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, nested.address("leaf"))
 	if err != nil || !found {
 		t.Fatalf("read the node of the innermost block: %v, found %v", err, found)
 	}
@@ -485,7 +487,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 			t.Fatalf("begin the pass that rolls back: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		_, stood, write, err := IndexBlocks(ctx, tx, nested.artifact, 2, rolledBack.at, added.markdown, added.blocks, nil, nil, "")
+		_, stood, write, err := IndexBlocks(ctx, tx, nested.artifact, 2, rolledBack.at, added.markdown, added.blocks, nil, nil, text.Origins{}, TypedFacts{})
 		if err != nil {
 			t.Fatalf("index the version that rolls back: %v", err)
 		}
@@ -501,7 +503,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		if !slices.ContainsFunc(write.Nodes, func(node graphstore.Node) bool { return node.ID == nested.address("extra") }) {
 			t.Errorf("the pass that rolls back stated the nodes %+v, want the new block's among them", write.Nodes)
 		}
-		if _, found, err := graphstore.ReadNode(ctx, tx, BlockNodeKind, nested.address("extra")); err != nil || !found {
+		if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, nested.address("extra")); err != nil || !found {
 			t.Errorf("before its rollback the pass holds no node of the new block: found %v, %v", found, err)
 		}
 		inside := nested.tuplesAfter(t, tx, before)
@@ -514,7 +516,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	if stated := nested.tuplesAfter(t, database.Pool, before); len(stated) != 0 {
 		t.Errorf("the rolled-back pass left %d tuples behind, want none", len(stated))
 	}
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, nested.address("extra")); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, nested.address("extra")); err != nil || found {
 		t.Errorf("the rolled-back pass left the new block's node behind: found %v, %v", found, err)
 	}
 
@@ -813,6 +815,7 @@ func blockNodesOf(t *testing.T, document parentDocument) int {
 // membership for any of them: the pass gives a node to the rows that name none, not to every
 // row of the document.
 func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
@@ -843,7 +846,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	}
 	joinedAt := document.joined(t)
 	for block := range wantParents {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, document.address(block))
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, document.address(block))
 		if err != nil || !found {
 			t.Errorf("the store holds no node of block %s: found %v, %v", block, found, err)
 		} else if node.State != graphstore.StateLive {
@@ -891,6 +894,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 // those rows - and the second version indexes as the first did rather than being refused by
 // document_blocks_node for a node nobody may write.
 func TestABlockPastTheAddressBoundKeepsARowThatNamesNoNode(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	document := newParentDocument(t, database, "LONGKEY", strings.Repeat("l", MaxBlockNodeBytes))
@@ -940,6 +944,7 @@ func TestABlockPastTheAddressBoundKeepsARowThatNamesNoNode(t *testing.T) {
 // at the newer revision. A pass whose batch answered no error is committed as a caller commits
 // one, so a fence that refused nothing leaves its rows here to be named.
 func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
@@ -1016,7 +1021,7 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 		}
 	}
 
-	if _, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, document.address("extra")); err != nil || found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, document.address("extra")); err != nil || found {
 		t.Errorf("the refused pass left the node of block extra, which only version %d holds: found %v, %v", own, found, err)
 	}
 	if stated := document.tuplesAfter(t, database.Pool, before); len(stated) != 0 {

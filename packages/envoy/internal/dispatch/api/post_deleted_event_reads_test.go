@@ -222,7 +222,7 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 	// event it is sent until one of each kind of want has arrived, as one JSON array.
 	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
 		t.Helper()
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		subscribeEvents(t, client, sub, &since)
 		missing := map[string]bool{}
 		for _, kind := range want {
@@ -307,7 +307,8 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 			}
 			return logRead(t, "comment.created", "message.created")
 		}},
-		// attachPostMarks, through replayThrough's readEventsAfterID and the relay's.
+		// attachPostMarks, through replayThrough's readEventsAfterID and the relay's
+		// readEventsAfterIDOnLog.
 		{"1.28 GET /ws/live, the events view's replay", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
 			if deleted {
 				return socketReplay(t, "after", "comment.deleted", "message.deleted")

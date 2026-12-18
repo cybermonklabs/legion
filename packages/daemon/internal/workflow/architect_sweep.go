@@ -43,7 +43,7 @@ import (
 //     the promotion that opens the root's own tree clears it, and this is read after that
 //     promotion.
 //   - a root past phase.Admitted under its own power while the entry its architect's phases row
-//     names (entry) was raised by the resume of a person's answer (record.PhaseEntry.Verbatim,
+//     names (entry) was raised by the resume of a person's answer (record.PhaseEntry.Resumed,
 //     ResumeAwaitedRoot) and its claim has not been given it (run's record.RoleClaim.GivenEntry
 //     below that entry, 0 where no claim stands). The resume puts the root back at admitted, and
 //     where the answer opened the design gate the same admission pass promotes it to its first
@@ -63,7 +63,7 @@ import (
 //
 // Whether that architect can hear what the rule would send is a question of its own
 // (ArchitectHears), and whether a start is already on its way is a third (ArchitectStartPending).
-// entry and run are what the caller read for the whole pass (record.Store.PhaseEntries,
+// entry and run are what the caller read for the whole pass (record.Store.ArchitectEntries,
 // record.Store.RoleRuns). The store read is made for a slotted tree root past phase.Admitted that
 // no resume's entry keeps alone: a child, a root at phase.Admitted and a root owed a resume are
 // answered from the record in hand.
@@ -89,7 +89,8 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 // resumeOwed is the third root of ArchitectAtWork, asked of a root that stands in a phase that
 // carries a run (record.Issue.CarriesRun), which its caller has already answered: the root is not
 // waiting on a person, and the entry of its architect's row was raised by a resume that the claim
-// of run has not been given.
+// of run has not been given, an entry of the architect's own that the claim's given entry of the
+// architect's role is weighed against (GivenEntry).
 //
 // The wait is read as record.Issue.AwaitingPerson, the reading the second stall arm makes (admit's
 // architectClaimUnreachable), rather than as the phase alone. The two answer alike for every
@@ -98,10 +99,10 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 // either is set (record's scanIssue), so a root standing in awaiting_person always carries its
 // Awaiting.
 func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) bool {
-	if !entry.Verbatim || root.AwaitingPerson() {
+	if !entry.Resumed || root.AwaitingPerson() {
 		return false
 	}
-	return GivenEntry(run) < entry.Entry
+	return GivenEntry(run, claim.RoleArchitect) < entry.Entry
 }
 
 // ArchitectCarried is the record of a hand-over that created root at the generation it stands at
@@ -118,7 +119,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 // clears it.
 func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (*record.HandedOverRoot, error) {
 	handed, err := store.HandedOverRoot(ctx, tx, root.Key)
-	if err != nil || handed == nil || handed.Generation != root.Generation {
+	if err != nil || handed == nil || handed.Generation != root.TreeRun() {
 		return nil, err
 	}
 	return handed, nil
@@ -145,7 +146,10 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // entry left the claim with only that task, and the relaunch of the claim would send it first
 // (dispatch://INFRA-2614 R4, R5). Any other task of no run or of no entry is superseded by
 // nothing: an operator's own, and a wake's (wakeRow), which says why the pod came back and is no
-// entry's work. The machine refuses the start's task behind it and sends it first, so it holds
+// entry's work. Nor is a task of a role other than the claim's own, the architect's
+// (supervise.Delivery.Role): its entry is numbered among that role's, so no entry of the
+// architect's row supersedes it (supervise's Machine.supersedes asks the same of the role). The
+// machine refuses the start's task behind each such task and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
 // claim still starting. A start still queued is any start row of the architect at the root's
 // generation that brings it work (startsWork), a wake's and the resume of a cancelled idle release
@@ -161,7 +165,7 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.Generation, entry) {
+	if p := run.Claim.Pending; p != nil && p.Role == "" && p.SupersededBy(root.TreeRun(), entry) {
 		held := *run.Claim
 		held.Pending = nil
 		run.Claim = &held
@@ -256,30 +260,38 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 // gave it back for a wait (admit's releaseSlotsForWaits). It raises no entry, as no resume of the
 // work an entry already names does (enter, SendOwedEntry).
 //
-// What it sends is what the row says of the entry's task (record.PhaseRow.EntryVerbatim), and
-// never a reading of that task's text. An entry whose task is not marked to be sent as written is
-// one StartArchitect raised, or one the upgrade gave no task, and its task is derived again from
-// the record as it stands (architectStartWork) rather than sent as written. The reason is the kept
+// What it sends turns on what the row says raised the entry, and never on a reading of that
+// entry's task. An entry no resume raised (record.PhaseRow.EntryAwaiting nil) is one
+// StartArchitect raised, or one the upgrade gave no task, and its task is derived again from the
+// record as it stands (architectStartWork) rather than sent as written. The reason is the kept
 // decisions such a task names: a kept decision is claimed by the outbox row that names it, and
 // record.Postgres.UnclaimedKept locks and reads only what nothing claims, so a text composed once
 // and sent again could name a decision another telling has already claimed. The derivation reads
 // what is still unclaimed now, and EnqueueNaming claims exactly what this row names in the same
 // transaction. That holds for every task the derivation writes, the one with no first-task
 // instruction among them: for a root past phase.Admitted under its own power the derivation's
-// answer is what a person decided on the tree and nothing else.
+// answer is what a person decided on the tree and the roots that rest on its approval, and
+// nothing else.
 //
-// An entry marked to be sent as written is one the resume of a root a person answered raised
-// (ResumeAwaitedRoot), and its task names the answer — which ask or which review, and where to
-// read it — and no kept decision, so that text is sent as written. The answer is the work that
-// entry owes, and the derivation cannot give it: its shapes are a tree's first act, which is false
-// of a root whose architect has run in this generation, none of them names the answer, and the
-// fresh tree's closes on "no message is coming", which is false of a root whose person's answer
-// stands (dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e). The sweep sends it
-// while the claim has not been given it, whether the root stands at admitted or in a phase past
-// admitted that the pass of the answer promoted it to (ArchitectAtWork).
+// An entry that holds a wait is one the resume of a root a person answered raised
+// (ResumeAwaitedRoot), and the answer is the work that entry owes, which the derivation cannot
+// give: its shapes are a tree's first act, which is false of a root whose architect has run in
+// this generation, none of them names the answer, and the fresh tree's closes on "no message is
+// coming", which is false of a root whose person's answer stands
+// (dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e). So it writes the start the
+// resume wrote: the wait it answers, no text, and the entry. The daemon renders that start's task
+// at its send from the record as it stands then (ResumeAwaitedRootTask, through its rootTask),
+// which asks whether the person's review the answer names is still their word
+// (SupersedingApproval). The text the row keeps is not sent: it was rendered at the raise, and a
+// person who approved the reviewed version since has answered the changes request it names
+// (dispatch://INFRA-3136/spec R2). The sweep sends it while the claim has not been given it,
+// whether the root stands at admitted or in a phase past admitted that the pass of the answer
+// promoted it to (ArchitectAtWork).
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
-	if row.EntryVerbatim {
-		return e.enqueueArchitectStart(ctx, tx, root, row.EntryTask, nil, row.Entry, false)
+	if row.EntryAwaiting != nil {
+		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
+			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
+		})
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
@@ -304,57 +316,100 @@ func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.
 // A task the derivation leaves empty raises no entry, and the start carries no task and no entry,
 // so the outbox delivers nothing for it and the start only launches the claim. That is the
 // promotion of a root past phase.Admitted under its own power on which nobody decided anything
-// (ArchitectStartTask's second rule): an entry raised with no work on it would stand above every
-// entry its claim was ever given, with nothing to send it. The sweep's raise never meets that
-// case, because the roots it raises an entry for are inside its reach (ArchitectAtWork) with a
-// row that names no entry, which no resume raised, and those are the two roots the derivation
-// writes a first task for.
+// and on whose approval no root still in the workflow rests (ArchitectStartTask's second rule):
+// an entry raised with no work on it would stand above every entry its claim was ever given, with
+// nothing to send it. The sweep's raise never meets that case, because the roots it raises an
+// entry for are inside its reach (ArchitectAtWork) with a row that names no entry, which no resume
+// raised, and those are the two roots the derivation writes a first task for.
 //
 // The start waits for no admission slot, so it is enqueued directly rather than through
 // StartOrOwe, and it marks no movement of its own: the promotion marks the movement of the tree it
 // opens, and the sweep's raise is the daemon sending work the record already owes.
+//
+// A root on its next change whose architect still has the work of its phases row's entry to take
+// (architectWorkStands) has its standing run resumed instead (D17, "The tree generation and the
+// architect"): the start only launches the claim, raises no entry and carries no task, so the
+// pending task stands, and the admission pass sends the entry's own work as for any role. The
+// next-change notice tells it of the change. Any other root on a next change gets the ordinary
+// start, whose derived task leads with the request where one started the change.
 func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, false)
 }
 
-// StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start
-// is marked decided (record.SuperviseRequest.Decided). A root reaches the line only by a person's
-// or the controller's todo on it, which hands it to Legion or opens its tree again — the
+// StartPromotedArchitect is StartArchitect for admission's promotion of a queued root, whose start,
+// where a re-admission opened the root's generation, names that re-admission
+// (record.SuperviseRequest.Readmission, record.Issue.Readmitted). A root reaches the line only by a
+// person's or the controller's todo on it, which hands it to Legion or opens its tree again — the
 // controller's restart of a tree, a backlog and then a todo on its root, among them — so the start
-// of its architect is theirs, as the held phase's retry is (restart). It is the one start that
-// brings back a root architect held for OpenAI's cyber-policy refusal, which it starts in a new
-// session (supervise's freshSession): an ordinary restart of the tree, which asks nothing of the
-// agent that makes it but the restart. A root admitted for the first time has no claim, and the
-// mark changes nothing for it.
+// of its architect is theirs, as the held phase's retry is (restart), and the re-admission starts
+// the hour of the architect's failed launches over, once, as a person's retry does. A root
+// admitted for the first time has no claim and names no
+// re-admission.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, true)
 }
 
-// startArchitect is StartArchitect's and StartPromotedArchitect's one body, decided being the mark
-// the start carries.
-func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, decided bool) error {
+// startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
+// the start names the root's re-admission.
+func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
+	if record.OnNextChange(root) {
+		stands, err := e.architectWorkStands(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if stands {
+			return e.enqueueArchitectStart(ctx, tx, root, "", nil, 0, promoted)
+		}
+	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
 		return err
 	}
 	var entry int64
 	if task != "" {
-		if entry, err = e.EnterArchitect(ctx, tx, root, task, false); err != nil {
+		if entry, err = e.EnterArchitect(ctx, tx, root, task, nil); err != nil {
 			return err
 		}
 	}
-	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, decided)
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
+}
+
+// architectWorkStands says whether root's architect has not yet been given the work of the entry
+// its phases row names: the row names an entry, and the claim was given an earlier one or none.
+func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	rows, err := e.store.Phases(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	row := record.ArchitectRow(rows)
+	if row.Entry == 0 {
+		return false, nil
+	}
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return false, err
+	}
+	token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	return GivenEntry(run, claim.RoleArchitect) < row.Entry, nil
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it
-// stands (ArchitectStartOf) with what its tree is owed and nothing claims (ParkedDecisionTask), and
-// the kept decisions that task names, which the row that carries it claims.
+// stands (ArchitectStartOf, which reads the roots that rest on its approval too) with what its tree
+// is owed and nothing claims (ParkedDecisionTask), and the kept decisions that task names, which
+// the row that carries it claims.
 func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
 	decided, kept, err := e.ParkedDecisionTask(ctx, tx, root)
 	if err != nil {
 		return "", nil, err
 	}
-	start, err := ArchitectStartOf(ctx, tx, e.store, e.cfg.Steps, root)
+	start, err := ArchitectStartOf(ctx, tx, e.store, e.cfg.RepositoryRenames, e.cfg.Steps, root)
 	if err != nil {
 		return "", nil, err
 	}
@@ -363,11 +418,17 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 }
 
 // enqueueArchitectStart writes the start row of root's architect for entry, carrying task and
-// claiming the kept decisions that task names in this same transaction, marked decided where a
-// person or the controller asked for it (StartPromotedArchitect).
+// claiming the kept decisions that task names in this same transaction, naming the root's
+// re-admission where it is the promotion's, which a person's or the controller's todo brings
+// (StartPromotedArchitect).
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
-	kept *record.KeptDecisions, entry int64, decided bool,
+	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {
+	var readmission *record.Readmission
+	if promoted {
+		readmission = root.Readmitted()
+	}
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
-		Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Entry: entry, Kept: kept, Decided: decided}, kept, e.now())
+		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
+		Readmission: readmission}, kept, e.now())
 }

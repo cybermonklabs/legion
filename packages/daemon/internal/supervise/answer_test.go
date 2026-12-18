@@ -15,6 +15,7 @@ import (
 // reaches the machine after the fresh session registered. The read never waits on a decision, so
 // a transaction that writes a step record may make it while the machine is deciding.
 func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -41,7 +42,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	h.m.mu.Unlock()
 
 	replaced := h.generation()
-	h.must(RequestStop{Claim: h.token})
+	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	h.wantState(StateLaunching)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -80,12 +81,13 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 // in across its connections (stream.Listener's register), so no answer of the earlier launch comes
 // after one of the resumed process.
 func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
 	h.must(StreamAnswered{Claim: h.token, Model: "earlier/1", Generation: generation})
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if before == "" || h.claim().Session != before || h.generation() == generation {
@@ -106,6 +108,7 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 // (Machine.startFresh), so that launch starts a session of its own: an answer of the lost
 // session's launch is no answer of the fresh one, and the fresh agent's own answers are.
 func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	lost := h.generation()

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -17,7 +18,7 @@ import (
 
 // registerIntakeController records project's controller as the daemon does when
 // `legion controller start` mints a capability and its session registers with it, under the
-// project token (ControllerRegistered reads that row).
+// project token (ControllerSession reads that row).
 func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -236,7 +237,7 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 	leasedAt := now.Add(giveUpNoticeDelay)
 	token := leaseNotice(t, st, first.NoticeID, leasedAt)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, first.NoticeID, token, leasedAt.Add(time.Second), "the controller's topic timed out"))
+		must(t, records.RetryOutbox(ctx, tx, first.NoticeID, token, leasedAt.Add(time.Second), "the controller's topic timed out", nil))
 	})
 
 	secondAt := leasedAt.Add(time.Minute)
@@ -375,7 +376,7 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, first.Commit(ctx))
@@ -441,8 +442,8 @@ func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
 // daemon's own, of no issue an architect runs. The validation takes it in a ControllerNotice with
 // its count and the give-ups it names, and refuses it in a Notice, and refuses it naming none.
 func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
-	if !controllerOnlyNoticeKind(IntakeGaveUpNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", IntakeGaveUpNotice)
+	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}
 	if validNoticeKind(IntakeGaveUpNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a give-up meant for the controller", IntakeGaveUpNotice)

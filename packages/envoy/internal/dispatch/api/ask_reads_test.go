@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type askIdentity struct {
@@ -455,7 +457,7 @@ func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
 }
 
 // An id written in RFC 4122's URN form is a whole uuid to Go's uuid.Parse, so requireUUIDPath
-// lets it through and the prefix layer leaves it as written (text.IsIDPrefix refuses the colons).
+// lets it through and the prefix layer leaves it as written (mentions.IsIDPrefix refuses the colons).
 // What the route must not do is send those characters to Postgres, which refuses them
 // ("invalid input syntax for type uuid", SQLSTATE 22P02) and makes the read answer 500. The same
 // defect was fixed for a document's reference key in this change by sending the canonical uuid;
@@ -487,7 +489,7 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 }
 
 // The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
-// for the 48 rows of idRoutes whose kind resolves, so a handoff's, a broadcast's and a Delivery
+// for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
 // session group's id still reaches Postgres as written and answers 500 where the canonical
 // spelling answers that route's own refusal. Each pair below is measured over live HTTP: the
 // canonical id's answer first, which is what the URN spelling must give too.
@@ -532,7 +534,7 @@ func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{

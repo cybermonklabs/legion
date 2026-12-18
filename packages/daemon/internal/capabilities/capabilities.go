@@ -1,6 +1,6 @@
 // Package capabilities is the one list of what a Legion worker can do (LEGION-578: every worker is
 // a full agent). Each capability is checked at one site — in the image by `legion probe-image`
-// (CheckImage), by each claimed session at an idle tick of the 5 s interval it already runs, which
+// (CheckImage), by each claimed session at an idle tick of its 5 s capability interval, which
 // sends the row on a `claims/ready` of its own and the daemon renders (LEGION-663, INFRA-927), by
 // the daemon from its deployment (Capability.MeasuredFrom), or withheld by a cited issue — and the
 // probe prints the whole table, one line per row, so an operator reads a single declared list in
@@ -103,7 +103,7 @@ var Table = []Capability{
 	{Name: Toolchain, Site: SiteImage, Summary: "builds and runs with the generic toolchain: go, gcc, curl, wget, python3, node, bun, uv, kubectl, jq, ssh-keygen, flock, psql, redis-cli, sqlite3, nc and dig"},
 	{Name: ClaudeCode, Site: SiteImage, Summary: "runs a phase worker on Claude Code: the claude-envoy plugin that worker loads, which the image carries, and the pin a pod installs Claude Code from at launch and verifies it against"},
 	{Name: ResourceLimits, Site: SiteDeployment, Summary: "runs within the CPU and memory the deployment's pod resources give it", MeasuredFrom: "the deployment's configuration"},
-	{Name: PoolCapacity, Site: SiteDeployment, Summary: "starts in a Legion pool with room for the image probe's reservation at boot", MeasuredFrom: "the image probe pod's scheduling at boot"},
+	{Name: PoolCapacity, Site: SiteDeployment, Summary: "starts on a cluster whose nodes have room for the image probe's reservation at boot", MeasuredFrom: "the image probe pod's scheduling at boot"},
 	{Name: RepositoryCacheRoom, Site: SiteDeployment, Summary: "fills its workspace from a repository cache with room on its volume to fetch and repack the clone", MeasuredFrom: "each repository cache's last health read"},
 	{Name: Network, Site: SiteWithheld, Summary: "reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload", Citation: "dispatch://LEGION-5"},
 	{Name: OperatorSetup, Site: SiteWithheld, Summary: "installs or configures its own dependencies in the pod: Legion owns its dependencies", Citation: "dispatch://LEGION-200"},
@@ -163,7 +163,7 @@ func unanswered(name Name, err error) State {
 func Decidable() []Name { return namesAtSite(SiteDeployment) }
 
 // Live is the SiteLive names in Table order: the rows each claimed session measures at an idle
-// tick of the 5 s interval it already runs and sends on a `claims/ready` of its own (INFRA-927),
+// tick of its 5 s capability interval and sends on a `claims/ready` of its own (INFRA-927),
 // which Normalize fills out and Deployment.Report renders.
 func Live() []Name { return namesAtSite(SiteLive) }
 
@@ -187,10 +187,11 @@ type Row struct {
 	// OK is whether the session's check of the row passed.
 	OK bool `json:"ok"`
 	// Detail is the fact the check found, passed or not, cleaned (cleanDetail): it reaches the daemon
-	// log, the store, the unauthenticated state route and the controller's daily report with nothing
-	// delimiting it. A row that is not OK always has one — "no detail reported" when the session
-	// sent none — since the state's `open[].detail` is a non-empty string; an OK row's may be empty,
-	// a passing check with nothing to add.
+	// log, the store, the state route, which every registered role of the project reads with its own
+	// secret, and the controller's daily report with nothing delimiting it. A row that is not OK
+	// always has one — "no detail reported" when the session sent none — since the state's
+	// `open[].detail` is a non-empty string; an OK row's may be empty, a passing check with nothing
+	// to add.
 	Detail string `json:"detail"`
 }
 

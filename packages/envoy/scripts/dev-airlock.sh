@@ -22,25 +22,39 @@
 #     the resource host an access token is spent at; a stand-in AWS service that verifies
 #     Signature Version 4; the three the model judge calls - a model endpoint, a Dispatch
 #     holding one open issue and one done one, and a Compute Engine metadata server, which also
-#     answers the machine's access token; and the anthropic kind's three - its Admin API at
-#     api.anthropic.com, a recording HTTPS service like S, IAM's generateIdToken, where an
-#     anthropic-federation secret's Google identity token is minted, and Anthropic's token
-#     exchange, where that token is traded for an sk-ant-oat01- token. It writes the certificate
-#     authority the proxy signs each bound host with, the AWS key pair its own stand verifies,
-#     and the GitHub App key its GitHub stand mints for; this script reads all of it out of the
-#     JSON report that command prints.
+#     answers the machine's access token; the stand-in of Certificate Authority Service (the ca
+#     stand), which answers each broker's request for its proxy's intermediate under a test root
+#     of its own; and the anthropic kind's three - its Admin API at api.anthropic.com, a recording
+#     HTTPS service like S, IAM's generateIdToken, where an anthropic-federation secret's Google
+#     identity token is minted, and Anthropic's token exchange, where that token is traded for an
+#     sk-ant-oat01- token. It writes the authority behind the stands' own certificates, that test
+#     root, the AWS key pair its own stand verifies, and the GitHub App key its GitHub stand mints
+#     for; this script reads all of it out of the JSON report that command prints.
+#   - The proxy's chain, as production's runs: each broker names a pool (BROKER_PROXY_CA_POOL)
+#     and the ca stand as where its requests go (BROKER_PROXY_TEST_CA_URL), makes its
+#     intermediate's key in memory, signs each bound host's leaf with the intermediate the stand
+#     answers, and is not ready until it holds one. The stand's policy names the hosts of the
+#     profiles file, applied before the brokers start, as a deploy applies the pool's issuance
+#     policy before it rolls them. So every call a check makes through the proxy verifies a
+#     chain of test root, test intermediate and leaf. Both brokers and the stand read one clock
+#     file (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), "0s" until a check writes another duration
+#     into it to move their certificates' days on.
 #   - The model judge, on every broker: the six BROKER_JUDGE_* settings pointed at the model
 #     and Dispatch stands, and GCE_METADATA_HOST at the metadata stand, so a human-tier request
 #     whose key's judge tag gives the judge seconds of it is decided by the model rather than by
 #     a person.
-#   - A profiles file (BROKER_PROFILES_FILE) in the kinds form and a fake Secrets Manager (the
-#     file BROKER_FAKE_SECRETS_FILE names). The file's kinds say where a credential of each kind
+#     AIRLOCK_JUDGE_DISPATCH_URL, when set, points the judge at that Dispatch instead of the
+#     Dispatch stand (a local stack's, whose access log then shows each judge read and the
+#     User-Agent it names); the judge presents the stand's token either way, so such a
+#     Dispatch may refuse the read, and the line is logged all the same.
+#   - A profiles file (BROKER_PROFILES_FILE) in the kinds form and a memory store (the file
+#     BROKER_MEMORY_SECRETS_FILE names). The file's kinds say where a credential of each kind
 #     may go: stest, a stored secret bound to S; scoped, bound to S in authorization and x-key
 #     with GET /read alone; ghapp and glogin, a github-app and a google-login secret's minted
 #     token bound to S; azure, kind azure's exchange at the Microsoft stand-in and the stand-in
 #     resource host; aws, a stored AWS key pair signed again for the AWS stand-in; judged, the
 #     judge's five human-tier secrets bound to S; and anthropic, exactly as the spec writes it.
-#     Each secret is behind the proxy because its proxy tag in the fake store names one of them.
+#     Each secret is behind the proxy because its proxy tag in the memory store names one of them.
 #     The judge's five: two whose judge tags give the judge 900 and 600 seconds, each with a
 #     guidance tag of its own, one with no judge tag, one owned by nobody that anyone approves,
 #     and one tagged an administrator's whose judge tag gives the judge 900 seconds of it all the
@@ -52,10 +66,10 @@
 #     profiles are the github-app secret's own, with the github block every github-app profile
 #     carries, that narrowed secret's, and AIRLOCK_PLAIN_GITHUB, a profile with no proxy whose
 #     release is the value itself: its source is a second github-app secret of the same App with
-#     no proxy tag, since a profile takes its source's tag, a github-app secret no profile names
-#     is refused (github-app-no-profile), and the broker reads profiles at boot alone, so a
-#     check's control that needs a GitHub token released to the command finds one here rather
-#     than adding one at run time.
+#     no proxy tag, since a profile takes its source's tag, an uppercase github-app secret no
+#     profile names is refused (github-app-by-name), and the broker reads profiles at boot
+#     alone, so a check's control that needs a GitHub token released to the command finds one
+#     here rather than adding one at run time.
 #   - TWO broker processes, each with the whole BROKER_AIRLOCK_* block, both on one database and
 #     each on three ports of its own, its API, proxy and metrics ports (--one-broker starts one).
 #   - One TCP front over both brokers' API ports and one over both proxy ports
@@ -101,6 +115,11 @@
 # now does: in a Legion pod /tmp is the container's own small disk, and one run of the checks
 # fills it.
 #
+# What a client trusts the stack by (AIRLOCK_CA_CERT_FILE) is one file holding both of its
+# roots: the proxy's test root, which every bound host's leaf chains to, and the stands'
+# authority, which a host tunnelled past the proxy presents. PROXY_ROOT_FILE is the
+# proxy's test root alone, for a check about the chain itself.
+#
 # Options:
 #   --keep-values     BROKER_AIRLOCK_TEST_KEEP_VALUES=true (check k5's negative control: the
 #                     proxy keeps a grant's values across a reread and past a minted token's
@@ -118,6 +137,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
@@ -184,7 +205,7 @@ STANDS_JSON="$WORK_DIR/stands.json"
 STANDS_LOG="$WORK_DIR/stands.log"
 DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
-FAKE_SECRETS_FILE="$WORK_DIR/fake-secrets.json"
+MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
 JUDGE_DISPATCH_TOKEN_FILE="$WORK_DIR/judge-dispatch-token"
 KEY_DIR="$WORK_DIR/session-key"
@@ -196,12 +217,17 @@ API_BACKENDS="$WORK_DIR/api-backends"
 PROXY_FRONT_JSON="$WORK_DIR/proxy-front.json"
 PROXY_FRONT_LOG="$WORK_DIR/proxy-front.log"
 PROXY_BACKENDS="$WORK_DIR/proxy-backends"
+# The clock both brokers' proxies and the ca stand date certificates by, and the one file a
+# client trusts the stack by (the header).
+CLOCK_OFFSET_FILE="$WORK_DIR/clock-offset"
+TRUST_FILE="$WORK_DIR/trust.pem"
+# The pool every broker names: a pool's resource name in Google's documentation shape, which
+# nothing here asks Google for, since BROKER_PROXY_TEST_CA_URL sends its requests to the ca stand.
+CA_POOL="projects/example-project/locations/us-west1/caPools/proxy"
 
-# The namespace and the key this run's fake secrets sit under. The key is an example ARN in AWS's
-# documentation account, and nothing here calls AWS; a secret on any other key is refused by the
-# policy, so the two must agree.
+# The namespace this run's memory secrets sit under; the broker reads them from the file below
+# (BROKER_SECRETS_STORE=memory), and nothing here calls a cloud.
 SECRETS_PREFIX="example/agent-secrets/"
-SECRETS_KMS_KEY_ARN="arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 # The one service name this stack uses: the name the registrar account logs in as
 # (BROKER_SERVICE_LOGINS), the name the enrolled pod's own account is bound to
 # (BROKER_SERVICES), and the owner of the airlock's secrets. A pod's session acts for a service
@@ -297,7 +323,7 @@ JUDGE_SECONDS=900
 SECOND_JUDGE_SECONDS=600
 # The guidance tags of JUDGED_SECRET and of SECOND_JUDGED_SECRET: the key owner's instruction,
 # which the stand-in model is shown with every request for the key. Each is printed
-# single-quoted in the exports below and written into the fake store's JSON as it is, and each
+# single-quoted in the exports below and written into the memory store's JSON as it is, and each
 # holds only what an AWS Secrets Manager tag value may (letters, digits, spaces and
 # `_ . : / = + - @`), as the guidance of a real key on that store must.
 JUDGE_GUIDANCE="grant for the stack check runs that name the run in the reason"
@@ -311,7 +337,7 @@ JUDGE_MODEL_AUDIENCE="https://model.airlock.test"
 # The bearer the judge presents to the Dispatch stand, which takes any bearer and refuses a
 # read that carries none.
 JUDGE_DISPATCH_TOKEN="the-stand-in-dispatch-service-account-token"
-# The values the fake store holds for the two stored secrets. They are this script's own strings
+# The values the memory store holds for the two stored secrets. They are this script's own strings
 # and open nothing; a check compares what a stand-in was sent against them by length and prefix.
 DEMO_VALUE="the-real-airlock-demo-token-9f3a7c"
 SCOPED_VALUE="the-real-airlock-scoped-token-4b1e"
@@ -324,7 +350,7 @@ SHARED_VALUE="the-real-airlock-shared-token-2e6f"
 ADMIN_VALUE="the-real-airlock-admin-token-8d41"
 SECOND_JUDGED_VALUE="the-real-airlock-second-judged-token-6b19"
 # The session token of the stack's AWS key pair. One string for both halves of the stand: the
-# fake store hands it to the broker as part of the stored value, and --aws-session-token tells
+# memory store hands it to the broker as part of the stored value, and --aws-session-token tells
 # the stand-in AWS service to require exactly it, so a call the proxy signed again verifies.
 AWS_SESSION_TOKEN="the-stand-in-aws-session-token"
 # A federated token in the shape the azure-login minter reads: a JWT whose exp claim is
@@ -420,7 +446,7 @@ await() {
   exit 1
 }
 
-await "dev-broker.sh" 300 "$DEV_BROKER_LOG" '^dev-broker: ready\.$' "$DEV_BROKER_PID"
+await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
 
 # --- What dev-broker.sh left behind. Its work directory is the one export this script needs by
 # name; the files under it are the ones its banner documents, and each is checked here rather
@@ -433,7 +459,11 @@ first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
 # nothing, so half an address is never read as the whole one.
 logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
 
-BASE_DIR="$(first_match 'export DEV_BROKER_DIR=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
+# The banner's exports are read from its own block of dev-broker.sh's log alone (lib/rig-banner.sh):
+# the log holds its processes' output too, and a line there that looks like an export runs nothing.
+# dev-broker.sh prints each path it exports with printf %q, and the reader decodes each value
+# without eval: a work directory under a TMPDIR with a space in its name is one word.
+BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then
   echo "dev-airlock: dev-broker.sh printed no DEV_BROKER_DIR" >&2
   exit 1
@@ -455,7 +485,7 @@ for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_F
   fi
 done
 
-APPROVER_LOGIN="$(first_match 'export AGENT_SECRETS_APPROVER=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
+APPROVER_LOGIN="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" AGENT_SECRETS_APPROVER)"
 ISSUER_URL="$(first_match 'issuer listening url=[^[:space:]]+' "$DEV_BROKER_LOG" | cut -d= -f2-)"
 if [ -z "$APPROVER_LOGIN" ] || [ -z "$ISSUER_URL" ]; then
   echo "dev-airlock: dev-broker.sh printed no approver or no issuer URL" >&2
@@ -506,7 +536,8 @@ DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 # stand carries api.anthropic.com, the Admin API a call behind the proxy reaches. ---
 echo "dev-airlock: starting dev-airlock-stands..." >&2
 : >"$STANDS_LOG"
-"$STANDS_BIN" --dir "$STANDS_DIR" \
+printf '0s\n' >"$CLOCK_OFFSET_FILE"
+"$STANDS_BIN" --dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE" \
   --address "s=$S_ADDRESS" --host "s=$S_HOST" \
   --address "t=$T_ADDRESS" --host "t=$T_HOST" \
   --address "microsoft=$MICROSOFT_ADDRESS" \
@@ -524,6 +555,14 @@ await "dev-airlock-stands" 60 "$STANDS_LOG" 'stands listening records=' "$STANDS
 stand() { jq -r "$1" "$STANDS_JSON"; }
 CA_CERT_FILE="$(stand .ca_cert_file)"
 CA_KEY_FILE="$(stand .ca_key_file)"
+PROXY_ROOT_FILE="$(stand .proxy_root_file)"
+# The ca stand is reached by the broker itself, as the minters are, so it too is named by address.
+CA_URL="$(stand '.stands.ca.url')"
+if [ -z "$PROXY_ROOT_FILE" ] || [ "$PROXY_ROOT_FILE" = null ] || [ -z "$CA_URL" ] || [ "$CA_URL" = null ]; then
+  echo "dev-airlock: dev-airlock-stands reported no ca stand or proxy root (see $STANDS_JSON)" >&2
+  exit 1
+fi
+cat "$PROXY_ROOT_FILE" "$CA_CERT_FILE" >"$TRUST_FILE"
 RECORDS_URL="$(stand .records_url)"
 AWS_KEY_ID="$(stand .aws_key_id)"
 AWS_SECRET_KEY="$(stand .aws_secret_key)"
@@ -542,6 +581,7 @@ IAM_TOKENS_URL="$(stand .iam_tokens_url)"
 MODEL_URL="$(stand '.stands.model.url')"
 MODEL_ANSWER_URL="$(stand .model_answer_url)"
 DISPATCH_URL="$(stand '.stands.dispatch.url')"
+JUDGE_DISPATCH_URL="${AIRLOCK_JUDGE_DISPATCH_URL:-$DISPATCH_URL}"
 # GCE_METADATA_HOST is a host and no scheme, so the metadata stand is named by its address.
 METADATA_URL="$(stand '.stands.metadata.url')"
 METADATA_ADDRESS="$(stand '.stands.metadata.address')"
@@ -563,7 +603,7 @@ DIAL_ALLOW="${S_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_H
 RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
 
 # --- The profiles file, in the kinds form. Its kinds say where a credential of each kind may go
-# and in which headers; a secret is behind the proxy when its proxy tag in the fake store below
+# and in which headers; a secret is behind the proxy when its proxy tag in the memory store below
 # names one of them, and who decides a request for it is its key's own judge tag there. The
 # anthropic kind is the spec's own: its host, its one header, its variable, its way, its longest
 # grant and its three allow rows. The other kinds are this stack's test kinds, each with the
@@ -595,7 +635,18 @@ cat >"$PROFILES_FILE" <<EOF
 ]}
 EOF
 
-# --- The fake Secrets Manager the brokers read, written with jq so the GitHub App's PEM and
+# --- The ca stand's policy: the names of the profiles file's hosts, a "*." pattern as its
+# domain, applied before any broker starts, as a deploy applies the pool's issuance policy before
+# it rolls the brokers. Each broker refuses an intermediate that would sign no trusted leaf for
+# one of its bound hosts. ---
+POLICY="$(jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$PROFILES_FILE")"
+if ! curl -sSf -o /dev/null -X POST -H 'Content-Type: application/json' --data "$POLICY" "$CA_URL/policy"; then
+  echo "dev-airlock: the ca stand at $CA_URL refused its policy $POLICY" >&2
+  exit 1
+fi
+echo "dev-airlock: the ca stand's policy names $POLICY" >&2
+
+# --- The memory store the brokers read, written with jq so the GitHub App's PEM and
 # each object value are escaped once and correctly. Every value here is this stack's own and
 # opens nothing. Every secret but one is behind the proxy by its proxy tag (policy.TagProxy),
 # which names its kind; the one is the plain github-app source, which a control needs released
@@ -616,7 +667,7 @@ EOF
 # also proxy-narrowed=true (policy.TagProxyNarrowed), which is what lets its profile's allow be
 # in force. ---
 jq -n \
-  --arg prefix "$SECRETS_PREFIX" --arg kms "$SECRETS_KMS_KEY_ARN" \
+  --arg prefix "$SECRETS_PREFIX" \
   --arg service "$SERVICE" --arg approver "$APPROVER_LOGIN" \
   --arg demo "$DEMO_VALUE" --arg scoped "$SCOPED_VALUE" \
   --arg judged "$JUDGED_VALUE" --arg unjudged "$UNJUDGED_VALUE" --arg shared "$SHARED_VALUE" \
@@ -629,55 +680,55 @@ jq -n \
   --arg anthropicgrant "$ANTHROPIC_MAX_GRANT" \
   --arg narrowedaccount "$ANTHROPIC_NARROWED_ACCOUNT" --arg kindaccount "$ANTHROPIC_KIND_ACCOUNT" \
   '{secrets: [
-     {name: ($prefix + "airlock-demo-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-demo-token"),
       tags: {owner: $service, tier: "agent", proxy: "stest"}, value: $demo},
-     {name: ($prefix + "airlock-scoped-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-scoped-token"),
       tags: {owner: $service, tier: "agent", proxy: "scoped"}, value: $scoped},
-     {name: ($prefix + "airlock-github-app"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-github-app"),
       tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner, proxy: "ghapp"},
       value: ({app_id: $appid, private_key: $appkey} | tojson)},
-     {name: ($prefix + "airlock-plain-github-app"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-plain-github-app"),
       tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner},
       value: ({app_id: $appid, private_key: $appkey} | tojson)},
-     {name: ($prefix + "airlock-google-login"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-google-login"),
       tags: {owner: $service, tier: "agent", type: "google-login", proxy: "glogin"},
       value: ({type: "authorized_user", client_id: "the-stand-in-client",
                client_secret: "the-stand-in-client-secret",
                refresh_token: "the-stand-in-refresh-token"} | tojson)},
-     {name: ($prefix + "airlock-azure-login"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-azure-login"),
       tags: {owner: $approver, tier: "human", type: "azure-login", proxy: "azure"},
       value: ({tenant_id: "the-stand-in-tenant", client_id: "the-stand-in-application"} | tojson)},
-     {name: ($prefix + "airlock-aws-key"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-aws-key"),
       tags: {owner: $service, tier: "agent", proxy: "aws"},
       value: ({access_key_id: $awskey, secret_access_key: $awssecret,
                session_token: $awssession} | tojson)},
-     {name: ($prefix + "airlock-judged-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-judged-token"),
       tags: {owner: $approver, tier: "human", judge: $judge, guidance: $guidance, proxy: "judged"}, value: $judged},
-     {name: ($prefix + "airlock-unjudged-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-unjudged-token"),
       tags: {owner: $approver, tier: "human", proxy: "judged"}, value: $unjudged},
-     {name: ($prefix + "airlock-shared-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-shared-token"),
       tags: {owner: "shared", tier: "human", judge: $judge, proxy: "judged"}, value: $shared},
-     {name: ($prefix + "airlock-admin-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-admin-token"),
       tags: {owner: $approver, tier: "human", admin: "true",
              requesters: ($approver + " " + $service), "max-grant": $maxgrant, judge: $judge, proxy: "judged"},
       value: $admin},
-     {name: ($prefix + "airlock-second-judged-token"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-second-judged-token"),
       tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $secondguidance, proxy: "judged"}, value: $second},
-     {name: ($prefix + "airlock-anthropic-narrowed"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-anthropic-narrowed"),
       tags: {owner: $approver, tier: "human", admin: "true", type: "anthropic-federation",
              requesters: ($approver + " " + $service), "max-grant": $anthropicgrant,
              proxy: "anthropic", "proxy-narrowed": "true"},
       value: ({organization_id: "00000000-0000-4000-8000-0000000000a1", federation_rule_id: "fdrl_01airlocknarrowed",
                service_account_id: "svac_01airlocknarrowed", service_account: $narrowedaccount,
                workspace_id: "wrkspc_01airlocknarrowed"} | tojson)},
-     {name: ($prefix + "airlock-anthropic-kind"), kms_key_id: $kms,
+     {name: ($prefix + "airlock-anthropic-kind"),
       tags: {owner: $approver, tier: "human", admin: "true", type: "anthropic-federation",
              requesters: ($approver + " " + $service), "max-grant": $anthropicgrant, proxy: "anthropic"},
       value: ({organization_id: "00000000-0000-4000-8000-0000000000a2", federation_rule_id: "fdrl_01airlockkind",
                service_account_id: "svac_01airlockkind", service_account: $kindaccount,
                workspace_id: "wrkspc_01airlockkind"} | tojson)}
-   ]}' >"$FAKE_SECRETS_FILE"
-chmod 600 "$FAKE_SECRETS_FILE"
+   ]}' >"$MEMORY_SECRETS_FILE"
+chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
 printf '%s' "$JUDGE_DISPATCH_TOKEN" >"$JUDGE_DISPATCH_TOKEN_FILE"
@@ -708,10 +759,15 @@ PROXY_FRONT_PID="$FRONT_PID"
 API_FRONT_URL="$(jq -r .url "$API_FRONT_JSON")"
 PROXY_FRONT_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 
-# --- The brokers. Both read one database, one profiles file and one fake store, and each binds an
+# --- The brokers. Both read one database, one profiles file and one memory store, and each binds an
 # API port, a proxy port and a metrics port the system picks (BROKER_*_LISTEN_ADDR of port 0), so
 # two of them never collide. BROKER_DRAIN_SECONDS=0 as dev-broker.sh does: the five-second default
 # exists to outlast a Kubernetes EndpointSlice propagation nothing here has.
+#
+# Each takes its proxy's intermediate from the ca stand (BROKER_PROXY_CA_POOL,
+# BROKER_PROXY_TEST_CA_URL) rather than a mounted authority, and dates its certificates by the
+# clock file the stand reads too (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), so a check moves both at
+# once.
 #
 # BROKER_AIRLOCK_TEST_AZURE_AUTHORITY makes the Microsoft stand-in the token authority the
 # azure exchange is held to, in place of login.microsoftonline.com: the proxy refuses an
@@ -744,9 +800,9 @@ start_broker() {
   BROKER_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
+  BROKER_SECRETS_STORE="memory" \
   BROKER_SECRETS_PREFIX="$SECRETS_PREFIX" \
-  BROKER_SECRETS_KMS_KEY_ARN="$SECRETS_KMS_KEY_ARN" \
-  BROKER_FAKE_SECRETS_FILE="$FAKE_SECRETS_FILE" \
+  BROKER_MEMORY_SECRETS_FILE="$MEMORY_SECRETS_FILE" \
   BROKER_DRAIN_SECONDS=0 \
   BROKER_K8S_OIDC_ISSUER="$ISSUER_URL" \
   BROKER_K8S_OIDC_AUDIENCE="$BROKER_AUDIENCE" \
@@ -763,8 +819,9 @@ start_broker() {
   BROKER_PROFILES_FILE="$PROFILES_FILE" \
   BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_AIRLOCK_PROXY_URL="$PROXY_FRONT_URL" \
-  BROKER_AIRLOCK_CA_CERT_FILE="$CA_CERT_FILE" \
-  BROKER_AIRLOCK_CA_KEY_FILE="$CA_KEY_FILE" \
+  BROKER_PROXY_CA_POOL="$CA_POOL" \
+  BROKER_PROXY_TEST_CA_URL="$CA_URL" \
+  BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="$CLOCK_OFFSET_FILE" \
   BROKER_AIRLOCK_IDLE_SECONDS="$IDLE_SECONDS" \
   BROKER_AIRLOCK_TEST_GITHUB_API_BASE="$GITHUB_URL" \
   BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL="$GOOGLE_URL/token" \
@@ -780,7 +837,7 @@ start_broker() {
   BROKER_JUDGE_MODEL="$JUDGE_MODEL" \
   BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
   BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
-  BROKER_JUDGE_DISPATCH_URL="$DISPATCH_URL" \
+  BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
   BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
   BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
   GCE_METADATA_HOST="$METADATA_ADDRESS" \
@@ -800,6 +857,8 @@ for n in $(seq 1 "$BROKER_COUNT"); do
 done
 for n in $(seq 1 "$BROKER_COUNT"); do
   await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
+  # A broker on a pool is not ready until the ca stand has answered its first request.
+  await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
   BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
   BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
   if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
@@ -870,19 +929,28 @@ for n in $(seq 1 "$BROKER_COUNT"); do
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
 
+# Each path an export below names is printed with printf %q, so it is one shell word for the shell
+# that sources the line, whatever TMPDIR's own name holds.
+# The last line below is DEV_AIRLOCK_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-airlock: ready.
 
   export AGENT_SECRETS_URL=$API_FRONT_URL
-  export AGENT_SECRETS_KEY_DIR=$KEY_DIR
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE
+  export AGENT_SECRETS_KEY_DIR=$(printf %q "$KEY_DIR")
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$ACCOUNT_TOKEN_FILE")
   export AIRLOCK_PROXY_URL=$PROXY_FRONT_URL
-  export AIRLOCK_DIR=$WORK_DIR
-  export AIRLOCK_CA_CERT_FILE=$CA_CERT_FILE
-  export AIRLOCK_CA_KEY_FILE=$CA_KEY_FILE
-  export AIRLOCK_PROFILES_FILE=$PROFILES_FILE
-  export AIRLOCK_FAKE_SECRETS_FILE=$FAKE_SECRETS_FILE
+  export AIRLOCK_DIR=$(printf %q "$WORK_DIR")
+  export AIRLOCK_CA_CERT_FILE=$(printf %q "$TRUST_FILE")
+  export PROXY_ROOT_FILE=$(printf %q "$PROXY_ROOT_FILE")
+  export PROXY_STANDS_CA_CERT_FILE=$(printf %q "$CA_CERT_FILE")
+  export PROXY_STANDS_CA_KEY_FILE=$(printf %q "$CA_KEY_FILE")
+  export PROXY_CA_URL=$CA_URL
+  export PROXY_CA_POOL=$CA_POOL
+  export PROXY_CLOCK_OFFSET_FILE=$(printf %q "$CLOCK_OFFSET_FILE")
+  export AIRLOCK_PROFILES_FILE=$(printf %q "$PROFILES_FILE")
+  export AIRLOCK_MEMORY_SECRETS_FILE=$(printf %q "$MEMORY_SECRETS_FILE")
   export AIRLOCK_RECORDS_URL=$RECORDS_URL
   export AIRLOCK_S_URL=$S_URL
   export AIRLOCK_S_RECORDS=$RECORDS_URL/records/s
@@ -898,13 +966,13 @@ dev-airlock: ready.
   export AIRLOCK_AWS_URL=$AWS_URL
   export AIRLOCK_AWS_RECORDS=$RECORDS_URL/records/aws
   export AIRLOCK_AWS_KEY_ID=$AWS_KEY_ID
-  export AIRLOCK_GITHUB_APP_KEY_FILE=$GITHUB_APP_KEY_FILE
+  export AIRLOCK_GITHUB_APP_KEY_FILE=$(printf %q "$GITHUB_APP_KEY_FILE")
   export AIRLOCK_MODEL_URL=$MODEL_URL
   export AIRLOCK_MODEL_RECORDS=$RECORDS_URL/records/model
   export AIRLOCK_MODEL_ANSWER_URL=$MODEL_ANSWER_URL
   export AIRLOCK_DISPATCH_URL=$DISPATCH_URL
   export AIRLOCK_DISPATCH_RECORDS=$RECORDS_URL/records/dispatch
-  export AIRLOCK_DISPATCH_TOKEN_FILE=$JUDGE_DISPATCH_TOKEN_FILE
+  export AIRLOCK_DISPATCH_TOKEN_FILE=$(printf %q "$JUDGE_DISPATCH_TOKEN_FILE")
   export AIRLOCK_DISPATCH_OPEN_ISSUE=$DISPATCH_OPEN_ISSUE
   export AIRLOCK_DISPATCH_DONE_ISSUE=$DISPATCH_DONE_ISSUE
   export AIRLOCK_DISPATCH_ANSWERED_ASK=$DISPATCH_ANSWERED_ASK
@@ -939,8 +1007,8 @@ dev-airlock: ready.
   export AIRLOCK_APPROVER=$APPROVER_LOGIN
   export AIRLOCK_SIGNIN_URL=$ISSUER_URL
   export AIRLOCK_ENROLLMENT=$ENROLLMENT_ID
-  export DEV_BROKER_DIR=$BASE_DIR
-  export PATH=$BASE_BIN_DIR:\$PATH
+  export DEV_BROKER_DIR=$(printf %q "$BASE_DIR")
+  export PATH=$(printf %q "$BASE_BIN_DIR"):\$PATH
 
 $BROKER_BANNER
   secrets:             $DEMO_SECRET and $SCOPED_SECRET (stored, kinds stest and scoped, bound to
@@ -982,7 +1050,10 @@ $BROKER_BANNER
                        the sign-in at $ISSUER_URL signs that person in with no page to fill in,
                        and a POST to ${API_FRONT_URL}/approve needs an Origin header or the page answers 403
   database:            $DISPLAY_URL  (this instance's own; created and dropped by this script)
-  stand-ins:           $STANDS_DIR  (each one's certificate; the authority is $CA_CERT_FILE)
+  stand-ins:           $STANDS_DIR  (each one's certificate; their authority is $CA_CERT_FILE)
+  proxy chain:         each broker's intermediate from the ca stand at $CA_URL, under the test root
+                       $PROXY_ROOT_FILE; certificates dated by $CLOCK_OFFSET_FILE (now "0s");
+                       a client of this stack trusts $TRUST_FILE, both roots
   dev-broker.sh:       $BASE_DIR  (its own broker, issuer, tokens and database, logged to $DEV_BROKER_LOG)
 
   A command behind the airlock gets a placeholder, not a value: ask for one with

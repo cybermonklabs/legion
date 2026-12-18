@@ -95,12 +95,14 @@ const (
 
 // TestConcurrentAsksInTheSecondHalfGetOneNewGrant: eight asks for the same names at once, 31
 // minutes into an automatic grant of an hour, get one new grant between them, in each of
-// concurrentRounds rounds: Create reads the reuse again under the names' locks (reuseUnderLock), so each ask that
-// waited on them finds the grant the first one wrote.
+// concurrentRounds rounds: an ask's first attempt reads the reuse candidates again under the
+// names' locks (lockedForInsert), so each ask that waited on them finds the grant the first one
+// wrote.
 //
-// The named revert: drop reuseUnderLock's call from Create, and a round writes more than one new
-// grant.
+// The named revert: drop that first attempt's read from lockedForInsert, and a round writes more
+// than one new grant.
 func TestConcurrentAsksInTheSecondHalfGetOneNewGrant(t *testing.T) {
+	t.Parallel()
 	for round := range concurrentRounds {
 		m, enr, key, _ := newFixture(t)
 		first := grantOfAnHour(t, m, enr, key, "AUTO_TOKEN")
@@ -121,8 +123,10 @@ func TestConcurrentAsksInTheSecondHalfGetOneNewGrant(t *testing.T) {
 // TestConcurrentFirstAsksGetOneGrant: eight first asks for the same names at once, with no live
 // grant, get one grant between them, in each of concurrentRounds rounds.
 //
-// The named revert: drop reuseUnderLock's call from Create, and a round writes more than one grant.
+// The named revert: drop that first attempt's read from lockedForInsert, and a round writes more
+// than one grant.
 func TestConcurrentFirstAsksGetOneGrant(t *testing.T) {
+	t.Parallel()
 	for round := range concurrentRounds {
 		m, enr, key, _ := newFixture(t)
 		grants := concurrentAsks(t, m, enr, key, concurrentAskers, "AUTO_TOKEN")
@@ -168,6 +172,7 @@ func decidedBy(t *testing.T, m *Machine, requestID string) string {
 // The named revert: drop inReuseWindow's half-life arm and this still passes; it is the control
 // of the next test, which that revert fails.
 func TestAnAutomaticGrantIsHandedBackInItsFirstHalf(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	first := grantOfAnHour(t, m, enr, key, "AUTO_TOKEN")
 	if by := decidedBy(t, m, first.ID); by != "" {
@@ -184,9 +189,10 @@ func TestAnAutomaticGrantIsHandedBackInItsFirstHalf(t *testing.T) {
 // hour, an ask for the same names gets a new grant of its own hour, and the old grant still
 // releases until its own expiry, so a client renewing ahead of the expiry moves over with no gap.
 //
-// The named revert: drop inReuseWindow from reuseLiveGrant's query, and the ask gets the old
-// grant back.
+// The named revert: drop the reuse window from reuseCandidates, and the ask gets the old grant
+// back.
 func TestAnAutomaticGrantInItsSecondHalfGetsANewGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	first := grantOfAnHour(t, m, enr, key, "AUTO_TOKEN")
@@ -212,6 +218,7 @@ func TestAnAutomaticGrantInItsSecondHalfGetsANewGrant(t *testing.T) {
 // The named revert: make inReuseWindow refuse every automatic grant, and the second ask gets a
 // grant of its own.
 func TestTwoAsksInTheSecondHalfGetOneNewGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	first := grantOfAnHour(t, m, enr, key, "AUTO_TOKEN")
 	age(t, m, *first.GrantID, 50*time.Minute)
@@ -236,6 +243,7 @@ func TestTwoAsksInTheSecondHalfGetOneNewGrant(t *testing.T) {
 //
 // The named revert: drop inReuseWindow's decided_by arm, and the ask makes a second pending card.
 func TestAPersonsGrantIsHandedBackInItsSecondHalf(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, 3600, "DEEL_API_KEY"), "")
@@ -261,6 +269,7 @@ func TestAPersonsGrantIsHandedBackInItsSecondHalf(t *testing.T) {
 // TestASessionLongGrantIsHandedBackAWeekOn: a grant that lasts until its session ends has no
 // expiry, so no half of its life ever runs out, and it is handed back a week on.
 func TestASessionLongGrantIsHandedBackAWeekOn(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	sessionDefaultFixture(t, m)
@@ -286,6 +295,7 @@ func TestASessionLongGrantIsHandedBackAWeekOn(t *testing.T) {
 // the second grant and writes nothing either, so the ask answers an error, or with a loop of
 // attempts, makes more than two.
 func TestAnAskReadsAgainUnderTheLocksOnItsFirstAttemptAlone(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	var attempts []int
 	nested := false
@@ -323,6 +333,7 @@ func TestAnAskReadsAgainUnderTheLocksOnItsFirstAttemptAlone(t *testing.T) {
 // the signed object's target, which no narrowed grant matches, so the ask is not handed the grant
 // the first attempt saw written.
 func TestANarrowedAskKeepsItsProfileAndTargetOnItsSecondAttempt(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	local := fixtureStore(m)
 	local.Put(policytest.TypeSecret("OWN_APP", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
@@ -335,7 +346,7 @@ func TestANarrowedAskKeepsItsProfileAndTargetOnItsSecondAttempt(t *testing.T) {
 	narrowing := GitHubAppNarrowing{Owner: "acme", Repositories: []string{"widgets"}}
 	ctx := context.Background()
 	ask := func() (Request, error) {
-		return m.CreateNarrowed(ctx, enr, signRequestFor(t, m, key, 3600, "OWN_APP"), "", narrowing)
+		return m.CreateNarrowed(ctx, enr, signRequestFor(t, m, key, 3600, "OWN_APP"), "", narrowing, "")
 	}
 
 	var attempts []int

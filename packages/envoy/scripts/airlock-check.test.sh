@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Exercises k7's required operator inputs before it creates a work directory or starts a stack.
 # A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
+# Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
+# broker start, k6's az wrapper, k15's fuzz worker count and the run's result line, each read out
+# of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,7 +11,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/airlock-k7-inputs.XXXXXX")"
 approve_stand=""
 # One EXIT trap for the whole test: it stops the approval page's stand-in, where one was started,
 # by its PID and waits for it, then removes the work directory.
-trap '[[ -z "$approve_stand" ]] || { kill "$approve_stand" 2>/dev/null; wait "$approve_stand" 2>/dev/null || true; }; rm -rf "$work"' EXIT
+trap '[[ -z "$approve_stand" ]] || { kill "$approve_stand" 2>/dev/null || true; wait "$approve_stand" 2>/dev/null || true; }; rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat >"$work/bin/mktemp" <<'EOF'
 #!/usr/bin/env bash
@@ -72,6 +75,35 @@ label='the accepted run reaches the work directory boundary'; check test "${outp
 check_id=k6 run_check
 label='other checks do not require the k7 inputs'; check test "$status" -eq 93
 
+# --- The result, read out of airlock-check.sh and run on its own: a run that asserted nothing
+# proved nothing, so report says UNKNOWN and fails; one property of two failing fails by count. Its
+# pass, fail, judge and report run in a subshell, apart from this test's own check.
+airlock_report() { # <judge status>...: report's exit status and its last line
+  (
+    for name in pass fail judge report; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/airlock-check.sh")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    # shellcheck disable=SC2034 # report reads each
+    CHECK_ID=test EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0
+    for verdict in "$@"; do judge "$verdict" "a property" "seen"; done
+    verdict=0
+    report >"$work/report.out" || verdict=$?
+    echo "$verdict:$(tail -n1 "$work/report.out")"
+  )
+}
+status=0
+output="$(airlock_report)"
+label="airlock-check.sh's report says UNKNOWN and fails when the run judged no property"
+check test "$output" = "3:check test: UNKNOWN: no property was judged, so nothing passed"
+output="$(airlock_report 0 1)"
+label="airlock-check.sh's report fails a run with one property of two failing"
+check test "$output" = "1:check test: failed (1 of 2)"
+output="$(airlock_report 0 0)"
+label="airlock-check.sh's report passes a run whose every property passed"
+check test "$output" = "0:check test: passed"
+
 # The fixture and Google-consumer boundary is called directly below. It does not parse text from
 # airlock-check.sh, so splitting or changing that caller cannot change this fixture test.
 boundary="$script_dir/airlock/k7-consumers.sh"
@@ -108,7 +140,9 @@ AIRLOCK_GWS_TIER_KEY="operator.with space's [key]"
 AIRLOCK_PROFILES_FILE="$work/k7-profiles.json"
 printf '{"kinds":[{"name":"stest","hosts":["s.airlock.test"],"ways":["swap"]}],"profiles":[]}\n' >"$AIRLOCK_PROFILES_FILE"
 STACK_SECRETS_PREFIX=k7-fixture-
-K7_CONSUMER_WORK_DIR="$work/k7"
+# The consumers' work directory's name holds a space, a '?', a '#' and a '%', each of which a file:
+# URL of it must encode (the Cloud KMS stack's state URL, below).
+K7_CONSUMER_WORK_DIR="$work/k7 dir?q#f%41"
 k7_consumer_add_fixtures
 # The fixtures are in the kinds form: the stack's own kind kept, one kind per consumer with the
 # hosts it calls and the way its value takes, no profile and no proxy object, and each consumer's
@@ -118,7 +152,7 @@ jq -e '(.kinds | map(.name)) == ["stest", "slack", "github", "tailscale", "gclou
    and any(.kinds[]; .name == "gwsread" and .hosts == ["www.googleapis.com", "oauth2.googleapis.com"] and .ways == ["mint"])
    and any(.kinds[]; .name == "gwsadmin" and .hosts == ["admin.googleapis.com"] and .ways == ["mint"])
    and any(.kinds[]; .name == "github" and .hosts == ["api.github.com", "github.com"] and .ways == ["swap"])
-   and .profiles == [] and ([.. | objects | select(has("proxy"))] | length) == 0' "$work/k7/profiles.json" >/dev/null
+   and .profiles == [] and ([.. | objects | select(has("proxy"))] | length) == 0' "$K7_CONSUMER_WORK_DIR/profiles.json" >/dev/null
 [[ "$(sort "$work/k7-tags")" == "$(printf '%s\n' 'k7-fixture-gcloud-example-login gcloud' 'k7-fixture-github-admin-pat github' \
   'k7-fixture-gws-example-admin-2 gwsadmin' 'k7-fixture-gws-example-view-2 gwsread' 'k7-fixture-slack-bot-token slack' \
   'k7-fixture-tailscale-api-key tailscale' | sort)" ]]
@@ -128,7 +162,7 @@ for slug in gcloud-example-login gws-example-view-2 gws-example-admin-2; do
 done
 jq -e -s 'length == 3 and all(.[]; type == "object" and .type == "authorized_user" and (.client_id | type == "string") and (.client_secret | type == "string") and (.refresh_token | type == "string"))' "$work/k7-google-logins" >/dev/null
 consumer="$work/k7-consumer"
-mkdir -p "$consumer/gws" "$work/k7/pulumi"
+mkdir -p "$consumer/gws" "$K7_CONSUMER_WORK_DIR/pulumi"
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \
   '{($key):{tiers:{read:{command:["agent-secrets","GWS_EXAMPLE_VIEW_2","--reason","gws operator read","--"]}}}}' >"$consumer/gws/accounts.json"
 mkdir -p "$work/consumer-bin"
@@ -186,9 +220,11 @@ case "$*" in
 esac
 printf 200
 CURL
-# Pulumi's gcpkms provider is given the gcloud login as its access token.
+# Pulumi's gcpkms provider is given the gcloud login as its access token. The stand-in also keeps
+# the state URL the stack init was given, beside the program it ran in.
 cat >"$work/consumer-bin/pulumi" <<'PULUMI'
 #!/usr/bin/env bash
+[[ "$1 $2" == 'stack init' ]] && printf '%s' "${PULUMI_BACKEND_URL:-unset}" >backend-url
 [[ "$1 $2" == 'stack init' ]] && printf 'error: token %s\n' "${GOOGLE_OAUTH_ACCESS_TOKEN:-unset}"
 PULUMI
 chmod +x "$work/consumer-bin/gcloud" "$work/consumer-bin/agent-secrets" "$work/consumer-bin/curl" "$work/consumer-bin/pulumi" \
@@ -202,7 +238,7 @@ chmod +x "$work/consumer-bin/gcloud" "$work/consumer-bin/agent-secrets" "$work/c
 # environment's; K7_TEST_CLIENT_CALLS collects what each nested agent-secrets call was given.
 run_consumers() {
   status=0
-  K7_DOTFILES="$consumer" K7_GH_DIR="$gh_dir" k7_consumer_preamble "$work/k7" >"$work/preamble.sh"
+  K7_DOTFILES="$consumer" K7_GH_DIR="$gh_dir" k7_consumer_preamble "$K7_CONSUMER_WORK_DIR" >"$work/preamble.sh"
   if [[ -n "${PREAMBLE_EDIT:-}" ]]; then sed -i "$PREAMBLE_EDIT" "$work/preamble.sh"; fi
   # shellcheck disable=SC2016 # These variables expand in bash -c after the fake environment is set.
   output="$(env -u BASH_ENV PATH="$work/consumer-bin:$PATH" K7_TEST_GCLOUD_DIRS="$work/gcloud-dirs" K7_TEST_CLIENT_CALLS="$work/client-calls" \
@@ -236,6 +272,17 @@ if [[ "$(wc -l <"$work/gcloud-dirs")" -eq 1 ]]; then
   [[ "$gcloud_dir" == /* && ! -e "$gcloud_dir" ]] && removed=true
 fi
 check "$removed"
+
+# The Cloud KMS stack's state directory reaches Pulumi as one file: URL, whatever the work
+# directory's name holds: a raw '?' or '#' would start a query or a fragment, and Pulumi refuses
+# the rest of such a path ("invalid query parameter"). Decoded, the URL is the directory. The work
+# directory's name holds a space, '?', '#' and '%41', so a raw file:// of the path holds a '?' and a
+# '#', and decodes to a name with 'A' where the directory's holds '%41'.
+backend="$(cat "$K7_CONSUMER_WORK_DIR/pulumi/backend-url")"
+printf -v decoded '%b' "$(printf '%s' "${backend#file://}" | sed 's/\\/\\\\/g; s/%/\\x/g')"
+label='the Cloud KMS stack init is given its state directory as a file: URL'; check test "${backend#file://}" != "$backend"
+label='that URL holds no raw ? or #'; check test "${backend//[?#]/}" = "$backend"
+label='that URL decodes to the state directory'; check test "$decoded" = "$K7_CONSUMER_WORK_DIR/pulumi/state"
 
 # Control: the preamble with the read and administrator logins swapped. The read call is then sent
 # the administrator's login and the administrator call the read login, which the fake curl refuses.
@@ -449,7 +496,7 @@ approve_stand=$!
 for _ in $(seq 1 50); do [[ -s "$approve_dir/port" ]] && break; sleep 0.1; done
 definition="$(sed -n '/^approve_record() {/,/^}/p' "$script_dir/airlock-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no approve_record()\n'; exit 1; }
-approve_once() { # <the helper's definition> <work dir>
+approve_once() {
   eval "$1"
   WORK_DIR="$2" AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$approve_dir/port")" approve_record "$(printf 'ab%.0s' $(seq 1 32))"
   cat "$2/approve/decisions"
@@ -535,6 +582,40 @@ label="a TERM to k6's login steps ends them with 143 and still removes their dir
 output="status $status; left: $(ls -A "$login_dir/tmp")"
 check test "$output" = "status 143; left: "
 
+# --- This file's own EXIT trap, read out of it and run in a shell of its own under set -euo
+# pipefail, as this test runs: with a stand-in process to stop, still running or already exited,
+# the shell must end with the status its last command left - 0 after a pass, 1 after a failure -
+# must have stopped the stand-in, and must remove its work directory either way. A trap whose wait
+# on the killed stand-in ends the shell under set -e answers 143 and leaves the directory, which is
+# how CI read a test that passed as a failure; one whose kill of a stand-in that already exited
+# ends it answers 1; and one that stops nothing leaves the stand-in running after the shell ends.
+trap_line="$(grep -m1 '^trap .*approve_stand.* EXIT$' "${BASH_SOURCE[0]}")"
+[[ -n "$trap_line" ]] || { printf 'FAIL: this file has no EXIT trap that stops approve_stand\n'; exit 1; }
+for stand in running exited; do
+  for want in 0 1; do
+    trap_work="$(mktemp -d "$work/trap.XXXXXX")/work"
+    mkdir -p "$trap_work"
+    status=0
+    # The child writes its stand-in's PID beside the work directory, which the trap does not
+    # remove, so the test can ask after the child has exited whether that process still runs.
+    # shellcheck disable=SC2016 # the script is the child shell's, expanded there
+    bash -c 'set -euo pipefail; work="$1"; sleep 60 & approve_stand=$!; printf "%s\n" "$approve_stand" >"$1.pid"; if [[ "$4" == exited ]]; then kill "$approve_stand"; wait "$approve_stand" || true; fi; eval "$2"; exit "$3"' \
+      _ "$trap_work" "$trap_line" "$want" "$stand" >/dev/null 2>&1 || status=$?
+    stand_pid="$(cat "$trap_work.pid" 2>/dev/null || true)"
+    stopped=unknown
+    if [[ -n "$stand_pid" ]]; then
+      stopped=stopped
+      if kill -0 "$stand_pid" 2>/dev/null; then
+        stopped=running
+        kill "$stand_pid" 2>/dev/null || true
+      fi
+    fi
+    label="this file's EXIT trap, with a stand-in that is $stand, ends the shell with its own status $want, stops the stand-in and removes the work directory"
+    output="status $status; left: $([[ -e "$trap_work" ]] && echo "$trap_work" || echo nothing); stand-in: $stopped"
+    check test "$output" = "status $want; left: nothing; stand-in: stopped"
+  done
+done
+
 # --- k47's readers, read out of airlock-check.sh and run on fixtures of the shapes the stack writes:
 # the kind of dev-airlock.sh's profiles file, broker log lines, the Admin API stand's records, the
 # token exchange stand's records and lists, and the field reader every judgement of k47 goes
@@ -568,8 +649,6 @@ output="$(k47_kind <(printf '{"kinds": [], "profiles": []}'))"
 label="control: a file with no anthropic kind reads as nothing"
 check test -z "$output"
 
-# Broker lines: three carried calls naming the way mint, three refusals naming an allow rule, one
-# mint line with a hash, and lines of another secret and another host the reader must leave out.
 n=AIRLOCK_ANTHROPIC_NARROWED
 hash="$(printf '%s' 'sk-ant-oat01-fix-not-a-secret' | sha256sum | cut -d' ' -f1)"
 {
@@ -596,8 +675,6 @@ output="$lines"
 label="control: carried lines that name no way and a refusal that names no allow rule are not counted as such"
 check test "$(k47_field "$lines" allowed_mint) $(k47_field "$lines" refused_rule)" = "0 3"
 
-# The Admin API stand's records and the exchange's list: three allowed requests carrying one token
-# the exchange answered for svac_x, against a placeholder and a refused request reaching the stand.
 printf '[{"access_token":"sk-ant-oat01-fix-not-a-secret","expires_in":3600,"service_account_id":"svac_x"},{"access_token":"sk-ant-oat01-oth-not-a-secret","expires_in":3600,"service_account_id":"svac_y"}]\n' >"$k47/tokens.json"
 jq -n '[("GET /v1/organizations/workspaces"), ("POST /v1/organizations/workspaces"), ("DELETE /v1/organizations/workspaces/w1")]
   | map(split(" ") | {method: .[0], path: .[1], query: "", host: "api.anthropic.com", header: {Authorization: ["Bearer sk-ant-oat01-fix-not-a-secret"]}, body: ""})' >"$k47/api.json"
@@ -615,7 +692,6 @@ output="$api"
 label="control: a refused request that reached the stand with a placeholder is counted as both"
 check test "$(k47_field "$api" refused_reached) $(k47_field "$api" placeholders)" = "1 1"
 
-# The exchange's records against the iam stand's list.
 printf '[{"account":"a@p.iam.gserviceaccount.com","audience":"https://api.anthropic.com","token":"idt-1"}]\n' >"$k47/identities.json"
 jq -n '[{method: "POST", path: "/v1/oauth/token", body: ({grant_type: "g", assertion: "idt-1", organization_id: "org", federation_rule_id: "fdrl_r", service_account_id: "svac_x", workspace_id: "wrkspc_w"} | tojson)}]' >"$k47/exchange.json"
 exchanges="$(k47_exchanges "$k47/exchange.json" "$k47/identities.json" a@p.iam.gserviceaccount.com svac_x org fdrl_r wrkspc_w)"
@@ -627,7 +703,6 @@ output="$exchanges"
 label="control: an exchange that names another organization is not read as matching"
 check test "$(k47_field "$exchanges" matching)" = 0
 
-# The token search, and the list the rules test reads tags from.
 printf 'X=sk-ant-oat01-a\n' >"$k47/env-with.txt"
 printf 'X=agent-secrets-placeholder-a\n' >"$k47/env-without.txt"
 output="$(k47_hits "$k47/env-with.txt") / $(k47_hits "$k47/env-without.txt") / $(k47_hits "$k47/nothing-here")"
@@ -703,6 +778,59 @@ check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' 
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
 
+# --- fuzz_workers, read out of airlock-check.sh and run on its own under a stand-in go: k15's fuzz
+# takes the count `models cpus` prints, and a command that fails or prints no count is no fuzz,
+# with the reason, never a fuzz with Go's own count.
+fuzz_dir="$work/fuzz-workers"
+mkdir -p "$fuzz_dir/bin" "$fuzz_dir/work"
+cat >"$fuzz_dir/bin/go" <<'EOF'
+#!/usr/bin/env bash
+# The stand-in go: `go -C <dir> run ./models/cmd/models cpus` answers as FAKE_GO_CPUS says: fail
+# exits 1 with no count, count-then-fail prints 8 and exits 1, anything else is printed.
+[[ "$1 $3 $4 $5" == "-C run ./models/cmd/models cpus" ]] || { echo "unexpected go $*" >&2; exit 64; }
+case "$FAKE_GO_CPUS" in
+  fail)
+    echo 'build failed' >&2
+    exit 1
+    ;;
+  count-then-fail)
+    echo 8
+    echo 'exited after the count' >&2
+    exit 1
+    ;;
+esac
+printf '%s\n' "$FAKE_GO_CPUS"
+EOF
+chmod +x "$fuzz_dir/bin/go"
+definition="$(sed -n '/^fuzz_workers() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no fuzz_workers()\n'; exit 1; }
+eval "$definition"
+fuzz_workers_with() { # <what the stand-in go does>: fuzz_workers' status and output
+  status=0
+  output="$(PATH="$fuzz_dir/bin:$PATH" FAKE_GO_CPUS="$1" ENVOY_DIR="$fuzz_dir/envoy" WORK_DIR="$fuzz_dir/work" fuzz_workers)" || status=$?
+}
+fuzz_workers_with 8
+label="fuzz_workers prints the count models cpus prints"
+check test "$status:$output" = "0:8"
+fuzz_workers_with fail
+label="fuzz_workers fails, naming the failure, when models cpus fails"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"build failed"* ]] && passed=true
+check "$passed"
+fuzz_workers_with junk
+label="fuzz_workers fails, naming what it read, when models cpus prints no count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *junk* ]] && passed=true
+check "$passed"
+fuzz_workers_with 0
+label="fuzz_workers refuses a count of 0"
+check test "$status" -eq 1
+fuzz_workers_with count-then-fail
+label="fuzz_workers fails when models cpus exits non-zero, though it printed a count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
+check "$passed"
+
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.
 for function in pass fail unknown deferred report; do
@@ -710,7 +838,7 @@ for function in pass fail unknown deferred report; do
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
 done
-verdict() { # <steps...>: runs them on fresh counters, answers report's last line and exit status
+verdict() {
   local step out
   EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0 CHECK_ID=kx
   for step in "$@"; do $step what slice seen; done

@@ -12,22 +12,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func getMyReplies(t *testing.T, handler http.Handler, login, query string) model.MyRepliesResponse {
+func getMyReplies(t *testing.T, handler http.Handler, login, query string) displaymodel.MyRepliesResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list my replies%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.MyRepliesResponse](t, response)
+	return decodeBody[displaymodel.MyRepliesResponse](t, response)
 }
 
 // replyRow is the row for threadID, failing the test when the page does not list it.
-func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model.MyReplyRow {
+func replyRow(t *testing.T, page displaymodel.MyRepliesResponse, threadID string) displaymodel.MyReplyRow {
 	t.Helper()
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
@@ -35,10 +38,10 @@ func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model
 		}
 	}
 	t.Fatalf("thread %s is not on the page: %#v", threadID, page.Rows)
-	return model.MyReplyRow{}
+	return displaymodel.MyReplyRow{}
 }
 
-func listsThread(page model.MyRepliesResponse, threadID string) bool {
+func listsThread(page displaymodel.MyRepliesResponse, threadID string) bool {
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
 			return true
@@ -310,15 +313,15 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	// The page is the calling person's own, so the deployment's shared token, which holds no
 	// scope, is turned away, and Alice's own token reads the three threads her browser reads.
 	if bearer := sessionRequest(t, handler, http.MethodGet, "/api/v1/me/replies", nil); bearer.Code != http.StatusForbidden ||
-		!strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's reply page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), codeScopeRequired)
+		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's reply page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/replies", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := decodeBody[model.MyRepliesResponse](t, own); read.Total != 3 {
+	if read := decodeBody[displaymodel.MyRepliesResponse](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d threads, want her three", read.Total)
 	}
 }
@@ -399,7 +402,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now()); response.Code != http.StatusNoContent {
+	if response := markThreadRead(t, handler, "alice", root.ID, databaseNow(t, database.Pool)); response.Code != http.StatusNoContent {
 		t.Fatalf("mark on a closed issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if listsThread(getMyReplies(t, handler, "alice", ""), root.ID) {
@@ -418,19 +421,26 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	// The server's clock starts an hour behind the wall clock, so only a cutoff judged on the
+	// server's clock refuses the mark below: judged on time.Now(), the mark is in the past.
+	fake := clocktest.New(time.Now().Add(-time.Hour))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(2*time.Minute)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
+	// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own clock,
+	// which stands still, so the mark stays past it however slowly the run goes. The offset is
+	// written out and not derived from agentStateCutoffSkew, so widening that allowance by a second
+	// or more fails this test.
+	if response := markThreadRead(t, handler, "alice", root.ID, fake.Now().Add(time.Minute+time.Second)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
+	if response := markThreadRead(t, handler, "alice", "not-a-uuid", fake.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
 		t.Fatalf("non-uuid thread: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("missing read_through: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": time.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
+	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": fake.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
 		t.Fatalf("bearer mark: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
 }
@@ -476,11 +486,12 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	t.Run("comment thread", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Race", "A spec")
 		root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
@@ -493,7 +504,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Comment](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -502,6 +513,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 		}
 	})
 	t.Run("message thread", func(t *testing.T) {
+		t.Parallel()
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
@@ -512,7 +524,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			"body": "Racing", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			body := "Reply " + time.Now().Format(time.RFC3339Nano)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
@@ -526,7 +538,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Message](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -540,9 +552,15 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 // appends that event before the answer moves Alice's row (docs/anchor_refresh.go's refreshAnchors,
 // then ask_transitions.go's update asks): the mark takes the issue before Alice's row, so it never
 // holds the row the answer's trigger waits on while waiting for the event lock the answer holds.
+// The answer writes its block's attributes (docs.KeepAskBlockInStep): while another build serves,
+// the ones that build's pages read, its words among them, and on a fleet of one build the ones a
+// version keeps, since an answer writes one version that changes only the server-owned attributes
+// of the ask's block (R3). The test registers a process of each of two builds, whose write holds
+// the most.
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
+	registerTwoBuilds(t, database)
 	issue, askID := seedBlockAsk(t, handler, "Block race", "decision", transportAsk, "Which transport?")
 	anchored := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say which.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport"},
@@ -563,7 +581,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
 		selected := []string{"REST", "gRPC"}[round%2]
-		mark := time.Now()
+		mark := databaseNow(t, database.Pool)
 		marked, answered := race(t, round,
 			func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
@@ -576,7 +594,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		answerAt = decodeBody[model.Ask](t, answered).Answer.At
 		through, _ := readThrough(t, database, askID)
-		if through.Before(mark.Truncate(time.Microsecond)) {
+		if through.Before(mark) {
 			t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 		}
 	}

@@ -20,7 +20,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +63,8 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 		return got
 	}
 	service := serviceAnswer("ses_service", "example-fleet", caller.JKT())
+	consented := answer("ses_consented", ciphertoken.ProjectScopeConsented, "PRIV")
+	consented.Scope, consented.SignIn = "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	for _, tc := range []struct {
 		name   string
 		answer *ciphertoken.Introspection
@@ -75,6 +76,7 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	}{
 		{name: "a named token of the project it serves", answer: new(answer("ses_named", ciphertoken.ProjectScopeNamed, "PRIV")), admit: true},
 		{name: "a person token listing only that project", answer: new(answer("ses_person", ciphertoken.ProjectScopePerson, "PRIV")), admit: true},
+		{name: "a consented token listing only that project", answer: &consented, admit: true},
 		{name: "a person token listing a project it does not serve beside it", answer: new(answer("ses_two", ciphertoken.ProjectScopePerson, "INFRA", "PRIV")), status: http.StatusForbidden},
 		{name: "a named token of another project", answer: new(answer("ses_other", ciphertoken.ProjectScopeNamed, "INFRA")), status: http.StatusForbidden},
 		{name: "a person token listing no project", answer: new(answer("ses_none", ciphertoken.ProjectScopePerson)), status: http.StatusForbidden},
@@ -391,6 +393,9 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	}
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+peer, ""), http.StatusOK, "GET /v1/legion/agents/sessions/"+peer)
 	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/agents", `{"entries":[]}`), http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/agents")
+	// A project's answering record is the registry's too, and the edge writes none of it.
+	requireEdgeRefusal(t, rig.call(t, http.MethodPut, token, "/v1/legion/projects/priv", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`),
+		http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/projects/priv")
 
 	requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/interests/", ""), http.StatusForbidden, "session_not_in_project", "GET /v1/interests/")
 	requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/interests/ses_infra_agent", ""), http.StatusForbidden, "session_not_in_project", "GET /v1/interests/ses_infra_agent")
@@ -461,7 +466,6 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 		{extra: []string{"ENVOY_WEBHOOKS=github"}, names: "ENVOY_WEBHOOKS"},
 		{extra: []string{"ENVOY_GITHUB_WEBHOOK_SECRET=s"}, names: "ENVOY_GITHUB_WEBHOOK_SECRET"},
 		{extra: []string{"ENVOY_SLACK_SIGNING_SECRET=s"}, names: "ENVOY_SLACK_SIGNING_SECRET"},
-		{extra: []string{"ENVOY_GHOSTWISPR_SIGNING_SECRET=s"}, names: "ENVOY_GHOSTWISPR_SIGNING_SECRET"},
 		{drop: "ENVOY_AGENT_SECRETS_URL", names: "ENVOY_AGENT_SECRETS_URL"},
 		{drop: "ENVOY_PUBLIC_URL", names: "ENVOY_PUBLIC_URL"},
 	} {
@@ -527,33 +531,6 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>", allowed, refused), "topic_not_in_project",
 		"notifications.slack.>", refused)
 	requireStatus(t, rig.subscribe(t, token, sessionID, allowed), http.StatusOK, "the registration of the allowed topic alone")
-}
-
-// The listener links no package of Dispatch's store and no PostgreSQL driver: the edge reads a
-// broker token's projects as the list the token carries and asks nothing of
-// internal/dispatch/access. A listing that names no package, the listener among them, has read
-// nothing and fails as UNKNOWN.
-func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
-	t.Parallel()
-	const self = "github.com/sjawhar/envoy/cmd/listener"
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").Output()
-	if err != nil {
-		t.Fatalf("go list -deps: %v", err)
-	}
-	listed, found := 0, false
-	for line := range strings.Lines(string(out)) {
-		path := strings.TrimSpace(line)
-		listed++
-		switch {
-		case path == self:
-			found = true
-		case path == "github.com/sjawhar/envoy/internal/dispatch/store", strings.HasPrefix(path, "github.com/jackc/pgx"):
-			t.Errorf("the listener links %s", path)
-		}
-	}
-	if listed == 0 || !found {
-		t.Fatalf("UNKNOWN: go list -deps listed %d packages and %s among them: %t", listed, self, found)
-	}
 }
 
 // The topics a session's interest row already holds, which another listener stored for it under

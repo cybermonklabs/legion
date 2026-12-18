@@ -14,26 +14,26 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages
-// and an owner-wide token answer and Google's token answer are a few KiB; 1 MiB is the limit
-// Dispatch's own GitHub client reads them with (internal/dispatch/githubapp, responseLimit). A
-// narrowed token's answer names every repository it reaches and is read to its own, larger cap
+// and an owner-wide token answer and Google's token answer are a few KiB. A narrowed token's
+// answer names every repository it reaches and is read to its own, larger cap
 // (accessTokensResponseLimit).
 const mintResponseLimit = 1 << 20
 
 // mintStatusError is an upstream answer whose status is not the one the call wanted. It wraps
 // ErrMintRefused for a refusal (refused) and ErrMintUpstream for anything else, a 408, a 5xx and a
 // rate-limited 4xx among them, from every minter call (GitHub's installation list, token requests
-// narrowed or not, and revokes, Google's refresh and Google's service-account token): a 408 is the
-// upstream timing the request out and a rate limit lifts by itself, so neither is a verdict on the
-// App, the login or a narrowing, nor the App owner's to fix. It names the numeric status alone: an
-// upstream's reason phrase is its own text, which a malformed or hostile answer can fill with what
-// the request sent.
+// narrowed or not, and revokes, Google's refresh and Google's service-account token, and an Azure
+// login's calls to the cluster's Kubernetes API): a 408 is the upstream timing the request out
+// and a rate limit lifts by itself, so neither is a verdict on the App, the login or a narrowing,
+// nor the App owner's to fix. It names the numeric status alone: an upstream's reason phrase is
+// its own text, which a malformed or hostile answer can fill with what the request sent.
 type mintStatusError struct {
 	what, who string
 	code      int
@@ -125,13 +125,17 @@ func answeredStatus(err error) int {
 	return 0
 }
 
-// rateLimited reports whether response, whose body is body, says it is a rate limit, without
-// quoting either: a 429; GitHub's X-RateLimit-Remaining of 0, which its primary rate limit's 403
-// or 429 carries; or a body naming a rate limit, as GitHub's secondary rate limit does ("rate limit")
-// and Google's usage limits do (the reasons rateLimitExceeded and userRateLimitExceeded,
-// RATE_LIMIT_EXCEEDED). Google sends no X-RateLimit-Remaining, so only the status and the body
-// reach a Google answer.
-func rateLimited(response *http.Response, body []byte) bool {
+// rateLimited reports whether response from who, whose body is body, says it is a rate limit,
+// without quoting either. Kubernetes uses HTTP 429 alone: its diagnostic body echoes arbitrary
+// ServiceAccount names. For other upstreams it reads a 429; GitHub's X-RateLimit-Remaining of 0,
+// which its primary rate limit's 403 or 429 carries; or a body naming a rate limit, as GitHub's
+// secondary rate limit does ("rate limit") and Google's usage limits do (the reasons
+// rateLimitExceeded and userRateLimitExceeded, RATE_LIMIT_EXCEEDED). Google sends no
+// X-RateLimit-Remaining, so only the status and the body reach a Google answer.
+func rateLimited(who string, response *http.Response, body []byte) bool {
+	if who == "Kubernetes" {
+		return response.StatusCode == http.StatusTooManyRequests
+	}
 	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
 		return true
 	}
@@ -175,7 +179,9 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts).
+// the number of attempts made (MintAttempts). The first attempt is made whatever time the
+// caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
+// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
@@ -243,7 +249,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
 	}
 	if response.StatusCode != want {
-		limited := rateLimited(response, body)
+		limited := rateLimited(who, response, body)
 		wait, named := serverWait(response.Header, limited, now())
 		return body, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
@@ -302,8 +308,10 @@ func tracesConnections(client *http.Client) bool {
 // classify is the one rule for what an attempt's failure was, as broker_mint_attempts_total
 // names it, and whether the call is made again. A 5xx, a 408, a rate limit and a call or body read
 // that failed while the caller's context lives are retried; a refusal (mintStatusError.refused), a
-// call the caller's context ended (cancelled or past its deadline), an answer past its cap and a
-// 2xx or 3xx the call did not want are not.
+// call the caller's context ended, an answer past its cap and a 2xx or 3xx the call did not want
+// are not. A call whose caller went away (context.Canceled) is cancelled; one its caller's
+// deadline ended (context.DeadlineExceeded), such as the broker's request bound, is upstream: an
+// upstream that did not answer in time.
 func classify(ctx context.Context, err error) (outcome string, retry bool) {
 	var status *mintStatusError
 	var transport *mintTransportError
@@ -322,8 +330,11 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		}
 		return attemptUpstream, false
 	case errors.As(err, &transport):
-		if ctx.Err() != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
 			return attemptCancelled, false
+		case ctx.Err() != nil:
+			return attemptUpstream, false
 		}
 		return attemptUpstream, true
 	}
@@ -361,11 +372,10 @@ func TransportFailure(ctx context.Context, err error) string {
 	var op *net.OpError
 	var certificate *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
-	var timeout interface{ Timeout() bool }
 	switch {
 	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 		return "was cancelled before it answered"
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+	case nettimeout.InChain(err):
 		return "did not answer in time"
 	case errors.As(err, &dns):
 		return "could not be resolved"

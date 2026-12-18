@@ -1,7 +1,11 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
-# local-stack.sh — the loopback Envoy stack the smokes beside it each bring up: free ports below
-# the kernel's ephemeral range, and natsd (packages/envoy/internal/testnats/cmd/natsd) and the
-# listener (packages/envoy/cmd/listener) built from a checkout with `go build`.
+# local-stack.sh — the loopback Envoy stack the smokes beside it each bring up: natsd
+# (packages/envoy/internal/testnats/cmd/natsd), the fixturebuckets command that gives it the
+# buckets a listener copies (packages/envoy/internal/testnats/cmd/fixturebuckets) and the listener
+# (packages/envoy/cmd/listener), built from a checkout with `go build`, natsd and the listener each
+# on loopback ports the kernel chooses when the service binds them, read back from what the service
+# logs. natsd listens on a loopback address it claims for itself (127.0.0.1 off Linux), and names
+# it with each port in its log, which the caller reads (natsd_address).
 # smoke-role-takeover.sh and smoke-registration-stall.sh (--local-stack) source it, so what those
 # two know about the stack is written once; packages/envoy-client/test/envoy-stack.ts is the same
 # stack for the TypeScript suite.
@@ -12,44 +16,10 @@
 # waits for what — so this hands out an argv and a set of assignments rather than starting
 # anything, and each script's own messages, exit codes and timeouts stay its own.
 #
-# The caller defines
-#   refuse MESSAGE    prints MESSAGE prefixed with the script's name and exits 2; port_range
-#                     reports a kernel with no usable range below its ephemeral one through it
-# and sets
-#   local_stack_fail  the function pick_port reports an exhausted range through: `refuse` in both
-#                     callers, each of which prints with the script's name and exits 2
-# and reads, after port_range, ephemeral_low and port_floor.
-
-# port_range: the kernel's ephemeral range (ephemeral_low), which every outbound connection
-# autobinds from, and the floor a service binds above (port_floor).
-port_range() {
-  read -r ephemeral_low _ </proc/sys/net/ipv4/ip_local_port_range
-  port_floor=10000
-  ((ephemeral_low > port_floor + 1000)) ||
-    refuse "the kernel's ephemeral range starts at ${ephemeral_low}, leaving no ports below it above ${port_floor}"
-}
-
-# port_open PORT: something answers on 127.0.0.1:PORT.
-port_open() {
-  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
-}
-
-# pick_port VAR: a loopback port nothing answers on, below the kernel's ephemeral range and
-# distinct from this run's earlier picks, which is what keeps one run from handing two services
-# one port.
-picked_ports=" "
-pick_port() {
-  local candidate i
-  for ((i = 0; i < 200; i++)); do
-    candidate=$((port_floor + RANDOM % (ephemeral_low - port_floor)))
-    [[ "$picked_ports" != *" ${candidate} "* ]] || continue
-    port_open "$candidate" && continue
-    picked_ports+="${candidate} "
-    printf -v "$1" '%s' "$candidate"
-    return 0
-  done
-  "$local_stack_fail" "no free loopback port below ${ephemeral_low}"
-}
+# No port is picked here and handed to a service: a port found free and bound later is any other
+# process's to take in between, and the service then exits with "address already in use". Each
+# service binds port 0 and names the port it got, and a caller reads it from the service's log
+# once the service is up (natsd_address, listener_addr).
 
 # poll_until SECONDS INTERVAL COMMAND...: polls COMMAND every INTERVAL seconds, quietly; its last
 # run's own status once SECONDS have passed.
@@ -75,25 +45,70 @@ build_listener() {
   (cd -- "$1" && go build -o "$2" ./cmd/listener)
 }
 
-# set_natsd_argv BIN PORT MONITOR_PORT STORE_DIR: sets the array `natsd_argv` to natsd serving
-# 127.0.0.1:PORT with JetStream stored under STORE_DIR, monitoring on MONITOR_PORT unless it is
-# empty. The caller runs it under its own environment isolation and redirection.
+# build_fixturebuckets SOURCE OUT: the fixturebuckets command built from SOURCE, the same way.
+build_fixturebuckets() {
+  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/fixturebuckets)
+}
+
+# provision_natsd BIN NATS_URL LOG: BIN, a fixturebuckets build, gives natsd at NATS_URL the
+# buckets a listener copies, which no listener creates, its output in LOG. A caller
+# runs it once natsd serves and before the listener starts; non-zero when it failed, so the
+# caller refuses in its own words.
+provision_natsd() {
+  env -i PATH="$PATH" "$1" -url "$2" >"$3" 2>&1
+}
+
+# set_natsd_argv BIN STORE_DIR [monitor]: sets the array `natsd_argv` to natsd serving a client
+# port the kernel chooses, with JetStream stored under STORE_DIR, and with `monitor` a monitoring
+# port the kernel chooses too. -1 is nats-server's RANDOM_PORT: a -p of 0 would be its default
+# 4222, and an -m of 0 no monitoring at all. Given no -a, natsd listens on a loopback address it
+# claims for itself, so no client of another stack on the machine reaches it. The caller runs it
+# under its own environment isolation and redirection, and reads the address with natsd_address
+# once it serves.
 set_natsd_argv() {
-  natsd_argv=("$1" -p "$2")
-  [[ -z "$3" ]] || natsd_argv+=(-m "$3")
-  natsd_argv+=(-js -store_dir "$4")
+  natsd_argv=("$1" -p -1)
+  [[ "${3:-}" != monitor ]] || natsd_argv+=(-m -1)
+  natsd_argv+=(-js -store_dir "$2")
 }
 
-# set_listener_env PORT NATS_URL MACHINE_ID: sets the array `listener_env` to the assignments the
-# listener is run with, to serve 127.0.0.1:PORT against NATS_URL as MACHINE_ID. HOME is the
-# caller's to add: each run gives the listener a scratch home of its own.
+# set_listener_env NATS_URL MACHINE_ID: sets the array `listener_env` to the assignments the
+# listener is run with, to serve a port of 127.0.0.1 the kernel chooses (PORT=0) against NATS_URL
+# as MACHINE_ID. HOME is the caller's to add: each run gives the listener a scratch home of its
+# own. The caller reads the address with listener_addr once the listener logs it.
 set_listener_env() {
-  listener_env=(PORT="$1" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$3" NATS_URLS="$2")
+  listener_env=(PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$2" NATS_URLS="$1")
 }
 
-# natsd_serving LOG: natsd's log says it is serving.
+# natsd_serving LOG: natsd's log says it is serving, which it logs after the addresses it bound.
 natsd_serving() {
   grep -q 'Server is ready' "$1"
+}
+
+# natsd_address LOG client|monitor VAR: sets VAR to the `<address>:<port>` natsd's log LOG names for
+# its client listener (`Listening for client connections on ...`) or its monitor (`Starting http
+# monitor on ...`), and is non-zero when LOG names none. natsd logs both before `Server is ready`,
+# so it is read once natsd_serving holds.
+natsd_address() {
+  local line found
+  case "$2" in
+    client) line='Listening for client connections on' ;;
+    monitor) line='Starting http monitor on' ;;
+    *) return 2 ;;
+  esac
+  found=$(sed -n "s/.*${line} \([^ ]*:[0-9][0-9]*\).*/\1/p" "$1")
+  found=${found%%$'\n'*}
+  [[ -n "$found" ]] || return 1
+  printf -v "$3" '%s' "$found"
+}
+
+# listener_addr LOG: prints the address the listener reports in LOG that it serves on, the `addr`
+# of its JSON "envoy-listener listening" line, which names the bound address, not the configured
+# one. Non-zero, printing nothing, while LOG holds no such line or names port 0.
+listener_addr() {
+  local addr
+  addr=$(jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1" 2>/dev/null)
+  [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$addr"
 }
 
 # listener_healthy URL: the listener at URL answers /healthz healthy.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,16 +23,18 @@ import (
 // A root waiting for its slot that a person or an outside session moves to a status only a running
 // tree has (in_progress, testing, needs_review, retro) leaves the line, and no slot would ever reach
 // it again. It leaves the workflow as a parked root does: its phase is done and its tree
-// lingers, the controller is told, and Legion starts nothing for it, so a slot that frees later goes
-// elsewhere and never starts a second copy of someone else's work. Set back to todo with the label,
-// it is queued again and takes the next slot. A root a hand-over carried into a phase past admitted
-// waits in the line the same way, and leaves it the same way. A root whose key an operator's tree
-// holds leaves the same way but lingers no tree, since the tree under its key is the operator's
-// (workflow's leave, leaveUnderOperator): its phase is done with no linger, the controller is told
-// once all the same (releaseUnslotted), and a todo with the label admits it again. With a slot
-// free it then waits while the operator's tree is open (treelifecycle.ErrAuthorityHeld), and no
-// architect starts.
+// lingers, and Legion starts nothing for it, so a slot that frees later goes elsewhere and never
+// starts a second copy of someone else's work. The controller is told nothing: its skill re-admits
+// nothing for such a root, and it reads the root from the state, at phase done beside a status only
+// a running tree has (#4065). Set back to todo with the label, it is queued again and takes the
+// next slot. A root a hand-over carried into a phase past admitted waits in the line the same way,
+// and leaves it the same way. A root whose key an operator's tree holds leaves the same way but
+// lingers no tree, since the tree under its key is the operator's (workflow's leave,
+// leaveUnderOperator): its phase is done with no linger, the controller is told nothing either, and
+// a todo with the label admits it again. With a slot free it then waits while the operator's tree
+// is open (treelifecycle.ErrAuthorityHeld), and no architect starts.
 func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, actor, status string
 		phase               phase.Phase
@@ -74,13 +75,8 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			}
 			assertWaiting(t, pool, nil)
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-			notices := controllerNotices(t, pool)
-			if len(notices) != 1 || notices[0].issue != "LEGION-5" {
-				t.Fatalf("controller notices = %#v, want one on LEGION-5", notices)
-			}
-			told := notices[0].payload.(record.ControllerNotice)
-			if told.Kind != record.UnslottedNotice || !strings.Contains(told.Reason, tc.status) {
-				t.Fatalf("controller notice = %#v, want kind %s naming the status %s", told, record.UnslottedNotice, tc.status)
+			if notices := controllerNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)
 			}
 
 			// The running tree finishes: its slot frees, and the released root does not take it.
@@ -126,9 +122,8 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		if got := issue(t, pool, key); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != "in_progress" {
 			t.Fatalf("%s after the in_progress = %#v, want it out of the workflow at phase done with no linger, status in_progress", key, got)
 		}
-		notices := controllerNotices(t, pool)
-		if len(notices) != 1 || notices[0].issue != key || notices[0].payload.(record.ControllerNotice).Kind != record.UnslottedNotice {
-			t.Fatalf("controller notices = %#v, want one unslotted notice on %s", notices, key)
+		if notices := controllerNotices(t, pool); len(notices) != 0 {
+			t.Fatalf("controller notices = %#v, want none: %s at phase done beside its in_progress is what the controller reads", notices, key)
 		}
 
 		// The running tree finishes, freeing its slot; then the root is set back to todo with the
@@ -144,22 +139,22 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		}
 		assertSlots(t, pool, nil)
 		assertWaiting(t, pool, []string{key})
-		if notices := controllerNotices(t, pool); len(notices) != 1 {
-			t.Fatalf("controller notices after the todo = %#v, want the one the leave wrote", notices)
+		if notices := controllerNotices(t, pool); len(notices) != 0 {
+			t.Fatalf("controller notices after the todo = %#v, want none", notices)
 		}
 	})
 }
 
 // A root recorded in the workflow at a status only a running tree has, whose tree nothing will
 // open again — the state dispatch://INFRA-129 reported, which an earlier release left — is
-// released at the boot read, even with a slot free: the controller is told, and nothing starts
-// for it. Its tree holds no lifecycle, which is what says a tree runs now: a root of a tree that
-// does run can hold no slot while it waits on another issue (it gave its slot back,
-// releaseSlotsForWaits), and the net must leave every one of those alone. A running root, one
-// taken out of the line by
-// its label (a pause the label ends), and another project's root in the same store are left as
-// they are.
+// released at the boot read, even with a slot free: nothing starts for it, and the controller is
+// told nothing, since it reads the released root from the state. Its tree holds no lifecycle,
+// which is what says a tree runs now: a root of a tree that does run can hold no slot while it
+// waits on another issue (it gave its slot back, releaseSlotsForWaits), and the net must leave
+// every one of those alone. A running root, one taken out of the line by its label (a pause the
+// label ends), and another project's root in the same store are left as they are.
 func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"in_progress", "testing", "needs_review", "retro"} {
 		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -195,9 +190,8 @@ func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 			if started := architectStarts(t, pool, "LEGION-81"); started != 0 {
 				t.Fatalf("architect starts for LEGION-81 = %d, want none", started)
 			}
-			notices := controllerNotices(t, pool)
-			if len(notices) != 1 || notices[0].issue != "LEGION-81" || notices[0].payload.(record.ControllerNotice).Kind != record.UnslottedNotice {
-				t.Fatalf("controller notices = %#v, want one %s notice on LEGION-81", notices, record.UnslottedNotice)
+			if notices := controllerNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("controller notices = %#v, want none: the released LEGION-81 is read from the state", notices)
 			}
 		})
 	}
@@ -208,11 +202,12 @@ func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 // unslotted repair acts on that snapshot. Release applies it first, then repairs the root without
 // ever starting it.
 func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	seedWaiting(t, pool, "LEGION-HELD", "A")
-	waiting := issue(t, pool, "LEGION-HELD")
+	seedWaiting(t, pool, "LEGION-754", "A")
+	waiting := issue(t, pool, "LEGION-754")
 	waiting.LastDispatchSeq = 1
 	putIssue(t, pool, waiting)
 
@@ -227,7 +222,7 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 		t.Fatalf("controller notices before release = %#v, want none", notices)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "held-position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "held-position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engine, admission); err != nil {
 		t.Fatalf("release held position: %v", err)
 	}
 	got := issue(t, pool, waiting.Key)
@@ -237,9 +232,8 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 	if started := architectStarts(t, pool, waiting.Key); started != 0 {
 		t.Fatalf("architect starts after held release = %d, want none", started)
 	}
-	notices := controllerNotices(t, pool)
-	if len(notices) != 1 || notices[0].issue != waiting.Key || notices[0].payload.(record.ControllerNotice).Kind != record.UnslottedNotice {
-		t.Fatalf("controller notices after release = %#v, want one unslotted notice", notices)
+	if notices := controllerNotices(t, pool); len(notices) != 0 {
+		t.Fatalf("controller notices after release = %#v, want none: the released root is read from the state", notices)
 	}
 }
 
@@ -247,13 +241,14 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 // would land over the status someone else set and put the root back in the line beside their work.
 // Releasing the root drops it, as every move out of the workflow drops the daemon's queued writes.
 func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	seedSlotted(t, pool, "LEGION-RUN", "A")
-	seedWaiting(t, pool, "LEGION-CLEANUP", "B")
+	seedWaiting(t, pool, "LEGION-753", "B")
 	inTx(t, pool, func(tx pgx.Tx) {
-		row, err := record.NewOutboxRow("LEGION-CLEANUP", record.OrdinaryStatusWrite("todo", "backlog", ""), fixedNow)
+		row, err := record.NewOutboxRow("LEGION-753", record.OrdinaryStatusWrite("todo", "backlog", ""), fixedNow)
 		if err != nil {
 			t.Fatalf("build the queued status write: %v", err)
 		}
@@ -262,13 +257,13 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 		}
 	})
 
-	apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-CLEANUP", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-CLEANUP", Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-753", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-753", Rank: "B", HandedOver: true}, engine)
 
-	if got := issue(t, pool, "LEGION-CLEANUP"); got.Phase != phase.Done || got.Status != "in_progress" {
-		t.Fatalf("LEGION-CLEANUP after the in_progress = %#v, want it out of the workflow", got)
+	if got := issue(t, pool, "LEGION-753"); got.Phase != phase.Done || got.Status != "in_progress" {
+		t.Fatalf("LEGION-753 after the in_progress = %#v, want it out of the workflow", got)
 	}
 	for _, effect := range effects(t, pool) {
-		if _, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-CLEANUP" {
+		if _, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-753" {
 			t.Fatalf("status write %#v still queued for the released root, want it dropped", effect.payload)
 		}
 	}
@@ -278,6 +273,7 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 // a slotless root has definitely left its queue. An unknown Dispatch status must remain recorded
 // for its own handler rather than being silently taken out of Legion's workflow.
 func TestAnUnknownStatusDoesNotReleaseAnUnslottedRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)

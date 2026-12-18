@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -14,7 +15,7 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
 		{Type: "heading", Children: []*Node{{Type: "text", Text: "Title"}}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "kept"}, Children: []*Node{{Type: "text", Text: "Body"}}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}, Children: []*Node{{Type: "text", Text: "Body"}}},
 		{Type: "hr"},
 	}}
 
@@ -30,9 +31,9 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "other"}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("other")}},
 	}}
 
 	changed := EnsureBlockIDs(tree)
@@ -55,7 +56,7 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "within one block",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "paragraph", Attrs: Attrs{BlockIDAttr: "paragraph"},
+				Type: "paragraph", Attrs: Attrs{BlockID: Some("paragraph")},
 				Children: []*Node{{Type: "text", Text: "Anchored text"}},
 			}}},
 			r:    Range{From: 1, To: 9},
@@ -64,10 +65,10 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under one list item",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "list"}, Children: []*Node{{
-					Type: "list_item", Attrs: Attrs{BlockIDAttr: "item"}, Children: []*Node{
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
+					Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 					},
 				}},
 			}}},
@@ -77,8 +78,8 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under document root",
 			tree: &Node{Type: "doc", Children: []*Node{
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 			}},
 			r:    Range{From: 1, To: 9},
 			want: "",
@@ -124,6 +125,62 @@ func TestParseStampsBlocksWithInjectedGenerator(t *testing.T) {
 	}
 }
 
+// ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
+// else: two parses running at once, each with a counter of its own, each number their blocks 1,
+// 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.
+// A generator installed for the whole process (SetBlockIDGenerator) fails this.
+func TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone(t *testing.T) {
+	t.Parallel()
+	var builder strings.Builder
+	builder.WriteString("# Title\n\n")
+	for index := range 200 {
+		fmt.Fprintf(&builder, "Paragraph %d.\n\n- item %d\n\n", index, index)
+	}
+	markdown := builder.String()
+	want, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := len(blockIDs(want))
+
+	const parses = 25
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for _, prefix := range []string{"first", "second"} {
+		group.Go(func() {
+			<-start
+			for parse := range parses {
+				minted := 0
+				tree, err := ParseWithBlockIDs(markdown, func() string {
+					minted++
+					return fmt.Sprintf("%s-%d", prefix, minted)
+				})
+				if err != nil {
+					t.Errorf("parse %d under the %s counter: %v", parse+1, prefix, err)
+					return
+				}
+				ids := blockIDs(tree)
+				if len(ids) != blocks {
+					t.Errorf("parse %d under the %s counter stamped %d blocks, not %d", parse+1, prefix, len(ids), blocks)
+					return
+				}
+				for index, id := range ids {
+					if own := fmt.Sprintf("%s-%d", prefix, index+1); id != own {
+						t.Errorf("parse %d under the %s counter stamped block %d %q, not %q", parse+1, prefix, index+1, id, own)
+						return
+					}
+				}
+				if !reflect.DeepEqual(withoutBlockIDs(tree), withoutBlockIDs(want)) {
+					t.Errorf("parse %d under the %s counter is not Parse's tree apart from its ids", parse+1, prefix)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	group.Wait()
+}
+
 func installCounterBlockIDs(t *testing.T) {
 	t.Helper()
 	SetBlockIDGenerator(counterBlockIDs())
@@ -141,7 +198,7 @@ func blockIDs(tree *Node) []string {
 	var ids []string
 	walk(tree, func(node *Node, _ []int, _, _ int) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			ids = append(ids, node.Attrs["blockId"].(string))
+			ids = append(ids, node.ID())
 		}
 		return true
 	})
@@ -204,7 +261,7 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 		}
 		for index, id := range ids {
 			if id != "" {
-				tree.Children[index].Attrs[BlockIDAttr] = id
+				tree.Children[index].Attrs.BlockID = Some(id)
 			}
 		}
 		return tree
@@ -276,7 +333,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)
 	}
-	repeated.Children[1].Attrs[BlockIDAttr] = "note"
+	repeated.Children[1].Attrs.BlockID = Some("note")
 	held, err := Parse(future)
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)

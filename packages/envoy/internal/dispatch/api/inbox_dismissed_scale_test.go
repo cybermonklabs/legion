@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -383,7 +383,8 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // reads, 245 for the dismissal, 2,576 for Mark all read). Besides the reads the test names, every
 // read request sends the caller's identity upsert (`insert into people … on conflict do nothing`,
 // counted as a change), `select now()` and the read of the page's session names
-// (nameAgentSessions: 126 rows and 18 accesses at the pile, 60 and 20 at one page dismissed).
+// (delivery.QueueSessionTitles, on the page's batch: 126 rows and 18 accesses at the pile, 60 and
+// 20 at one page dismissed).
 //
 //   - state=inbox: 1.10x and 1.38x (1.09x and 1.34x), held to twice in both.
 //   - The Inbox count: 1.06x and 1.55x to 1.57x (1.05x and 1.90x), held to twice in both. Its
@@ -561,9 +562,9 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) model.MyRepliesResponse {
+func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) displaymodel.MyRepliesResponse {
 	t.Helper()
-	var page model.MyRepliesResponse
+	var page displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the Inbox read: %v", err)
 	}
@@ -656,8 +657,8 @@ func measureDismissedScale(
 	sorted := slices.Clone(taken)
 	slices.Sort(sorted)
 	reading := dismissedScaleReading{
-		p50:  percentileOfDismissedScale(sorted, 0.50),
-		p95:  percentileOfDismissedScale(sorted, 0.95),
+		p50:  nearestRank(sorted, 0.50),
+		p95:  nearestRank(sorted, 0.95),
 		runs: taken,
 	}
 	t.Logf("%s @ %s: p50 %.1f ms, p95 %.1f ms over %d runs",
@@ -665,10 +666,12 @@ func measureDismissedScale(
 	return reading
 }
 
-// percentileOfDismissedScale is the nearest-rank percentile of sorted readings: the ceil(q*n)th,
-// so p50 of 20 is the tenth and p95 the nineteenth. No interpolation, so every number printed is
-// a run that happened.
-func percentileOfDismissedScale(sorted []time.Duration, quantile float64) time.Duration {
+// nearestRank is the nearest-rank percentile of sorted readings: the ceil(q*n)th, the smallest
+// reading that at least q of the readings are at or under, so p50 of 20 is the tenth and p95 the
+// nineteenth. No interpolation, so every number printed is a run that happened. The Inbox's
+// dismissed-scale readings, the priorities read's (priority_read_bound_test.go) and the priority
+// list's (priority_list_bound_test.go) all take it.
+func nearestRank(sorted []time.Duration, quantile float64) time.Duration {
 	rank := int(math.Ceil(quantile*float64(len(sorted)))) - 1
 	return sorted[max(rank, 0)]
 }

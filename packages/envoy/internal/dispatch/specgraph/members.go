@@ -52,8 +52,6 @@ import "fmt"
 // would hide behind the pass that it cancels, and the reader and the entry refuse it (Result.fault;
 // TestTheReaderRefusesAResultThatTheOrderOfRecordCannotPlace).
 
-// namedMember is one member of an input that names something: the member's name, what it names,
-// and its value.
 type namedMember struct{ member, what, value string }
 
 // nameFault is the refusal of the first of members whose value is set and names nothing, and ""

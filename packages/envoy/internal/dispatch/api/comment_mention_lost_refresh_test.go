@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,14 +46,14 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, _ := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
 				envoyTimeout: 30 * time.Second, outboxPublishes: true,
 			})
 			served.mentions.wait()
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
 				served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
@@ -139,7 +140,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, state := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
@@ -147,7 +148,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			})
 			served.mentions.wait()
 			var down atomic.Bool
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
 				func(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
 					if down.Load() {
 						return nil, errDatabaseUnreachable
@@ -249,24 +250,31 @@ func (l *lossyConns) dial(ctx context.Context, network, address string) (net.Con
 // is sent once the statement has committed, and it then closes the connection with none of the
 // held answer read; one that does not - the round trip that prepares the statement - is handed
 // on, and it waits for the execution's.
+//
+// Write and Read run on different goroutines: pgx writes on the caller's, and its background
+// reader (pgconn's bgreader, which a write still in flight after a moment starts) reads while that
+// write goes on. So dropping, which Write sets and Read reads, is atomic; every other field is
+// Read's alone, and pgx hands reading from one goroutine to the other only under the background
+// reader's lock.
 type lossyConn struct {
 	net.Conn
-	lossy                     *lossyConns
-	dropping, answersAnUpdate bool
-	in, out, held             []byte
+	lossy           *lossyConns
+	dropping        atomic.Bool
+	answersAnUpdate bool
+	in, out, held   []byte
 }
 
 var errLostAfterCommit = errors.New("the connection dropped after the statement committed")
 
 func (c *lossyConn) Write(p []byte) (int, error) {
-	if !c.dropping && bytes.Contains(p, lossyRefreshSQL) && c.lossy.armed.CompareAndSwap(true, false) {
-		c.dropping = true
+	if !c.dropping.Load() && bytes.Contains(p, lossyRefreshSQL) && c.lossy.armed.CompareAndSwap(true, false) {
+		c.dropping.Store(true)
 	}
 	return c.Conn.Write(p)
 }
 
 func (c *lossyConn) Read(p []byte) (int, error) {
-	if !c.dropping && len(c.out) == 0 {
+	if !c.dropping.Load() && len(c.out) == 0 {
 		return c.Conn.Read(p)
 	}
 	for len(c.out) == 0 {

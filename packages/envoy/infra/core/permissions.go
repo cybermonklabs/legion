@@ -12,8 +12,12 @@ type Permissions struct {
 // connections with, so a hub's static user and an admitted connection of the same kind hold the
 // same lists; each set's reach is documented there.
 
-// rules wraps a natsgrant grant as the rules of a User: its allow lists, and its deny lists, which
-// every set natsgrant builds today leaves empty, so a hub's rendered users are unchanged by them.
+// rules wraps a natsgrant grant as the rules of a User: its allow lists, then its deny lists. A hub
+// renders each deny list as the user's "deny" list, which nats-server applies after the allow
+// list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
+// GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
+// the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
+// denies the listener's resume lane. HostPermissions alone has a subscribe deny, the CI lane.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -34,7 +38,20 @@ func ListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.ListenerHost(machineID))
 }
 
+// WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
+// webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
+// ListenerHostPermissions with GitHub's lane and the CI lane taken off its publish deny, and the
+// CI events stream's info and create ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS,
+// $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS), with the calls of each durable topology declares on that
+// stream, last in its publish. The set still denies Dispatch's lane. A gcp:NatsHub user with
+// listenerMachineId and githubWebhook holds it.
+func WebhookListenerHostPermissions(machineID string) Permissions {
+	return rules(natsgrant.WebhookListenerHost(machineID))
+}
+
 // EdgePermissions is the grant of an edge listener's own NATS user (natsgrant.Edge), or its refusal.
+// Like every set built on the listener grant, it denies Dispatch's lane, GitHub's lane and the CI
+// lane.
 func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	grant, err := natsgrant.Edge(machineID, projects)
 	if err != nil {
@@ -50,7 +67,8 @@ func DispatchDurables() []string {
 }
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch).
+// envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
+// lane and the CI lane open.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }
@@ -70,7 +88,7 @@ func DaemonPermissions() Permissions {
 }
 
 // HostPermissions is the grant of a host's one NATS user, which its listener and every session on
-// the host share (natsgrant.Host).
+// the host share (natsgrant.Host). Its subscribe denies the CI lane.
 func HostPermissions(machineID string) Permissions {
 	return rules(natsgrant.Host(machineID))
 }

@@ -30,7 +30,7 @@ func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 	credential, carried := dispatchCredentialServed(t, body)
 	want := map[string]any{
 		"session": "legion-daemon:LEGION", "transitionLaunches": float64(2),
-		"lastTransitionLaunchAt": "2026-09-22T09:17:03Z", "liveLaunchesWithDispatchToken": float64(3),
+		"lastTransitionLaunchAt": "2126-09-22T09:17:03Z", "liveLaunchesWithDispatchToken": float64(3),
 	}
 	if !carried || len(credential) != len(want) {
 		t.Fatalf("the state %s carries dispatchCredential %v (carried %v), want %v", body, credential, carried, want)
@@ -59,7 +59,7 @@ func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 // A plugin below dispatchCredentialContract is served no `dispatchCredential`: one built before
 // sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body for a
 // key it does not name, and one built after strips the key, so the strip is what keeps the object
-// from a caller that did not ask for it. The route authenticates nobody, so it knows that plugin by
+// from a caller that did not ask for it. A credential shapes no answer, so it knows that plugin by
 // the contract the request states, which every plugin from shapedAnswersContract on does, or else
 // by the pod the request came from, whose claims are read only below shapedAnswersContract
 // (podContracts). The daemon's log says what was dropped, named here as a literal rather than read
@@ -93,13 +93,20 @@ func TestTheDispatchCredentialIsStrippedBelowItsContract(t *testing.T) {
 		}
 	}
 
-	at, narrowings := stateNarrowedStating(t, state, "192.0.2.1:4100", podClaims(memoryContract-1), dispatchCredentialContract)
-	if _, carried := dispatchCredentialServed(t, at); !carried {
+	// A caller at the contract stands below no frozen row, so no line says it dropped
+	// dispatchCredential: the lines it is written are the bands' above it (narrowingsExpected). It
+	// reads carriedState, as TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps does.
+	carried := carriedState(t)
+	at, narrowings := stateNarrowedStating(t, carried, "192.0.2.1:4100", podClaims(memoryContract-1), dispatchCredentialContract)
+	if _, served := dispatchCredentialServed(t, at); !served {
 		t.Errorf("a caller stating %d is served no dispatchCredential: %s", dispatchCredentialContract, at)
 	}
-	if len(narrowings) != 0 {
-		t.Errorf("a caller stating %d is narrowed: %+v", dispatchCredentialContract, narrowings)
+	for _, line := range narrowings {
+		if line.Dropped == "dispatchCredential" {
+			t.Errorf("a caller stating %d is told it lost dispatchCredential: %+v", dispatchCredentialContract, narrowings)
+		}
 	}
+	wantNarrowings(t, narrowings, dispatchCredentialContract, narrowingsExpected(carried, dispatchCredentialContract))
 
 	operator, _ := stateNarrowed(t, state, "192.0.2.1:4100", podClaims(memoryContract-1))
 	if _, carried := dispatchCredentialServed(t, operator); !carried {

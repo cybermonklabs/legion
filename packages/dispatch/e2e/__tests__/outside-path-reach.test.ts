@@ -12,6 +12,7 @@
 import { describe, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { shellQuote } from "../../scripts/shell-quote";
 import {
   bash,
   blackhole,
@@ -146,12 +147,13 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
+  // A holding target's port once nothing listens there: the port a closed target names is one this
+  // process holds bound and never listening (`closedPort`), not the port of a listener it stopped,
+  // which any other process may take and answer on.
   probingRow(withoutTools)(
-    "reads the same holding target as unreachable once it is closed, and passes",
+    "reads a target nothing listens on as unreachable, and passes",
     async () => {
-      const holding = holdingTarget(await closedPort());
-      const { port } = holding;
-      holding.stop(true);
+      const port = await closedPort();
       const origin = await fakeDispatch();
       try {
         const run = await drive({
@@ -203,7 +205,7 @@ describe.concurrent("outside-path-reach.sh", () => {
     try {
       const log = written("");
       const path = pathWithCurl(
-        `case "$*" in *telnet://does-not-exist.invalid:4222*) echo probe >>${log}; printf '0.000000 0.000000'; exit 6 ;; esac`
+        `case "$*" in *telnet://does-not-exist.invalid:4222*) echo probe >>${shellQuote(log)}; printf '0.000000 0.000000'; exit 6 ;; esac`
       );
       const run = await drive(
         {
@@ -252,7 +254,7 @@ describe.concurrent("outside-path-reach.sh", () => {
           {
             path: pathWithCurl(
               'case "$*" in\n' +
-                `  *http://${origin}/*) printf '%s\\n' "$*" >>${log} ;;\n` +
+                `  *http://${origin}/*) printf '%s\\n' "$*" >>${shellQuote(log)} ;;\n` +
                 "esac\n" +
                 'case "$*" in\n' +
                 `  *http://${origin}/healthz) printf 200; exit 0 ;;\n` +

@@ -3,13 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
+import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -82,22 +82,35 @@ afterEach(() => {
   }
 });
 
-test("an issue reference reads as its key then its title", async () => {
+// An issue reference reads as its status mark and its key, on one line; its title is in the
+// accessible name the element it renders into carries, after the key and the status's words.
+test("an issue reference reads as its status mark and its key, its title in its name", async () => {
   const queryClient = freshClient();
   queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
   const view = render(
-    withQueries(queryClient, <MarkdownBody markdown="Tied to dispatch://CORE-1 here." />)
+    withQueries(
+      queryClient,
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
+    )
   );
 
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+    const link = await within(view.container).findByRole("link", {
+      name: "CORE-1, In progress, Fix the thing",
+    });
     expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+    const mark = link.querySelector("svg[data-status-glyph]");
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+    expect(link.textContent?.trim()).toBe("CORE-1");
   } finally {
     view.unmount();
   }
 });
 
-test("a message reference reads as the headline of its body, as a comment's does", async () => {
+// A message reference reads as a citation - its issue's key, its kind and its author - as a
+// comment's does, never as the head of what it says, which is its card's and its peek's.
+test("a message reference reads as its citation, as a comment's does", async () => {
   const message: MessageRead = {
     message: {
       author: { id: "planner", kind: "session" },
@@ -114,24 +127,26 @@ test("a message reference reads as the headline of its body, as a comment's does
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown="see dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="see dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d"
+      />
     )
   );
 
   try {
     const link = await within(view.container).findByRole("link");
-    // The author is no title: the headline of what the message says is.
-    await waitFor(() => expect(link.textContent).toBe("Shipped it The deploy went out at noon."));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · message by session:planner…"));
   } finally {
     view.unmount();
   }
 });
 
-// A reference link's text is the headline of the post it names, so the link is a print of that
-// post: a link to a post its author deleted says that it is deleted, and a link to a message its
-// author edited marks it as edited (INFRA-1523, R2 and R3). A deleted post's body is empty, and a
-// headline cut from it is an empty title, which drew the link as an anchor with no text and no
-// size: the reader could not see that the post cited anything, nor hover or click the link.
+// A reference link's text is the citation of the post it names, so the link prints how that post
+// stands: a link to a post its author deleted says that it is deleted, and a link to a message
+// its author edited marks it as edited. A deleted post's body is empty, and a headline cut from
+// it is an empty title, which drew the link as an anchor with no text and no size: the reader
+// could not see that the post cited anything, nor hover or click the link.
 // The body, and so the link, draws only once the lazily loaded Markdown engine has, so each row
 // loads the engine before it renders: its own 2 s wait is for the link alone, and the web-cold
 // lane holds the engine's loads 2 to 3 s.
@@ -187,7 +202,10 @@ test("a reference to a deleted comment says it is deleted and never reads as an 
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown={`see dispatch://CORE-1/comment/${DELETED_COMMENT}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`see dispatch://CORE-1/comment/${DELETED_COMMENT}`}
+      />
     )
   );
 
@@ -213,7 +231,10 @@ test("a reference to a deleted message says it is deleted and never reads as an 
   const view = render(
     withQueries(
       freshClient(),
-      <MarkdownBody markdown={`see dispatch://CORE-1/message/${DELETED_MESSAGE}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`see dispatch://CORE-1/message/${DELETED_MESSAGE}`}
+      />
     )
   );
 
@@ -222,6 +243,84 @@ test("a reference to a deleted message says it is deleted and never reads as an 
     await waitFor(() => expect(link()?.textContent ?? "").toContain("Deleted by alice"), {
       timeout: 2000,
     });
+  } finally {
+    view.unmount();
+  }
+});
+
+// A deleted document keeps its address and every link to it, but neither summary lists it: an
+// issue's leaves it out and a project document's answers `410 ARTIFACT_DELETED`. The names read
+// answers its mark, so a link to it, in a comment or in another document's text, says who deleted
+// it, and never reads as a missing target or as the document's name.
+test("a reference to a deleted document says who deleted it, on an issue and on a project", async () => {
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+    Promise.resolve({
+      targets: refs.map((ref) => ({
+        deleted_at: DELETED_AT,
+        deleted_by: { id: "bob", kind: "user" },
+        gone: false,
+        kind: "artifact",
+        name: "Launch notes",
+        ref,
+      })),
+    })
+  );
+  spies.push(
+    getReferenceTargets,
+    spyOn(api, "getProjectDocumentSummary").mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error:
+          "artifact launch-notes (Launch notes) was deleted by user bob at 2026-11-13T12:00:00Z; dispatch artifact-restore brings it back",
+      })
+    )
+  );
+  for (const written of [
+    "dispatch://CORE-1/artifact/launch-notes",
+    "dispatch://CORE/artifact/launch-notes",
+  ]) {
+    const queryClient = freshClient();
+    queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+    const view = render(
+      withQueries(
+        queryClient,
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />
+      )
+    );
+
+    try {
+      const link = () => view.container.querySelector("a");
+      await waitFor(() => expect(link()?.textContent ?? "").toBe("Deleted by bob"), {
+        timeout: 2000,
+      });
+      expect(link()?.querySelector("[data-post-deleted]")).not.toBeNull();
+      expect(getReferenceTargets).toHaveBeenLastCalledWith([written]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// A document the issue's summary leaves out and the names read answers as gone is no deleted
+// document: nothing answers to its address, so the link reads as the words its author wrote.
+test("a reference to a document nothing answers to reads as the words its author wrote", async () => {
+  spies.push(
+    spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+      Promise.resolve({
+        targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+      })
+    )
+  );
+  const queryClient = freshClient();
+  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+  const written = "dispatch://CORE-1/artifact/launch-notes";
+  const view = render(
+    withQueries(queryClient, <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
+  );
+
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe(`see ${written}`));
+    expect(view.container.textContent).not.toContain("Deleted");
   } finally {
     view.unmount();
   }
@@ -242,6 +341,7 @@ test("a reference to an edited message marks it as edited, and one to a standing
     withQueries(
       freshClient(),
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`see dispatch://CORE-1/message/${EDITED_MESSAGE}\n\nand dispatch://CORE-1/message/${standing}`}
       />
     )
@@ -251,28 +351,36 @@ test("a reference to an edited message marks it as edited, and one to a standing
     const paragraph = (id: string) =>
       view.container.querySelector(`a[data-dispatch-ref$="${id}"]`)?.closest("p")?.textContent ??
       "";
-    await waitFor(() => expect(paragraph(EDITED_MESSAGE)).toContain("Shipped it, as corrected."));
-    await waitFor(() => expect(paragraph(standing)).toContain("Shipped it."));
-    expect(paragraph(EDITED_MESSAGE)).toContain("edited");
-    expect(paragraph(standing)).not.toContain("edited");
+    const citation = "CORE-1 · message by session:planner…";
+    await waitFor(() => expect(paragraph(EDITED_MESSAGE)).toBe(`see ${citation} · edited`));
+    await waitFor(() => expect(paragraph(standing)).toBe(`and ${citation}`));
   } finally {
     view.unmount();
   }
 });
 
 test("a reference whose target is missing reads as the words its author wrote", async () => {
-  spies.push(
-    spyOn(api, "getAsk").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: "no ask" })
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no ask" })
+  );
+  spies.push(getAsk);
+  const written = `dispatch://CORE-1/ask/${ASK_ID}`;
+  const view = render(
+    withQueries(
+      freshClient(),
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />
     )
   );
-  const written = `dispatch://CORE-1/ask/${ASK_ID}`;
-  const view = render(withQueries(freshClient(), <MarkdownBody markdown={`see ${written}`} />));
 
   try {
-    const link = await within(view.container).findByRole("link", { name: written });
-    // Never the short form `CORE-1 ask`: a target that never resolves reads as the page's words.
-    await waitFor(() => expect(link.textContent).toBe(written));
+    // Once Dispatch has answered that the ask does not exist, never the short form `CORE-1 ask`
+    // and never the key and kind a citation reads while the ask loads: a target that never
+    // resolves reads as the page's words, with no link (R8).
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dispatch-missing]")?.textContent).toBe(written)
+    );
+    expect(getAsk).toHaveBeenCalledWith(ASK_ID);
+    expect(within(view.container).queryByRole("link")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -288,14 +396,17 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
   spies.push(getReferences, getAsk);
   const queryClient = freshClient();
   const view = render(
-    withQueries(queryClient, <MarkdownBody markdown="See dispatch://CORE-1/ask/2a7f1c90 here." />)
+    withQueries(
+      queryClient,
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="See dispatch://CORE-1/ask/2a7f1c90 here." />
+    )
   );
 
   try {
     // The link appears once the prefix resolves, and the paint that draws it replaces the
     // element, so the anchor is read from the container each time rather than held.
     const link = () => view.container.querySelector("a");
-    await waitFor(() => expect(link()?.textContent).toBe("Ship it?"));
+    await waitFor(() => expect(link()?.textContent).toBe("CORE-1 · question by session:planner…"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
     expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
     expect(getAsk).toHaveBeenCalledWith(ASK_ID);
@@ -331,9 +442,9 @@ async function summaryReads(
     withQueries(
       queryClient,
       drawn === "painted" ? (
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       ) : (
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(text) => <span data-testid="line">{text ?? ""}</span>}
         </PlainText>
       )
@@ -341,13 +452,18 @@ async function summaryReads(
   );
   try {
     // Every key the text writes is asked in the one batch its first reading starts, so once the
-    // real one has drawn, every read the text makes has been made.
+    // real one has been read, every read the text makes has been made. The painted link names
+    // it by its key, its status and its title; the projection writes the key alone, as the text
+    // already wrote it, so it is the summary's read that says the real one has been read.
     if (drawn === "painted") {
-      await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+      await within(view.container).findByRole("link", {
+        name: "CORE-1, In progress, Fix the thing",
+      });
     } else {
       await waitFor(() =>
-        expect(view.getByTestId("line").textContent).toContain("CORE-1 Fix the thing")
+        expect(queryClient.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("success")
       );
+      expect(view.getByTestId("line").textContent).toBe("Encoded as UTF-16, tracked in CORE-1.");
     }
     return getIssueSummary.mock.calls.map(([key]) => key);
   } finally {

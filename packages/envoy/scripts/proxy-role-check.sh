@@ -13,15 +13,18 @@
 #   - One stand-in GitHub that mints (dev-airlock-stands, plain HTTP), with the App installed on
 #     two accounts, acme-alpha and acme-beta: the broker mints `ghs_standin_<account>` for each.
 #   - One stand-in GitHub that answers (proxy-role/github_standin.py), over TLS for api.github.com,
-#     github.com and uploads.github.com on 127.0.0.20:443, with a certificate the stack's authority
-#     signs: REST, GraphQL and git's smart HTTP. It records the credential of every call by kind and
-#     by the first 16 hex digits of its SHA-256, never by value.
+#     github.com and uploads.github.com on 127.0.0.20:443, with a certificate the stand-ins'
+#     authority signs, the one the broker trusts upstream: REST, GraphQL and git's smart HTTP. It
+#     records the credential of every call by kind and by the first 16 hex digits of its SHA-256,
+#     never by value.
 #   - One broker of this check's own on the stack's database, authority and session, as
 #     airlock-check.sh's k7 starts one: a profiles file that declares the kind rolegithub (GitHub's
-#     three hosts, by the way mint) beside the stack's kinds, and holds PROXY_ROLE_APP, a github-app
-#     secret owned by the stack's service, agent tier, on both accounts, whose proxy tag names that
-#     kind, so it is behind the proxy; and PROXY_ROLE_PLAIN, the same App from a source with no
-#     proxy tag, released as its tokens.
+#     three hosts, by the way mint) beside the stack's kinds, and a memory store that holds
+#     PROXY_ROLE_APP, a github-app secret owned by the stack's service, agent tier, on both
+#     accounts, whose proxy tag names that kind, so it is behind the proxy; and PROXY_ROLE_PLAIN,
+#     the same App from a source with no proxy tag, released as its tokens. The ca stand's policy
+#     is given that file's hosts before the broker starts, as a deploy applies the pool's issuance
+#     policy before a broker binds a new host, so the broker is issued an intermediate for them.
 #   - `legion forwarder --role implementer`, asking that broker with the session's key for
 #     PROXY_ROLE_APP and writing the role's gh bundle.
 #
@@ -64,6 +67,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 . "$SCRIPT_DIR/proxy-role/assert.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 
 usage() {
 	sed -n '/^# Usage:/,/^# gh on PATH/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -231,16 +236,25 @@ mkdir -p "$WORK_DIR/bin"
 (cd "$REPO_ROOT/packages/daemon" && go build -o "$WORK_DIR/bin/legion" ./cmd/legion)
 LEGION="$WORK_DIR/bin/legion"
 
+# The stack's log holds dev-broker.sh's banner and then dev-airlock.sh's, each read from its own
+# block alone once that block is whole (lib/rig-banner.sh), so a line of a process's output that
+# looks like an export runs nothing; where the two name one variable the airlock's wins.
 echo "proxy-role-check: starting the stack (dev-airlock.sh --one-broker)..." >&2
 bash "$SCRIPT_DIR/dev-airlock.sh" --one-broker >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
-await "the stack" 900 "$STACK_LOG" '^dev-airlock: ready\.$' "$STACK_PID"
-eval "$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$STACK_LOG")"
+await "the stack" 900 "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
+rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
+rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
 STACK_BROKER_PID="$(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
 STANDS_BIN="$DEV_BROKER_DIR/bin/dev-airlock-stands"
 BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
 AGENT_SECRETS_BIN="$DEV_BROKER_DIR/bin/agent-secrets"
+# What the role's tools trust (both of the stack's roots: the broker's proxy signs a bound host's
+# leaf under its own intermediate), and the stand-ins' authority, which the broker trusts upstream
+# and which signs the answering stand-in's certificate.
 CA="$AIRLOCK_CA_CERT_FILE"
+STANDS_CA="$PROXY_STANDS_CA_CERT_FILE"
+STANDS_CA_KEY="$PROXY_STANDS_CA_KEY_FILE"
 
 # --- The minting stand-in GitHub: the App on two accounts. ---
 ACCOUNT_A=acme-alpha
@@ -254,12 +268,13 @@ await "the minting stand-in" 60 "$WORK_DIR/stands.log" 'stands listening records
 MINT_URL="$(jq -r '.stands.github.url' "$WORK_DIR/stands.json")"
 APP_KEY_FILE="$(jq -r .github_app_key_file "$WORK_DIR/stands.json")"
 
-# --- The answering stand-in GitHub, signed by the stack's authority. ---
+# --- The answering stand-in GitHub, signed by the stand-ins' authority. ---
 STANDIN_ADDRESS=127.0.0.20
 openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK_DIR/standin.key" -subj /CN=api.github.com \
 	-out "$WORK_DIR/standin.csr" 2>/dev/null
 printf 'subjectAltName=DNS:api.github.com,DNS:github.com,DNS:uploads.github.com,IP:%s\n' "$STANDIN_ADDRESS" >"$WORK_DIR/standin.ext"
-openssl x509 -req -in "$WORK_DIR/standin.csr" -CA "$CA" -CAkey "$AIRLOCK_CA_KEY_FILE" -CAcreateserial \
+openssl x509 -req -in "$WORK_DIR/standin.csr" -CA "$STANDS_CA" -CAkey "$STANDS_CA_KEY" \
+	-CAserial "$WORK_DIR/standin.srl" -CAcreateserial \
 	-days 1 -extfile "$WORK_DIR/standin.ext" -out "$WORK_DIR/standin.pem" 2>/dev/null
 RECORDS="$WORK_DIR/github-records.jsonl"
 : >"$RECORDS"
@@ -271,8 +286,9 @@ await "the answering stand-in" 30 "$WORK_DIR/standin.log" 'github-standin listen
 # --- This check's broker: the stack's own, with the rolegithub kind, PROXY_ROLE_APP and
 # PROXY_ROLE_PLAIN added. A profile is behind the proxy when its source's proxy tag names a kind,
 # so the App is stored twice: proxy-role-app tagged with rolegithub, and proxy-role-plain-app with
-# no proxy tag, the source of PROXY_ROLE_PLAIN. ---
-STACK_APP="$(jq -c '[.secrets[] | select(.name | endswith("airlock-github-app"))][0]' "$AIRLOCK_FAKE_SECRETS_FILE")"
+# no proxy tag, the source of PROXY_ROLE_PLAIN. The memory store is a copy of the stack's with the
+# two added, which this broker alone reads. ---
+STACK_APP="$(jq -c '[.secrets[] | select(.name | endswith("airlock-github-app"))][0]' "$AIRLOCK_MEMORY_SECRETS_FILE")"
 SECRET_PREFIX="$(jq -r '.name | sub("airlock-github-app$"; "")' <<<"$STACK_APP")"
 ROLE_KIND=rolegithub
 jq --arg prefix "$SECRET_PREFIX" --arg kind "$ROLE_KIND" --argjson stack "$STACK_APP" --rawfile key "$APP_KEY_FILE" \
@@ -280,10 +296,10 @@ jq --arg prefix "$SECRET_PREFIX" --arg kind "$ROLE_KIND" --argjson stack "$STACK
 	'({owner: $stack.tags.owner, tier: "agent", type: "github-app", "github-owners": $owners}) as $tags
 	 | ({app_id: $appid, private_key: $key} | tojson) as $value
 	 | .secrets += [
-	   {name: ($prefix + "proxy-role-app"), kms_key_id: $stack.kms_key_id, tags: ($tags + {proxy: $kind}), value: $value},
-	   {name: ($prefix + "proxy-role-plain-app"), kms_key_id: $stack.kms_key_id, tags: $tags, value: $value}]' \
-	"$AIRLOCK_FAKE_SECRETS_FILE" >"$WORK_DIR/fake-secrets.json"
-chmod 600 "$WORK_DIR/fake-secrets.json"
+	   {name: ($prefix + "proxy-role-app"), tags: ($tags + {proxy: $kind}), value: $value},
+	   {name: ($prefix + "proxy-role-plain-app"), tags: $tags, value: $value}]' \
+	"$AIRLOCK_MEMORY_SECRETS_FILE" >"$WORK_DIR/memory-secrets.json"
+chmod 600 "$WORK_DIR/memory-secrets.json"
 PERMISSIONS='{"contents": "read", "metadata": "read"}'
 # The GitHub kind's hosts, as the profiles file's rolegithub kind binds them and each forwarder is
 # told them (--github-host, the role's runtime.kubernetes.agent_secrets.github_hosts in a pod).
@@ -298,12 +314,20 @@ jq --arg a "$ACCOUNT_A" --arg b "$ACCOUNT_B" --argjson permissions "$PERMISSIONS
 	   {name: "PROXY_ROLE_PLAIN", source: "PROXY_ROLE_PLAIN_APP", github: {accounts: [$a, $b], permissions: $permissions}},
 	   {name: "PROXY_ROLE_RENEW", source: "PROXY_ROLE_APP", github: {accounts: [$a, $b], permissions: $permissions}}]' \
 	"$AIRLOCK_PROFILES_FILE" >"$WORK_DIR/profiles.json"
+# The ca stand issues an intermediate for the names its policy holds, and a broker refuses one
+# that signs no leaf for a host it binds, so the policy names this file's hosts, the stack's and
+# GitHub's three, before the broker asks.
+policy="$(jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$WORK_DIR/profiles.json")"
+curl -sSf -o /dev/null -X POST -H 'Content-Type: application/json' --data "$policy" "$PROXY_CA_URL/policy" || {
+	echo "proxy-role-check: the ca stand at $PROXY_CA_URL refused the policy $policy" >&2
+	exit 1
+}
 API_PORT="$(free_port)"
 PROXY_PORT="$(free_port)"
 BROKER_URL="http://127.0.0.1:$API_PORT"
 broker_env_of "$STACK_BROKER_PID" \
 	BROKER_PROFILES_FILE="$WORK_DIR/profiles.json" \
-	BROKER_FAKE_SECRETS_FILE="$WORK_DIR/fake-secrets.json" \
+	BROKER_MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json" \
 	BROKER_LISTEN_ADDR="127.0.0.1:$API_PORT" \
 	BROKER_PUBLIC_URL="$BROKER_URL" \
 	BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:$PROXY_PORT" \
@@ -316,6 +340,7 @@ broker_env_of "$STACK_BROKER_PID" \
 BROKER_PID=$!
 PIDS+=("$BROKER_PID")
 await "this check's broker" 120 "$WORK_DIR/broker.log" '"message":"airlock proxy listening"' "$BROKER_PID"
+await "this check's broker's intermediate" 60 "$WORK_DIR/broker.log" '"message":"proxy intermediate"' "$BROKER_PID"
 for entry in "${BROKER_ENV[@]}"; do
 	case "$entry" in BROKER_DATABASE_URL=*) BROKER_DB_URL="${entry#BROKER_DATABASE_URL=}" ;; esac
 done

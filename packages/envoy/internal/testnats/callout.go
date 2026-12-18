@@ -1,11 +1,18 @@
+//go:build unix
+
 package testnats
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
 
@@ -65,6 +72,18 @@ func MakeCalloutKeys() (CalloutKeys, error) {
 	return keys, nil
 }
 
+// WriteSeeds writes the service, issuer and curve seeds into dir, each readable by its owner alone.
+func (k CalloutKeys) WriteSeeds(dir string) error {
+	for name, seed := range map[string]string{
+		"service.seed": k.ServiceSeed, "issuer.seed": k.IssuerSeed, "xkey.seed": k.XKeySeed,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(seed), 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // StaticUser is an nkey user a callout server admits by its own configuration, listed in the
 // callout's auth_users so the server never asks the service about it, with the grant the server
 // holds it to.
@@ -106,10 +125,10 @@ func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ..
 	return calloutConfig(keys, &accounts, static)
 }
 
-// calloutAuthorization is CalloutConfig's authorization block alone, every user in the global
+// CalloutAuthorization is CalloutConfig's authorization block alone, every user in the global
 // account, which a cluster member's configuration takes after its own JetStream and cluster blocks
 // (StartClusterWithCallout).
-func calloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
+func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
 	return strings.TrimPrefix(calloutConfig(keys, nil, static), "jetstream {}\n")
 }
 
@@ -226,7 +245,11 @@ func StartWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url
 func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) (url string) {
 	t.Helper()
 	server := start(t, CalloutAccountsConfig(keys, accounts, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server.URL()
 }
 
@@ -245,7 +268,11 @@ func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAc
 func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser) (*Server, string) {
 	t.Helper()
 	server := start(t, CalloutConfig(keys, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server, server.URL()
 }
 
@@ -254,43 +281,79 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // with its grant, and the auth callout naming the issuer, $G and the curve key - and routed as
 // StartClusterConfig routes its members, with JetStream clustered across them, as the clustered hub
 // runs. Every member's relay and client port listen on a loopback address of their own, as every
-// server start makes. It returns once one member leads the JetStream meta group, which counts all
-// n, and every member admits the service's own user.
+// server start makes. It returns once the cluster is ready as AwaitReady says, and every member
+// admits the service's own user.
 //
-// No member admits a client with no credential, so the cluster is not awaited as StartCluster's
-// is (AwaitReady, whose last step connects with none and asks JetStream for the account's info): a
-// member holds such a client for its authorization timeout, waiting for a service that answers
-// nothing yet. A test reaches JetStream through a static user of its own, or through a client the
-// service it starts admits.
+// No member admits a client with no credential: a member holds such a client for its
+// authorization timeout, waiting for a service that answers nothing yet. So the configuration
+// lists one more static user, the fixture's own, which may ask JetStream for the account's info
+// and nothing else, and AwaitReady asks each member's JetStream as that user. A test reaches
+// JetStream through a static user of its own, or through a client the service it starts admits.
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, calloutAuthorization(keys, static...))
-	cluster.awaitMeta(t)
+	return noFileStoreLimit.startClusterWithCallout(t, n, keys, static...)
+}
+
+// StartClusterWithCallout is StartClusterWithCallout with each member taking l as its file store
+// limit.
+func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
+	l.require(t)
+	return l.startClusterWithCallout(t, n, keys, static...)
+}
+
+// startClusterWithCallout starts the cluster StartClusterWithCallout describes, each member taking
+// l as its file store limit, or none for noFileStoreLimit.
+func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
+	readySeed, readyKey := User(t)
+	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
+	cluster := l.startCluster(t, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster.readySeed = readySeed
+	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {
+		began := observeBegin()
 		awaitSeed(t, server.URL(), keys.ServiceSeed)
+		if !began.IsZero() {
+			writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+		}
 	}
 	return cluster
 }
 
-// awaitSeed waits, until testDeadline, for the server at uri to admit the nkey user whose seed is
-// seed, each connect's dials cut to what is left (waitEnd): the proof it speaks the client
-// protocol and enforces its configured users. A server with an auth callout cannot be probed with a
-// client that has no credential, as awaitAuth probes one, because the server holds such a client
-// for its authorization timeout while it waits for an answer no service gives yet.
+// awaitSeed waits for the server at uri to admit the nkey user whose seed is seed: the proof it
+// speaks the client protocol and enforces its configured users. A server with an auth callout
+// cannot be probed with a client that has no credential, as awaitAuth probes one, because the
+// server holds such a client for its authorization timeout while it waits for an answer no
+// service gives yet. A server can answer a dial before the NATS protocol handshake, so a connect
+// that fails otherwise is tried again until the end of a wait on a server's own fact (until,
+// testDeadline), whose reading is the last failure; each connect's dial carries that end
+// (endDial). A refusal (nats.ErrAuthorization) fails t at once, naming the user by its public
+// key: it comes from a server that finished the handshake, and nats-server checks nkey users and
+// auth_users against the configuration it loaded before it accepted the connection, so every
+// later try would be refused alike. A server with an auth callout refuses a user its auth_users
+// leaves out that way: it sends the user to the service, and with none answering yet refuses it
+// at its authorization timeout.
 func awaitSeed(t testing.TB, uri, seed string) {
 	t.Helper()
-	bound := boundOf(t)
-	for {
-		options, retire := bound.dial()
-		conn, connectErr := ConnectSeed(t, uri, seed, options...)
-		if connectErr == nil {
-			retire()
-			conn.Close()
-			return
-		}
-		if bound.over() {
-			t.Fatalf("NATS at %s did not admit the auth service's user by %s, short of the test's deadline: %v", uri, bound, connectErr)
-		}
-		bound.pause()
+	user, err := nkeys.FromSeed([]byte(seed))
+	if err != nil {
+		t.Fatalf("read the seed: %v", err)
 	}
+	public, err := user.PublicKey()
+	if err != nil {
+		t.Fatalf("read the seed's public key: %v", err)
+	}
+	end := boundOf(t)
+	until(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
+		conn, err := ConnectSeed(t, uri, seed, endDial(end))
+		if errors.Is(err, natsgo.ErrAuthorization) {
+			t.Fatalf("NATS at %s refused the nkey user %s (%v): the server's configuration refuses that user, so no later try is admitted", uri, public, err)
+		}
+		if err != nil {
+			return err, false
+		}
+		conn.Close()
+		return nil, true
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -89,7 +90,7 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	// the row, its connection is ended under it, and the row is behind what memory holds.
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the turn start's claim write to wait on the claim's row", func() bool {
-		return daemonBackends(t, pool, application, backendWaitingOnALock) == 1
+		return daemonBackends(t, pool, application, lockwaittest.Waiting) == 1
 	})
 	if ended := terminateDaemonBackends(t, pool, application); ended != 1 {
 		t.Fatalf("ended %d backends of %s, want the daemon's one connection", ended, application)
@@ -132,7 +133,8 @@ func daemonDSN(t *testing.T, pool *store.Pool, application string) string {
 	t.Helper()
 	dsn, err := url.Parse(pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database's DSN: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's DSN does not parse")
 	}
 	query := dsn.Query()
 	query.Set("application_name", application)

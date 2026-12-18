@@ -1,3 +1,4 @@
+/** @stack real delivery modes and sends asserted against the fake Envoy */
 import { type FakeSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, listComments } from "./api";
 import { selectMention } from "./mention";
@@ -149,19 +150,27 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     await field.press("Tab");
     await expect(send).toBeFocused();
     await send.click({ force: true });
+    // A forced press lands on whatever the page leaves at that point, so it is read where it
+    // landed: a refused Send that holds the focus is the Send that was pressed.
+    await expect(send).toBeFocused();
     await field.press("Control+Enter");
-    // Neither the forced click nor Ctrl+Enter may send while `/btw ` strips to an empty message,
-    // and a send that never happens marks nothing to wait on: this window is the check. A POST
-    // would leave the page in the task of the gesture that made it and `page.on` above records
-    // it as it goes, so 500 ms of real time is many frames past where it would show.
-    await page.waitForTimeout(500);
-    expect(posts).toEqual([]);
 
     await field.fill("/btw status?");
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("aria-describedby");
     await expect(reason).toHaveCount(0);
     await expect(hint).toBeVisible();
+
+    // Neither the forced click nor Ctrl+Enter may send while `/btw ` strips to an empty message,
+    // and a send that never happens marks nothing to wait on. A POST would leave the page in the
+    // task of the gesture that made it, and `page.on` above records each as it goes, so the
+    // send this Send makes is the later fact they are read after: it is the only POST there is.
+    const sent = page.waitForRequest(
+      (request) => request.method() === "POST" && request.url().includes("/api/v1/agents/")
+    );
+    await send.click();
+    const later = await sent;
+    expect(posts).toEqual([later.url()]);
   } finally {
     await alice.close();
   }

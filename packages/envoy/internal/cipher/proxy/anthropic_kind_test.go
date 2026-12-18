@@ -12,6 +12,8 @@
 package proxy
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -87,7 +90,7 @@ var (
 // stored is the secret as the store holds it: type anthropic-federation, of profileOperator at
 // tier human, admin, a max-grant of an hour and its owner as its one requester
 // (policytest.TypeSecret), the proxy tag anthropic, and proxy-narrowed=true for N.
-func (f federationSecret) stored() secrets.LocalSecret {
+func (f federationSecret) stored() memory.Secret {
 	value, _ := json.Marshal(map[string]string{
 		"organization_id": f.organization, "federation_rule_id": f.rule, "service_account_id": f.target,
 		"service_account": f.account, "workspace_id": f.workspace,
@@ -172,9 +175,9 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	ciphertokentest.NewMetadataStand(t)
 	k := &anthropicRig{st: storetest.Open(t), iam: ciphertokentest.NewIAMStand(t), exchange: newExchangeStand(t)}
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
-	local := secrets.NewLocal(secretN.stored(), secretK.stored())
+	local := memory.New(secretN.stored(), secretK.stored())
 	k.machine = &requests.Machine{
-		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: policytest.Store(local),
+		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay: (&enroll.Service{Store: k.st}).Replay,
 		Minters: map[string]requests.Minter{policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
@@ -184,7 +187,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 		}).Mint},
 		// Two strings the release carries to the session unread: the session here is the rig's
 		// own client, which is pointed at the rig's proxy and trusts its authority.
-		AirlockProxyURL: "http://127.0.0.1:13381", AirlockCACertificate: "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n",
+		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n" },
 	}
 	k.machine.Chain = requests.NewChainVerifier(k.st, profileAudience, time.Minute, k.machine.Policy)
 	grants := &rolledGrants{}
@@ -218,9 +221,20 @@ func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, release
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on a person, as an admin's federation secret is", name, request, err)
 	}
-	decision, err := k.machine.ApplyDecision(t.Context(), *request.RecordID, true, profileOperator)
+	// A person decides only under an approval-page session (requests.Machine.ApplyPageDecision), so
+	// the operator signs in to the page first, as the page's sign-in callback writes a session.
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+	page := store.BrowserSessionRef{Hash: sha256.Sum256(secret), Login: profileOperator}
+	if err := k.st.CreateBrowserSession(t.Context(), store.BrowserSignIn{
+		Hash: page.Hash, Login: profileOperator, Expires: time.Now().Add(time.Hour),
+		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + profileOperator},
+	}); err != nil {
+		t.Fatalf("sign %s in to the approval page: %v", profileOperator, err)
+	}
+	decision, err := k.machine.ApplyPageDecision(t.Context(), *request.RecordID, true, page)
 	if err != nil || decision.GrantID == "" {
-		t.Fatalf("ApplyDecision(%s) = %+v, %v; want a grant", name, decision, err)
+		t.Fatalf("ApplyPageDecision(%s) = %+v, %v; want a grant", name, decision, err)
 	}
 	release, err := k.machine.Values(t.Context(), decision.GrantID, k.enrollmentID, requests.ReleaseCall{})
 	if err != nil || release.Airlock == nil {

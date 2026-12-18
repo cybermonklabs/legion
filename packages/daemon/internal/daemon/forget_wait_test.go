@@ -68,7 +68,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		for i := range 4 {
@@ -98,7 +98,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if len(held) != 1 {
 			t.Fatalf("the keeper logged the wait %d times over three retries, want once:\n%s", len(held), logs)
 		}
-		for _, want := range []string{`"level":"WARN"`, "legion claims suspend --claim legion-legion-legion-943-implementer", "ten minutes"} {
+		for _, want := range []string{`"level":"WARN"`, "legion claims suspend --claim legion-legion-legion-943-implementer", "the `suspend` of the controller's `legion` tool", "ten minutes"} {
 			if !strings.Contains(held[0], want) {
 				t.Errorf("the wait's line %s does not hold %s", held[0], want)
 			}
@@ -150,7 +150,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		step := func() {
@@ -160,8 +160,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			}
 			clock = clock.Add(time.Hour)
 		}
-		step() // the failure is seen, and the first retry is due
-		step() // the retry is held: the listener names the session
+		step()
+		step()
 		if held := lineOf(logs.String(), "waits for the Envoy listener to free its role"); len(held) != 1 {
 			t.Fatalf("the held retry was logged %d times, want once:\n%s", len(held), logs.String())
 		}
@@ -178,7 +178,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if state := m.Claim().State; state != supervise.StateFailed {
 			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
 		}
-		step() // the next retry
+		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
 		if len(retries) != 3 {
 			t.Fatalf("the retries' Warn lines are %q, want three", retries)
@@ -249,7 +249,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		if err := k.keep(); err != nil {

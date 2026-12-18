@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +88,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 			update search_text_versions_fill set rules = 1 where id = 1`); err != nil {
 			b.Fatalf("put the seeded keyword rows back: %v", err)
 		}
-		fill := newFiller(traced.Pool, nil)
+		fill := newFiller(traced.Pool, nil, clock.Real(), 0)
 		b.StartTimer()
 		for {
 			result, err := fill.batch(ctx, newest)
@@ -111,9 +112,9 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 			         where e.type in ('comment.deleted', 'message.edited', 'message.deleted'))`).Scan(&stored, &again); err != nil {
 			b.Fatalf("read what the pass wrote: %v", err)
 		}
-		if stored != rulesVersion || again != wantAgain {
+		if stored != RulesVersion || again != wantAgain {
 			b.Fatalf("after the pass the cursor row holds rules %d and the table %d rows of the types version 2 added; want %d and %d",
-				stored, again, rulesVersion, wantAgain)
+				stored, again, RulesVersion, wantAgain)
 		}
 		b.StartTimer()
 	}
@@ -149,7 +150,7 @@ var rereadPlanLogged sync.Once
 // (rereadEventsQuery, with the arguments a re-read batch gives it), with ANALYZE and BUFFERS.
 func logRereadPlan(b *testing.B, database *store.Store) {
 	b.Helper()
-	changes := currentRules.changeTypes(rereadTypes(1, rulesVersion))
+	changes := currentRules.changeTypes(rereadTypes(1, RulesVersion))
 	rows, err := database.Pool.Query(context.Background(), `explain (analyze, buffers) `+rereadEventsQuery,
 		int64(0), int64(math.MaxInt64), batchEvents, int64(batchBytes), changes, []string(nil))
 	if err != nil {

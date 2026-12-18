@@ -3,9 +3,10 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg, pageQuietText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
@@ -13,6 +14,7 @@ import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { rowDepthGuides } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -37,6 +39,7 @@ export function TreeRows({
   onPin,
   onToggle,
   pinned,
+  points,
   report,
   rows,
   tabStop,
@@ -63,6 +66,9 @@ export function TreeRows({
   onToggle: (node: TreeNode, expanded: boolean | undefined) => void;
   /** The keys of the rows whose bodies the reader pinned open. */
   pinned: ReadonlySet<string>;
+  /** Each row that carries the conversation's current point, by its key (`current-point.ts`'s
+   *  `pointMarks`, R12): a row it holds no key of is not marked. */
+  points: ReadonlyMap<string, PointMark>;
   /** What a key reported when it had nowhere to go, and the key of the row it was pressed on,
    *  which draws it (`NodeRow`'s `report`). */
   report?: { readonly line: string; readonly row: string | undefined };
@@ -84,7 +90,20 @@ export function TreeRows({
   // Each row's author by the page's one rule for naming one (`AgentText.author`), read once for
   // every row rather than once a row: a name and a shape for every node, the page's own words
   // where the model holds no author.
-  const agentText = useAgentText();
+  // The fold rebuilds row wrappers even when their authors and answerers stay the same.
+  const namingSource = JSON.stringify(
+    rows.flatMap((row) =>
+      row.kind === "node"
+        ? [
+            row.node.author?.kind,
+            row.node.author?.id,
+            row.node.answer?.by.kind,
+            row.node.answer?.by.id,
+          ]
+        : []
+    )
+  );
+  const agentText = useAgentText(namingSource);
   // The reader, whose own words carry the ink rule and whose name is drawn in the ink.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   // What each document's room last admitted the page to, read once for every row: a row of a
@@ -106,6 +125,7 @@ export function TreeRows({
         }
         const place = documentOfNode(row.node.id, artifacts);
         const mark = threads.get(row.node.id);
+        const current = points.get(key);
         return (
           <NodeRow
             {...(row.node.answer === undefined
@@ -123,6 +143,7 @@ export function TreeRows({
               drawsBody(cycle, row.level)
             }
             context={context.has(row.node.id)}
+            {...(current === undefined ? {} : { current })}
             {...(place === undefined ? {} : { document: place.artifact })}
             editable={nodeEditable(place, isClosed, admissions)}
             {...(editing?.row === key ? { editing: editing.artifactId } : {})}
@@ -194,15 +215,7 @@ function BranchMore({
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
     >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      {rowDepthGuides(depth)}
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
         onClick={onOpen}
@@ -210,10 +223,9 @@ function BranchMore({
         type="button"
         {...pageChrome}
       >
-        {/* One run of text: below 1280 px a button is a flex box (`styles.css`), which lays the
-            count's own span and the words after it out as two boxes side by side, the space
-            that opens the words dropped at the start of theirs, and the line read
-            "21more rows below". */}
+        {/* One run of text: below 1280 px, where a pointer of the device is coarse, `styles.css`
+            makes the button a flex box. It lays the count's span and the following words side by
+            side and drops the space at the start of the words, yielding "21more rows below". */}
         <span>
           <span {...authorText}>{held}</span>{" "}
           {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}

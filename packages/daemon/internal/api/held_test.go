@@ -8,10 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture builds (populatedState) holds two issues in the workflow that stand in
-// neither `admission.active` nor `admission.waiting`, one of them held by issues it names and
-// one held by none, so one state proves the key comes off the wire with both shapes of the row
-// on it.
+// The state the fixture composes (populatedState) holds three issues in the workflow that stand in
+// neither `admission.active` nor `admission.waiting`, two of them held by issues they name and one
+// held by none, so one state proves the key comes off the wire with both shapes of the row on it.
 
 // heldServed is the `admission.held` of a state body — the issues it names, in the order the
 // body lists them, and whether the key is on the wire at all, which an empty array is not. The
@@ -35,7 +34,7 @@ func heldServed(t *testing.T, body []byte) (rows []HeldIssue, carried bool) {
 	return rows, true
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below heldContract is served a state with no `admission.held`
 // at all, since that pod's plugin reads the state with a strict schema that refuses the whole
 // body for a key it does not name, and refuses `held` emptied as surely as filled. A pod at this

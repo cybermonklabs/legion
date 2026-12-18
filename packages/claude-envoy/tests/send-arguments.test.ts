@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { resendCommand } from "../src/send-arguments"
 
 test("parses a target session followed by the message words", async () => {
@@ -23,7 +23,6 @@ test("takes the key an unconfirmed send named, ahead of the target", async () =>
   expect(
     parseSendArguments(["--idempotency-key", "k-1", "ses_receiver", "ready", "for", "QA"]),
   ).toEqual({ targetSession: "ses_receiver", message: "ready for QA", idempotencyKey: "k-1" })
-  // A message whose words begin with the flag's name, after the target, is the message.
   expect(parseSendArguments(["ses_receiver", "--idempotency-key", "x"])).toEqual({
     targetSession: "ses_receiver",
     message: "--idempotency-key x",
@@ -61,14 +60,17 @@ test("a resend whose URL setting carries user info of any length prints no comma
 })
 
 /** The zsh this row runs the resend command under: `LEGION_TEST_ZSH`, else the one on PATH.
- *  GitHub Actions' claude-envoy job installs one (`ci-job-claude-envoy.yaml`), so there a missing
- *  zsh fails the row rather than skipping it. */
+ *  CI's `test-arm64` leg installs one (`.github/actions/install-zsh`), so there a missing zsh
+ *  fails the row rather than skipping it. */
 const zsh = process.env["LEGION_TEST_ZSH"] ?? Bun.which("zsh")
+
+/** The directory of each row's stand-in `bun`, removed after the row (`temporaryDirectories`). */
+const standInBunDirectory = temporaryDirectories("resend-bun")
 
 /** A stand-in `bun` that writes the ENVOY_CONFIG_FILE it was given and then its arguments, each
  *  ended by a NUL, so the row reads back exactly what the shell handed it. */
 function standInBun(): string {
-  const bin = mkdtempSync(join(tmpdir(), "resend-bun-"))
+  const bin = standInBunDirectory()
   writeFileSync(join(bin, "bun"), `#!/bin/sh\nprintf '%s\\0' "$ENVOY_CONFIG_FILE" "$@"\n`)
   chmodSync(join(bin, "bun"), 0o755)
   return bin
@@ -92,8 +94,6 @@ const AWKWARD = [
   "",
 ]
 
-/** Runs the resend command each awkward word makes through `argv`'s shell, and checks the stand-in
- *  `bun` got exactly the words the send had. */
 async function sameWordsUnder(shell: string, argv: (command: string) => string[]): Promise<void> {
   const bin = standInBun()
   for (const word of AWKWARD) {

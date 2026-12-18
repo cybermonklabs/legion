@@ -15,18 +15,22 @@ import (
 )
 
 // profilesFile is the profiles file as its author writes it: one JSON object, {"kinds": [...],
-// "profiles": [...]}. Kinds is optional, since a file whose names are none of them behind the
-// proxy declares no kind, and a file written before kinds existed has none.
+// "profiles": [...], "namespaces": [...]}. Kinds is optional, since a file whose names are none of
+// them behind the proxy declares no kind, and a file written before kinds existed has none.
+// Namespaces is optional too: it is the namespaces the deployment holds as its own (Namespaces),
+// and a file that declares none leaves each namespace a person's.
 type profilesFile struct {
-	Kinds    []proxyrules.Kind `json:"kinds"`
-	Profiles *[]profileEntry   `json:"profiles"`
+	Kinds      []proxyrules.Kind `json:"kinds"`
+	Profiles   *[]profileEntry   `json:"profiles"`
+	Namespaces []string          `json:"namespaces"`
 }
 
 // decodeProfiles is the strict read both readers of a profiles file share (ParseProfiles,
-// DecodeProfiles). It decodes the file once, with encoding/json/v2 under encoding/json's own
-// options, so a name matches a field whatever its case, an object may repeat a name and a string
-// that is not UTF-8 is read with U+FFFD in its place, as encoding/json read every file the broker
-// served before; but it rejects a member the profiles file does not name, and it reports
+// DecodeProfiles), answering its kinds, its profiles and its namespaces as written. It decodes the
+// file once, with encoding/json/v2 under encoding/json's own options, so a name matches a field
+// whatever its case, an object may repeat a name and a string that is not UTF-8 is read with
+// U+FFFD in its place, as encoding/json read every file the broker served before; but it rejects
+// a member the profiles file does not name, and it reports
 // each fault as encoding/json/v2 does, with the JSON pointer and the byte offset of the fault, from
 // which the refusal names the field and the byte offset, line and column, since a person reads the
 // file by line. It refuses:
@@ -42,45 +46,46 @@ type profilesFile struct {
 //     be a rule its author believes is in force, and an object that ends at a stray bracket is one
 //     its author meant to go on;
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
-//   - a profile's proxy key that is neither a kind's name nor an object (proxyField), naming the
-//     form it is and the forms it takes.
-func decodeProfiles(data []byte) ([]proxyrules.Kind, []profileEntry, error) {
+//   - a profile's proxy key that is neither a kind's name nor an object (proxyField), and a github
+//     block's repositories that are neither a list nor the string RepositoriesProject
+//     (repositoriesField), naming the form it is and the forms it takes.
+func decodeProfiles(data []byte) ([]proxyrules.Kind, []profileEntry, []string, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	var file *profilesFile
 	err := jsonv2.UnmarshalDecode(dec, &file, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true), json.ReportErrorsWithLegacySemantics(false))
 	var semantic *jsonv2.SemanticError
 	var syntactic *jsontext.SyntacticError
-	var form *proxyFormError
+	var form *formError
 	switch {
 	case errors.Is(err, io.EOF):
-		return nil, nil, errors.New("the file is empty: it holds no JSON object")
+		return nil, nil, nil, errors.New("the file is empty: it holds no JSON object")
 	case errors.As(err, &semantic) && errors.Is(err, jsonv2.ErrUnknownName):
-		return nil, nil, fmt.Errorf("unknown field %q%s, at %s", semantic.JSONPointer.LastToken(), within(semantic.JSONPointer.Parent()), position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("unknown field %q%s, at %s", semantic.JSONPointer.LastToken(), within(semantic.JSONPointer.Parent()), position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic) && errors.As(err, &form):
-		return nil, nil, fmt.Errorf("%s %s, at %s", dotted(semantic.JSONPointer), form.why, position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("%s %s, at %s", dotted(semantic.JSONPointer), form.why, position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic) && semantic.JSONPointer == "":
-		return nil, nil, fmt.Errorf("the file is a JSON %s, not one JSON object, at %s", kindWords(semantic.JSONKind), position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("the file is a JSON %s, not one JSON object, at %s", kindWords(semantic.JSONKind), position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic):
-		return nil, nil, fmt.Errorf("%s is not a %s, at %s%s", dotted(semantic.JSONPointer), semantic.GoType, position(data, semantic.ByteOffset), because(semantic.Err))
+		return nil, nil, nil, fmt.Errorf("%s is not a %s, at %s%s", dotted(semantic.JSONPointer), semantic.GoType, position(data, semantic.ByteOffset), because(semantic.Err))
 	case errors.As(err, &syntactic) && errors.Is(err, io.ErrUnexpectedEOF):
-		return nil, nil, fmt.Errorf("not JSON: the file ends inside its JSON object, at %s", position(data, syntactic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("not JSON: the file ends inside its JSON object, at %s", position(data, syntactic.ByteOffset))
 	case errors.As(err, &syntactic):
-		return nil, nil, fmt.Errorf("not JSON: %v%s, at %s", syntactic.Err, within(syntactic.JSONPointer), position(data, syntactic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("not JSON: %v%s, at %s", syntactic.Err, within(syntactic.JSONPointer), position(data, syntactic.ByteOffset))
 	case err != nil:
-		return nil, nil, fmt.Errorf("not one JSON object: %w", err)
+		return nil, nil, nil, fmt.Errorf("not one JSON object: %w", err)
 	}
 	if file == nil {
-		return nil, nil, errors.New("the file is null: it holds no JSON object")
+		return nil, nil, nil, errors.New("the file is null: it holds no JSON object")
 	}
 	// The decoder stops at the end of the object, before the white space after it, so whatever
 	// follows that white space is a second value, a stray bracket or a word alike.
 	if rest := bytes.TrimLeft(data[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
-		return nil, nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
+		return nil, nil, nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
 	}
 	if file.Profiles == nil {
-		return nil, nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
+		return nil, nil, nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
 	}
-	return file.Kinds, *file.Profiles, nil
+	return file.Kinds, *file.Profiles, file.Namespaces, nil
 }
 
 // proxyField is a profile's proxy key as the file writes it, which takes one of two forms: a
@@ -97,11 +102,11 @@ type proxyField struct {
 	block *proxyEntry
 }
 
-// proxyFormError is why a proxy key's value is neither of proxyField's forms. decodeProfiles names
-// the key and the byte it starts at beside it.
-type proxyFormError struct{ why string }
+// formError is why a key's value is none of the forms the key takes (proxyField,
+// repositoriesField). decodeProfiles names the key and the byte it starts at beside it.
+type formError struct{ why string }
 
-func (e *proxyFormError) Error() string { return e.why }
+func (e *formError) Error() string { return e.why }
 
 // UnmarshalJSONFrom reads one of proxyField's forms from dec, under the options of the file's own
 // strict read (decodeProfiles), so a block's unknown member is refused as any other field is. A
@@ -116,7 +121,7 @@ func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 			return err
 		}
 		if name == "" {
-			return &proxyFormError{why: "is an empty string" + takes}
+			return &formError{why: "is an empty string" + takes}
 		}
 		f.kind = name
 		return nil
@@ -131,8 +136,54 @@ func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		if _, err := dec.ReadValue(); err != nil {
 			return err
 		}
-		return &proxyFormError{why: "is a JSON " + kindWords(kind) + takes}
+		return &formError{why: "is a JSON " + kindWords(kind) + takes}
 	}
+}
+
+// repositoriesField is a github block's repositories as the file writes them, which take one of
+// two forms: a list of account/name repositories, or the string RepositoriesProject, which names
+// none and takes the repositories each request names (GitHubBlock.ProjectRepositories). Any other
+// string is refused by both readers of the file, naming the two forms: read as no list, it would
+// be a block of every repository the installation reaches.
+type repositoriesField struct {
+	list    []string
+	project bool
+}
+
+// UnmarshalJSONFrom reads one of repositoriesField's forms from dec. A value that is no string is
+// read as the list, as the field was read before it took a string, so a null is no list and
+// anything else but a list is refused as no []string.
+func (f *repositoriesField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() != '"' {
+		return jsonv2.UnmarshalDecode(dec, &f.list)
+	}
+	var word string
+	if err := jsonv2.UnmarshalDecode(dec, &word); err != nil {
+		return err
+	}
+	if word != RepositoriesProject {
+		return &formError{why: fmt.Sprintf("is the string %q: it takes a list of account/name repositories, or the string %q", word, RepositoriesProject)}
+	}
+	f.project = true
+	return nil
+}
+
+// UnmarshalJSONFrom reads a github block as the file writes it, under the options of the file's
+// own strict read (decodeProfiles), so a member the block does not name is refused as any other
+// field is: every field as the block's own tags read it, and repositories in either of its forms
+// (repositoriesField).
+func (b *GitHubBlock) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	type plain GitHubBlock
+	var file struct {
+		*plain
+		Repositories repositoriesField `json:"repositories"`
+	}
+	file.plain = (*plain)(b)
+	if err := jsonv2.UnmarshalDecode(dec, &file); err != nil {
+		return err
+	}
+	b.Repositories, b.project = file.Repositories.list, file.Repositories.project
+	return nil
 }
 
 // position reads offset, the index from zero of the byte at fault that encoding/json/v2 reports,

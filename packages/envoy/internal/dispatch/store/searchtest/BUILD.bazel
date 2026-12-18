@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "searchtest",
+    srcs = ["searchtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/searchtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

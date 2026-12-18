@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,6 +20,42 @@ func RowsOf(t testing.TB, database *store.Store, ids ...int64) int {
 		t.Fatalf("count the rows of events %v: %v", ids, err)
 	}
 	return count
+}
+
+// RowVectors is the md5 of each row's stored search in the keyword table, by its kind, id and
+// event_seq: "<kind>/<key>/<event_seq>".
+func RowVectors(t testing.TB, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select kind || '/' || id || '/' || event_seq, md5(search::text) from search_text_versions`)
+	if err != nil {
+		t.Fatalf("read the keyword table's vectors: %v", err)
+	}
+	vectors := map[string]string{}
+	var key, vector string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &vector}, func() error {
+		vectors[key] = vector
+		return nil
+	}); err != nil {
+		t.Fatalf("read the keyword table's vectors: %v", err)
+	}
+	return vectors
+}
+
+// MarkedKeys is the rows search_text_versions_spec marks specVector ('version' or 'row'), in its
+// primary key's order, each as the restore names it: "<key>/<event_seq>".
+func MarkedKeys(t testing.TB, database *store.Store, specVector string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select id || '/' || event_seq from search_text_versions_spec where spec_vector = $1 order by id, event_seq`, specVector)
+	if err != nil {
+		t.Fatalf("read the marks %q: %v", specVector, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the marks %q: %v", specVector, err)
+	}
+	return keys
 }
 
 // RequireRowsOf holds each event of want to the rows it starts: as many as its Versions, and none
@@ -91,7 +129,26 @@ func requireRows(t testing.TB, database *store.Store, want []Written, only bool)
 // for seconds: a fixed span would measure how long such a write was held, not the fill.
 func AwaitRowsUntil(t *testing.T, database *store.Store, ids []int64, each func()) {
 	t.Helper()
-	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("one row of each of the events %v, the rows counted", ids), func() (int, bool) {
+	what, read := awaitRowsRead(t, database, ids, each)
+	testwait.UntilPolling(t, 50*time.Millisecond, what, read)
+}
+
+// AwaitRows is AwaitRowsUntil through the shared wait (testwait.Until), at its pace rather than
+// one of its own: it waits until every event of ids has its one row, running each between reads
+// when it is set, bounded by the test binary's deadline alone, and its failure names the events
+// and the count of rows it read last.
+func AwaitRows(t testing.TB, database *store.Store, ids []int64, each func()) {
+	t.Helper()
+	what, read := awaitRowsRead(t, database, ids, each)
+	testwait.Until(t, what, read)
+}
+
+// awaitRowsRead is what AwaitRows and AwaitRowsUntil wait on: the text their failure names, the
+// events of ids and the rows counted, and their read, which counts the rows of ids, reports
+// whether every event has its one row, and runs each, when it is set, after a read that finds a
+// row missing.
+func awaitRowsRead(t testing.TB, database *store.Store, ids []int64, each func()) (string, func() (int, bool)) {
+	return fmt.Sprintf("one row of each of the events %v, the rows counted", ids), func() (int, bool) {
 		rows := RowsOf(t, database, ids...)
 		if rows == len(ids) {
 			return rows, true
@@ -100,7 +157,7 @@ func AwaitRowsUntil(t *testing.T, database *store.Store, ids []int64, each func(
 			each()
 		}
 		return rows, false
-	})
+	}
 }
 
 // Cursor is the fill's cursor, the event its cursor row names, and 0 before the fill wrote the

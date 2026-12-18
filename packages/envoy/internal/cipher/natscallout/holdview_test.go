@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 // holdSigner is the operator's hold signing key as a test holds it: the private half signs each
@@ -109,6 +112,7 @@ func holdUnknownGauge(t *testing.T, registry *metrics.Registry) string {
 // across a failed one, as a cache would (each "a timeout after" row, whose second State must
 // answer unknown and must have read the row twice).
 func TestTheHoldViewMapsEveryReading(t *testing.T) {
+	t.Parallel()
 	signer, stranger := newHoldSigner(t), newHoldSigner(t)
 	timeout := fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)
 	refused := errors.New("natshold: begin the hold read: dial tcp 127.0.0.1:5432: connect: connection refused")
@@ -180,6 +184,7 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 // did while it held the read and the keys and Start made the replica's view: the second decision
 // admits the listener over the put-back row, and the test fails naming it.
 func TestDecisionsThroughOneDepsShareTheHoldFloor(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	now := time.Now()
@@ -207,6 +212,7 @@ func TestDecisionsThroughOneDepsShareTheHoldFloor(t *testing.T) {
 // Run by hand, the control is the hold view at bb2b623923: its cause reads `the writer hold's row
 // holds the phase "CANARY-PHASE-4f1c", none of the three`.
 func TestAHoldRowsUnknownPhaseIsNotPrinted(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	now := time.Now()
@@ -235,6 +241,7 @@ func TestAHoldRowsUnknownPhaseIsNotPrinted(t *testing.T) {
 // Run by hand, the control is the floor at bb2b623923, which keeps the gen alone: the view reads
 // the released row at gen 3 as released, known.
 func TestADifferentRowAtTheGenReadReadsUnknown(t *testing.T) {
+	t.Parallel()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	view := NewHoldView(stub.read, signer.HoldKeys, nil, nil)
@@ -272,7 +279,8 @@ func openPool(t *testing.T, dsn string) *pgxpool.Pool {
 func schemaOf(t *testing.T, dsn string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
-	require.NoError(t, err)
+	// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+	require.True(t, err == nil, "the test database's URL does not parse")
 	return parsed.Query().Get("search_path")
 }
 
@@ -281,7 +289,10 @@ func schemaOf(t *testing.T, dsn string) string {
 func holdPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	dsn := storetest.URL(t)
-	return openPool(t, dsn), schemaOf(t, dsn)
+	pool, err := testpool.NewPool(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return pool, schemaOf(t, dsn)
 }
 
 // proxiedHoldPool is holdPool behind a TCP relay the test cuts and restores (testnats.Proxy), as
@@ -291,7 +302,10 @@ func proxiedHoldPool(t *testing.T) (proxied, direct *pgxpool.Pool, proxy *testna
 	t.Helper()
 	dsn := storetest.URL(t)
 	proxy = testnats.StartProxy(t, dsn)
-	return openPool(t, proxy.URL()+"&pool_max_conns=2"), openPool(t, dsn), proxy, schemaOf(t, dsn)
+	direct, err := testpool.NewPool(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(direct.Close)
+	return openPool(t, proxy.URL()+"&pool_max_conns=2"), direct, proxy, schemaOf(t, dsn)
 }
 
 // holdTable writes the hold row on a test Postgres: the operator's signed writes, as the broker's
@@ -346,6 +360,7 @@ func (h holdTable) admin(t *testing.T, statement string, args ...any) {
 // Run by hand, the control is a view that does not verify: the admin's released admits the
 // listener, and the test fails naming it.
 func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
+	t.Parallel()
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	now := time.Now()

@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -13,9 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPublishDisconnectsOverflowedSubscriber(t *testing.T) {
+	t.Parallel()
 	broker := NewBroker()
 	stream, cancel := broker.Subscribe()
 	defer cancel()
@@ -38,6 +41,7 @@ func TestPublishDisconnectsOverflowedSubscriber(t *testing.T) {
 }
 
 func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
+	t.Parallel()
 	broker := NewBroker()
 	for _, eventType := range []string{"comment.anchor_refreshed", "ask.anchor_refreshed"} {
 		if broker.Notify(model.Event{Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}}) {
@@ -49,15 +53,23 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 // Quiet and Notify answer different questions, and the difference is the whole point of Quiet:
 // an agent's comment, document or ask wakes nobody (Notify false) but is the activity a session
 // following `notifications.dispatch.issue.<KEY>.>` subscribed for, so it is not quiet.
+//
+// An issue.updated whose changed names resolved_priority or priority_from alone is the event a
+// write to another issue appends on each issue whose resolved priority, or the issue it comes
+// from, it moved (dispatch://INFRA-5793/spec#b-j-events): quiet whoever wrote it, in the typed
+// payload the append holds and in the map the outbox decodes. A changed that also names another
+// field, or names none, is an ordinary edit.
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
+	t.Parallel()
 	broker := NewBroker()
 	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	for _, tc := range []struct {
+	type quietCase struct {
 		name  string
 		event model.Event
 		quiet bool
-	}{
+	}
+	cases := []quietCase{
 		{name: "an agent's comment", event: model.Event{Type: "comment.created", Actor: agent}, quiet: false},
 		{name: "an agent's document", event: model.Event{Type: "artifact.created", Actor: agent}, quiet: false},
 		{name: "an agent's ask", event: model.Event{Type: "ask.opened", Actor: agent}, quiet: false},
@@ -65,9 +77,12 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "a person's comment", event: model.Event{Type: "comment.created", Actor: person}, quiet: false},
 		{name: "a delivery receipt", event: model.Event{Type: "comment.delivery", Actor: agent}, quiet: true},
 		{name: "a message receipt", event: model.Event{Type: "message.delivery", Actor: person}, quiet: true},
+		{name: "a message withdrawn by a stop", event: model.Event{Type: "message.withdrawn", Actor: person}, quiet: true},
 		{name: "an anchor refresh", event: model.Event{Type: "comment.anchor_refreshed", Actor: person}, quiet: true},
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
+		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
+		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
 			event: model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{
@@ -123,7 +138,35 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
 			quiet: false,
 		},
+	}
+	for _, resolved := range []struct {
+		changed []string
+		quiet   bool
+	}{
+		{[]string{"resolved_priority"}, true},
+		{[]string{"priority_from"}, true},
+		{[]string{"resolved_priority", "priority_from"}, true},
+		{[]string{"priority", "resolved_priority"}, false},
+		{[]string{}, false},
+		{nil, false},
 	} {
+		what := "an issue update with no changed"
+		mapped := map[string]any{"key": "T-2", "resolved_priority": 0, "priority_from": "T-1"}
+		if resolved.changed != nil {
+			what = fmt.Sprintf("an issue update whose changed is %q", resolved.changed)
+			names := make([]any, len(resolved.changed))
+			for i, field := range resolved.changed {
+				names[i] = field
+			}
+			mapped["changed"] = names
+		}
+		typed := model.IssueEventPayload{Issue: model.Issue{Key: "T-2", ResolvedPriority: new(0), PriorityFrom: new("T-1")}, Changed: resolved.changed}
+		cases = append(cases,
+			quietCase{name: what, event: model.Event{Type: "issue.updated", Actor: person, Payload: typed}, quiet: resolved.quiet},
+			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: resolved.quiet},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Quiet(tc.event); got != tc.quiet {
 				t.Fatalf("Quiet(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, tc.quiet)
@@ -137,7 +180,42 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	}
 }
 
+// On a closed issue, a document's delete rewrites each ask the close withdrew to document_deleted,
+// and its restore rewrites each back to withdrawn, each with an ask.resolved by the person who
+// deleted or restored it, marked quiet (model.AskEventPayload.Quiet): the ask was closed and stays
+// closed. That event is quiet and wakes nobody, in the typed payload the append holds and in the
+// map the outbox decodes. The same resolution not marked quiet is a person's close of an open ask,
+// which wakes the route.
+func TestAQuietAskResolutionWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	resolution := &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: person}
+	resolved := model.Ask{ID: "ask-1", State: "resolved", Resolution: resolution}
+	for _, tc := range []struct {
+		name    string
+		payload any
+		quiet   bool
+	}{
+		{name: "a closed ask's rewrite", payload: model.AskEventPayload{Ask: resolved, Quiet: true, ThreadLogins: []string{}}, quiet: true},
+		{name: "that rewrite as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved", "quiet": true, "thread_logins": []any{}}, quiet: true},
+		{name: "a person's close of an open ask", payload: model.AskEventPayload{Ask: resolved}, quiet: false},
+		{name: "that close as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved"}, quiet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := model.Event{Type: "ask.resolved", Actor: person, Payload: tc.payload}
+			if got := Quiet(event); got != tc.quiet {
+				t.Fatalf("Quiet = %t, want %t", got, tc.quiet)
+			}
+			if got := broker.Notify(event); got == tc.quiet {
+				t.Fatalf("Notify = %t, want %t", got, !tc.quiet)
+			}
+		})
+	}
+}
+
 func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PP', 'Project', 'alice')`); err != nil {
@@ -205,6 +283,7 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 }
 
 func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PP', 'Project', 'alice')`); err != nil {
@@ -261,6 +340,16 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			want:  "ownerless priority event requires type priority.updated and a priority id",
 		},
 		{
+			name:  "publication payload naming no document",
+			event: model.Event{Type: "references.published", Payload: model.ReferencesPublishedEventPayload{Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
+			name:  "publication payload under another type",
+			event: model.Event{Type: "priority.updated", Payload: model.ReferencesPublishedEventPayload{ArtifactID: unlinkedID, Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
 			name: "both owners",
 			event: model.Event{
 				IssueKey:   new("PP-1"),
@@ -301,6 +390,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 // last_seq, and is quiet, so a person's write of one wakes nobody. The three are queued on one
 // write phase's batch, as a write phase appends its events (QueueAppend).
 func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	log := &statementLog{}
@@ -363,7 +453,52 @@ func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	}
 }
 
+func TestAppendWritesAReferencesPublishedEventWithNoOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log).Pool
+	tx, err := traced.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	broker := NewBroker()
+	payload := model.ReferencesPublishedEventPayload{
+		ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 3, VersionEventID: new(int64(42)),
+	}
+	since := log.mark()
+	appended, err := broker.Append(t.Context(), tx, model.Event{
+		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"}, Payload: payload,
+	})
+	if err != nil {
+		t.Fatalf("append publication: %v", err)
+	}
+	if appended.Seq != 0 || appended.Notify || appended.Project != "" ||
+		appended.IssueKey != nil || appended.ArtifactID != nil || appended.ProjectKey != nil {
+		t.Fatalf("publication has an owner or notifies: %+v", appended)
+	}
+	if log.count(since, "for no key update") != 0 || log.count(since, "pg_advisory_xact_lock") != 0 {
+		t.Fatal("an ownerless publication took an owner lock")
+	}
+	if log.count(since, "pg_current_xact_id") == 0 {
+		t.Fatal("publication drew an event id without taking its transaction id")
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.ReferencesPublishedEventPayload
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, appended.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.ArtifactID != payload.ArtifactID || stored.Version != payload.Version ||
+		stored.VersionEventID == nil || *stored.VersionEventID != *payload.VersionEventID {
+		t.Fatalf("stored publication = %+v, want %+v", stored, payload)
+	}
+}
+
 func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seed := context.Background()
 	if _, err := database.Pool.Exec(seed, `insert into projects (key, name, default_assignee) values ('PP', 'Project', 'alice')`); err != nil {
@@ -378,11 +513,10 @@ func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 		t.Fatalf("seed parent and child: %v", err)
 	}
 	// The deadline bounds only the two patches, started once the database is provisioned and
-	// seeded, which on a loaded machine can take longer than the patches ever should. It is a
-	// ceiling on a hang, not a measure of speed: an inverted lock order ends in Postgres's
-	// deadlock error, and a patch that waits on the other for good never ends.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	// seeded. It is a ceiling on a hang, not a measure of speed, so it is the test binary's
+	// (testwait.Context): an inverted lock order ends in Postgres's deadlock error, and a patch
+	// that waits on the other for good never ends.
+	ctx := testwait.Context(t)
 	broker := NewBroker()
 	childEvent := model.Event{
 		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
@@ -461,7 +595,12 @@ func appendEvent(t *testing.T, database *store.Store, broker *Broker, event mode
 	return event
 }
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.MainEager.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.MainEager(m))
+}
 
 // statementLog records the text of every statement a pool's connections send, a pipeline's one by
 // one (pgx.QueryTracer and pgx.BatchTracer).
@@ -516,6 +655,7 @@ func (l *statementLog) mark() int {
 // leave that allocation exactly as strict. Concurrent appends on one owner must still produce
 // a dense, gapless, duplicate-free run, and leave last_seq at its end.
 func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
@@ -641,6 +781,8 @@ func issueUpdated(key string) model.Event {
 // owner's row (Broker.Append). The second write here must commit while the first is still open,
 // and its own backend must never queue behind a lock the first holds.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
+	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
+	// correct write past it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)
@@ -722,6 +864,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 // rests on the owner row alone: a second write on the owner must wait for the first to commit,
 // and only then draw its id.
 func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := seedEventOwners(t, database)
 	broker := NewBroker()
@@ -739,9 +882,8 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 		}},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
-			// A ceiling on a hang, not a measure of speed.
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+			// A ceiling on a hang, not a measure of speed: the test binary's (testwait.Context).
+			ctx := testwait.Context(t)
 			open, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the first write: %v", err)
@@ -787,6 +929,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 // backend draws from a block of its own, a later write can hold a lower id, and a reader capped at
 // the horizon could pass an id that is still open and never read it.
 func TestEventIDSequenceCachesOneValue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	var cache int64
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -796,5 +939,28 @@ func TestEventIDSequenceCachesOneValue(t *testing.T) {
 	}
 	if cache != 1 {
 		t.Fatalf("events_id_seq caches %d values, want 1", cache)
+	}
+}
+
+func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	event := model.Event{
+		Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageWithdrawnEventPayload{MessageID: "a-message", Attempt: 2,
+			SessionID: "stopped", Target: "session:recipient", TurnID: "turn"},
+	}
+	for _, owner := range []struct {
+		issue *string
+		key   string
+	}{
+		{nil, "agent:recipient"},
+		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
+	} {
+		event.IssueKey = owner.issue
+		key, err := eventOwnerKey(event)
+		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
+			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
 	}
 }

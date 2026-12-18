@@ -36,9 +36,7 @@ var recordInvocations = flag.String("record-invocations", "", "a legion binary o
 // status and stdout sha256 the release before gave it (`-` for a caller that reads the new
 // output); the argv the caller runs now; and where that argv moved — `this-pr` in the change that
 // moved the command, `pin-pr:<pin>` in the deployment repository's pin of the release that holds
-// it, or `unchanged`. A row whose exit this repository changed on purpose carries the new exit:
-// the two `workspace-init fetch` rows carry 3, the exit for a cause outside the issue's volume
-// (workspace.InitExitOutsideVolume).
+// it, or `unchanged`. A row whose exit this repository changed on purpose carries the new exit.
 const invocationsTable = "testdata/invocations.tsv"
 
 // absentRoot is where every absolute path a row names is moved to, a directory no machine has:
@@ -88,6 +86,10 @@ var placeholderValues = map[string]string{
 	"gitArgs":          "status",
 	"bootTokenFile":    absentRoot + "/boot-token",
 	"providerEnvDir":   absentRoot + "/providers",
+	"panePath":         absentRoot + "/state/bin:/usr/bin:/bin",
+	"workspace":        absentRoot + "/workspace",
+	"op":               "self-test",
+	"repairer":         "d1",
 	"remote":           "origin",
 	"remoteURL":        "https://example.invalid/acme/widgets.git",
 	"probe":            absentRoot + "/probe",
@@ -95,7 +97,7 @@ var placeholderValues = map[string]string{
 }
 
 // absolutePrefixes are the machine paths a row names literally, each moved under absentRoot.
-var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion"}
+var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion", "/tmp/testpg"}
 
 // singleDashLong is a single-dash flag of two or more letters, which Go's flag package read and
 // pflag reads as a cluster of one-letter flags.

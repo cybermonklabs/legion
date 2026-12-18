@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podBroker speaks HTTP to a running broker binary at base as a service and its pods do: a
@@ -75,7 +76,7 @@ func (b podBroker) logIn(service, account string) launcher {
 // enrolPod has by's credential enrol the pod runtimeID, proving with its projected token that it
 // runs as account, under the session name sessionID, "" for none: the request's session_id is a
 // pointer, so an empty name and no name differ, and "" sends no name at all. A name the pod states
-// is held under its account's principal (exchange.AccountPrincipal), as the Legion daemon enrols a
+// is held under its account's principal (kubernetes.Principal), as the Legion daemon enrols a
 // role's pod, and it is the name a grant follows. It answers the pod, holding the enrollment the
 // broker named on a 201, beside the broker's status and body, so a caller drives the refusal as
 // well as the enrollment.
@@ -179,7 +180,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 			b.t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequest(http.MethodPost, b.base+path, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(testwait.Context(b.t), http.MethodPost, b.base+path, bytes.NewReader(payload))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 	for name, value := range auth {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		b.t.Fatalf("POST %s: %v", path, err)
 	}

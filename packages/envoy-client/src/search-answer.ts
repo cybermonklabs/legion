@@ -3,6 +3,8 @@ import {
   type AskResolution,
   actorActText,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_KIND_DEPTH,
   type SearchAsk,
   type SearchResponse,
@@ -13,11 +15,13 @@ import {
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
 import { dispatchWordsText } from "./ask-answer";
+import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
-/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and total. */
-export function pageSummaryText(offset: number, count: number, total: number): string {
+/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and
+ *  total; a search's total whose word count stopped at its cap is that total and a `+`, as `1034+`. */
+export function pageSummaryText(offset: number, count: number, total: number | string): string {
   return `showing ${offset + 1}-${offset + count} of ${total}`;
 }
 
@@ -25,12 +29,22 @@ export function pageSummaryText(offset: number, count: number, total: number): s
  *  once the delete commits. The mark is the backstop for a hit of one all the same, whose
  *  snippet is empty: the deleted line every read prints for one (`deletedMark`) stands where
  *  the snippet would. A hit of a post its author edited carries the mark every line prints for
- *  one (`editedMark`) after its snippet. */
-function searchHitLine(result: SearchResult, linkBase: string | undefined): string {
-  const href = linkFor(result.href, linkBase);
+ *  one (`editedMark`) after its snippet. A search at a cut (`asOf`) leaves out the link of an ask
+ *  hit whose block's document changed after the cut, and the snippet of an ask hit whose wording a
+ *  restore changed with no event, and the line says so in their place (`leftOutWords`). */
+function searchHitLine(
+  result: SearchResult,
+  linkBase: string | undefined,
+  asOf: string | undefined
+): string {
+  const link: string | undefined = result.href;
+  const href = link === undefined ? `link ${leftOutWords(asOf)}` : linkFor(link, linkBase);
+  const snippet: string | undefined = result.snippet;
+  const renderedSnippet =
+    snippet === undefined ? `snippet ${leftOutWords(asOf)}` : snippetText(snippet);
   const text =
     result.deleted_at == null
-      ? withEditedMark(snippetText(result.snippet), result.edited_at)
+      ? withEditedMark(renderedSnippet, result.edited_at)
       : deletedMark(result.deleted_at, result.deleted_by);
   const { owner } = result;
   if (owner.kind === "document") {
@@ -110,8 +124,12 @@ export function askStateLines(ask: SearchAsk | undefined): string[] {
 }
 
 /** One hit as text: its line, then, for an ask, where the ask stands. */
-function searchResultLine(result: SearchResult, linkBase: string | undefined): string {
-  const line = searchHitLine(result, linkBase);
+function searchResultLine(
+  result: SearchResult,
+  linkBase: string | undefined,
+  asOf: string | undefined
+): string {
+  const line = searchHitLine(result, linkBase, asOf);
   return result.kind === "ask" ? [line, ...askStateLines(result.ask)].join("\n") : line;
 }
 
@@ -124,31 +142,39 @@ export type SearchAnswerRead =
   | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
       SearchResultsPageAbsentAs<undefined>);
 
+const searchDegradationNotice = new Map<string, string>([
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "Searched by keyword only: meaning search timed out."],
+  [
+    SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    "Searched by keyword only: meaning search was unavailable for this request.",
+  ],
+  [
+    SEARCH_DEGRADED_INDEXES_BUILDING,
+    "Search indexes are still being built after a deploy: keyword results may miss or misrank items.",
+  ],
+]);
+
 /**
  * The `dispatch_search` tool's text and details for one answer: refuses a later page from a
  * legacy Dispatch that predates paging and always answers its first page regardless of offset,
  * names a kind's cap when it keeps some matches unreachable, and names the next offset when more
  * remain. `offset` is the offset the caller requested (possibly undefined), used only for the
- * legacy-Dispatch refusal message; `search.offset` is the server's own answer.
+ * legacy-Dispatch refusal message; `search.offset` is the server's own answer. `asOf` is the cut
+ * of a search at a past time.
  */
 export function searchAnswer(
   search: SearchAnswerRead,
   query: string,
   offset: number | undefined,
-  linkBase: string | undefined
+  linkBase: string | undefined,
+  asOf?: string
 ): { readonly text: string; readonly details: Record<string, unknown> } {
   const results = search.results ?? [];
   const count = results.length;
-  const lines = results.map((result) => searchResultLine(result, linkBase));
+  const lines = results.map((result) => searchResultLine(result, linkBase, asOf));
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
-  // Meaning search is off for this request (no Bedrock credentials, a timed-out or failing query
-  // embedding): the ranking below is keyword-only, and the caller is told so rather than
-  // silently reading a hybrid ranking that did not run.
-  const degraded =
-    search.degraded === SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE
-      ? "Searched by keyword only: meaning search was unavailable for this request."
-      : undefined;
+  const degraded = searchDegradationNotice.get(search.degraded ?? "");
   // A Dispatch from before search paging answers no total and serves its first page whatever
   // the offset, so a later page from it would silently repeat the first.
   if (typeof search.total !== "number") {
@@ -170,15 +196,18 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
+  // A count whose word count stopped at its cap reads as that count and more (`1034+`).
+  const counted = search.total_capped === true ? `${total}+` : `${total}`;
   const end = pageOffset + count;
   const cut =
-    reachable < total
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${total} can be paged to; narrow the query or name a project to reach the rest.`
+    reachable < total || search.total_capped === true
+      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
   const details = {
     query,
     results,
     total,
+    ...(search.total_capped === undefined ? {} : { total_capped: search.total_capped }),
     reachable,
     offset: pageOffset,
     limit: search.limit,
@@ -190,7 +219,7 @@ export function searchAnswer(
         total === 0
           ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
           : [
-              `No results for "${query}" at offset ${pageOffset}: it matches ${total}, and the pages reach the first ${reachable}.`,
+              `No results for "${query}" at offset ${pageOffset}: it matches ${counted}, and the pages reach the first ${reachable}.`,
               ...(degraded === undefined ? [] : [degraded]),
               ...(cut === undefined ? [] : [cut]),
             ].join("\n"),
@@ -198,7 +227,9 @@ export function searchAnswer(
     };
   }
   const showing =
-    pageOffset === 0 && count === total ? "" : `${pageSummaryText(pageOffset, count, total)}, `;
+    pageOffset === 0 && count === total && search.total_capped !== true
+      ? ""
+      : `${pageSummaryText(pageOffset, count, counted)}, `;
   return {
     text: [
       `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,

@@ -3,6 +3,7 @@ package supervise
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -29,6 +30,7 @@ func (h *harness) wantRefusedRun(want int) {
 // arrive, so the order they arrive in cannot change it: in order, reversed, and one arriving late
 // after the turns that followed it had already reported, all leave the same run.
 func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
+	t.Parallel()
 	for name, arrivals := range map[string][]uint64{
 		"in order":                  {1, 2},
 		"reversed":                  {2, 1},
@@ -82,9 +84,10 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 // reports it refused, and the prompt's result names a 529, an error that can clear. Twenty-five
 // such turns in a row, far past the launch failure limit at which the run used to fail the claim,
 // leave the claim working in the session it had: the task goes to that session again after every
-// turn, on the ladder's waits and with no attempt limit, and the project's controller is told
-// once, at the sixth turn (providerErrorRunTold).
+// turn, on the ladder's waits and with no attempt limit, and the run is handed on once
+// (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
 func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := workingClaim(t, func(d *Deps) {
 		d.ProviderErrorRunReached = func(Claim, string) { notices++ }
@@ -102,7 +105,7 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 			told = 1
 		}
 		if notices != told {
-			t.Fatalf("after refused turn %d the controller was told %d times, want %d: once, at the sixth", turn, notices, told)
+			t.Fatalf("after refused turn %d the run was handed on %d times, want %d: once, at the sixth", turn, notices, told)
 		}
 		if sent := h.climbs(turn, promptRetryDelay(turn)); !strings.HasSuffix(sent, providerErrorTaskText) {
 			t.Fatalf("after refused turn %d the ladder sent %q, want the task again", turn, sent)
@@ -132,6 +135,7 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 // refusal in a row: the claim's failure names the status the prompt's result gave, not a run of
 // refused turns, the claim keeps the task it owes for its architect, and nothing is sent again.
 func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
+	t.Parallel()
 	h, limit := refusedUntilA400(t)
 
 	h.wantState(StateFailed)
@@ -160,6 +164,7 @@ func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 // run of three, exactly as the three in order would, and the newest refusal is turn 3's whichever
 // arrived last.
 func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.report(1, true, "first")
@@ -180,6 +185,7 @@ func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
 // its process and its session. These are reports of turns the daemon's prompts ran, which those
 // prompts' results judge, so the reports decide neither (turnOutcome).
 func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	limit := testLimits().LaunchFailures
@@ -202,6 +208,7 @@ func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) 
 // A turn the provider took ends the run: the count is of refusals in a row, so an agent that is
 // refused, works, and is refused again starts its run again from that turn.
 func TestACleanTurnBetweenRefusalsStartsTheRunAgain(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 
@@ -222,6 +229,7 @@ func TestACleanTurnBetweenRefusalsStartsTheRunAgain(t *testing.T) {
 // the run is of the reports the daemon holds, so the turns around a missing one are a run of two,
 // not three, and the claim goes on.
 func TestATurnWithNoReportCountsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 
@@ -238,6 +246,7 @@ func TestATurnWithNoReportCountsNothing(t *testing.T) {
 // generation go on counting from the ones before it. The relaunch here registers the same session
 // the claim recorded, which is what a resume does.
 func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.report(1, true, "refused")
@@ -269,8 +278,11 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 // session (`--fresh-session`, the controller's fresh_session) leaves the recorded session behind,
 // whatever failed the claim. Each row states which it wants. With freshSession as at 9e30e970,
 // which started a new session for a run that reached launch_failure_limit, the 429 and no-status
-// rows that ask for nothing start a new session and fail.
+// rows that ask for nothing start a new session and fail. The workflow's retry (RequestRetry)
+// leaves the hour of the claim's failed launches (Claim.LaunchFailureTimes), which the deaths
+// filled, so each row it retries comes after that hour; an operator's retry starts it over.
 func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
+	t.Parallel()
 	const run = 20
 	const newSessionLine = "supervise: retrying in a new session"
 	refusedRun := func(status int) func(*testing.T) *harness {
@@ -313,7 +325,9 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 		return func(token claim.Token) Event { return RequestRetry{Claim: token, FreshSession: fresh} }
 	}
 	byOperator := func(fresh bool) func(claim.Token) Event {
-		return func(token claim.Token) Event { return RequestOperatorRetry{Claim: token, FreshSession: fresh} }
+		return func(token claim.Token) Event {
+			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: SuspendedByOperator}
+		}
 	}
 
 	for _, tc := range []struct {
@@ -333,9 +347,13 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.claim(t)
+			ev := tc.retry(h.token)
+			if _, workflow := ev.(RequestRetry); workflow {
+				h.advance(time.Hour)
+			}
 			resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
 
-			h.must(tc.retry(h.token))
+			h.must(ev)
 
 			h.wantState(StateLaunching)
 			lines := h.records.of(newSessionLine)
@@ -373,6 +391,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 // claim whose agent works for a long time carries that handful of rows and no more, and the run it
 // derives is unchanged by what fell out of it.
 func TestTheWindowKeepsOnlyTheNewestReportsTheRunCanBeDerivedFrom(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	limit := testLimits().LaunchFailures
@@ -394,6 +413,7 @@ func TestTheWindowKeepsOnlyTheNewestReportsTheRunCanBeDerivedFrom(t *testing.T) 
 // A report older than everything a full window keeps is dropped: it cannot shorten a run derived
 // over the newest reports, so there is nothing for it to say and no room to say it in.
 func TestAReportOlderThanAFullWindowIsDropped(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	limit := testLimits().LaunchFailures
@@ -420,6 +440,7 @@ func TestAReportOlderThanAFullWindowIsDropped(t *testing.T) {
 // that restarts between the second refusal and the third counts a run of three at the third, as
 // the daemon that saw all three would, which is what it answers the third report with.
 func TestTheReportsSurviveARestartAndTheRunGoesOnFromThem(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.report(1, true, "refused")

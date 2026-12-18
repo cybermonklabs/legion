@@ -46,8 +46,6 @@ export function isCleanUrl(raw: string): boolean {
   return isHostPort(hostPort) && /^[A-Za-z0-9._~/-]*$/.test(path);
 }
 
-/** Whether `hostPort` is a DNS name or a bracketed IPv6 address with no zone, with an optional
- *  port of one to five digits (Go's `redact.hostPort`). */
 function isHostPort(hostPort: string): boolean {
   let host = hostPort;
   let port: string | undefined;
@@ -109,8 +107,6 @@ export function requestForText(base: string, requestUrl: string, setting: string
   return `${base}${rest}`;
 }
 
-/** Whether `value` is an http or https URL, as a client checks a configured server address before
- *  it sends to it. A URL that passes may still not print (`isCleanUrl`). */
 export function isHttpUrl(value: string): boolean {
   if (!URL.canParse(value)) return false;
   const { protocol } = new URL(value);

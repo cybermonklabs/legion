@@ -75,6 +75,7 @@ func podHarness(t *testing.T, phaseWorker claim.Role) *harness {
 // after the settle and at its moment, until the grant's decision has posted the pause's stop or the
 // grant waits for the clock to stand still; with the daemon's post, the move then fires the stop.
 func TestThePodHarnessPostsAGrantTheClocksMoveMadeAfterThatMove(t *testing.T) {
+	t.Parallel()
 	h, first, second, _, stops := pausedPodWithAWaitingStart(t, nil)
 	h.registered(first)
 	// Armed after the registration armed its settle, for the same moment, so the move runs it right
@@ -107,6 +108,7 @@ func TestThePodHarnessPostsAGrantTheClocksMoveMadeAfterThatMove(t *testing.T) {
 // still posted after it: a test that moved the clock past such a stop read it fired or not as the
 // scheduler ordered the two.
 func TestThePodHarnessRunsAGrantsDecisionBeforeTheClockMoves(t *testing.T) {
+	t.Parallel()
 	var hold atomic.Bool
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	h, first, second, _, stops := pausedPodWithAWaitingStart(t, func(ctx context.Context) context.Context {
@@ -159,6 +161,7 @@ func TestThePodHarnessRunsAGrantsDecisionBeforeTheClockMoves(t *testing.T) {
 // does, is counted as returned (fakeClock.whenStill), so the next move of the clock does not wait
 // for it and does not panic at its bound (settlePosts).
 func TestTheFakeClockCountsAPostThatEndedItsGoroutineAsReturned(t *testing.T) {
+	t.Parallel()
 	c := newFakeClock()
 	ended := make(chan struct{})
 	c.whenStill(func() {
@@ -178,7 +181,9 @@ func TestTheFakeClockCountsAPostThatEndedItsGoroutineAsReturned(t *testing.T) {
 // reads it only then.
 func (h *harness) postsReturned() {
 	h.t.Helper()
-	testwait.Eventually(h.t, "every grant decision the pod gate posted to return", func() bool { return h.clock.waitingPosts() == 0 })
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "every grant decision the pod gate posted to return", func() bool {
+		return h.clock.waitingPosts() == 0
+	})
 }
 
 // podRole builds the machine of role's claim of podIssue in state: queued, which a spawn starts
@@ -230,7 +235,7 @@ func (h *harness) loadEnds(r *podRole) {
 // runs brings a suspended r up and through its load: resumed, registered and settled.
 func (h *harness) runs(r *podRole) {
 	h.t.Helper()
-	h.mustPostTo(r.m, RequestResume{Claim: r.token})
+	h.mustPostTo(r.m, RequestResume{Claim: r.token, By: SuspendedByOperator})
 	h.loadEnds(r)
 }
 
@@ -286,7 +291,7 @@ func (h *harness) podHolder() claim.Token {
 // was asked for earlier, and r's claim is launching, as the try wrote it before it parked.
 func (h *harness) wantWaitsForPod(r *podRole, before int) {
 	h.t.Helper()
-	testwait.Eventually(h.t, string(r.token)+"'s start to wait for its pod or to start", func() bool {
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, string(r.token)+"'s start to wait for its pod or to start", func() bool {
 		return slices.Contains(h.podWaiting(), r.token) || h.starts(r.token) > before
 	})
 	if h.starts(r.token) > before {
@@ -313,10 +318,10 @@ func (h *harness) parks(r *podRole, ev Event, before int) {
 // holds in the runtime is read at the door instead (podDoor.at).
 func (h *harness) wantGrantedStart(r *podRole, n int) {
 	h.t.Helper()
-	testwait.Eventually(h.t, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
+	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
 		return h.starts(r.token) >= n
 	})
-	r.m.Wait()
+	h.settle(r.m)
 	h.wantStarts(r.token, n)
 }
 
@@ -338,7 +343,7 @@ func (h *harness) wantStartOrder(holder *podRole, order ...waitingStart) {
 			before[w.r.token] = h.starts(w.r.token)
 		}
 		h.loadEnds(holder)
-		testwait.Eventually(h.t, "the next start into the pod", func() bool {
+		testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "the next start into the pod", func() bool {
 			for token, n := range before {
 				if h.starts(token) > n {
 					return true
@@ -346,13 +351,13 @@ func (h *harness) wantStartOrder(holder *podRole, order ...waitingStart) {
 			}
 			return false
 		})
-		next.r.m.Wait()
+		h.settle(next.r.m)
 		for token, n := range before {
 			if started := h.starts(token) > n; started != (token == next.r.token) {
 				h.t.Fatalf("after %s's load ended, %s started: %v; want %s alone to start", holder.token, token, started, next.r.token)
 			}
 		}
-		if err := testwait.Receive(h.t, string(next.r.token)+"'s start", next.done); err != nil {
+		if err := testwait.ReceiveWithin(h.t, helperWait(h.t), string(next.r.token)+"'s start", "the decision that raised it has not ended", next.done); err != nil {
 			h.t.Fatalf("%s's start: %v", next.r.token, err)
 		}
 		holder = next.r
@@ -387,19 +392,26 @@ func (h *harness) holdStarts() *podDoor {
 
 // lastStart is the claim of the runtime's latest Spawn or Resume.
 func (h *harness) lastStart() claim.Token {
+	return h.lastStartCall().Spec.Claim
+}
+
+// lastStartCall is the runtime's latest Spawn or Resume, the zero Call where it made none. A
+// launch asks the runtime more after its start — the repository of the place the process came up
+// in (workingRepository) — so the latest call of all is not the launch's start.
+func (h *harness) lastStartCall() fake.Call {
 	calls := h.rt.Calls()
 	for i := len(calls) - 1; i >= 0; i-- {
 		if calls[i].Method == "Spawn" || calls[i].Method == "Resume" {
-			return calls[i].Spec.Claim
+			return calls[i]
 		}
 	}
-	return ""
+	return fake.Call{}
 }
 
 // at is r's start reaching the door.
 func (d *podDoor) at(t *testing.T, r *podRole) {
 	t.Helper()
-	if got := testwait.Receive(t, string(r.token)+"'s start at the pod's door", d.entered); got != r.token {
+	if got := testwait.ReceiveWithin(t, helperWait(t), string(r.token)+"'s start at the pod's door", "no start of it reached the runtime", d.entered); got != r.token {
 		t.Fatalf("the start at the pod's door is %s's, want %s's", got, r.token)
 	}
 }
@@ -516,7 +528,7 @@ func (h *harness) wantClaimState(r *podRole, state ClaimState) {
 // none where it does not.
 func receive(t *testing.T, what string, done <-chan error, failed bool) {
 	t.Helper()
-	if err := testwait.Receive(t, what, done); (err != nil) != failed {
+	if err := testwait.ReceiveWithin(t, helperWait(t), what, "the decision has not ended", done); (err != nil) != failed {
 		t.Fatalf("%s answered %v, want failed=%v", what, err, failed)
 	}
 }
@@ -543,13 +555,14 @@ func parkedPromptly(t *testing.T, what string, done <-chan error) {
 // running: the subtests that stop a waiting claim, cut a start or stop the let-go process at the
 // park run the bodies podstart_stop_test.go holds.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
+	t.Parallel()
 	t.Run("the second start waits for the first role's registration", func(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-		h.mustPostTo(first.m, RequestResume{Claim: first.token})
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 		h.wantStarts(first.token, 1)
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 		h.clock.Advance(19 * time.Second)
 		h.wantWaitsForPod(second, 0)
 
@@ -565,8 +578,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-		h.mustPostTo(first.m, RequestResume{Claim: first.token})
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 		h.clock.Advance(8 * time.Second)
 		h.registered(first)
 		h.wantWaitsForPod(second, 0)
@@ -588,9 +601,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door := h.holdStarts()
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-		firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token})
+		firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 		door.at(t, first)
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 		// The pod comes up 118 s after the second start was asked, and the first role's process
 		// starts in it.
 		h.clock.Advance(118 * time.Second)
@@ -619,8 +632,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 		third := h.podRole(claim.RoleTester, StateQueued)
 
-		h.mustPostTo(first.m, RequestResume{Claim: first.token})
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 		h.parks(third, RequestSpawn{Claim: third.token}, 0)
 		h.clock.Advance(10 * time.Second)
 
@@ -643,9 +656,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door := h.holdStarts()
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-		firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token})
+		firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 		door.at(t, first)
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 		h.clock.Advance(118 * time.Second)
 		door.release <- nil
 		receive(t, "the first role's start", firstStarted, false)
@@ -672,8 +685,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-		h.mustPostTo(first.m, RequestResume{Claim: first.token})
-		h.parks(second, RequestResume{Claim: second.token}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 
 		// The first role's agent registers 100 s after its process started, inside the bound: its
 		// load ends 30 s later, at +130 s, and the bound no longer runs.
@@ -698,9 +711,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door := h.holdStarts()
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-			firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token})
+			firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 			door.at(t, first)
-			h.parks(second, RequestResume{Claim: second.token}, 0)
+			h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 			h.clock.Advance(4 * time.Second)
 			door.release <- errBoom
 			door.at(t, second)
@@ -725,8 +738,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-			h.mustPostTo(first.m, RequestResume{Claim: first.token})
-			h.parks(second, RequestResume{Claim: second.token}, 0)
+			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 			h.clock.Advance(5 * time.Second)
 			relaunched := h.died(first)
 			h.wantGrantedStart(second, 1)
@@ -745,8 +758,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-			h.mustPostTo(first.m, RequestResume{Claim: first.token})
-			h.parks(second, RequestResume{Claim: second.token}, 0)
+			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 			h.clock.Advance(4 * time.Second)
 			h.registered(first)
 			h.clock.Advance(10 * time.Second)
@@ -773,9 +786,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door := h.holdStarts()
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-			firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token})
+			firstStarted := h.postAsync(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 			door.at(t, first)
-			h.parks(second, RequestResume{Claim: second.token}, 0)
+			h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 			h.clock.Advance(6 * time.Second)
 			suspended := h.postAsync(first.m, RequestSuspend{Claim: first.token, By: SuspendedByOperator, Reason: "a person stops the role while its pod comes up"})
 			door.at(t, second)
@@ -793,10 +806,10 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 
-			h.mustPostTo(first.m, RequestResume{Claim: first.token})
-			h.parks(second, RequestResume{Claim: second.token}, 0)
+			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 			h.clock.Advance(3 * time.Second)
-			h.mustPostTo(first.m, RequestStop{Claim: first.token})
+			h.mustPostTo(first.m, RequestStop{Claim: first.token, By: SuspendedByOperator})
 			h.wantGrantedStart(second, 1)
 			h.wantClaimState(first, StateRetired)
 			h.wantLoadEndLine(first.token, podIssue, podLoadWant{loaded: 3 * time.Second, endedBy: "retirement"})
@@ -817,7 +830,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			{name: "an operator's start, which the wake pacing lets through", paced: true, state: StateQueued,
 				start: func(token claim.Token) Event { return RequestSpawn{Claim: token, Exempt: true} }, method: "Spawn"},
 			{name: "a resume in a daemon that sets no wake pace", state: StateSuspended,
-				start: func(token claim.Token) Event { return RequestResume{Claim: token} }, method: "Resume"},
+				start: func(token claim.Token) Event { return RequestResume{Claim: token, By: SuspendedByOperator} }, method: "Resume"},
 			{name: "a fresh session's start", state: StateQueued,
 				start: func(token claim.Token) Event { return RequestSpawn{Claim: token} }, method: "Spawn"},
 		} {
@@ -869,6 +882,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 // that holds nothing goes first, whatever its role, and the ones that wait behind it go with the
 // role working the issue's phase first, then the others in the order of claim.Roles.
 func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
+	t.Parallel()
 	t.Run("a start a request raised goes first, then the others in the order asked", func(t *testing.T) {
 		// The tester works the phase, which a start a request raised goes ahead of.
 		h := podHarness(t, claim.RoleTester)
@@ -877,13 +891,13 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		planner := h.podRole(claim.RolePlanner, StateSuspended)
 		h.runs(reviewer)
 		h.runs(tester)
-		h.mustPostTo(holder.m, RequestResume{Claim: holder.token})
+		h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
 
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)
 		testerStarted := h.died(tester)
 		h.wantWaitsForPod(tester, 1)
-		plannerStarted := h.postAsync(planner.m, RequestResume{Claim: planner.token})
+		plannerStarted := h.postAsync(planner.m, RequestResume{Claim: planner.token, By: SuspendedByOperator})
 		h.wantWaitsForPod(planner, 0)
 
 		h.wantStartOrder(holder, waitingStart{planner, plannerStarted}, waitingStart{reviewer, reviewerStarted},
@@ -896,13 +910,13 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		planner, reviewer := h.podRole(claim.RolePlanner, StateSuspended), h.podRole(claim.RoleReviewer, StateSuspended)
 		tester := h.podRole(claim.RoleTester, StateSuspended)
 		h.runs(reviewer)
-		h.mustPostTo(holder.m, RequestResume{Claim: holder.token})
+		h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
 
-		plannerStarted := h.postAsync(planner.m, RequestResume{Claim: planner.token})
+		plannerStarted := h.postAsync(planner.m, RequestResume{Claim: planner.token, By: SuspendedByOperator})
 		h.wantWaitsForPod(planner, 0)
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)
-		testerStarted := h.postAsync(tester.m, RequestResume{Claim: tester.token})
+		testerStarted := h.postAsync(tester.m, RequestResume{Claim: tester.token, By: SuspendedByOperator})
 		h.wantWaitsForPod(tester, 0)
 
 		h.wantStartOrder(holder, waitingStart{planner, plannerStarted}, waitingStart{reviewer, reviewerStarted},
@@ -917,7 +931,7 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		h.runs(reviewer)
 		h.runs(tester)
 		h.runs(implementer)
-		h.mustPostTo(holder.m, RequestResume{Claim: holder.token})
+		h.mustPostTo(holder.m, RequestResume{Claim: holder.token, By: SuspendedByOperator})
 
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)

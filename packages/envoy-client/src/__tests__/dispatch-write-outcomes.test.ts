@@ -29,11 +29,16 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import {
+  CHECK_STATES_UNSETTLED,
   type CommentWriteResponse,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
+  TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
+import { hang } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
 import {
   DispatchClient,
@@ -41,6 +46,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 
 const BASE = "http://dispatch.test";
@@ -49,9 +55,7 @@ const ELSEWHERE = "http://elsewhere.test/api/v1/issues/DSP-1/comments";
 
 const actor = { kind: "session" as const, id: "session-1" };
 const comment = { body: "Shipped.", actor };
-const posted = {
-  comment: { id: "comment-1", body: "Shipped." },
-} as unknown as CommentWriteResponse;
+const posted = routeAnswer("POST /api/v1/issues/{key}/comments", {}) as CommentWriteResponse;
 
 /** The candidates of a `409 POSSIBLE_DUPLICATE`, as the dispatch command's issue create reads them. */
 const duplicates = [
@@ -114,10 +118,11 @@ interface Kind {
   /** How the response's `Idempotency-Key` relates to this request's key. */
   readonly keyEcho?: "exact" | "different";
   /** Whether it is a 2xx whose body is empty or not JSON-typed: no answer Dispatch writes to a
-   *  keyed write, whatever the process knows of the layer. */
+   *  keyed write, whatever key it names back. */
   readonly notJson?: boolean;
-  /** Whether it can come after Dispatch committed the write: a 5xx, `KEY_IN_FLIGHT`, a silence
-   *  cut, a reset after the request went out, a 2xx whose body did not arrive whole. */
+  /** Whether it can come after Dispatch committed the write: a 5xx, a gateway's 408 (its timeout
+   *  can run out after it forwarded the write), `KEY_IN_FLIGHT`, a silence cut, a reset after the
+   *  request went out, a 2xx whose body did not arrive whole. */
   readonly followsCommit?: boolean;
   /** Whether Dispatch may still be running the write when it comes (a silence cut,
    *  `KEY_IN_FLIGHT`), which lets the client ask for longer. */
@@ -181,14 +186,6 @@ function page(status: number, statusText: string): Response {
     statusText,
     headers: { "Content-Type": "text/html" },
   });
-}
-
-/** An answer that never comes: the request fails with its signal's reason once that aborts. */
-function hang(signal: AbortSignal | null | undefined): Promise<Response> {
-  const { promise, reject } = Promise.withResolvers<Response>();
-  if (signal?.aborted) reject(signal.reason);
-  else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-  return promise;
 }
 
 const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
@@ -394,6 +391,7 @@ const KINDS: readonly Kind[] = [
     respond: () => refused(400, "REQUEST_BODY_UNREADABLE", "could not read the request body"),
   },
   ...[
+    "APPROVE_ONLY_TOKEN",
     "OAUTH_SCOPE_REQUIRED",
     "PROJECT_SCOPE",
     "PROJECT_SCOPE_DEPLOYMENT",
@@ -411,6 +409,8 @@ const KINDS: readonly Kind[] = [
       respond: () => refused(403, code, "the outer layer refused this write"),
     })
   ),
+  // Dispatch's keyed layer names the key back on every answer from its claim on, its replays
+  // included (`keyedWrites` in request_keys.go), so each replay row carries the echo.
   {
     name: "403 handler OAUTH_SCOPE_REQUIRED replay",
     role: "refusal",
@@ -419,8 +419,9 @@ const KINDS: readonly Kind[] = [
     code: "OAUTH_SCOPE_REQUIRED",
     writer: "handler",
     replayed: true,
-    respond: () =>
-      refused(403, "OAUTH_SCOPE_REQUIRED", "the handler requires the approve scope", undefined, {
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(403, "OAUTH_SCOPE_REQUIRED", "the handler requires the approve scope", key, {
         "Idempotency-Replayed": "?1",
       }),
   },
@@ -432,8 +433,23 @@ const KINDS: readonly Kind[] = [
     code: "PROJECT_SCOPE",
     writer: "handler",
     replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(403, "PROJECT_SCOPE", "the handler refused another project", key, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
+    // A replay mark on an answer that names no key back is no answer of the keyed layer's.
+    name: "403 replay mark naming no key back",
+    role: "refusal",
+    at: "attempt",
+    status: 403,
+    code: "OAUTH_SCOPE_REQUIRED",
+    writer: "other",
+    replayed: true,
     respond: () =>
-      refused(403, "PROJECT_SCOPE", "the handler refused another project", undefined, {
+      refused(403, "OAUTH_SCOPE_REQUIRED", "the handler requires the approve scope", undefined, {
         "Idempotency-Replayed": "?1",
       }),
   },
@@ -456,6 +472,33 @@ const KINDS: readonly Kind[] = [
     writer: "handler",
     keyEcho: "exact",
     respond: (key) => refused(400, "CAP_EXCEEDED", "a block is longer than a comment takes", key),
+  },
+  {
+    // A test handoff's wait that ran out, which Dispatch's keyed layer stores under the key on
+    // every route (`storedAnswer` in request_keys.go), so it is Dispatch's verdict, never asked again.
+    name: "503 handler CHECK_STATES_UNSETTLED fresh exact echo",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: CHECK_STATES_UNSETTLED,
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, CHECK_STATES_UNSETTLED, "the check states are not all published yet", key),
+  },
+  {
+    name: "503 handler CHECK_STATES_UNSETTLED replay",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: CHECK_STATES_UNSETTLED,
+    writer: "handler",
+    replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, CHECK_STATES_UNSETTLED, "the check states are not all published yet", key, {
+        "Idempotency-Replayed": "?1",
+      }),
   },
   {
     name: "409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list",
@@ -569,7 +612,7 @@ const KINDS: readonly Kind[] = [
     name: "503 BROKER_UNAVAILABLE",
     role: "repeatable",
     at: "attempt",
-    followsCommit: true,
+    own: { as: "refusal", status: 503 },
     respond: () =>
       refused(
         503,
@@ -639,7 +682,7 @@ const KINDS: readonly Kind[] = [
     name: "408 page",
     role: "repeatable",
     at: "attempt",
-    own: { as: "refusal", status: 408 },
+    followsCommit: true,
     respond: () => page(408, "Request Timeout"),
   },
   {
@@ -793,19 +836,21 @@ function storedFourXX(status: number | undefined): boolean {
  * - the keyed layer: `422 KEY_REUSED` under this request's exact key. Every resend of one call
  *   carries identical bytes, so a key held under another digest proves no attempt of this write
  *   claimed it. (`409 KEY_COMMITTED` is landed and `409 KEY_IN_FLIGHT` a retry, by their roles.)
- * - a handler after the claim: its replay, or a fresh answer under this request's exact key whose
- *   4xx `storedStatus` keeps and whose code is none of the keyed layer's own.
- * - before the claim, or something other than Dispatch: never.
+ * - a handler after the claim: its replay, or a fresh answer under this request's exact key that
+ *   `storedAnswer` keeps, a 4xx `storedStatus` keeps or `503 CHECK_STATES_UNSETTLED`, which it
+ *   keeps on every route, and whose code is none of the keyed layer's own.
+ * - before the claim, or something other than Dispatch: never, a replay mark included.
  */
 function finalAfterLanding(event: Kind): boolean {
-  if (event.replayed === true) return true;
+  if (event.replayed === true) return event.writer === "handler" || event.writer === "keyed-layer";
   switch (event.writer) {
     case "keyed-layer":
       return event.keyEcho === "exact" && event.code === IDEMPOTENCY_KEY_REUSED;
     case "handler":
       return (
         event.keyEcho === "exact" &&
-        storedFourXX(event.status) &&
+        (storedFourXX(event.status) ||
+          (event.status === 503 && event.code === CHECK_STATES_UNSETTLED)) &&
         !KEYED_LAYER_OWN_CODES.has(event.code ?? "")
       );
     default:
@@ -815,14 +860,15 @@ function finalAfterLanding(event: Kind): boolean {
 
 /**
  * The rule, on its own: what follows each of `events`, read from what Dispatch and the secrets
- * broker say each is (`Kind`), the write's state, the key echoes it has seen and the limits it has
- * spent.
+ * broker say each is (`Kind`), and the write's state, its last attempt's own ending, and the
+ * limits it has spent.
  */
 function oracle(events: readonly Kind[]): Decision[] {
   let landed = false;
-  // Whether an answer of this call carried back exactly its key: Dispatch's keyed layer answered
-  // the call, and it answers every keyed write with the key (`keyedWrites`, request_keys.go).
-  let echoed = false;
+  // The last attempt's own ending, where it had one: where the deadline ends a pause before
+  // anything of the write may have landed, the write stands at it, which says why nothing was
+  // stored. Every Dispatch runs the keyed layer, so a resend asks nothing else first.
+  let lastOwn: Ending | undefined;
   let running = false;
   let pauses = 0;
   let roundPauses = 0;
@@ -835,16 +881,28 @@ function oracle(events: readonly Kind[]): Decision[] {
   const endAfter = (own: Ending): Decision => end(landed ? UNSETTLED : own);
   return events.map((event): Decision => {
     const refusal: Ending = { as: "refusal", status: event.status ?? 0 };
-    if (event.at === "attempt") credentialFailed = false;
+    if (event.at === "attempt") {
+      credentialFailed = false;
+      lastOwn =
+        event.role === "dead-token" || event.own?.as === "unreachable"
+          ? undefined
+          : (event.own ?? (event.status === undefined ? undefined : refusal));
+    }
     if (event.at === "credential") credentialFailed = event.role === "repeatable";
-    if (event.keyEcho === "exact") echoed = true;
     switch (event.role) {
       case "applied":
-        // A 2xx whose body is empty or not JSON is no answer of Dispatch's; nor is one without
-        // exactly the key once an answer of the call carried it.
-        if (event.notJson || (echoed && event.keyEcho !== "exact")) return end(UNSETTLED);
+        // A 2xx whose body is empty or not JSON is no answer of Dispatch's; nor is one that does
+        // not name exactly the key back, though Dispatch's keyed layer names it on every answer to
+        // a keyed write. One that does is the write's answer, whose body gives the row or is an
+        // answer lost: a 204 or a 205 gives none where the route's row needs one.
+        if (event.notJson || event.keyEcho !== "exact") return end(UNSETTLED);
+        if (event.name === "204" || event.name === "205") return end({ as: "landed" });
         return end({ as: "resolved" });
       case "refusal":
+        // The keyed layer releases the key on a 401 it names the key back on, which can come after
+        // the handler committed (`storedStatus`, request_keys.go), so the write may have landed
+        // from either state.
+        if (event.status === 401 && event.keyEcho === "exact") return end(UNSETTLED);
         return finalAfterLanding(event) ? end(refusal) : endAfter(refusal);
       case "committed":
         return end({ as: "landed" });
@@ -858,7 +916,13 @@ function oracle(events: readonly Kind[]): Decision[] {
       case "stop-in-flight":
         return end(UNSETTLED);
       case "stop-wait":
-        return endAfter(credentialFailed ? { as: "credential" } : (event.own as Ending));
+        return endAfter(
+          credentialFailed
+            ? { as: "credential" }
+            : event.name === "deadline" && lastOwn !== undefined
+              ? lastOwn
+              : (event.own as Ending)
+        );
       case "dead-token":
         if (deadTokens < LIMITS.deadTokens) {
           deadTokens += 1;
@@ -940,6 +1004,8 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
     silenceMs: 1,
     inFlightPauseMs: 1,
     inFlightWithinMs: 2,
+    runPauseMs: 1,
+    runWithinMs: 0,
     pause: async (ms) => {
       const waited = waitStep(run);
       if (waited !== undefined) throw waited;
@@ -1087,7 +1153,7 @@ test("every (state, event) pair goes as the rule says", async () => {
   }
   expect(runs).toBeGreaterThan(1_500);
   expect([...findings].slice(0, 40)).toEqual([]);
-}, 120_000);
+});
 
 test("a replayed handler 403 after a possibly landed answer settles as its refusal", async () => {
   const { run, error } = await drive([
@@ -1097,6 +1163,37 @@ test("a replayed handler 403 after a possibly landed answer settles as its refus
 
   expect(run.keys).toHaveLength(2);
   expect(error).toEqual(expect.objectContaining({ name: "DispatchServiceError", status: 403 }));
+});
+
+// A test handoff whose wait ran out is answered `503 CHECK_STATES_UNSETTLED`, which Dispatch
+// stores under the key: fresh or replayed, it is Dispatch's refusal and is never asked again. So a
+// fresh one after a gateway page, when the write may already have landed, settles the write as
+// that refusal, and a write cut off for silence that polls its key, finds its first run in flight
+// and then gets the stored refusal ends on it, starting no other attempt that a later settle
+// could let through. The refusal recorded nothing, so `writeOutcomeUnknown` reads it as a write
+// whose outcome is known, as it reads every refusal Dispatch's keyed layer keeps.
+test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", async () => {
+  const fresh = kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo");
+  const replay = kind("503 handler CHECK_STATES_UNSETTLED replay");
+  for (const script of [
+    [fresh],
+    [replay],
+    [kind("502 page"), fresh],
+    [kind("silence"), kind("409 KEY_IN_FLIGHT"), replay],
+  ]) {
+    const path = script.map((one) => one.name).join(" > ");
+    const { run, error } = await drive(script);
+    expect(
+      { attempts: run.keys.length, keys: new Set(run.keys).size, more: run.wantedMore },
+      path
+    ).toEqual({ attempts: script.length, keys: 1, more: false });
+    expect(error, path).toBeInstanceOf(DispatchServiceError);
+    expect(error, path).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error, path).toEqual(
+      expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED, fromDispatch: true })
+    );
+    expect(writeOutcomeUnknown(error), path).toBe(false);
+  }
 });
 
 test.each([
@@ -1118,8 +1215,8 @@ test.each([
 });
 
 // The named callers read these fields: the dispatch command's duplicate list and docEdit's
-// callers read `candidates`, pi-envoy's typed-input reply falls back on a `fromDispatch` refusal,
-// and AskGate's decision record reads `422 KEY_REUSED` from Dispatch as "another writer made it".
+// callers read `candidates`, and pi-envoy's typed-input reply falls back on a `fromDispatch`
+// refusal.
 test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
   const duplicate = await drive([
     kind("502 page"),
@@ -1143,10 +1240,6 @@ test("after a gateway page, the callers' stored refusals keep what their callers
       message: "a block is longer than a comment takes",
     })
   );
-  const reused = await drive([kind("502 page"), kind("422 KEY_REUSED exact echo")]);
-  expect(reused.error).toEqual(
-    expect.objectContaining({ code: IDEMPOTENCY_KEY_REUSED, status: 422, fromDispatch: true })
-  );
 });
 
 test.each([
@@ -1156,12 +1249,53 @@ test.each([
   kind("403 PROJECT_SCOPE before claim"),
   kind("413 REQUEST_TOO_LARGE before claim"),
   kind("400 REQUEST_BODY_UNREADABLE before claim"),
+  kind("403 replay mark naming no key back"),
 ])("after a gateway page, $name leaves the write unsettled", async (answer) => {
   const { run, error } = await drive([kind("502 page"), answer]);
 
   expect(run.keys).toHaveLength(2);
   expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
   expect((error as DispatchWriteUnsettledError).key).toBe(run.keys[0] as string);
+});
+
+/** A handler's refusal of a text for the text alone (`TEXT_REFUSAL_HEADER`), written after the key
+ *  claim, so it carries this request's key back: `keyedWrites` sets the header before the handler
+ *  runs (request_keys.go:468). */
+const textRefusal = (status: number, code: string): Kind => ({
+  name: `${status} handler ${code} text refusal fresh exact echo`,
+  role: "refusal",
+  at: "attempt",
+  status,
+  code,
+  writer: "handler",
+  keyEcho: "exact",
+  respond: (key) =>
+    refused(status, code, "the text is refused", key, { [TEXT_REFUSAL_HEADER]: "text" }),
+});
+
+// A text refusal is never asked again (`answerEvent`), so it reaches the stored-status test at any
+// status. `storedStatus` keeps no 408 and no 429 under the key (request_keys.go:1473-1475), so such
+// a refusal after a possible landing is no stored answer and the write stays unsettled, where a
+// 400 text refusal is stored and settles as Dispatch's refusal.
+test.each([textRefusal(408, "REQUEST_TIMEOUT"), textRefusal(429, "EDIT_QUEUE_FULL")])(
+  "after a gateway page, $name leaves the write unsettled",
+  async (answer) => {
+    const { run, error } = await drive([kind("502 page"), answer]);
+
+    expect(run.keys).toHaveLength(2);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).key).toBe(run.keys[0] as string);
+  }
+);
+
+test("after a gateway page, a 400 text refusal echoing the key settles as Dispatch's refusal", async () => {
+  const { run, error } = await drive([kind("502 page"), textRefusal(400, "INVALID_MARKDOWN")]);
+
+  expect(run.keys).toHaveLength(2);
+  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toEqual(
+    expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400, fromDispatch: true })
+  );
 });
 
 /** The events of each kind of step that asks again, rotated along a path so each appears. */
@@ -1187,6 +1321,8 @@ const ENDINGS: readonly Kind[] = [
   kind("201 body stopped"),
   kind("422 KEY_REUSED exact echo"),
   kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
+  kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo"),
+  kind("503 handler CHECK_STATES_UNSETTLED replay"),
   kind("409 KEY_COMMITTED"),
   kind("401 auth"),
   kind("403 page"),
@@ -1201,28 +1337,34 @@ const ENDINGS: readonly Kind[] = [
   kind("stop"),
 ];
 
-test("every sequence of events up to the client's limits goes as the rule says", async () => {
-  const findings = new Set<string>();
-  let runs = 0;
-  let longest = 0;
-  const explore = async (prefix: readonly Kind[]): Promise<void> => {
-    const { run, findings: found } = await judge(prefix);
-    runs += 1;
-    longest = Math.max(longest, run.consumed.length);
-    for (const one of found) findings.add(one);
-    if (!run.wantedMore || found.length > 0) return;
-    for (const [index, choices] of ASKING_AGAIN.entries()) {
-      const pick = choices[(prefix.length + index) % choices.length] as Kind;
-      await explore([...prefix, pick]);
-    }
-    for (const ending of ENDINGS) {
-      const { findings: endFound } = await judge([...prefix, ending]);
+// More than a thousand sequences, each run against the client (16,383 ms under package.json's
+// calibrated load), so the row takes test:long's guard of its own and a bare `bun test` holds it.
+test(
+  "every sequence of events up to the client's limits goes as the rule says",
+  async () => {
+    const findings = new Set<string>();
+    let runs = 0;
+    let longest = 0;
+    const explore = async (prefix: readonly Kind[]): Promise<void> => {
+      const { run, findings: found } = await judge(prefix);
       runs += 1;
-      for (const one of endFound) findings.add(one);
-    }
-  };
-  await explore([]);
-  expect(runs).toBeGreaterThan(1_000);
-  expect(longest).toBeGreaterThan(5);
-  expect([...findings].slice(0, 40)).toEqual([]);
-}, 600_000);
+      longest = Math.max(longest, run.consumed.length);
+      for (const one of found) findings.add(one);
+      if (!run.wantedMore || found.length > 0) return;
+      for (const [index, choices] of ASKING_AGAIN.entries()) {
+        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        await explore([...prefix, pick]);
+      }
+      for (const ending of ENDINGS) {
+        const { findings: endFound } = await judge([...prefix, ending]);
+        runs += 1;
+        for (const one of endFound) findings.add(one);
+      }
+    };
+    await explore([]);
+    expect(runs).toBeGreaterThan(1_000);
+    expect(longest).toBeGreaterThan(5);
+    expect([...findings].slice(0, 40)).toEqual([]);
+  },
+  TEST_LONG_GUARD_MS
+);

@@ -2,7 +2,9 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"time"
@@ -14,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// RankLess compares Dispatch's fractional key, compared as bytes — the order rank.Between
-// generates. Equal keys are ordered by issue key.
+// RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
+// Only the returned-by-rank rule uses this comparison.
 func RankLess(a, b Issue) bool {
 	if a.Rank == b.Rank {
 		return a.Key < b.Key
@@ -28,6 +30,19 @@ func RankLess(a, b Issue) bool {
 // (blockers.Unfinished). It lives here because the rules that read a record's own status for
 // the same question are here too (cycleAncestor).
 const DoneStatus = "done"
+
+// AcceptedStatus says whether Dispatch shows an issue accepted: retro, the head the step before its
+// retro passed accepted, or done (DoneStatus). It is the Dispatch half of R1's first condition for
+// a basis (dispatch://INFRA-3320): register_gate refuses an ancestor Dispatch shows so, and the
+// daemon ends a step's wait on such an ancestor's request, wherever it reads the status.
+func AcceptedStatus(status string) bool {
+	return status == DoneStatus || status == "retro"
+}
+
+// BasisNotYetAccepted is what every BASIS_ACCEPTED refusal of a registration on a basis ends with:
+// register_gate's of an ancestor that Dispatch shows accepted or the daemon records so (api's
+// registrationBasis), and the daemon's of one accepted since that read (workflow's acceptedBasis).
+const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request a person's approval of the issue's own document"
 
 // OutOfWorkflowStatuses are the four Dispatch statuses that take an issue out of the workflow,
 // and the one list of them: OutOfWorkflow is this list read as a predicate, so a status added
@@ -58,16 +73,19 @@ func OutOfWorkflow(status string) bool {
 // operation of the legion tool makes it. Each thing the rule says stops a loss
 // that the move alone does not stop. A fold names its carrier, and the issues that wait on the
 // folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done ends its turn and its pod at once. An open pull request leaves the
-// merge queue and closes unless its work should land, because the daemon changes no pull request.
+// pushes first, because done stops each worker that the close does not keep. The close keeps
+// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
+// checking worker. The running turn and session of a kept agent continue, and a kept phase
+// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
+// leaves the merge queue and closes unless its work should land, because the daemon changes no
+// pull request.
 // Backlog and icebox are for a person's request or a restart, and finished work is done. A child
 // already done takes no status, because a move out of done ends its production check. And a read
 // back after each move finds a move that the daemon set back.
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The architect prompts carry the same rules whole
-// (prompts/go/architect-common.md). The legion tool's description carries these words
+// child and of the removed child route. The legion tool's description carries these words
 // (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
 // TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
@@ -76,10 +94,17 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocked_by. " +
+	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
+	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done ends the worker's turn and the pod at once. " +
+	"Done stops workers the close does not keep. " +
+	"It keeps the agent and session of a retro it starts or finds open. " +
+	"A merged child's production-check worker is also kept. " +
+	"The pod stays while an agent it keeps still needs it. " +
+	"A move out of the workflow keeps the running turn of any agent it keeps. " +
+	"The daemon tells a kept phase turn that its phase work stops. " +
+	"For a retro's agent, the notice also says the retro follows. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
@@ -90,13 +115,12 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"After each move, read the child back (dispatch read --issue <KEY>). " +
 	"When the daemon set the move back, write it again."
 
-// StatusNotTakenYet is the sentence that each refusal and notice over children still in the
-// workflow adds: sign_off's and close_root's (workflow's endChildrenFirst), the pr-merged notice
-// (workflow's waitingForTree) and the retro-held notice (workflow's retroHeldNotice). The daemon
-// reads the architect's status write on a child from that write's Dispatch event, and the event
-// consumer can deliver the event after the architect calls again. Until then the record holds the
-// child in the workflow and the refusal names it, so the architect waits for read_record to show
-// its move (dispatch://INFRA-3178 R1).
+// StatusNotTakenYet is the sentence that the architect's refusals over children still in the
+// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
+// and names each text that carries them. The daemon reads the architect's status write on a child
+// from that write's Dispatch event, and the event consumer can deliver the event after the
+// architect calls again. Until then the record holds the child in the workflow and the refusal
+// names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
 // (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
@@ -107,10 +131,8 @@ const StatusNotTakenYet = "A status that you wrote and that the daemon has not t
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it
 // will run — a root reopened inside its linger (admit's readmit) stands in admitted with no
 // role's phase until its task's first step starts (planning, in the default steps), and is
-// running again from the reopen. It is
-// the production check's "runs again" predicate (workflow's check.go) and the outbox's
-// (checkLookHolds): a look of an issue that runs again would resume the checking role and
-// relaunch its Sandbox under the run, so none starts.
+// running again from the reopen. The production check's "runs again" predicate, RunsAgain, is
+// built on it.
 //
 // It lives here, beside the status rule it is written over, because every judgement that reads
 // the daemon's own records against Dispatch's mirror needs it — the children-first wait
@@ -125,6 +147,65 @@ func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
 }
 
+// RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
+// waiting in verifying for the checks of its goal. It is the production check's "runs again": an
+// issue in verifying has merged its work and no role works the wait, so its looks run there, and
+// ordinary looks are deferred while a root reopened inside its linger or a done child set back
+// to todo runs again. A next change closes the earlier run's open check as not run, but may open
+// its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
+// Readers that admit those looks use that distinction without weakening this predicate.
+// Look cleanup still leaves the running issue's claims and pod alone.
+func RunsAgain(issue Issue) bool {
+	return InWorkflow(issue) && issue.Phase != phase.Verifying
+}
+
+// OnNextChange says whether the generation an issue stands on is a next change of it: one the
+// judge of its close started after its work merged, or one a request for new work started once its
+// work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
+// The branch row of such a generation starts from the newest merge of the run it left in the
+// issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
+// nothing there, and while such a merge stands each start of a phase worker moves the working copy
+// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
+// its first step takes no plan of an earlier generation (workflow's planFirstStep), and neither the
+// hold under an accepted ancestor nor another tree's release takes it (acceptedAncestorHolding,
+// workflow's closedTreesMember).
+func OnNextChange(issue Issue) bool {
+	return issue.NextChange != 0 && issue.NextChange == issue.Generation
+}
+
+// CarriedNow says whether a change's carry of defect still holds, so that defect is no reason of
+// another change. The rule depends on the kind.
+//
+// A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
+// always holds, whatever generation the issue stands at since. The change that carried such a
+// reason answered it: by its corrective merge, by its end with no pull request after a check's
+// pass or a fresh retained-merge production assessment (workflow's changeUnresolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. Production recovery also
+// requires a fresh read passing every check in the nonempty set the production look runs; a pass
+// outside that set cannot replace the assessment bound to the carried failure. A check that fails
+// again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
+// A corrective merge gets its own production check and replaces only the retained assessment.
+// Such carried reasons never become reasons again.
+//
+// A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
+// merged change carries them or a withdrawal ends them, and no read answers them. So a carry of
+// one holds only for a change that can still end it: one of the issue's own generation, the open
+// next change (OnNextChange) or the current generation's return before its merge (workflow's
+// carryReturn), since every carry is written at the current generation and MergeDefects marks
+// merged only the carrying generation's defects. One an earlier generation carried and did not
+// merge, as a re-admission leaves the change it ends, is carried by no change that will:
+// generations never come back. Such a defect is a reason again, which the next change carries, as
+// an uncarried one is, so the carry a generation raise left behind is inert wherever it came from.
+func CarriedNow(defect Defect, issue Issue) bool {
+	if defect.CarriedBy == 0 {
+		return false
+	}
+	if defect.Kind == DefectKindCheck || defect.Kind == DefectKindProduction {
+		return true
+	}
+	return defect.CarriedBy == issue.Generation
+}
+
 // Stopped is whether the issue's own record says its work has stopped: it is out of the
 // workflow, or its tree lingers. It is the one statement of that rule, and the readers that
 // must agree — the boot's claim release pass and the row it queues — both call it.
@@ -135,55 +216,304 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // worker whose claim fails leaves its issue at phase.Held with Hold.From naming the phase it was
 // working (workflow's claimFailed), and the work has reached exactly where it had before.
 //
-// It is the one reading of where an issue stands, and the rules that must never read a held
-// issue differently all take it: the phase half of the slot rule (PhaseKeepsSlot, through
-// KeepsSlot) and the acceptance rules (StandsIn, and Accepted over it). A hold the record names
-// no phase for answers phase.Held itself, which is all the daemon knows of it.
+// A parent held for its children (HeldForChildren) stands at its retro on every line, whatever
+// its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge
+// false, and merging on the line of the retro beside the merge. That hold stands in place of the
+// retro, and of the merge too where it is from merging, and only its release starts either
+// (workflow's StartHeldRetro). So no rule reads such a parent at its merge: no merger is asked,
+// started, told or woken for it while the hold stands, as none is where the hold is from retro.
+// Its running steps are read at its retro too (RunningOf): the implementer's, as on the line whose
+// hold is from retro. The place its task stands at on its walk is PlacedAt's, which stays the
+// hold's From.
+//
+// It is the one reading of where an issue stands, which every rule that must never read a held
+// issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
+// KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
+// among them. A hold the record names no phase for (Hold.From "", or no Hold) answers phase.Held
+// itself, which is all the daemon knows of it: never the admitted its task's place at no act
+// derives (PlanTask.HoldOriginUnknown).
 func StandsAt(issue Issue) phase.Phase {
-	if issue.Phase == phase.Held && issue.Hold != nil {
-		return issue.Hold.From
-	}
-	return issue.Phase
+	return StandsAtOf(issue.Phase, issue.Hold)
 }
 
-// StandsIn says whether issue stands in one of phases (StandsAt), counting a hold from one of
-// them as standing there. It is the one shape every question about where an issue stands is
-// written over — Accepted here, and the workflow's own awaitsMerge, its close of a merged issue
-// and its open review round — so no two of those questions read a held issue differently.
+// StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
+func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if HeldForOf(at, hold, HoldForChildren) {
+		return phase.Retro
+	}
+	return PlacedAtOf(at, hold)
+}
+
+// PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
+// phase, or, where that phase is phase.Held and the record names the phase the hold came from,
+// that phase (Hold.From), since a hold keeps the task's place and overlays the phase that place
+// derives. It answers as StandsAt does for every issue but a parent held for its children, whose
+// task stands at its merge's place on the line of the retro beside the merge.
+//
+// A reader that compares or names the task's own place reads PlacedAt. A write that holds the
+// issue where it stands, or that puts back the phase a hold overlays, reads StandsAt, and moves
+// the task to that phase's place first where the two differ, so the hold, or the phase put back,
+// and the task's place agree. The release of a hold for children (workflow's StartHeldRetro) is
+// the one exception: it puts back the phase its task's place derives (PlacedAt), merging on the
+// line of the retro beside the merge, and moves no task. Every reader that decides from where the
+// issue stands reads StandsAt.
+func PlacedAt(issue Issue) phase.Phase {
+	return PlacedAtOf(issue.Phase, issue.Hold)
+}
+
+// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf). A hold
+// that names no phase (Hold.From "") reads at held, as no hold does.
+func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if at == phase.Held && hold != nil && hold.From != "" {
+		return hold.From
+	}
+	return at
+}
+
+// StandsIn says whether the phase issue stands at (StandsAt) is one of phases. It is the one shape
+// every question about where an issue stands in a list of phases is written over, so no two of
+// those questions read a held issue differently.
 func StandsIn(issue Issue, phases ...phase.Phase) bool {
 	return slices.Contains(phases, StandsAt(issue))
 }
 
+// AcceptedPhase says whether p is one of the phases past the daemon's acceptance of an issue's
+// head: its retro and its merge. The two phases are named here and nowhere else, so that no rule
+// of the acceptance order can read a list of its own: one that did is what let a child held from
+// retro through.
+func AcceptedPhase(p phase.Phase) bool {
+	return p == phase.Retro || p == phase.Merging
+}
+
 // Accepted says whether the daemon has already accepted issue's head, the head the last step of
 // its task passed, and the issue has not closed: it stands in its retro or in its merge, or is
-// held from one of them (StandsIn). The head is the reviewed one only where the task has a
-// reviewer step; a plan with no reviewer step has no reviewed head. Work entering the workflow
-// beneath an issue in one of those phases would let that issue merge first, which is the one
-// thing a parent must not do (dispatch://INFRA-980, "Children first"). The head of a root whose
-// worker died in retro or merging is accepted still, so the hold must not let work in beneath
+// held from one of them (StandsAt, AcceptedPhase). The head is the reviewed one only where the
+// task has a reviewer step; a plan with no reviewer step has no reviewed head. Work entering the
+// workflow beneath an issue in one of those phases would let that issue merge first, which is the
+// one thing a parent must not do (dispatch://INFRA-980, "Children first"). The head of a root
+// whose worker died in retro or merging is accepted still, so the hold must not let work in beneath
 // it: the line held no issue under such a root, the two doors let one in, and the close of a
 // root held from retro handed over nobody.
 //
 // A parent held before its retro for the issues beneath it (HoldForChildren, a parent whose task's
 // last step is not the owner's acceptance) is not accepted: the hold stands in place of its retro until those
 // issues have run, so each of them must start beneath it and be counted by its wait. Read as
-// accepted, it would hold a child at admitted until the parent closed (HeldUnderAccepted), leave
-// that child out of the wait (OpenBeneath), and start its retro and merge without the child's work.
+// accepted, it would hold a child at admitted until the parent left retro and merging
+// (HeldUnderAccepted, AcceptedPhase), leave that child out of the wait (OpenBeneath), and start its
+// retro and merge without the child's work.
 //
-// The two phases are named here and nowhere else, so that no rule of the acceptance order can
-// read a list of its own: one that did is what let a child held from retro through. Every one
-// of those rules asks this predicate instead, through the nearest accepted ancestor
+// Every rule of the acceptance order asks this predicate, through the nearest accepted ancestor
 // (AcceptedAncestor): the waiting line's hold (HeldUnderAccepted), the doors' refusal (api's
 // CHILD_UNDER_ACCEPTED_PARENT, AcceptedAncestorIn) and the wait a merged issue's close keeps
 // (OpenBeneath, which leaves out what that hold stopped) — so none of them can count a root as
 // accepted that another counts as still at work.
 func Accepted(issue Issue) bool {
-	return StandsIn(issue, phase.Retro, phase.Merging) && !HeldForChildren(issue)
+	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
+}
+
+// BasisAcceptance says why ancestor no longer meets the daemon's half of R1's first condition for
+// a basis (dispatch://INFRA-3320), as the daemon's own store shows it now, or "" where it still
+// does: what the daemon last read of Dispatch shows it done or retro (AcceptedStatus), in its
+// mirror of Dispatch's issues or in its record of the ancestor; the record's own status is done
+// (DoneStatus); or the daemon records it in its retro or its merge (Accepted). Where neither the
+// mirror nor the record knows the ancestor, nothing the daemon holds says that it is accepted. A
+// root a person moved to the backlog or to icebox stands at phase done while its tree lingers
+// (workflow's beginLinger), and R1 counts backlog and icebox as not accepted, so the phase alone
+// says nothing: a real close is the status Dispatch shows, or the record's own status, which the
+// daemon's own close of a root (workflow's closeRoot) writes done in the transaction that queues
+// the status write to Dispatch, so a reader inside a later transaction sees the close before
+// Dispatch's event of it comes back to the mirror. The answer is a sentence's subject and verb,
+// naming the ancestor and what holds it ("Dispatch shows LEGION-100 done").
+//
+// The record is read by key, whatever project it is in (Store.IssuesByKey): on the database every
+// project's daemon shares, the ancestor's own project's daemon records its acceptance in the
+// transaction of the acceptance's fact, before Dispatch's event of it reaches any mirror, so a
+// registration of another project's root on it, ordered after that fact by the one lock every
+// fact takes, reads the acceptance here, as one of the ancestor's own project does.
+//
+// It answers the daemon's record of the ancestor too, nil where it records none, and nil where the
+// mirror alone answered, which reads no record: a caller that reads more of the record where the
+// ancestor is not accepted reads it here, in the same read.
+//
+// It is the one reading of that half of the condition inside a transaction of the daemon's own: a
+// registration on a basis reads it again under the lock every fact applies under (workflow's
+// gateRegistered), so it and an ancestor's sign-off or close, whose hold reads the roots that rest
+// on the ancestor (RestingRoots), apply in one order; the pending-basis seed's read and the
+// person's approval as its live event read it before either opens a step; and a step carried onto
+// a child keeps a basis or a rest only on an ancestor it passes (admit's carriedGate).
+func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
+	shown, _, err := CopyAcceptance(ctx, store, tx, ancestor)
+	if err != nil || shown != "" {
+		return shownAccepted(ancestor, shown), nil, err
+	}
+	recorded, err := recordByKey(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", nil, err
+	}
+	return recordAcceptance(ancestor, recorded, true), recorded, nil
+}
+
+// CopyAcceptance is what the daemon's copy of Dispatch's issues (DispatchIssueRow) holds of
+// ancestor: the accepted status it shows (AcceptedStatus), "" for none, and whether it holds a
+// reading of ancestor at all. Each value of the copy is its newest reading's, so a late or
+// replayed event of ancestor finds the newer status here.
+func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
+	mirrored, err := store.DispatchIssuesOf(ctx, tx, []string{ancestor})
+	if err != nil {
+		return "", false, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
+	}
+	for _, row := range mirrored {
+		if row.Key == ancestor {
+			if AcceptedStatus(row.Status) {
+				return row.Status, true, nil
+			}
+			return "", true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// SeedAcceptance is BasisAcceptance's answer as the pending-basis seed's verdict reads it: where
+// the copy holds a reading of ancestor, the copy's status decides, and the record's Dispatch
+// status, which can be older than the copy's (admission writes it only past the record's own
+// sequence fence), is not read; the daemon's own acceptance in the record (its close, or its move
+// into retro or merging) still counts. Where the copy holds none, it is BasisAcceptance's answer.
+// A status in reasserted, one the daemon has queued a re-assert of its own over
+// (ReassertedStatuses), accepts nothing: the daemon refused that move, or wrote it ahead of an
+// act's fact that may still refuse it.
+func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
+	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", err
+	}
+	if shown != "" && !reasserted[shown] {
+		return shownAccepted(ancestor, shown), nil
+	}
+	recorded, err := recordByKey(ctx, store, tx, ancestor)
+	if err != nil {
+		return "", err
+	}
+	dispatchStatus := !held && recorded != nil && !reasserted[recorded.DispatchStatus]
+	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
+}
+
+// ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
+// re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
+// by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the
+// status an act writes ahead of its fact, whose set-back the route queues before the write and the
+// fact drops once it is taken (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
+// status change supersedes leaves the outbox in that change's own transaction, where its event
+// reaches the workflow (SupersededSetBacks), or when the outbox finishes it without writing, where
+// its event does not, so its status is no longer among these. The rows are read in key's own
+// project (claim.ProjectOfKey), whichever project's daemon queued them.
+func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
+	over := map[string]bool{}
+	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
+		if write.ObservedStatus != "" {
+			over[write.ObservedStatus] = true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return over, nil
+}
+
+// SupersededSetBacks is the id of each set-back of key still in the outbox (ReassertStatusWrite)
+// that undoes a write before seq: 0 < ObservedSeq < seq. A status change of key at seq, made by
+// anyone but the daemon, supersedes each of them by the rule the outbox asks of the events after a
+// set-back before it writes one (the daemon's setBackOwed): the set-back must not write over that
+// later move. The workflow drops them as it applies that change's event (workflow's
+// retireSupersededSetBacks). A set-back at seq itself stays: that event is the write it undoes,
+// delivered again, or, for an act's set-back, the event the act's request was fenced on. So does a
+// set-back with no sequence, which an earlier release queued and which writes as that release
+// judged it. The rows are read in key's own project, as ReassertedStatuses reads them.
+func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string, seq int64) ([]int64, error) {
+	var superseded []int64
+	if err := eachSetBack(ctx, store, tx, key, func(id int64, write StatusWrite) {
+		if write.ObservedSeq > 0 && write.ObservedSeq < seq {
+			superseded = append(superseded, id)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return superseded, nil
+}
+
+// eachSetBack calls each with the id and the payload of every set-back of key still in the outbox
+// (ReassertStatusRow), oldest first, read in key's own project (claim.ProjectOfKey).
+func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
+	project := claim.ProjectOfKey(key)
+	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	if err != nil {
+		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
+	}
+	for _, row := range rows {
+		if row.Issue != key {
+			continue
+		}
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return err
+		}
+		if write, ok := payload.(StatusWrite); ok && write.Kind == ReassertStatusRow {
+			each(row.ID, write)
+		}
+	}
+	return nil
+}
+
+// shownAccepted is the sentence of ancestor's acceptance by status as Dispatch shows it, "" for
+// none.
+func shownAccepted(ancestor, status string) string {
+	if status == "" {
+		return ""
+	}
+	return fmt.Sprintf("Dispatch shows %s %s", ancestor, status)
+}
+
+// recordByKey is the record of ancestor, read by key whatever project it is in
+// (Store.IssuesByKey), nil where the daemon records none.
+func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (*Issue, error) {
+	rows, err := store.IssuesByKey(ctx, tx, []string{ancestor})
+	if err != nil {
+		return nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
+	}
+	var recorded *Issue
+	for i := range rows {
+		if rows[i].Key == ancestor {
+			recorded = &rows[i]
+		}
+	}
+	return recorded, nil
+}
+
+// recordAcceptance is the record's half of BasisAcceptance, of recorded, ancestor's record (nil
+// for none): its Dispatch status where dispatchStatus says to read it, then the daemon's own close
+// or move.
+func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
+	switch {
+	case recorded == nil:
+		return ""
+	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
+		return shownAccepted(ancestor, recorded.DispatchStatus)
+	case recorded.Status == DoneStatus:
+		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
+	case Accepted(*recorded):
+		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
+	}
+	return ""
 }
 
 // HeldFor says whether issue stands in held for reason.
 func HeldFor(issue Issue, reason HoldReason) bool {
-	return issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.Reason == reason
+	return HeldForOf(issue.Phase, issue.Hold, reason)
+}
+
+// HeldForOf is HeldFor over a standing, at with hold, read for no issue (StandsAtOf, RunningOf,
+// workflow's TaskScope.heldFor).
+func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
+	return at == phase.Held && hold != nil && hold.Reason == reason
 }
 
 // HeldForChildren says whether issue is a parent held before its retro for the issues beneath it
@@ -263,18 +593,77 @@ func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool 
 	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
-// chainOf is the records one admission pass walks its parent chains over (Ancestors): the pass's
+// chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's
 // own records, by key, and the records above them that its read leaves out (LineFacts.Parents),
-// which is how a walk crosses an ancestor already done rather than stopping at it. It is one
-// statement of the one map, because the two walks of a pass must answer alike about one chain —
-// the line's hold under an accepted ancestor (Waiting) and the children-first cycle
-// (ChildWaits) — and because a reader of either must not mistake it for the pass's own records,
-// which say what runs and what each issue ranks against: a done ancestor says neither.
+// which is how a walk crosses an ancestor already done rather than stopping at it. It is not the
+// pass's own records, which say what runs and what each issue ranks against: a done ancestor in
+// it says neither.
 func chainOf(byKey, above map[string]Issue) map[string]Issue {
 	chain := make(map[string]Issue, len(byKey)+len(above))
 	maps.Copy(chain, byKey)
 	maps.Copy(chain, above)
 	return chain
+}
+
+// passChain is the one chain of an admission pass (ReadLineFacts, and the engine's judgement of
+// one parent's children, OpenChildWaits): the pass's own records, issues, by key (own) and the
+// records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents). Each is
+// built the first time a walk reads it and kept for every walk after. ReadLineFacts walks the
+// chain for the cycle of each child (childWaits), for the child left out of the started parents'
+// waits and of the retro-held parents' (withoutHeldUnderAccepted) and for the issues beneath each
+// parent held before its retro (retroHoldsOf), and hands it on in its facts (LineFacts.pass), so
+// the line (Waiting) and the held list's ladder (HeldList) judged from those facts read it too
+// wherever they are handed the very records it was built over (passOver). One pass so builds it
+// once, and builds it not at all before the line where it reads no Dispatch child and holds no
+// parent before its retro. Every walk only reads the two maps, which every walk after the first
+// shares, so none may write them. own and chain fill on first read, through any copy of the facts,
+// so the facts of one pass are read on one goroutine.
+type passChain struct {
+	issues         []Issue
+	above          map[string]Issue
+	keyed, chained map[string]Issue
+}
+
+// own is the pass's own records, by key.
+func (p *passChain) own() map[string]Issue {
+	if p.keyed == nil {
+		p.keyed = byKey(p.issues)
+	}
+	return p.keyed
+}
+
+// chain is the records the pass walks its parent chains over (chainOf).
+func (p *passChain) chain() map[string]Issue {
+	if p.chained == nil {
+		p.chained = chainOf(p.own(), p.above)
+	}
+	return p.chained
+}
+
+// over says whether p was built over issues and above: the very slice of records it holds, at the
+// same length, and the same map of the records above them, or no record above either. It compares
+// identity and not content, which answers for the records only while no caller writes one of them
+// in place between the build and the read, and none does: a pass that changes a record reads the
+// records and their facts again together (admit's reread).
+func (p *passChain) over(issues []Issue, above map[string]Issue) bool {
+	switch {
+	case p == nil || len(issues) != len(p.issues) || len(above) != len(p.above):
+		return false
+	case len(issues) > 0 && &issues[0] != &p.issues[0]:
+		return false
+	}
+	return len(above) == 0 || reflect.ValueOf(above).UnsafePointer() == reflect.ValueOf(p.above).UnsafePointer()
+}
+
+// passOver is the chain a walk reads for issues under facts: the pass's one chain (passChain,
+// LineFacts.pass) where it was built over these very records and the same records above them
+// (passChain.over), and otherwise one of its own over issues and facts.Parents, built as the
+// pass builds its own. A chain built over other records is never read.
+func passOver(issues []Issue, facts LineFacts) *passChain {
+	if facts.pass.over(issues, facts.Parents) {
+		return facts.pass
+	}
+	return &passChain{issues: issues, above: facts.Parents}
 }
 
 // AcceptedAncestor is the nearest issue above issue (Ancestors) that the daemon has already
@@ -301,13 +690,14 @@ func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
 // HeldUnderAccepted says whether the daemon is itself holding issue where it stands because an
 // ancestor of it has already been accepted (AcceptedAncestor): it stands at phase.Admitted, so
 // nothing of it has started, and the line will offer it no slot while that ancestor stands in
-// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath leaves such an
-// issue out too, so the ancestor's own acceptance and close are not deadlocked by the issue its
-// hold stopped. The hold never outlives the ancestor that caused it: once that ancestor closes,
-// the line reads this rule again and finds no hold, so the issue starts in its running tree; and
-// the expiry of a closed root's linger hands it to Legion as a root of its own without reading
-// this rule (workflow's unfinishedHandOvers), since the expiry hands over every member that is in
-// the workflow and never started, whatever held it.
+// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath
+// leaves such an issue out too, so the ancestor's own acceptance and close do not wait on the issue
+// its hold stopped. The hold never outlives the ancestor's stand in retro or merging
+// (AcceptedPhase): once that ancestor leaves both, as its merge into verifying does (workflow's
+// closeMerged), the line reads this rule again and finds no hold, so the issue starts in its
+// running tree; and the expiry of a closed root's linger hands it to Legion as a root of its own
+// without reading this rule (workflow's unfinishedHandOvers), since the expiry hands over every
+// member that is in the workflow and never started, whatever held it.
 func HeldUnderAccepted(issue Issue, byKey map[string]Issue) bool {
 	return acceptedAncestorHolding(issue, byKey) != ""
 }
@@ -320,6 +710,12 @@ func HeldUnderAccepted(issue Issue, byKey map[string]Issue) bool {
 // records the chain is walked over (Ancestors).
 func acceptedAncestorHolding(issue Issue, byKey map[string]Issue) string {
 	if issue.Phase != phase.Admitted {
+		return ""
+	}
+	// A child's next change follows a merge that is on the base already (D10), so the hold that
+	// keeps an ancestor from merging a head without its children's work does not hold it: it
+	// starts under that ancestor, and that ancestor's own close waits for it (OpenBeneath).
+	if OnNextChange(issue) {
 		return ""
 	}
 	return AcceptedAncestor(issue, byKey)
@@ -385,21 +781,16 @@ func (k LineKind) String() string {
 	return ""
 }
 
-// LinePart is which of the waiting line's two parts an entry stands in within the band of its
-// priority (Waiting): the issues whose work came back, oldest first, and then the issues that have
-// not started, by the board's rank. The kind does not give it — a LineFirstPhase entry falls in
-// the returned part when the issue is its tree's own root and in the starting part when it is a
-// child — so the entry carries the part the line put it in (LineEntry.Part). The zero value is no
-// part.
+// LinePart is which of the waiting line's two parts an entry stands in. Within each band of
+// Dispatch's decision, RankLine puts work that came back first, in the rule's order, then new starts
+// in Dispatch's order. The kind does not give the part: LineFirstPhase is returned for a tree's
+// own root and starting for a child. The zero value is no part.
 type LinePart int
 
 const (
-	// PartReturned is the first part of each priority's band: the issues the daemon has already
-	// started whose work has come back to them, placed by the moment it did (LineEntry.Since).
+	// PartReturned is the first part of each band, ordered by when work came back (Since).
 	PartReturned LinePart = iota + 1
-	// PartStarting is the second part of each priority's band: the issues whose first phase has
-	// never started, placed by the Dispatch rank of their tree's root and then their own
-	// (LineEntry.RootRank, Issue.Rank).
+	// PartStarting is the second part of each band, ordered by Dispatch's decision.
 	PartStarting
 )
 
@@ -416,40 +807,22 @@ func (p LinePart) String() string {
 	return ""
 }
 
-// LineEntry is one issue of the waiting line with the reason it waits there, the priority and the
-// part of the line it waits in and what placed it there, and whether it already holds one of the
-// cap's slots.
+// LineEntry is one issue that Waiting found eligible, with its reason, part and slot holding.
+// RankLine adds its band and place from Dispatch's decision.
 type LineEntry struct {
 	Issue Issue
 	Kind  LineKind
-	// Priority is the priority that placed the entry, the first key of the whole line:
-	// PriorityOf, the issue's own, else its tree root's, else NoPriority, whose band stands after
-	// P3. The issue's own priority is Issue.Priority, which this does not change: the inherited
-	// priority orders the line and nothing else.
+	// Band is the label in Dispatch's decision. It is empty for an entry no decision ranks (RankLine).
+	Band string
+	// Priority is the band's priority, not the issue's own. It is NoPriority for an unplaced
+	// entry or a decision that uses board rank alone.
 	Priority Priority
-	// Part is the part of the line the entry stands in within its priority's band, and PartPlace
-	// its place within that band and part alone, counted from 1. Waiting sets both in its last
-	// loops, once the line is sorted, rather than where the entry was built: the kind does not
-	// say the part (LinePart), and the place is the order the sort left, which is the order the
-	// line publishes and not the order the loops found.
+	// Part is set by Waiting. PartPlace counts from 1 within the band and part after RankLine.
 	Part      LinePart
 	PartPlace int
-	// Since is the moment the issue's work came back to it, which is what placed the entry in
-	// the returned part: the owed start row's creation (LineReturning), the person's answer or
-	// the later approval that opened the tree's gate (LineAnswered), or the gate's opening
-	// (LineFirstPhase of a tree's own root). It is the sort key itself rather than a second
-	// reading of those records, and it is zero on an entry of PartStarting, whose work never
-	// started.
+	// Since is the moment work came back: the owed start, the answer or open gate, or the slot
+	// release for a wait. It is zero in the starting part.
 	Since time.Time
-	// RootRank is the Dispatch rank of the issue's tree root: with the issue's own rank it is
-	// what the starting part is ordered by (RankLess over the root's record and then the
-	// issue's), so a reader of one entry can say what placed it without the records the line
-	// was built from. It is set on an entry of PartStarting alone; the returned part is ordered
-	// by Since. The other two halves of that reading are read off the entry's own issue and are
-	// no fields of this struct: the issue's rank is Issue.Rank and its tree root's key is
-	// Issue.Tree, which is what the projection serves as `ownRank` and `rootKey`
-	// (api.WaitingLineView) and what the sentence of a child's first phase names.
-	RootRank string
 	// Holds says the issue held a slot row when the line was built, which the grant reads
 	// (admit's slotFor): such a candidate is promoted without taking a second row. Three kinds
 	// of entry can hold one: an answered root (LineAnswered); a root that arrived from another
@@ -508,16 +881,32 @@ type LineFacts struct {
 	// — classification alone does (HeldFacts.treeRoot) — and the gates it reads are the gates
 	// of roots among the pass's own issues, so the line cannot change for either read.
 	Roots map[string]Issue
-	// Now is the moment the pass reads the record, which classification alone reads: the
-	// tree_closed word asks whether a root's linger is still running at it (Lingering,
-	// HeldReasonOf), so that a parked root's members read tree_parked once its linger has run
-	// out rather than tree_closed for ever. The one caller that fills it is the judgement every
-	// reader of the line comes through (blockers.JudgeLine), which takes the clock of the pass
-	// that called it. The zero moment reads every armed linger as still running, which is what a
-	// caller that builds the line itself — a test, a reader with no clock — gets, and it leaves
-	// each such member reading tree_closed. Waiting's placement reads it nowhere, so the line
-	// cannot change for it.
+	// Now is the time JudgeLine uses to check linger and the expiry of a rank decision.
 	Now time.Time
+	// RankState is the stored decision and unread state JudgeLine read in its transaction.
+	RankState RankState
+	// RankCurrent says whether the stored decision orders every entry of this line with no unread
+	// state, no entry it does not rank, and no hidden input past its deadline. A current decision
+	// can still be due a fresh read for the slots reading (RankRefresh).
+	RankCurrent bool
+	// RankRanked is how many entries, from the front of the line JudgeLine gives, the last stored
+	// decision ranks, in its order (RankLine), whether or not it is current. Admission starts
+	// those while a fresh read is due, and an entry behind them, which the decision does not
+	// rank, waits for that read.
+	RankRanked int
+	// RankRefresh says that the current decision was read for other holders, other issues
+	// waiting for a slot, or other returned keys than the line has now or the same in another
+	// order within a band (RankDecision.CoversReturned): it still orders the line, but its
+	// comparison of the first waiting issue with each holder is out of date, so the slots reading
+	// has no count of the holders below it, and admission asks for a fresh read.
+	RankRefresh bool
+	// RankReason is why this line has no current decision.
+	RankReason string
+	// RankFallback says that the line has no current decision because Dispatch serves no
+	// delivery-rank route (RankReasonNoRoute), so JudgeLine ordered it as the daemon did before the
+	// reader release (LineBeforeRank): admission promotes from it while it goes on asking for a
+	// decision, as it does from a line a current decision orders.
+	RankFallback bool
 	// Held is the unfinished blockers of each issue a Dispatch blocker holds where it stands, by
 	// key: the issues whose first phase the line must not offer a slot to, however long they
 	// have waited, and what each of them waits on, which the held list names beside the word
@@ -529,11 +918,10 @@ type LineFacts struct {
 	Held map[string][]string
 	// ChildWaits is the children-first judgement of this pass, by parent key: the issues whose
 	// own first phase the line must not offer a slot to because Dispatch still shows an open
-	// child under them. Only the caller can fill it — the judgement reads the Dispatch mirror's
-	// parent column against the daemon's own records, which takes the transaction the line itself
-	// is never given (ChildWaitsOf) — and a caller that fills it with nothing says that nothing
-	// waits for its children. It is never stored: each admission pass computes it again, so a
-	// mirror row that has gone stale costs one pass and no more.
+	// child under them. Only the caller can fill it — from the judgement ReadLineFacts made in
+	// the transaction the line itself is never given (ChildWaitsOf) — and a caller that fills it
+	// with nothing says that nothing waits for its children. It is never stored: each admission
+	// pass computes it again, so a mirror row that has gone stale costs one pass and no more.
 	ChildWaits map[string]ChildWait
 	// Waits is what each issue the daemon has started waits on, by issue key, for the started
 	// issues that wait on another issue and for no other: the two waits are the unfinished
@@ -544,10 +932,68 @@ type LineFacts struct {
 	// LineWaitingOnIssue until the wait ends. Only the caller can fill it, for the reason Held
 	// gives, and it is read again on every pass as ChildWaits is (blockers.startedWaits).
 	Waits map[string][]string
+	// Rule is the slot rule the line and every judgement over these facts read (SlotRule): the
+	// admission pass's own rule for the facts it judges, and the daemon's for the facts the state
+	// projection reads, each set where the facts are read (ReadLineFactsUnder). The zero value is
+	// the daemon's own rule (SlotRule.OrMain). The facts answer the rule's three questions of an
+	// issue themselves (KeepsSlot, NeedsSlot, InSlotlessPhase), so a reader asks them of the facts
+	// in hand.
+	Rule SlotRule
+	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
+	// by parent key (readChildWaits over StartedParents): an issue in planning through
+	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
+	// entry for one no open child holds. It is what the admission pass moves a started parent into
+	// awaiting_children by and returns one by, to the step ReturnStep gives its held start (admit's
+	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
+	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
+	// parent's children hold no first phase, so no children-first notice, no children_first word
+	// and no wait of a started issue on another issue (Waits) reads them. ReadLineFacts fills it,
+	// since the judgement reads the mirror against the daemon's records in the transaction the line
+	// is never given; it is never stored, and each read of the facts judges it again.
+	StartedParentWaits map[string]ChildWait
+	// RetroHolds is the three holds on the acceptance of each parent held before its retro
+	// (HoldForChildren, RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it
+	// whose work has still to happen (WorkBeneath), the roots still in the workflow that rest on its
+	// approval (RestingRootsOn) and its open Dispatch children, judged as StartedParentWaits is
+	// (readChildWaits). They are the three that hold its retro (workflow's acceptanceHeld), which
+	// the held word children_before_retro names in R8's order (HeldReasonOf) and the admission
+	// pass compares from one pass to the next (admit's childrenWaits). ReadLineFacts fills it, and
+	// reads nothing for it where no parent is held before its retro.
+	RetroHolds map[string]RetroHolds
+	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
+	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
+	// caller to fill ChildWaits with; nil in facts ReadLineFacts did not read.
+	childrenFirst map[string]ChildWait
+	// pass is the pass's one chain (passChain), which ReadLineFacts built and its facts hand on
+	// (passOver); nil in facts ReadLineFacts did not read. Its maps fill on first read, so the
+	// facts of one pass are read on one goroutine.
+	pass *passChain
+}
+
+// KeepsSlot is the phase half of the facts' rule (SlotRule.KeepsSlot). It is what the grant
+// (admit's slotFor), the wait judgement (blockers.waitsOf) and the held ladder (HeldReasonOf) ask,
+// so the three read one rule.
+func (f LineFacts) KeepsSlot(issue Issue) bool {
+	return f.Rule.KeepsSlot(issue)
+}
+
+// NeedsSlot is NeedsSlot under the facts' rule: issue's tree is live, its root does not linger,
+// and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
+// line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
+func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
+	return f.Rule.NeedsSlot(issue, root, live)
+}
+
+// InSlotlessPhase is the complement of KeepsSlot over the working phases
+// (SlotRule.InSlotlessPhase): issue stands in a phase of phase.Order the facts' rule keeps no slot
+// in. The repair of a worker with no task (admit's readSlotHolders) and the state's answer of
+// `why` (projection's atWorkInSlotlessPhase) ask it.
+func (f LineFacts) InSlotlessPhase(issue Issue) bool {
+	return f.Rule.InSlotlessPhase(issue)
 }
 
 // ChildWait is why one parent's own first phase waits: the open Dispatch children under it, in
-// Dispatch key order. It is data alone — the rule that fills it is ChildWaits — so that the
+// Dispatch key order. It is data alone — the rule that fills it is childWaits — so that the
 // waiting line, the state's `blocked` and the architect's notice all read one judgement.
 type ChildWait struct {
 	Parent string
@@ -563,7 +1009,7 @@ type OpenChild struct {
 	Status string
 	// Released says the daemon records the child and that record is in the workflow
 	// (InWorkflow): the child was released and the daemon runs it. An open child with no record
-	// of its own is work its architect filed and has not released. It is set by ChildWaits, from
+	// of its own is work its architect filed and has not released. It is set by childWaits, from
 	// the same record ChildOpen reads, so that one judgement of the child answers both.
 	Released bool
 	Cycle    string
@@ -667,6 +1113,29 @@ func ReadTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	return roots, nil
 }
 
+// ReadIssuesAndTreeRoots is the record of each of keys that is an issue of project, and of each
+// tree root those records name, by key: one query where every key is a root of its own tree, as a
+// gate's issue is, and one more otherwise (ReadTreeRoots). A key with no record has no entry, and
+// a key repeated next to itself is read once. It is the read the gate seeds of many steps make
+// (EnqueueGateSeeds), which the boot's pass over the recorded gates shares with its pending-basis
+// seeds (the daemon's queueRecordedGatesPublish).
+func ReadIssuesAndTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, keys []string) (map[string]Issue, error) {
+	read, err := store.IssuesOf(ctx, tx, project, slices.Compact(keys))
+	if err != nil {
+		return nil, err
+	}
+	issues := make(map[string]Issue, len(read))
+	for _, issue := range read {
+		issues[issue.Key] = issue
+	}
+	roots, err := ReadTreeRoots(ctx, tx, store, project, read)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(issues, roots)
+	return issues, nil
+}
+
 // ReadTreeGates is the design gate of each tree root among issues, by root key, in one read
 // whatever the number of trees: one entry per root, so that a root with nothing registered is
 // the gate it is rather than a missing key every reader would have to answer for itself. steps
@@ -700,9 +1169,15 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 
 // ReadLineFacts reads the facts of one admission pass for issues: one tree-lifecycle read
 // (ReadLifecycles), one read of the records above the pass's own (ReadParents), one read of the
-// tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf) and one read of the starts
-// the project owes, whatever the number of trees, gates and issues involved. project is the
-// Dispatch project key and steps the design-gate steps the deployment gates.
+// tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf), one read of the starts the
+// project owes, the three judgements of a parent's open children — the started parents'
+// (LineFacts.StartedParentWaits), the children-first waits ChildWaitsOf hands on and those of the
+// parents held before their retro (LineFacts.RetroHolds) — from one read of the children
+// (readChildWaits: no read where no issue can wait on its children, and two where any can), and
+// after the children, where any parent is held before its retro, the roots resting on them
+// (RestingRootsOn: two reads, and none where no parent is held so), whatever the number of trees,
+// gates and issues involved. project is the Dispatch project key and steps the design-gate steps
+// the deployment gates.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -742,33 +1217,117 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			owed[row.Issue] = row
 		}
 	}
-	return LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}, nil
+	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	// The children are read after the rest, since the gates say which issues are children-first
+	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
+	// crosses the records above the pass's own. The parents held before their retro
+	// (RetroHeldParents) are found once, for that read and for the read of the roots that rest on
+	// them (RestingRootsOn) after it, which reads nothing where no parent is held so, and the three
+	// holds of each are put together from the two reads once (retroHoldsOf). Their walks of the
+	// parent chain read the pass's one chain (passChain), which the facts carry (LineFacts.pass).
+	held := RetroHeldParents(issues)
+	pass := &passChain{issues: issues, above: facts.Parents}
+	facts.pass = pass
+	var children map[string]ChildWait
+	if facts.childrenFirst, facts.StartedParentWaits, children, err = readChildWaits(ctx, tx, store, project, held, facts, pass); err != nil {
+		return LineFacts{}, err
+	}
+	resting, err := RestingRootsOn(ctx, tx, store, held)
+	if err != nil {
+		return LineFacts{}, err
+	}
+	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
+	return facts, nil
 }
 
-// GateOpen is whether a person's approval stands on the gate's current document version: the one
-// statement of it, which classify.DesignGateOpen and Store.PutGate's own write both call.
+// ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the
+// rule set on them (LineFacts.Rule, rule.OrMain()), so every judgement made over them — the
+// release, the line, the waits, the held words — reads the one rule its reader was given rather
+// than one of its own choosing. It is how each reader of the slot rule that reads its own facts
+// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
+// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// (projection.Inputs.SlotRule), which for the daemon is its own.
+func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
+	rule SlotRule,
+) (LineFacts, error) {
+	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
+	if err != nil {
+		return LineFacts{}, err
+	}
+	facts.Rule = rule.OrMain()
+	return facts, nil
+}
+
+// GateOpen is whether an approval stands on the gate's current document version. In version mode
+// (DesignGate.Verdict nil), and for a step that stands open on an ancestor's approval (OnBasis) in
+// either mode, it is an approval of the latest version: a person's, or the ancestor's approval a
+// basis opened the step on, which sets ApprovedVersion to the version the root registered
+// (OpenOnBasis), so this one rule reads both. Every other row in hash mode reads Dispatch's verdict
+// (dispatch://INFRA-6065, R2): the approval stands for a version at or above the latest, whatever
+// version it approved, so the row reads closed while a newer version owes its digest
+// (DigestOwed). A step pending on an ancestor's request is no OnBasis row, so in hash mode it
+// reads the verdict on the root's own document. It is the one statement of the rule, which
+// classify.DesignGateOpen and Store.PutGate's own write both call, and which every reader that
+// holds work on the gate reads; a reader that tells the standing reads ToldStanding.
 // internal/classify reads this package, so the rule lives here, where every reader can reach it.
 func GateOpen(gate DesignGate) bool {
+	if gate.Verdict == nil || gate.OnBasis() {
+		return approvedAtLatest(gate)
+	}
+	return gate.Verdict.Current && gate.Verdict.Version >= gate.LatestVersion
+}
+
+// approvedAtLatest is the version rule: the gate holds an approval of its latest version.
+func approvedAtLatest(gate DesignGate) bool {
 	return gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.LatestVersion
 }
 
-// RequiredSteps is the steps a root must hold an open gate at before its tree works: the steps
-// it is given, in their order, or the single step spec when it is given none. It is the one
-// statement of the rule, which classify.RequiredSteps calls; internal/classify reads this
-// package, so the rule lives here, where every reader can reach it. It takes no rows, so a
-// caller that holds a root's rows gives it the steps that tree is gated on (TreeSteps) rather
-// than the deployment's list.
-//
-// The empty list keeps its own hold. A deployment that gates no step asks no person to approve
-// anything, and its registration opens the gate at once; but the registration itself is still
-// what says the architect has written the spec, and a rule reading "every gated step is open"
-// would be true of a tree whose architect had registered nothing and would start it. So the
-// empty list requires the spec step's record, which the registration writes and opens in one act.
-func RequiredSteps(configured []DesignStep) []DesignStep {
-	if len(configured) == 0 {
-		return []DesignStep{DesignStepSpec}
+// DigestOwed is whether the gate's latest version owes Dispatch's digest: in hash mode, the
+// verdict is for a version below the latest, which is design_gates.digest_owed, the column the
+// database derives from the same two versions and no write sets. A row in version mode owes none.
+func DigestOwed(gate DesignGate) bool {
+	return gate.Verdict != nil && gate.Verdict.Version < gate.LatestVersion
+}
+
+// ToldStanding is whether the step reads open to the readers that tell the tree's standing,
+// rather than hold work on it: in hash mode the standing the daemon last told
+// (DesignGate.ToldOpen), which a version that owes its digest leaves as it was, so a fill window
+// tells nothing and shows no new word; in version mode, and on a row in hash mode that stores
+// none, GateOpen.
+func ToldStanding(gate DesignGate) bool {
+	if gate.Verdict != nil && gate.ToldOpen != nil {
+		return *gate.ToldOpen
 	}
-	return configured
+	return GateOpen(gate)
+}
+
+// ToldOpenAfter is the standing told (DesignGate.ToldOpen) that gate records after a move of it,
+// where told is the standing told before the move (ToldStanding of the row the move began from).
+// It is the one write rule of the told standing, which classify.ApplyGateFact applies after each
+// fact, and the workflow after each move it makes beside that function (a registration's basis
+// opened or pended, a basis closed, a pending wait opened or ended: gateRegistered and
+// putGateTold):
+//
+//   - In version mode it is nil, and the told standing is GateOpen.
+//   - Where no digest is owed it is GateOpen.
+//   - A step that stands open on a basis at its latest version (OnBasis) reads no verdict, so the
+//     digest the root's own document owes holds nothing of it: it is GateOpen, open, also while a
+//     digest is owed. So a basis that opens a step during a fill window is told at once, as the
+//     work it releases starts at once (dispatch://INFRA-6065, R3).
+//   - Otherwise a version owes its digest, which leaves the standing told as it was: told.
+//
+// A told standing that a basis gave is no person's, and stays on the row after that basis ends or
+// turns pending while a digest is owed, as the tree was told it: no rule reads it as a person's
+// approval holding the step, since OpenOnBasis and PendOnBasis read the person's own approval
+// (heldByPerson) rather than the standing told.
+func ToldOpenAfter(told bool, gate DesignGate) *bool {
+	switch {
+	case gate.Verdict == nil:
+		return nil
+	case !DigestOwed(gate), gate.OnBasis() && GateOpen(gate):
+		told = GateOpen(gate)
+	}
+	return &told
 }
 
 // TreeSteps is the steps one tree is gated on: the steps the deployment gates, in the order it
@@ -816,13 +1375,13 @@ func TakesStep(deployment []DesignStep, step DesignStep) bool {
 }
 
 // TreeGate is one tree's design gate as every rule over it reads it: the steps the deployment
-// gates (Steps, the empty list standing for the single step spec, RequiredSteps) and the row the
+// gates (Steps, the empty list standing for the single step spec, Required) and the row the
 // tree's root holds for each step its architect has registered (Rows, nil for a root that has
 // registered none). The gate is a list of steps and the work waits on all of them, so a rule
 // that used to read one row reads this instead and no reader can answer from one step where the
 // deployment gates three. The steps the work waits on are the ones the tree is gated on
 // (TreeSteps over Steps and Rows), which Open, EverOpened and OpenedAt all read in the one form
-// (required).
+// (Required).
 //
 // The zero value is the gate of a root with nothing registered, which is the answer a reader
 // wants for a tree the pass holds no gate row for: it is open at no step and has opened at none.
@@ -831,20 +1390,46 @@ type TreeGate struct {
 	Rows  map[DesignStep]DesignGate
 }
 
-// required is the steps the tree's work waits on: RequiredSteps over the steps the tree is gated
-// on (TreeSteps), so a criteria row its architect registered beside a deployment's spec holds the
-// tree in every rule of the gate alike.
-func (g TreeGate) required() []DesignStep {
-	return RequiredSteps(TreeSteps(g.Steps, g.Rows))
+// Required is the steps the tree's work waits on: the steps the tree is gated on (TreeSteps), so a
+// criteria row its architect registered beside a deployment's spec holds the tree in every rule of
+// the gate alike, or the single step spec where that list is empty. It is the one statement of the
+// rule, and every reader of the steps a tree's work waits on reads them here.
+//
+// The empty list keeps its own hold. A deployment that gates no step asks no person to approve
+// anything, and its registration opens the gate at once; but the registration itself is still
+// what says the architect has written the spec, and a rule reading "every gated step is open"
+// would be true of a tree whose architect had registered nothing and would start it. So the
+// empty list requires the spec step's record, which the registration writes and opens in one act.
+func (g TreeGate) Required() []DesignStep {
+	steps := TreeSteps(g.Steps, g.Rows)
+	if len(steps) == 0 {
+		return []DesignStep{DesignStepSpec}
+	}
+	return steps
 }
 
-// Open is whether the gate lets the tree's work run: a person's approval stands on the current
-// document version of every required step (GateOpen). A required step with no row holds the
-// work, as an unregistered gate always has, so a root with no row at all is held too. It is the
-// one rule for the question, which classify.DesignGatesOpen reads it through.
+// Open is whether the gate lets the tree's work run: an approval stands on the current document
+// version of every required step (GateOpen), a person's or the one a basis opened the step on. A
+// required step with no row holds the work, as an unregistered gate always has, so a root with no
+// row at all is held too. It is the one rule for the question, which classify.DesignGatesOpen
+// reads it through.
 func (g TreeGate) Open() bool {
-	for _, step := range g.required() {
-		if row, registered := g.Rows[step]; !registered || !GateOpen(row) {
+	return g.openBy(GateOpen)
+}
+
+// ToldOpen is Open over the standing each row last told (ToldStanding) rather than over
+// GateOpen: every step the tree's work waits on has a row, and each reads open as told. The
+// readers that tell or say the tree's standing read it: the first opening's baseline (workflow's
+// putGateTold) and the architect's start (workflow's ArchitectStartTask).
+func (g TreeGate) ToldOpen() bool {
+	return g.openBy(ToldStanding)
+}
+
+// openBy is whether every required step has a row and open reads each of those rows open, the
+// rule of Open and ToldOpen.
+func (g TreeGate) openBy(open func(DesignGate) bool) bool {
+	for _, step := range g.Required() {
+		if row, registered := g.Rows[step]; !registered || !open(row) {
 			return false
 		}
 	}
@@ -860,7 +1445,7 @@ func (g TreeGate) Open() bool {
 // before its architect registered its Verification document still reads as released; one
 // registered before the first opening holds this answer until a person approves it.
 func (g TreeGate) EverOpened() bool {
-	for _, step := range g.required() {
+	for _, step := range g.Required() {
 		if row, registered := g.Rows[step]; !registered || !row.EverOpened {
 			return false
 		}
@@ -869,20 +1454,23 @@ func (g TreeGate) EverOpened() bool {
 }
 
 // OpenedAt is when a root's work came back to it through its design gate: the moment the last of
-// its required steps was approved (DesignGate.ApprovedMark), zero for a gate that is not open.
-// It is the waiting line's ordering key for a root whose own first phase can start, merged on
-// the same time axis as an owed start row's creation and an answered root's answer. A step whose
-// approval carries no moment — one a registration read from Dispatch rather than from an event —
-// gives the zero time, which puts that root at the head of its part when it is the only step:
-// the line knows its work came back and not when, and the alternative, dropping it to the back
-// by rank, loses what it does know.
+// its required steps opened, zero for a gate that is not open. A step a person's approval opened
+// gives where Dispatch recorded that approval (DesignGate.ApprovedMark); a step a basis opened
+// gives the daemon's own time of the registration (GateBasis.RegisteredAt), never a zero time,
+// since the ancestor's approval is a place in another issue's event log. It is the waiting line's
+// ordering key for a root whose own first phase can start, merged on the same time axis as an
+// owed start row's creation and an answered root's answer. A step whose approval carries no
+// moment — one a registration read from Dispatch rather than from an event — gives the zero
+// time, which puts that root at the head of its part when it is the only step: the line knows
+// its work came back and not when, and the alternative, dropping it to the back by rank, loses
+// what it does know.
 func (g TreeGate) OpenedAt() time.Time {
 	if !g.Open() {
 		return time.Time{}
 	}
 	var at time.Time
-	for _, step := range g.required() {
-		at = later(at, g.Rows[step].ApprovedMark.At)
+	for _, step := range g.Required() {
+		at = later(at, g.Rows[step].openedAt())
 	}
 	return at
 }
@@ -910,16 +1498,17 @@ func later(a, b time.Time) time.Time {
 // design gate has never opened is its architect at work, so it waits on nothing and keeps its
 // row.
 //
-// Planning, implementing, testing, reviewing and retro each have a phase worker with work.
-// Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
-// no armed READY waiting on a person here any more. Admitted is work only for
+// Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
+// is the role of the deployment or of the issue's plan that the plan names for the step the
+// issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
 // worker, and its children do the work. Every other phase is a wait: a child at admitted,
-// accepting, held, awaiting_person, done.
+// accepting, held, awaiting_person, awaiting_children, done.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
-	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Retro:
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
 	case phase.Merging:
 		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
@@ -932,52 +1521,33 @@ func AtWork(issue Issue, gate TreeGate) bool {
 	}
 }
 
-// PhaseKeepsSlot is the one list of the phases that hold one of the cap's slots: admitted, where
-// a root's architect writes its design and a started child waits to be entered again;
-// awaiting_person; the four phases a step's worker runs besides the owner's acceptance —
-// planning, implementing, testing and reviewing; and held, which is reached here only where the
-// record names no earlier phase for the hold (StandsAt). Every other phase holds none: accepting,
-// retro and merging (in the default steps, the phases after the review), and done, which has
-// finished. A step after accepting whose phase keeps a slot waits for one again
-// (workflow.StartOrOwe).
-//
-// It is written as one list so that a later change adds or removes one entry and every reader of
-// the rule moves with it. Two read it, and a phase in one and not the other would be a deadlock:
-// the cap's own half (KeepsSlot) and the mark a start of a phase worker carries for the slot it
-// waits for (workflow.StartOrOwe), whose row the outbox holds unclaimable while the issue holds
-// no slot. InSlotlessPhase is the complement of the three working phases this refuses, for the
-// repair that must reach an issue holding no row.
-func PhaseKeepsSlot(at phase.Phase) bool {
-	switch at {
-	case phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
-		phase.Reviewing, phase.Held:
-		return true
-	default:
-		return false
-	}
-}
-
 // KeepsSlot is the phase half of the admission rule: an issue holds one of the cap's slots from
-// the moment the daemon starts it until it stands in accepting, retro or merging, which hold
-// none, or until it is done or Dispatch takes it out of the workflow (InWorkflow). Every other
-// phase keeps the row — admitted, awaiting_person, the four worker phases and a hold the record
-// names no phase for (PhaseKeepsSlot) — so an issue waiting for a person or for its review keeps
-// its place against the cap and wins none back from the line when the wait ends. A wait on
-// another issue is the one wait that is not read here: an issue the daemon has started that waits
-// on one gives its row back and stands in the line for one again, by the rule beside this
+// the moment the daemon starts it until it is done or Dispatch takes it out of the workflow
+// (InWorkflow), or until it stands somewhere that keeps none. Accepting, retro and merging keep
+// it only while the issue has a live binding (Issue.LiveSlotBinding), which the effective review
+// approval writes. Admitted, awaiting_person, the five worker phases (step among them) and a
+// hold the record names no phase for keep the row (SlotRule.KeepsSlotAt of MainRule), so an
+// issue waiting for a person or for its review keeps its place against the cap and wins none
+// back from the line when the wait ends. A parent in awaiting_children gives its row back while
+// its open children work under slots of their own, and a start of planning through reviewing,
+// or of step, that its return makes waits in the line for one again (workflow's
+// ReturnFromChildren). A parent held before its retro keeps none either: if it has a binding,
+// admission restores its slot only when its retro starts (workflow's StartHeldRetro). Any other
+// wait on another issue is not read here: an issue the daemon has started that waits on one
+// gives its row back and stands in the line for one again, by the rule beside this
 // (blockers.waitsOf, admit's releaseSlotsForWaits), save the roots that rule names as keepers.
-// That rule reads this one first, so an issue in accepting, retro or merging waits on nothing
-// there (blockers.waitsOf). The rule whole is "Admission and the `legion` label" in
+// That rule reads this one first and also excludes accepting, retro and merging, so an issue in
+// accepting, retro, merging or awaiting_children waits on nothing there
+// (blockers.waitsOf). The rule whole is "Admission and the `legion` label" in
 // docs/site/src/content/docs/legion/concepts.md.
 //
-// The cap bounds the work in progress, and an issue in accepting, retro or merging writes no more
-// of the change there: accepting, retro and merging run on no slot at all, so their starts are
-// claimable the moment they are written (workflow.StartOrOwe) and a tree's last phases count
-// against none of the issues that have a change still to write. Work the architect sends back
-// from accepting or from retro to implementing is at work again, so it takes a slot again, and
-// it waits for one among the issues whose work came back; so does a step after accepting whose
-// phase keeps a slot. A merged root stands in merging until the rest of its tree leaves the
-// workflow (workflow's closeMerged), and it stands there on no slot, as accepting and retro do.
+// The cap bounds the work in progress. After an effective approval, accepting, retro and merging
+// count against the cap. Work the architect sends back within the same task can start on the slot
+// it already holds. Without a binding, those past-review starts remain claimable the moment they
+// are written (workflow.StartOrOwe), and an issue sent back from one of those phases waits among
+// the issues whose work came back. The merge that moves its issue out of merging, into verifying
+// (workflow's closeMerged), ends the binding; its close waits there for its checks and for the
+// issues beneath it, and it waits there on no slot.
 //
 // Where the issue stands is StandsAt's reading and not the record's field alone, so an issue a
 // failed claim held keeps exactly the row the phase it was working keeps.
@@ -986,48 +1556,30 @@ func PhaseKeepsSlot(at phase.Phase) bool {
 // release (NeedsSlot, which admit's releaseSlots asks of every issue holding a row) and the
 // grant (admit's slotFor, which asks it of every candidate of the waiting line that holds no
 // row). Written apart, one pass could grant a row the next pass takes away, and the issue would
-// queue again for the slot it had just been given.
+// queue again for the slot it had just been given. Inside the pass both ask it of the pass's own
+// rule through its facts (LineFacts.KeepsSlot), so one rule answers both there too.
 //
 // Whether the issue is in the workflow at all is InWorkflow's one statement, which this reads
 // rather than writing a second copy of: the linger InWorkflow leaves out is read by no part of
 // the slot rule either, and NeedsSlot asks the tree's own terms beside this.
+//
+// It is the daemon's own rule's half (MainRule.KeepsSlot). The readers inside the admission pass,
+// the engine and the projection ask the rule they were given (LineFacts.KeepsSlot,
+// SlotRule.KeepsSlot). It is read outside any pass where the daemon's own rule is what is meant:
+// api's restartedIssue reads it of an issue a claim start restarts. The repository's comments
+// and two migration headers (20261109060737_drop_awaiting_slot_notice,
+// 20261110233602_past_review_starts_unmarked) refer to KeepsSlot by name, so the current rule
+// is documented here.
 func KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && PhaseKeepsSlot(StandsAt(issue))
-}
-
-// InSlotlessPhase says whether issue stands in a working phase that holds none of the cap's slots,
-// or is held from one (StandsAt): a phase of phase.Order that PhaseKeepsSlot refuses, which in
-// this release is accepting, retro or merging in every order a task's steps run in. It is
-// PhaseKeepsSlot read the other way round over the working phases, and it reads that list rather
-// than a copy of its own.
-//
-// It exists so that the list lives in this package alone. The repair of a worker with no task
-// (admit's resumeSlottedWorkers) must reach an issue standing in one of those phases, because
-// such an issue holds no row and the repair's own domain is the slot holders; and the `why` of an
-// issue at work in one of them is no answer (projection's atWorkInSlotlessPhase). Written there
-// as a list of their own, a phase added to or taken out of PhaseKeepsSlot would move the cap and
-// leave them behind, and the worker of that phase would be repaired by nothing. Read from here,
-// they move together.
-//
-// It is not Accepted, and the two must not be merged: Accepted names the two phases whose head,
-// the one the last step of the task passed, the daemon has accepted, which is the rule the
-// acceptance order is written over (its doc names them there and nowhere else), and leaves out a
-// parent held before its retro for its children; this one is the slot rule's complement and
-// counts accepting, and that parent, with them.
-func InSlotlessPhase(issue Issue) bool {
-	at := StandsAt(issue)
-	return slices.Contains(phase.Order, at) && !PhaseKeepsSlot(at)
+	return MainRule.KeepsSlot(issue)
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now: its tree is running — live,
 // with a root that does not linger after its close — and the issue keeps a slot where it stands
-// (KeepsSlot). An issue holds its admission slot while it stands in a phase that keeps one
-// (PhaseKeepsSlot), from the moment the daemon starts it until it is done or until it leaves
-// the workflow, except while it waits on another issue there (docs/site/src/content/docs/legion/concepts.md,
-// "Admission and the `legion` label"), so the cap counts the
-// issues the daemon has started whose change is still to write, rather than the ones a worker of
-// them is running this second. Nothing of a tree that has left the workflow works until its
-// re-admission runs it again, which is why the tree's own terms are here.
+// (KeepsSlot). An issue holds its admission slot while it stands where the rule keeps one
+// (SlotRule.KeepsSlotAt), including accepting, retro and merging only with a live binding.
+// Nothing of a tree that has left the workflow works until its re-admission runs it again,
+// which is why the tree's own terms are here.
 //
 // The Dispatch status KeepsSlot reads is asked because a person's park, close or icebox takes
 // the issue out of the workflow before anything moves its phase: the workflow's own leave
@@ -1035,18 +1587,22 @@ func InSlotlessPhase(issue Issue) bool {
 // otherwise count a parked root's slot against the cap for good.
 //
 // It is the one statement of the release of an issue that needs no slot at all, and the two
-// readers that must never disagree both call it: admission releases the slot of every issue it
-// answers false for (admit's releaseSlots), and the waiting line offers a returning issue a slot
-// only where it answers true (Waiting). The other release, of a started issue that goes on
+// readers that must never disagree both ask it, of the rule the pass's facts carry
+// (LineFacts.NeedsSlot): admission releases the slot of every issue it answers false for
+// (admit's releaseSlots), and the waiting line offers a returning issue a slot only where it
+// answers true (Waiting). The other release, of a started issue that goes on
 // working and waits on another issue, is not stated here: it is admit's releaseSlotsForWaits,
 // judged by blockers.waitsOf. This answers true of such an issue all the same, so the issue
 // keeps its place in the line while it holds no slot. root is the record of
 // the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
 // by no part of this: a gate open or closed changes neither whether the tree runs nor whether
-// the issue's phase keeps a row (KeepsSlot). The slot is accounting only: taking one away
+// the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
 // suspends no claim, moves no phase and writes no Dispatch status.
+//
+// It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the
+// reason KeepsSlot is (20261111214351_issue_released_for_wait's header names it).
 func NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && KeepsSlot(issue)
+	return MainRule.NeedsSlot(issue, root, live)
 }
 
 // CanWaitOnPerson says whether root may enter awaiting_person now: it is a root of a tree in the
@@ -1067,7 +1623,7 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 //
 // It is the one statement of the rule, and the two readers that must never disagree both call
 // it: the pass that starts a wait (workflow's decideAwait, rule 0) and the boot's catch-up of
-// the roots that pass can move (the daemon's catchesUp). A root this answers false for starts no
+// the roots that pass can move (CatchesUp). A root this answers false for starts no
 // wait on a person, so the boot need not read its Dispatch window either. gate is the root's own
 // design gate, the zero value for a root with no step of it registered.
 //
@@ -1079,33 +1635,61 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
 }
 
-// WaitingLineBand is where the line puts an issue whose work came back: in the band of the
-// priority it takes (PriorityOf), and within that band in its first part, oldest first (Waiting).
-// It states a placement, never a position: which place in the line that gives an issue depends on
-// what else waits. The texts that state the line's order carry this fragment word for word — the
+// CatchesUp says whether a boot's catch-up reads issue: a tree root, which the records it is read
+// from hold of the daemon's project alone, not lingering, and one of three things —
+//
+//   - a root in awaiting_person;
+//   - a root the boot's admission pass could move into it (workflow's ReconcileAwaiting) — at
+//     admitted, with a row of its own saying the daemon started it (slotted), its design gate
+//     never opened (CanWaitOnPerson, which is workflow's decideAwait's rule 0);
+//   - a root whose tree this boot's own step list opens and whose work that opening releases: one
+//     standing at admitted, whose first phase the waiting line offers a slot to (Waiting classes it
+//     LineFirstPhase, and workflow's StartFirstPhase runs it).
+//
+// gate is the root's own design gate under this boot's step list, the zero value for a root with
+// no step of it registered; slotted says the root holds an admission slot. A root in a phase of
+// its own tree is read by neither this nor ReconcileAwaiting: the phase's worker holds the work,
+// and the root's architect waits for it.
+//
+// The third case is broader than the trees a changed list actually releases, and nothing narrower
+// would do: a step dropped from gates.design before anything registered it leaves no row behind,
+// so no rule over the stored rows can tell that the list changed, and the boot reads its list
+// before the catch-up has applied anything. The daemon's boot holds every root this names out of
+// its admission pass until its catch-up has applied it.
+func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+		return false
+	}
+	if issue.Phase == phase.AwaitingPerson {
+		return true
+	}
+	if gate.Open() {
+		if issue.Phase == phase.Admitted {
+			return true
+		}
+	}
+	return CanWaitOnPerson(issue, gate, slotted)
+}
+
+// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
+// under either setting: in its band of Dispatch's decision (one of priority first's, or board
+// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
+// placement, never a position: which place it gives an issue depends on what else waits. The
+// texts that state the line's order carry this fragment word for word — the
 // daemon's own comments, the architect's skills and the operator's guides — and workflow's
 // TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
 // it. That test reads whether a file carries the words, never whether the sentence around them
 // is true, which is why it also bans, in every one of those files, the wording that claims a
 // position instead.
-const WaitingLineBand = "within its priority, among the issues whose work came back, oldest first"
+const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
-// Waiting is the line of issues that wait for an admission slot, in the order admission gives
-// them one. The cap counts the issues the daemon has started rather than the trees, so a child
-// waits in this line as a root does.
+// Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
+// not trees, so a child waits in this line as a root does. It returns work that came back in
+// the rule's order, then new starts in key order for determinism. RankLine applies Dispatch's
+// decision: it places both parts in bands and sets the order of the starting part within each band.
 //
-// Priority is the first key of the whole line: each entry stands in the band
-// of the priority that places it (PriorityOf: the issue's own Dispatch priority, else its tree
-// root's, else after P3), P0 first. Within one band the line keeps the order below, in two parts.
-// Priority orders the line only: it takes no slot back from running work. A LineWaitingOnIssue
-// entry is placed by its priority and passed over while its wait lasts, as before, and an entry
-// that already holds a slot is placed by its priority and promoted at its place, taking no slot.
-// The members of a re-admitted tree stand in no line until their root's promotion, so they wait
-// behind their root's band.
-//
-// First, by when their work came back, oldest first: the issues the daemon has already started
-// whose work has come back to them. Four kinds of record say that work came back, and each
-// gives the moment it did:
+// The returned part holds issues the daemon has already started whose work has come back to
+// them. Four kinds of record say that work came back, and each gives the moment it did:
 //
 //   - an issue that owes its worker a start and waits on nothing takes that row's own creation
 //     time and id (OwedStart), which is durable — the transition wrote the row in its own
@@ -1128,17 +1712,17 @@ const WaitingLineBand = "within its priority, among the issues whose work came b
 //     entry's own answer passes it over (LineEntry.Waits), the start it owes with it.
 //
 // Where a root has both an answer and an open gate, the later of the two is when its work came
-// back. The four are merged on the one time axis, and ties are broken by the owed row's id and
-// then the issue key. A limit on work in progress works by finishing started work first, so work
-// that was in progress goes before work that never started.
+// back. For oldest-first order, the four are merged on the one time axis, and ties are broken
+// by the owed row's id and then the issue key.
 //
-// Then, by the Dispatch rank of their tree's root (RankLess) and, within one root's rank, by
-// their own: the issues whose first phase can start and that hold no slot row. These are the
-// roots whose tree has not been opened — one that never ran, a re-admitted one and a handed-over
-// one — and the released children of a tree that already runs, standing at admitted under an
-// open design gate. Each takes its tree root's place in the board's order, so a started tree's
-// children go before the roots ranked below their root, and a root ranked above a tree is not
-// kept out by a tree that keeps filing children.
+// The starting part contains roots whose trees have not opened and released children of a
+// tree that runs, standing at admitted under an open design gate.
+//
+// The rule (LineFacts.Rule) puts returned work oldest first (LineReturnedOldestFirst) or
+// in board rank order (LineReturnedByRank). RankLine keeps that order within each band.
+// Dispatch decides the starting part's order. Which issues are in the line is the same under
+// either returned order, except where the rule's phases decide whether an issue needs a slot
+// (LineFacts.NeedsSlot).
 //
 // An unanswered awaiting root waits on the person rather than a slot, whatever Dispatch status it
 // currently shows, so it is not in the line until it is Answered. A root without the label waits
@@ -1184,24 +1768,22 @@ const WaitingLineBand = "within its priority, among the issues whose work came b
 // issue reads one word (C1). Four of its eighteen skips report nothing: three place the
 // candidate, and one passes over an issue released for a wait, which the first loop has placed
 // already (LineWaitingOnIssue), so such an issue stands in the line and in no held row. The
-// other fourteen report. Two of those fourteen are deferrals — a queued root the second loop may
-// place, and an answered root the first loop places — and a deferral reports a row the other
-// loop may then place: HeldList drops a row for a key the line names, so a deferral that is
-// placed costs one row and no wrong answer.
+// other fourteen report. Seven of those fourteen are the holds of the starting part, which one
+// function reads (firstPhaseStartsNow) and one site reports. Two of the fourteen are deferrals —
+// a queued root the second loop may place, and an answered root the first loop places — and a
+// deferral reports a row the other loop may then place: HeldList drops a row for a key the line
+// names, so a deferral that is placed costs one row and no wrong answer.
 func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {
 	slotted := make(map[string]struct{}, len(slots))
 	for _, slot := range slots {
 		slotted[slot.Issue] = struct{}{}
 	}
-	byKey := make(map[string]Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
 	// The parent chain is walked over the records above these as well (chainOf): a parent
 	// already done is no part of the live read, and a walk that stopped at it would hide every
 	// issue above it, so the line would offer a slot to a child the acceptance rules hold
-	// (AcceptedAncestor).
-	chain := chainOf(byKey, facts.Parents)
+	// (AcceptedAncestor). It is the pass's one chain (passChain), through passOver.
+	pass := passOver(issues, facts)
+	byKey, chain := pass.own(), pass.chain()
 	queued := queuedRoots(issues, facts)
 	live := liveRoots(issues, facts, queued)
 	queuedKeys := make(map[string]struct{}, len(queued))
@@ -1231,17 +1813,6 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	hold := func(issue Issue) {
 		reason, heldBy := HeldReasonOf(issue, heldFacts)
 		heldRows = append(heldRows, HeldIssue{Issue: issue.Key, Reason: reason, HeldBy: heldBy})
-	}
-
-	// The tree of a candidate must be live and must not linger, and the root must be recorded:
-	// the whole line is work the daemon is about to start, and a tree that has left runs nothing.
-	runs := func(issue Issue) bool {
-		root, recorded := byKey[issue.Tree]
-		if !recorded || root.Lingers() {
-			return false
-		}
-		_, running := live[issue.Tree]
-		return running
 	}
 
 	type timed struct {
@@ -1284,14 +1855,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		// The issue must need a slot where it stands (NeedsSlot), the same question the release
-		// of one asks, so that no issue the release would free is offered one here: an issue
-		// that owes a start its phase has moved past — a run that ended before its slot came,
-		// whose row the repair pass finishes (admit's finishFencedStarts) — waits for nothing
-		// and must not take a slot from an issue that does.
+		// The issue must need a slot where it stands (NeedsSlot, under the facts' own rule:
+		// LineFacts.NeedsSlot), the same question the release of one asks, so that no issue the
+		// release would free is offered one here: an issue that owes a start its phase has moved
+		// past — a run that ended before its slot came, whose row the repair pass finishes
+		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
+		// that does.
 		root, recorded := byKey[issue.Tree]
 		_, running := live[issue.Tree]
-		if !recorded || !NeedsSlot(issue, root, running) {
+		if !recorded || !facts.NeedsSlot(issue, root, running) {
 			hold(issue)
 			continue
 		}
@@ -1376,68 +1948,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		if _, waits := releasedForWait[issue.Key]; waits {
 			continue
 		}
-		if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) {
-			hold(issue)
-			continue
-		}
-		// A member of a tree whose root waits for its promotion takes no first phase before that
-		// promotion opens the tree (inUnopenedTree). Such a root's gate is shut, and the gate's own
-		// skip below holds the member, but in two cases: a re-admitted root whose tree has no
-		// lifecycle open under the workflow, whose gate says nothing until its promotion (ran), and
-		// a root another tree handed over with an open gate (dispatch://INFRA-5471). A root whose
-		// label a person took off while its re-admission still owes its members their return takes
-		// no first phase of its own either: nothing hands its tree to the daemon, so the admission
-		// pass brings no member back (record.MembersReturnOwed), and a first phase would start its
-		// work ahead of them. A marked root that is still handed over is not held here: the pass
-		// brings its members back before the line is judged, and a root that pass passes over for
-		// the promotion's hold (admit's heldKeys) is offered its first phase here and stopped by
-		// the promotion loop through the same hold, so the candidates behind it keep waiting.
-		if _, waitingAsRoot := queuedKeys[issue.Key]; waitingAsRoot || !runs(issue) || inUnopenedTree(issue) ||
-			(issue.MembersOwed && !issue.HandedOver) {
-			hold(issue)
-			continue
-		}
-		// A root that handed work to a person starts nothing of its tree while it waits: its
-		// members start with its resume (admit's promotion of the answered root).
-		if root := byKey[issue.Tree]; root.AwaitingPerson() {
+		// The starting part's holds are one function's (firstPhaseStartsNow), which reads each
+		// of them over the pass's own facts. Each hold it reads is a skip that reports its row
+		// here.
+		_, waitingAsRoot := queuedKeys[issue.Key]
+		if !firstPhaseStartsNow(issue, waitingAsRoot, unopened, heldFacts) {
 			hold(issue)
 			continue
 		}
 		gate := facts.Gates[issue.Tree]
-		if !gate.Open() {
-			hold(issue)
-			continue
-		}
-		// A child an unfinished Dispatch issue holds where it stands waits for that issue, not
-		// for a slot: offered one here it would take it from an issue that can work, and its own
-		// first phase would start on work its blocker has still to land. The architect above it is
-		// told when it starts, and the state names it under admission.blocked meanwhile.
-		if _, blocked := facts.Held[issue.Key]; blocked {
-			hold(issue)
-			continue
-		}
-		// A parent whose own Dispatch children are still open does its work after theirs
-		// (LineFacts.ChildWaits): offered a slot here it would build beside the children whose
-		// merges its own head is meant to carry. The architect that owns it is told once per issue
-		// and run of its tree when the wait begins (admit's tellChildrenFirst): the root's own
-		// architect for a root, and for a child the architect above it, since the child's own
-		// starts only with that first phase. A person's todo on a child that ran or was held starts
-		// and stops nothing (workflow's ReenterChild), so its own architect, if it held its role,
-		// still holds it and is told. The state names it under admission.blocked meanwhile.
-		if _, waits := facts.ChildWaits[issue.Key]; waits {
-			hold(issue)
-			continue
-		}
-		// An issue beneath an ancestor the daemon has already accepted waits while that ancestor
-		// stands in retro or merging (HeldUnderAccepted): starting it would let the ancestor merge work its own
-		// head does not carry. A person's move of such an issue to todo records it here at
-		// admitted and leaves it here; the architect is told why when it enters. The chain is
-		// walked over the records above this pass's own as well, so that a parent already done
-		// does not hide the merging issue above it.
-		if HeldUnderAccepted(issue, chain) {
-			hold(issue)
-			continue
-		}
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		// A tree's own root has held a slot since its architect began the design (KeepsSlot).
@@ -1449,17 +1968,31 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// waits on neither and holds the row of its run: its first phase is work coming back,
 		// so it stands in the first part at the moment the gate opened (TreeGate.OpenedAt), and
 		// its promotion takes no second slot. A child of the tree holds none until the daemon
-		// starts it, so its first phase is new work and waits in the second part by its tree
-		// root's rank; a child the daemon started and a person set back to todo stands here
-		// holding the row of that run, and its promotion takes no second one either.
+		// starts it, so its first phase is new work and waits in the second part. A child the
+		// daemon started and a person set back to todo stands here holding the row of that run,
+		// and its promotion takes no second one either.
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
 			continue
 		}
 		starting = append(starting, entry)
 	}
+	// byRank compares returned work for LineReturnedByRank: by the board rank of the tree root
+	// first, then by the issue's own rank within its tree.
+	byRank := func(left, right Issue) bool {
+		if left.Tree != right.Tree {
+			return RankLess(byKey[left.Tree], byKey[right.Tree])
+		}
+		return RankLess(left, right)
+	}
+	// Even when the rule orders returned work by board rank, LineEntry.Since records when
+	// the work came back. The daemon's own rule places returned work oldest first.
+	returnedByRank := facts.Rule.OrMain().Order == LineReturnedByRank
 	sort.Slice(returned, func(i, j int) bool {
 		left, right := returned[i], returned[j]
+		if returnedByRank {
+			return byRank(left.entry.Issue, right.entry.Issue)
+		}
 		if !left.at.Equal(right.at) {
 			return left.at.Before(right.at)
 		}
@@ -1469,48 +2002,95 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		return left.entry.Issue.Key < right.entry.Issue.Key
 	})
 	sort.Slice(starting, func(i, j int) bool {
-		left, right := starting[i].Issue, starting[j].Issue
-		// A root of its own tree compares by its own rank, which is its tree root's; a child
-		// takes its tree root's place in the board's order and then its own.
-		if left.Tree != right.Tree {
-			return RankLess(byKey[left.Tree], byKey[right.Tree])
-		}
-		return RankLess(left, right)
+		return starting[i].Issue.Key < starting[j].Issue.Key
 	})
 
-	// Each entry's part is the slice it ended in, set here rather than where the entry was
-	// built, so that a loop added above cannot leave an entry with no part at all: an entry at
-	// LinePart(0) would be served no sentence and no `why` and nothing would say so
-	// (projection's waitingLineReason). The moment that placed a returned entry is the sort key
-	// itself, taken from the timed value rather than read a second time from the records
-	// (LineEntry.Since); and the rank that placed a starting entry is its tree root's, which the
-	// sort above read the same record for.
-	//
-	// Priority is the first key of the whole line: each entry stands in
-	// the band of the priority that places it (PriorityOf: its own, else its tree root's, else
-	// after P3), and within one band the returned part comes first, oldest first, and then the
-	// starting part by its tree root's rank and then its own, the order each part was just
-	// sorted into. So the two parts are laid out one after the other and sorted again by band
-	// alone, stably, which keeps that order within each band; an entry's place within its part
-	// counts within its band and part, read off that final order.
+	// Set each entry's part from the slice it ended in, so no entry lacks a part or a waiting
+	// reason. The returned part is in the rule's order, with Since taken from the timed value.
+	// The starting part is in key order for Dispatch's decision to place. RankLine assigns the
+	// bands and positions within each part.
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {
 		entry := waiting.entry
-		entry.Part, entry.Since, entry.Priority = PartReturned, waiting.at, PriorityOf(entry.Issue, byKey[entry.Issue.Tree])
+		entry.Part, entry.Since = PartReturned, waiting.at
 		line = append(line, entry)
 	}
 	for _, entry := range starting {
-		entry.Part, entry.RootRank, entry.Priority = PartStarting, byKey[entry.Issue.Tree].Rank, PriorityOf(entry.Issue, byKey[entry.Issue.Tree])
+		entry.Part = PartStarting
 		line = append(line, entry)
 	}
-	sort.SliceStable(line, func(i, j int) bool { return line[i].Priority.band() < line[j].Priority.band() })
-	for i := range line {
-		line[i].PartPlace = 1
-		if i > 0 && line[i-1].Priority == line[i].Priority && line[i-1].Part == line[i].Part {
-			line[i].PartPlace = line[i-1].PartPlace + 1
-		}
-	}
 	return line, heldRows
+}
+
+// firstPhaseStartsNow says whether issue's first phase may start now, by the facts of the pass
+// that builds the waiting line (line, as Waiting builds them over its issues): every hold of the
+// line's starting part, read in Waiting's order. queued says whether issue is a root that waits
+// for its tree to be opened (QueuedRoot over its tree's lifecycle and its own gate), which its
+// promotion starts and not this branch. unopened is Waiting's set of the queued roots whose
+// promotion has still to open their tree (AwaitsPromotion), by key. It is the one statement of
+// those holds: Waiting reads it of each issue it may offer a first phase.
+//
+// The issue must stand where its first phase can start — at admitted, waiting on no person and
+// in the workflow by its status — and its tree must run: its root recorded among the pass's
+// issues, not lingering, and live, since the line is work the daemon is about to start and a
+// tree that has left runs nothing. A root that handed work to a person starts nothing of its tree
+// while it waits: its members start with its resume (admit's promotion of the answered root). The
+// tree's design gate must stand open.
+//
+// A member of a tree whose root waits for its promotion takes no first phase before that
+// promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
+// hold holds the member, but in three cases: a re-admitted root whose tree has no lifecycle open
+// under the workflow and a root on the next change a request started, which keeps the gate its
+// generation before opened (D17), whose gates say nothing until their promotion (ran), and a root
+// another tree handed over with an open gate. A root whose label a person took off while its
+// members are still owed their return takes no first phase of its own either: nothing hands its
+// tree to the daemon, so the admission pass brings no member back (MembersReturnOwed), and a first
+// phase would start its work ahead of them. A marked root that is still handed over is not held
+// here: the pass brings its members back before the line is judged, and a root that pass passes
+// over for the promotion's hold (admit's heldKeys) is offered its first phase here and stopped by
+// the promotion loop through the same hold, so the candidates behind it keep waiting.
+//
+// A child an unfinished Dispatch issue holds where it stands (LineFacts.Held) waits for that
+// issue, not for a slot: offered one it would take it from an issue that can work, and its own
+// first phase would start on work its blocker has still to land. The architect above it is told
+// when it starts, and the state names it under admission.blocked meanwhile.
+//
+// A parent whose own Dispatch children are still open does its work after theirs
+// (LineFacts.ChildWaits): offered a slot it would build beside the children whose merges its own
+// head is meant to carry. The architect that owns it is told once per issue and run of its tree
+// when the wait begins (admit's tellChildrenFirst): the root's own architect for a root, and for
+// a child the architect above it, since the child's own starts only with that first phase. A
+// person's todo on a child that ran or was held starts and stops nothing (workflow's
+// ReenterChild), so its own architect, if it held its role, still holds it and is told. The state
+// names it under admission.blocked meanwhile.
+//
+// An issue beneath an ancestor the daemon has already accepted waits while that ancestor stands
+// in retro or merging (HeldUnderAccepted): starting it would let the ancestor merge work its own
+// head does not carry. A person's move of such an issue to todo records it at admitted and leaves
+// it there; the architect is told why when it enters. The chain is walked over the records above
+// the pass's own as well (HeldFacts.Chain), so that a parent already done does not hide the
+// merging issue above it.
+func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {
+	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
+		return false
+	}
+	root, recorded := line.ByKey[issue.Tree]
+	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+		return false
+	}
+	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
+		return false
+	}
+	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+		return false
+	}
+	if _, blocked := line.Facts.Held[issue.Key]; blocked {
+		return false
+	}
+	if _, waits := line.Facts.ChildWaits[issue.Key]; waits {
+		return false
+	}
+	return !HeldUnderAccepted(issue, line.Chain)
 }
 
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the
@@ -1551,13 +2131,18 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // The tree's lifecycle does not answer this alone, though it is what says the tree is live
 // (liveRoots): a lifecycle that stands open says the tree once opened, not that this generation
 // of the root is running, and a root whose tree ran and ended queues again with that row still
-// standing until its cleanup confirms. It is read in one case only, which ran states: a
-// re-admitted root whose members are still owed their return. The slot does not answer it
+// standing until its cleanup confirms. It is read in one case only, which ran states: a root
+// whose members are still owed their return. The slot does not answer it
 // either: a root arriving from another tree in a phase that keeps a slot may carry the row it
 // held there while the tree of its own has still to be opened, which Waiting's queued-root loop
 // states at the skip it guards.
+//
+// A root whose request for new work waits for its merge read (Issue.MergeReadWaits) is no queued
+// root either: its record stands at done with the status todo, which the read's apply keys on, and
+// a promotion would open its tree at done on nothing. The read's answer or a person's confirmation
+// places it first (D17).
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
@@ -1571,15 +2156,25 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // while its architect revises the design and its own first phase waits in the line as a member
 // of its tree (LineFirstPhase).
 // A re-admission clears the gate with the rest of the generation, so a tree Legion takes back
-// queues again as a root that never ran, which is what it is.
+// queues again as a root that never ran, which is what it is. A next change keeps the gate (D17),
+// which the paragraph below answers for.
 //
-// The gate says nothing of a root whose re-admission still owes its members their return
-// (Issue.MembersOwed) while its tree's lifecycle is not open under the workflow: its cleanup
-// reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a tree has
-// nothing open to run in, and only the promotion opens its next epoch, so the root stays queued
-// whatever its gate says, and that promotion brings the members back (dispatch://INFRA-5471). A
-// re-admission inside the linger finds the lifecycle open, and the gate's opening makes that tree
-// run at once (MembersReturnOwed).
+// The gate says nothing of a root whose members are still owed their return (Issue.MembersOwed)
+// in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
+// tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
+// (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
+// cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
+// tree has nothing open to run in, and only the promotion opens its next epoch.
+// The other is a root on the next change a request started (OnNextChange,
+// admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
+// ends any), whatever its lifecycle says. That change keeps the gate the generation before it
+// opened, so the gate says nothing of the change's own generation. A request inside the linger,
+// or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
+// and the root's architect suspended by the linger. Read as running, the tree would start the
+// root's first phase and never that architect: only the promotion starts it
+// (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
+// and the opening of the gate it cleared is its new generation's own, so that opening makes the
+// tree run at once (MembersReturnOwed).
 //
 // The one record that carries a run and has still to run here is a root that has just arrived
 // from another tree with the phase it ran there (Issue.HandedOverFrom): that run belonged to the
@@ -1591,7 +2186,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && !lifecycle.OpenUnderWorkflow())
+	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 
@@ -1804,4 +2399,24 @@ func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struc
 		}
 	}
 	return live
+}
+
+// OwnSlots is the slots among slots whose issue is one of issues, in slots' order: the project's
+// own slots, where issues are the project's records. The slots table is shared by every project's
+// daemon, and a slot's index is unique across it (0004_record), so admission chooses the next index
+// over every slot while its cap counts this project's alone, and the admission block's `active`
+// names this project's alone. Every issue of the project that holds a slot is among its live
+// records (Store.LiveIssues), a done one included, so the live records find every one of them.
+func OwnSlots(issues []Issue, slots []Slot) []Slot {
+	known := make(map[string]struct{}, len(issues))
+	for _, issue := range issues {
+		known[issue.Key] = struct{}{}
+	}
+	own := make([]Slot, 0, len(slots))
+	for _, slot := range slots {
+		if _, ok := known[slot.Issue]; ok {
+			own = append(own, slot)
+		}
+	}
+	return own
 }

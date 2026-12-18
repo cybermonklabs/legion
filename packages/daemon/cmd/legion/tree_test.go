@@ -54,7 +54,7 @@ func treeOf(root *cobra.Command) string {
 // after the walk is a full invocation against a test double, with its exit code and effect.
 func TestLegionTreeGolden(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
-	got := treeOf(newRoot(io.Discard, io.Discard))
+	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
 	if *updateTree {
 		if err := os.WriteFile(treeGolden, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
@@ -106,7 +106,7 @@ func TestLegionTreeGolden(t *testing.T) {
 	t.Run("issue status sets the status through the daemon", func(t *testing.T) {
 		daemon := newControllerDaemon(t)
 		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port))
+		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port), "--sequence", "3")
 		if code != 0 {
 			t.Fatalf("legion issue status DEMO-1 todo = %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
@@ -118,7 +118,7 @@ func TestLegionTreeGolden(t *testing.T) {
 		daemon := newControllerDaemon(t)
 		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port))
-		if code != 2 || stdout != "" || !strings.Contains(stderr, `"legion issue status DEMO-1 todo"`) {
+		if code != 2 || stdout != "" || !strings.Contains(stderr, `"legion issue status DEMO-1 todo --sequence <n>"`) {
 			t.Fatalf("legion status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 naming legion issue status", code, stdout, stderr)
 		}
 		if requests := daemon.requests(); len(requests) != 0 {
@@ -126,7 +126,7 @@ func TestLegionTreeGolden(t *testing.T) {
 		}
 	})
 	t.Run("a mutant that keeps config-reference at the top fails the walk", func(t *testing.T) {
-		mutant := newRoot(io.Discard, io.Discard)
+		mutant := newRoot(io.Discard, io.Discard, processWorkspace())
 		moved := newConfigReferenceCommand(io.Discard, io.Discard)
 		moved.Use = "config-reference --json"
 		mutant.AddCommand(moved)

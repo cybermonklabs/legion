@@ -6,10 +6,13 @@
     "title": "Alpha",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "U",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -25,15 +28,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.396232Z",
-    "updated_at": "2026-11-22T19:19:22.396232Z",
+    "created_at": "2026-12-12T20:52:13.080276Z",
+    "updated_at": "2026-12-12T20:52:13.080276Z",
     "closed_at": null,
-    "primary_artifact_id": "e6007394-c022-4eab-9c62-5452747b6efa",
+    "primary_artifact_id": "b524038a-77ca-4bac-a997-bd415ab58bd0",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -48,6 +52,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        2
+      ]
     }
   },
   "bravo": {
@@ -57,10 +68,13 @@
     "title": "Bravo",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "V",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -76,15 +90,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.418083Z",
-    "updated_at": "2026-11-22T19:19:22.418083Z",
+    "created_at": "2026-12-12T20:52:13.113679Z",
+    "updated_at": "2026-12-12T20:52:13.113679Z",
     "closed_at": null,
-    "primary_artifact_id": "4da81fc1-41ac-43fb-a42a-75425fbd8b2c",
+    "primary_artifact_id": "0483d177-e788-4c3c-ab1d-90377451a29a",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -99,6 +114,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        4
+      ]
     }
   },
   "charlie": {
@@ -108,10 +130,13 @@
     "title": "Charlie",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "W",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -127,15 +152,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.435755Z",
-    "updated_at": "2026-11-22T19:19:22.435755Z",
+    "created_at": "2026-12-12T20:52:13.146069Z",
+    "updated_at": "2026-12-12T20:52:13.146069Z",
     "closed_at": null,
-    "primary_artifact_id": "002313c6-65bd-4c9e-b409-7ca74865b210",
+    "primary_artifact_id": "610a42ed-1c67-4bcb-a41b-56f41a249b60",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -150,6 +176,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        6
+      ]
     }
   },
   "delta": {
@@ -159,10 +192,13 @@
     "title": "Delta",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "X",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -178,15 +214,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.452661Z",
-    "updated_at": "2026-11-22T19:19:22.452661Z",
+    "created_at": "2026-12-12T20:52:13.175618Z",
+    "updated_at": "2026-12-12T20:52:13.175618Z",
     "closed_at": null,
-    "primary_artifact_id": "957db377-f98e-445f-b818-ff0cc53caf34",
+    "primary_artifact_id": "de0639ef-e19e-4acd-a637-b9e9653ccf23",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -201,6 +238,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        8
+      ]
     }
   },
   "echo": {
@@ -210,10 +254,13 @@
     "title": "Echo",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "Y",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -229,15 +276,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.470503Z",
-    "updated_at": "2026-11-22T19:19:22.470503Z",
+    "created_at": "2026-12-12T20:52:13.20308Z",
+    "updated_at": "2026-12-12T20:52:13.20308Z",
     "closed_at": null,
-    "primary_artifact_id": "c6e6cf5c-6c3c-4b2c-9997-3ab3c0fcfd23",
+    "primary_artifact_id": "87113ae8-e160-4b5a-8820-d12df4a41ec3",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -252,6 +300,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        10
+      ]
     }
   },
   "foxtrot": {
@@ -261,10 +316,13 @@
     "title": "Foxtrot",
     "status": "triage",
     "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
     "rank": "Z",
     "labels": [],
     "parent": null,
     "blocked_by": [],
+    "needs": [],
     "advances": [],
     "advances_revision": 0,
     "assignee": "alice",
@@ -280,15 +338,16 @@
     "route": null,
     "repo": null,
     "resolved_repo": null,
+    "due_date": null,
     "created_by": {
       "kind": "user",
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-11-22T19:19:22.487046Z",
-    "updated_at": "2026-11-22T19:19:22.487046Z",
+    "created_at": "2026-12-12T20:52:13.232839Z",
+    "updated_at": "2026-12-12T20:52:13.232839Z",
     "closed_at": null,
-    "primary_artifact_id": "ebba77b4-efc1-4f68-9a3f-8b3f0508e51e",
+    "primary_artifact_id": "72f9bf46-13cf-41a1-8397-ab0ac0f65270",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -303,6 +362,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        12
+      ]
     }
   }
 }

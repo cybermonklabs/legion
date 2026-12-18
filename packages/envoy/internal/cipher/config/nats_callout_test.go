@@ -4,14 +4,18 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
 // natsSeeds writes a user, an account and a curve seed to files of the test's own and returns
@@ -87,12 +91,19 @@ func TestNATSCalloutSettings(t *testing.T) {
 		}
 		want := NATSCallout{
 			URLs: []string{"nats://hub-a:4222", "nats://hub-b:4222"}, SeedFile: user, IssuerSeedFile: account, XKeySeedFile: curve,
-			K8sAudience: "envoy-nats", GoogleAudience: "envoy-nats-google", Account: GlobalNATSAccount,
+			Account: GlobalNATSAccount,
+		}
+		// The two audiences are each their provider's own setting now (boot.ConfigOf), and the
+		// broker's NATSCallout holds neither.
+		if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); pods.NATSAudience != "envoy-nats" {
+			t.Errorf("the pod provider's NATS audience = %q, want envoy-nats", pods.NATSAudience)
+		}
+		if machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind); machines.NATSAudience != "envoy-nats-google" {
+			t.Errorf("the google provider's NATS audience = %q, want envoy-nats-google", machines.NATSAudience)
 		}
 		if !cfg.NATS.Enabled() || strings.Join(cfg.NATS.URLs, " ") != strings.Join(want.URLs, " ") ||
 			cfg.NATS.SeedFile != want.SeedFile || cfg.NATS.IssuerSeedFile != want.IssuerSeedFile || cfg.NATS.XKeySeedFile != want.XKeySeedFile ||
-			entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.K8sAudience != want.K8sAudience || cfg.NATS.GoogleAudience != want.GoogleAudience ||
-			cfg.NATS.Account != want.Account {
+			entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.Account != want.Account {
 			t.Fatalf("read %+v, want %+v with the services %s", cfg.NATS, want, e["BROKER_NATS_SERVICES"])
 		}
 	})
@@ -128,6 +139,20 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("an environment naming only edge-listener services configured %+v, want them read and no service", cfg.NATS)
 		}
 	})
+	// The cluster issuer a Kubernetes edge listener needs is BROKER_K8S_OIDC_ISSUER in either form:
+	// named entries do as well as one URL, and the edge listener's entry names its own among them,
+	// which the broker's API reads it with.
+	t.Run("a Kubernetes edge listener beside named cluster issuers", func(t *testing.T) {
+		e := namedIssuersEnv()
+		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener=" + secondIssuer.Name
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edges := cfg.NATS.EdgeListeners(); len(edges) != 1 || !slices.Equal(edges[0].Issuers, []string{secondIssuer.Name}) {
+			t.Fatalf("an edge listener naming the issuer %s read as %+v, want that issuer alone", secondIssuer.Name, edges)
+		}
+	})
 	// An edge listener is a caller of the broker's API, so its entry needs the issuer whose
 	// identity token its account presents, as a BROKER_API_ACCOUNTS entry of the same kind does.
 	// A Google entry is a Google caller: it alone lets BROKER_GOOGLE_OIDC_AUDIENCE be set, and it
@@ -140,8 +165,9 @@ func TestNATSCalloutSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.GoogleOIDCAudience != e["BROKER_GOOGLE_OIDC_AUDIENCE"] || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.Enabled() {
-			t.Fatalf("a Google edge listener with its audience configured audience %q and %+v", cfg.GoogleOIDCAudience, cfg.NATS)
+		machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
+		if machines.Audience != e["BROKER_GOOGLE_OIDC_AUDIENCE"] || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.Enabled() {
+			t.Fatalf("a Google edge listener with its audience configured audience %q and %+v", machines.Audience, cfg.NATS)
 		}
 	})
 	for name, row := range map[string]struct {
@@ -284,13 +310,14 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// A hub URL that carries user info is refused at load, by its place in the list and never its
-	// text: the service connects as the user its seed names, so user info is a credential it does
-	// not use, and the broker writes the URLs into its start line and the service's connect error.
-	// nats.go dials an entry with no scheme as nats://<entry> (nats.go, parseServerURL), so such an
-	// entry is read the same way, and an entry that does not parse as a URL, whose parse error
-	// would quote it whole, is refused too. Each URL is built from a random secret of this run, so
-	// no credential-shaped URL is written in the source, and the refusal must hold none of it.
+	// A hub URL that carries user info, a query or a fragment is refused at load, by its place in
+	// the list and never its text: the service connects as the user its seed names, so user info is
+	// a credential it does not use, a query or a fragment is where a token can be put, and the
+	// broker writes the URLs into its start line and the service's connect error. nats.go dials an
+	// entry with no scheme as nats://<entry> (nats.go, parseServerURL), so such an entry is read the
+	// same way, and an entry that does not parse as a URL, whose parse error would quote it whole,
+	// is refused too. Each URL is built from a random secret of this run, so no credential-shaped
+	// URL is written in the source, and the refusal must hold none of it.
 	secret := rand.Text()
 	userAndPassword := (&url.URL{Scheme: "nats", User: url.UserPassword("svc", secret), Host: "hub-b:4222"}).String()
 	for _, row := range []struct{ name, urls, names string }{
@@ -298,6 +325,11 @@ func TestNATSCalloutSettings(t *testing.T) {
 		{"a token as the user", (&url.URL{Scheme: "nats", User: url.User(secret), Host: "hub-a:4222"}).String(), "BROKER_NATS_URLS entry 1"},
 		{"user info with no scheme", strings.TrimPrefix(userAndPassword, "nats://"), "BROKER_NATS_URLS entry 1"},
 		{"no URL at all", strings.Replace(userAndPassword, secret, secret+"%zz", 1), "BROKER_NATS_URLS entry 1"},
+		// A token holding a "/" written as the user: url.Parse reads its head as the host and the
+		// "@" in the path, so no user info is parsed and the "@" is what is refused.
+		{"a token holding a / as the user", "nats://hub-a:4222, nats://" + secret + "/rest@hub-b:4222", "BROKER_NATS_URLS entry 2 carries user info"},
+		{"a token in its query", "nats://hub-a:4222?token=" + secret, "BROKER_NATS_URLS entry 1 carries a query or a fragment"},
+		{"a token in its fragment", "nats://hub-a:4222#" + secret, "BROKER_NATS_URLS entry 1 carries a query or a fragment"},
 	} {
 		t.Run("a hub URL with "+row.name, func(t *testing.T) {
 			e := full()

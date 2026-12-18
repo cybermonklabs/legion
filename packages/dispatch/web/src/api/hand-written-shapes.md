@@ -1,10 +1,13 @@
 # The shapes under `web/src/api` and `e2e` that are still written by hand
 
 The Dispatch HTTP API's request and response shapes are generated: `envoy-dispatch openapi`
-reflects the Go route table and the Go types each row takes and answers into
-`packages/contracts/schemas/dispatch-openapi.json`, and every `bun install` renders that into
-`packages/contracts/src/dispatch-api.generated.ts` (`bun run gen:api` in packages/contracts does
-it again), which `@legion/contracts` re-exports (dispatch://INFRA-1406).
+reflects the Go route table and the Go types each row takes and answers into one committed file
+per path and component under `packages/contracts/schemas/dispatch-openapi/`.
+The default developer root postinstall assembles the ignored document and renders
+`packages/contracts/src/dispatch-api.generated.ts`; CI's `--ignore-scripts` installs use explicit
+producers before typechecks. `bun run gen:api` in packages/contracts refreshes it for a direct
+`tsc` run or an editor. `@legion/contracts` re-exports it with `export type *`, so bundles and
+Bun execution do not load the module.
 
 So a request or response shape written by hand here is a finding. This file is the list of what
 is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather
@@ -117,7 +120,7 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   entry here that is a wire shape rather than a helper. `writeAmbiguousID` (`id_prefix.go`)
   answers 409 with `{error, code, candidates}` when an id written as a prefix names two items or
   more, and it is written from the **prefix layer that wraps every route taking an id**, not
-  from one route's handler — so no `routeShapes` entry owns it, nothing names it among a route's
+  from one route's handler — so no route's `Shape` owns it, nothing names it among a route's
   `Refusals`, and the emitter has no route to attach it to. The dashboard reads it from this
   hand-written type, and `scripts/gen-go.ts` renders the code into Go. Giving it a Go type and
   attaching it to the `Refusals` of every route that takes an id would generate it; that is a
@@ -141,5 +144,5 @@ out of scope. The error **bodies** are generated, the six refusals richer than `
 included.
 
 Headers are not in the document either — `Idempotency-Key`, `Dispatch-Login`,
-`Idempotency-Replayed`, `Retry-After`, `If-None-Match`. They are the client's rules about how a
-request is sent, and they live in the transport above.
+`Idempotency-Replayed`, `Retry-After`, `If-None-Match`, `If-Match`, `ETag`. They are the client's
+rules about how a request is sent, and they live in the transport above.

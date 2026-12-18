@@ -152,9 +152,12 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 // one that holds the giving up itself: a start that kept sending past the end of its context never
 // returns, and one that sent once does not send again.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
+	t.Parallel()
 	js := streamTestJetStream(t)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1 << 30}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+	// A window, not a wait: the server never answers the read, and the start must give up when this
+	// second ends, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 

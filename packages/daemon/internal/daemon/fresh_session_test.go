@@ -70,7 +70,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	// The operator's claim route answers the claim's step record, which the supervisor reads from
 	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
@@ -80,14 +80,14 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		stateDir: t.TempDir(), tokens: outboxTokens{}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now,
 		trees: trees,
 		// A retired claim's start provisions its workspace again, as it does for a re-admitted tree.
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + issue.Key}, nil
-		}}
+		}}}
 	// The operator's own routes, wired as the daemon wires them: what `legion claims` talks to.
 	rig.operatorAPI = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(trees), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: trees, Trees: trees, Releaser: rt, Pool: pool, Record: records,
-		Handlers: []intake.Handler{engine}, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -242,9 +242,9 @@ func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 }
 
 // wantsHeldForTheArchitect holds what a failure that holds the issue leaves: the issue held from
-// implementing, and the architect's and the controller's held notices and the worker-died notice,
-// each carrying the failure's sentence in its failure record's `detail`, where every reader of the
-// notice finds it beside the cause word, so each names the status the provider answered.
+// implementing, and the architect's held notice and the worker-died notice, each carrying the
+// failure's sentence in its failure record's `detail`, where every reader of the notice finds it
+// beside the cause word, so each names the status the provider answered.
 func (r *freshSessionRig) wantsHeldForTheArchitect() {
 	r.t.Helper()
 	current, from := r.recordedPhase()
@@ -258,7 +258,7 @@ func (r *freshSessionRig) wantsHeldForTheArchitect() {
 			r.t.Errorf("the %s notice's failure detail says %q, want the status the provider answered in it", notice.kind, notice.detail)
 		}
 	}
-	if want := []string{"held", "held (controller)", "worker-died"}; !slices.Equal(kinds, want) {
+	if want := []string{"held", "worker-died"}; !slices.Equal(kinds, want) {
 		r.t.Fatalf("the failure queued %v, want %v", kinds, want)
 	}
 }

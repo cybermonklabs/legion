@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+    `spec-check changed` is gone, and `spec-check citations` takes no `--changed` and no
+    `--all-changed`: it reads no list of changed files and derives no tie. A check whose test did
+    not run at a commit is refused there whatever the change holds, and a run that `go test`
+    replayed from its test cache is a run at that commit, with the outcome the cache replayed.
+    `spec-check state` counts a result only at the commit that it read: a caught failing example
+    does not carry, a run of the test of a program check of production or of the graph counts only
+    where the commit of that test is the subject's, and a refusal of CI reaches its own commit
+    alone. `<dir>/ties.json` no longer decides where a result counts; it says which paths a
+    planted fault may change.
+time: 2026-11-29T06:31:08.000000000Z
+custom:
+    Issue: pr6204

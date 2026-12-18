@@ -39,6 +39,7 @@ func admit(t *testing.T, g *RefreshGate) *RefreshCredit {
 }
 
 func TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, gateRate)
 	for i := range gateRate {
@@ -64,6 +65,7 @@ func TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack(t *testing.T)
 }
 
 func TestWithNoPacingTheRefreshGateGrantsEveryRefresh(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{0, -1} {
 		g := NewRefreshGate(rate)
 		for i := range gateRate * 4 {
@@ -88,10 +90,13 @@ func TestWithNoPacingTheRefreshGateGrantsEveryRefresh(t *testing.T) {
 }
 
 // The sweep's correction sets the count to the refresh wakes it re-read waiting or to the credits
-// out, whichever is more: a re-read misses the refresh posted a moment before it and the one whose
-// turn is running, so it never lowers the count below the credits out, and a re-read above them
-// counts the lane's wakes with no admission behind them.
+// out, whichever is more: a re-read misses the refresh posted a moment before it, the one whose
+// turn is running and a launch of the lane that waits outside the pacing, so it never lowers the
+// count below the credits out, and a re-read above them is the lag of a view: a wake whose credit
+// came back a moment before its machine stored the view without it, which is the one way a
+// reading exceeds the credits out while every refresh wake in the pacing holds a credit.
 func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// admit is the credits granted, release how many of them came back, and waiting what the
@@ -106,7 +111,7 @@ func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
 		{name: "a credit given back is no floor", admit: 5, release: 5, waiting: 0, held: 0},
 		{name: "the floor is the credits still out", admit: 5, release: 2, waiting: 0, held: 3},
 		{name: "a reading above the credits out is taken as it stands", admit: 3, waiting: 6, held: 6},
-		{name: "a wake with no admission behind it is counted", admit: 0, waiting: 2, held: 2},
+		{name: "a wake a view still shows after its credit came back is counted", admit: 0, waiting: 2, held: 2},
 		{name: "a lane whose credits are all back is given its whole share again", admit: 0, waiting: 0, held: 0},
 		{name: "a gate whose whole share is out keeps it", admit: gateRate, waiting: 2, held: gateRate},
 	} {
@@ -136,6 +141,7 @@ func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
 // The floor is the credits still out, not every credit of the gate's life: a sweep after every
 // credit of the last batch came back sees no floor, and counts only what was taken since.
 func TestTheRefreshGateCountsOnlyTheCreditsStillOut(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, 4)
 	for i := range 4 {
@@ -157,6 +163,7 @@ func TestTheRefreshGateCountsOnlyTheCreditsStillOut(t *testing.T) {
 
 // A lane whose batch came back is given its whole share at every sweep: the rate, every minute.
 func TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	for sweep := 1; sweep <= 3; sweep++ {
 		g.Correct(0)
@@ -175,6 +182,7 @@ func TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep(t *testing.T) {
 // the admissions since the previous correction is zeroed by the first and lost by the second,
 // which then admits on top of the batch the first sweep left out.
 func TestTwoCorrectionsInOneWindowKeepTheCreditsOutAsTheFloor(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, gateRate)
 	for i := range gateRate {
@@ -197,6 +205,7 @@ func TestTwoCorrectionsInOneWindowKeepTheCreditsOutAsTheFloor(t *testing.T) {
 // of the decision (endRefreshLane). A correction in that window reads no wake for it and must still
 // count it, or the gate grants one more than its share while the turn runs.
 func TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	running := admit(t, g)
 	g.Correct(0)
@@ -209,6 +218,7 @@ func TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection(t *testing.T) {
 // A credit the daemon's pass gives back because its post went nowhere lowers the count by one: the
 // claim is no longer supervised, so no machine will ever end a decision holding that credit.
 func TestADroppedPostsCreditIsReleasedByTheCaller(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, gateRate)
 	for i := range gateRate {
@@ -227,6 +237,7 @@ func TestADroppedPostsCreditIsReleasedByTheCaller(t *testing.T) {
 // A credit given back twice gives back one: every path that ends a credit's life may release it,
 // and a second release takes nothing more off the count, before a correction or after it.
 func TestACreditReleasedTwiceComesBackOnce(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	kept := admit(t, g)
 	c := admit(t, g)
@@ -255,6 +266,7 @@ func TestACreditReleasedTwiceComesBackOnce(t *testing.T) {
 // one whose machine it cannot ask: the post's credit is then gone at the second correction, and
 // the gate grants its whole share while the post still waits to be decided.
 func TestACreditStillInItsPostIsKeptByEveryCorrection(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	posted := admit(t, g)
 	for sweep := 1; sweep <= 3; sweep++ {

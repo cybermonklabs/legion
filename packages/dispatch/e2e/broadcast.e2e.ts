@@ -1,7 +1,9 @@
-import { shortSessionId } from "@legion/contracts";
+/** @stack real broadcast sends, server-side exclusion, retry and idempotency */
+import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
+  agentGroupToggle,
   BROADCAST_REFUSED,
   broadcastSends,
   type FakeSession,
@@ -19,11 +21,21 @@ import {
   listBroadcasts,
   replyToMessageDelivery,
 } from "./api";
+import { listTrigger, pickFromList } from "./filters";
+import { distinctKeys } from "./keyed-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+// The broadcast page's line naming the sessions Dispatch left out because the listener holds no
+// record of them: their exclusion reason is NO_LIVE_SESSION (resolveBroadcastTargets in
+// broadcasts.go).
+const EXCLUDED_AS_NOT_LIVE = new RegExp(
+  `Excluded: .*\\(${NO_LIVE_SESSION}\\)\\. Nothing was sent to them\\.`
+);
 
 // No `last_seen`: the fixture answers every read of the session with the current time. A literal
 // computed when this module is imported ages with the whole suite, and a session ten minutes
@@ -85,7 +97,7 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     // The Reviewer advertises `aside` only. It stays visible and is left out; no other mode is
     // substituted for it.
     await expect(composer.getByText("Excluded: Reviewer (does not advertise Send)")).toBeVisible();
@@ -152,6 +164,42 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
   }
 });
 
+// The broadcast box is a multi-line input, so Enter writes a line in it and Ctrl/Cmd+Enter is
+// what sends - the rule every Dispatch-owned multi-line input keeps. This composer is no form,
+// so the key has nothing to submit and the box sends itself.
+test("the broadcast box writes a line on Enter and sends on Ctrl/Cmd+Enter", async ({
+  browser,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium", "one browser proves the broadcast flow");
+  await setLiveSessions([planner, tester]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/agents");
+    // Both sessions are live with no Dispatch activity of their own, so each sits under `Idle`
+    // (`web/src/features/agents/agent-groups.ts`), which the page draws open: there is no fold
+    // to open before the row's checkbox is reachable, and the heading counts both.
+    await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (2)");
+    await page.getByRole("checkbox", { name: "Select Planner for broadcast" }).check();
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    const box = composer.getByRole("textbox", { name: "Broadcast message" });
+    await box.fill("First line");
+
+    // Enter writes a line and sends nothing: the regression guard for the key that sends.
+    await box.press("Enter");
+    await box.pressSequentially("Second line");
+    await expect(box).toHaveValue("First line\nSecond line");
+    expect(await listBroadcasts()).toEqual([]);
+
+    await box.press("ControlOrMeta+Enter");
+    await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
+    const [summary] = await listBroadcasts();
+    expect(summary?.body).toBe("First line\nSecond line");
+  } finally {
+    await alice.close();
+  }
+});
+
 // LEGION-540. A broadcast's body is Markdown wherever it shows: the broadcast page's header, the
 // recipient's copy on the Agents page, and the list's one-line preview. A numbered list is a
 // list, not one run-on line; and the preview, which runs the list onto one line, shows exactly
@@ -175,7 +223,7 @@ test("a broadcast written as a numbered list renders as a list on the broadcast 
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -321,7 +369,7 @@ test("a session that goes away before the send is excluded by the server and nam
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("btw");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     const send = composer.getByRole("button", { name: "Send to 3" });
     await expect(send).toBeEnabled();
@@ -334,9 +382,7 @@ test("a session that goes away before the send is excluded by the server and nam
     await send.click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
 
-    await expect(
-      page.getByText(/Excluded: .*\(no live session\)\. Nothing was sent to them\./)
-    ).toBeVisible();
+    await expect(page.getByText(EXCLUDED_AS_NOT_LIVE)).toBeVisible();
     await expect(page.getByRole("article", { name: "Observer" })).toHaveCount(0);
 
     const failed = page.getByRole("article", { name: "Tester" });
@@ -376,7 +422,7 @@ test("a broadcast reaches sessions the listener's list has dropped while their r
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("combobox", { name: "Delivery mode" }).selectOption("btw");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -425,7 +471,8 @@ test("a second identical send of one composition is answered the original broadc
     await composer.getByRole("button", { name: "Send to 2" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
     const first = page.url().split("/").at(-1);
-    expect(posted).toHaveLength(1);
+    // One write for the press, counted by key: a request sent again under its key is that write.
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
     const [request] = posted;
     if (request === undefined) throw new Error("the press sent nothing");
     expect(request.key).toEqual(expect.any(String));
@@ -499,15 +546,17 @@ test("a session that leaves between a refused send and its restore is still in t
     ).toBeVisible();
     await composer.getByRole("button", { name: "Send to 2" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
-    expect(posted).toHaveLength(2);
-    // Word for word, under a key of its own: Dispatch would answer the refused key its refusal.
-    expect(posted[1]).toEqual({ input: posted[0]?.input, key: expect.any(String) });
-    expect(posted[1]?.key).not.toBe(posted[0]?.key);
+    // Two writes, counted by key: a request sent again under its key is the same write. The second
+    // is word for word, under a key of its own: Dispatch would answer the refused key its refusal.
+    const keys = distinctKeys(posted);
+    expect(keys).toHaveLength(2);
+    expect(posted.find((write) => write.key === keys[1])).toEqual({
+      input: posted[0]?.input,
+      key: expect.any(String),
+    });
 
     const view = page.getByRole("region", { name: "Broadcast" });
-    await expect(
-      view.getByText(/Excluded: .*\(no live session\)\. Nothing was sent to them\./)
-    ).toBeVisible();
+    await expect(view.getByText(EXCLUDED_AS_NOT_LIVE)).toBeVisible();
     await expect(view.getByRole("article")).toHaveText([/Planner/]);
     await expect
       .poll(async () => (await getSentMessages()).map((entry) => entry.target_session))
@@ -629,6 +678,51 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
     await expect(agentRow(page, "Observer")).toBeVisible();
     await expect(agentRow(page, "Observer").getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("agents-unread-kept.png"), fullPage: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a short screen the composer's notice slot is one line high and
+// scrolls a longer notice inside it (`composerLineLayout`); here the Excluded line, which names
+// each excluded agent as a link.
+// SLOW(>=2s): the Agents page loaded at 844 by 390, three agents ticked and Send picked, and every
+// Tab stop of the page walked.
+test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  // A second Aside-only session, so the Excluded line names two agents.
+  const archivist: FakeSession = {
+    capabilities: ["aside"],
+    dir: "/workspaces/archivist",
+    machine_id: "review-host",
+    roles: [],
+    session_id: sessionIds.archivist,
+    title: "Archivist",
+  };
+  await setLiveSessions([planner, reviewer, archivist]);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 390, width: 844 });
+    await page.goto("/agents");
+    for (const title of ["Planner", "Reviewer", "Archivist"]) {
+      await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+    }
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
+    const notice = composer.locator("p").filter({ hasText: /^Excluded: / });
+    await expect(notice, "the composer draws no Excluded line").toBeVisible();
+    await expect(
+      notice.getByRole("link", { name: "Reviewer" }),
+      "the Excluded line does not name the Reviewer as a link"
+    ).toHaveCount(1);
+    await expectRunsPast(notice, "the Excluded line's slot at 844 by 390", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Broadcast composer at 844 by 390": stops });
   } finally {
     await alice.close();
   }

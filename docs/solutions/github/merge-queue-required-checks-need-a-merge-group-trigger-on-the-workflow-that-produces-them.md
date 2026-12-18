@@ -30,8 +30,8 @@ GitHub's merge queue builds a temporary merge commit of each queued pull request
 current `main` (and everything queued ahead of it), runs the branch ruleset's **required checks by
 name** on that commit, and merges only if they pass. That closes the LEGION-97 gap — two pull
 requests each green against an older `main` cannot land together and break it — without forcing a
-rebase or a new commit on anyone's branch (Sami, 2026-09-11: "Please don't do unnecessary
-rebases"). But the queue does not run anything by itself: it waits for check runs with the required
+rebase or a new commit on anyone's branch. But the queue does not run anything by itself: it
+waits for check runs with the required
 names to appear on its commit. What LEGION-99 (sjawhar/legion#1089) established about producing
 them:
 

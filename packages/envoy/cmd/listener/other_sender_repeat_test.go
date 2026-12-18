@@ -30,18 +30,20 @@ import (
 // and once with a secrets-broker token that proves B as well. Each answer is the route's status
 // (200, or 202 kept) with duplicate and the stored copy's event_id and times, and carries no
 // payload, payload_summary, payload_ref, source, source_session or sender, and none of A's words;
-// the request's record line names the copy's event_id and B, with B's own words. B naming no
+// the request's record line names the copy's event_id and B without message text. B naming no
 // header (Dispatch's client, the Legion daemon and every client release before the header) gets
 // the envelope its request built, with duplicate, which every client parses, and none of A's
 // words.
 //
 // A copy that names no session has no owner a caller can prove: a caller with no session, with or
 // without a token, that repeats it learns only that the key is taken, or gets its own envelope
-// without the header.
+// without the header. A role publish that names no session to a role nobody claims keeps no copy at
+// all, so on that route the first publish and the repeat are each refused 404 (roleSend.noHolder).
 //
 // The controls: A's own repeat under K gets the whole stored copy, and a request with a token and
-// no session gets its own kept copy whole.
+// no session to a role nobody claims is refused 404 with nothing kept, whoever its token proves.
 func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
+	t.Parallel()
 	rig := newSenderLimitRig(t)
 	const alice, bob = "ses_other_sender_alice", "ses_other_sender_bob"
 
@@ -55,6 +57,9 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		status int
 		// stored is the one copy the stream holds for the request, as the route answers it.
 		stored func(t *testing.T) contracts.Envelope
+		// keptRole is the role whose kept lane holds the copy of a route that keeps one, and empty
+		// for every other route.
+		keptRole string
 	}
 	// routes is the four routes, each to a topic, a target or a role of its own.
 	routes := func(t *testing.T) []route {
@@ -68,16 +73,16 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		return []route{
 			{"topic publish", "/v1/messages/publish", map[string]any{"topic": topic}, http.StatusOK, func(t *testing.T) contracts.Envelope {
 				return heldCopy(t, rig.harness.client, topic)
-			}},
+			}, ""},
 			{"send", "/v1/messages/send", map[string]any{"target_session": target}, http.StatusOK, func(t *testing.T) contracts.Envelope {
 				return heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
-			}},
+			}, ""},
 			{"role publish", "/v1/messages/publish", map[string]any{"topic": contracts.RoleTopicPrefix + role}, http.StatusOK, func(t *testing.T) contracts.Envelope {
 				return heldForward(t, rig.harness.client, holder)
-			}},
+			}, ""},
 			{"role publish kept", "/v1/messages/publish", map[string]any{"topic": contracts.RoleTopicPrefix + unclaimed}, http.StatusAccepted, func(t *testing.T) contracts.Envelope {
 				return heldCopy(t, rig.harness.client, bus.KeptRoleSubject(unclaimed))
-			}},
+			}, unclaimed},
 		}
 	}
 	// caller is who a request comes from: the session it names (none when empty), the session a
@@ -113,7 +118,7 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 	// learnsOnlyTheKey fails unless answer is r's status with duplicate, kept's event_id, times and
 	// expects_reply (the copy's own, A's "optional", whatever B asked for), and none of what kept's
 	// sender wrote or who it is, and unless the request's record line names the copy's event_id and
-	// who asked: session, and the asker's own words.
+	// who asked, without message text.
 	learnsOnlyTheKey := func(t *testing.T, what string, r route, answer heldAnswer, kept contracts.Envelope, words, session, asked string) {
 		t.Helper()
 		answer.requireKeyTaken(t, what, r.status, kept, words)
@@ -121,9 +126,10 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		if err := json.Unmarshal([]byte(answer.raw), &fields); err != nil || string(fields["expects_reply"]) != `"optional"` {
 			t.Fatalf("%s answered expects_reply %s, want the stored copy's \"optional\"; body %s", what, fields["expects_reply"], answer.raw)
 		}
-		if answer.line["event_id"] != kept.EventID || answer.line["source_session"] != session || answer.line["payload_summary"] != asked {
-			t.Fatalf("%s wrote the line %v, want the copy's event_id %s, the asker's session %q and its own words %q", what, answer.line, kept.EventID, session, asked)
+		if answer.line["event_id"] != kept.EventID || answer.line["source_session"] != session {
+			t.Fatalf("%s wrote the line %v, want the copy's event_id %s and the asker's session %q", what, answer.line, kept.EventID, session)
 		}
+		requireNoCallerPayload(t, answer.line, words, asked)
 	}
 
 	t.Run("control: the same sender's repeat gets the whole stored copy", func(t *testing.T) {
@@ -169,6 +175,15 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 				t.Run(r.name, func(t *testing.T) {
 					key := uuid.NewString()
 					words := "the first sender's own words " + id.New()
+					if row.first == "" && r.keptRole != "" {
+						// A role publish that names no session is kept for nobody: no dead letter
+						// could reach its sender (roleSend.noHolder). So the first and the repeat
+						// are each refused 404, and the lane holds no copy for the repeat to read.
+						request(t, r, key, caller{}, words, "optional").requireStatus(t, "the first "+r.name, http.StatusNotFound)
+						request(t, r, key, row.second, "the second sender's words", "required").requireStatus(t, "the repeat of the first "+r.name, http.StatusNotFound)
+						assertNothingKept(t, rig.harness.client, r.keptRole)
+						return
+					}
 					request(t, r, key, caller{session: row.first}, words, "optional").requireStatus(t, "the first "+r.name, r.status)
 					kept := r.stored(t)
 					answer := request(t, r, key, row.second, "the second sender's words", "required")
@@ -184,15 +199,14 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		})
 	}
 
-	// A request's own copy is answered whole whoever proves what: a request with a token and no
-	// session is kept as its own copy, which its 202 answers.
-	t.Run("control: a request with a token and no session gets its own kept copy whole", func(t *testing.T) {
+	// A request with a token and no session names no session a dead letter could reach, whoever its
+	// token proves, so a role publish to a role nobody holds keeps nothing for it and is refused 404
+	// (roleSend.noHolder).
+	t.Run("control: a request with a token and no session is refused, and nothing is kept for it", func(t *testing.T) {
 		r := routes(t)[3]
 		first := request(t, r, uuid.NewString(), caller{token: bob, reads: true}, "my own words", "")
-		first.requireStatus(t, "the tokened first publish to the unclaimed role", http.StatusAccepted)
-		if kept := r.stored(t); !reflect.DeepEqual(first.envelope, kept) || first.Duplicate {
-			t.Fatalf("the tokened first publish answered %s, want its own kept copy %+v whole with no duplicate", first.raw, kept)
-		}
+		first.requireStatus(t, "the tokened first publish to the unclaimed role", http.StatusNotFound)
+		assertNothingKept(t, rig.harness.client, r.keptRole)
 	})
 }
 
@@ -202,9 +216,10 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 // reads the key-taken answer, as it does for a repeat. The control is the keep's own copy,
 // answered whole with no duplicate.
 func TestAKeptAnswerOfAnotherSendersCopyIsDuplicateOutsideARepeat(t *testing.T) {
+	t.Parallel()
 	rig := newSenderLimitRig(t)
 	topic := contracts.RoleTopicPrefix + "kept-outside-" + id.New()
-	key := publishDedupePrefix + uuid.NewString()
+	key := bus.PublishDedupePrefix + uuid.NewString()
 	aliceCopy := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_alice", Text: "alice's kept words"}, topic, key)
 	bobItem := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_kept_outside_bob", Text: "bob's words"}, topic, key)
 	// keep is the 202 a send of item answers when the keep, reading no repeat, hands it kept.

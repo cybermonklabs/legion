@@ -3,6 +3,8 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +45,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri})
+			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -57,7 +59,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
-			if err := subscriber.Flush(); err != nil {
+			if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the subscription: %v", err)
 			}
 			envelope := contracts.Envelope{
@@ -87,7 +89,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				if publishErr == nil {
 					t.Fatalf("publish under %s succeeded, want it refused", ended.name)
 				}
-				if err := client.Conn.Flush(); err != nil {
+				if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the publisher's connection: %v", err)
 				}
 				if message, err := received.NextMsg(500 * time.Millisecond); err == nil {
@@ -110,7 +112,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			if err := client.PublishWithin(live, envelope); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
 			}
-			if _, err := received.NextMsg(5 * time.Second); err != nil {
+			if _, err := received.NextMsgWithContext(live); err != nil {
 				t.Fatalf("the subscriber received nothing from the live publish: %v", err)
 			}
 			if !tc.core {
@@ -132,7 +134,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 // confirms.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -172,6 +174,8 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	// span), so the publish happens and the flush that follows finds the window spent. The error is
 	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
 	// forward never left this process.
+	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
+	// long it lasts.
 	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelShort()
 	late := 0
@@ -187,13 +191,71 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", lateErr)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
-	live := forgedWait(t)
+	live := rowWait(t)
 	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil {
 		t.Fatalf("publishConfirmed with a deadline ahead: %v", err)
 	}
 	if published != 1 {
 		t.Fatalf("publishConfirmed with a deadline ahead called publish %d times, want 1", published)
+	}
+}
+
+// A core publish whose read of the connection's state has not answered when its ctx ends sends
+// nothing. So its error is ErrWindowEndedBeforePublish, and it is still ErrReconnecting. The read
+// waits for nats.go's connection lock, which nats.go holds through a reconnect's handshake, and
+// publishConfirmed answers a read that ctx ended with reconnectWaitEnded. Its text stays
+// `bus: NATS is reconnecting: context deadline exceeded`. The listener marks a role forward that
+// fails so with "window_ended_before_publish":true (finishRoleForward), because the forward never
+// left this process.
+//
+// The row holds a reconnect's handshake and makes the publish under a ctx bounded at 300 ms. The
+// publish answers that text, with ErrReconnecting, context.DeadlineExceeded and
+// ErrWindowEndedBeforePublish, within the bound and a margin of 700 ms, during the attempt held
+// when it began (answerByName). Its publish is never called.
+//
+// The controls: a publish with a live ctx before the hold and once the connection is back is
+// confirmed. The negative control is publishConfirmed that returns reconnectWaitEnded alone: its
+// answer is not ErrWindowEndedBeforePublish.
+func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
+	client, hold := heldHandshakeClient(t, answered(t)...)
+	conn := client.Connection()
+	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
+	var published atomic.Int64
+	publish := func(msg *nats.Msg) error {
+		published.Add(1)
+		return conn.PublishMsg(msg)
+	}
+	confirmed := func(t *testing.T, when string) {
+		t.Helper()
+		// The shared wait's bound (testnats.Context, since publishConfirmed reads a context with no
+		// deadline as a spent window), not a span of the row's own.
+		ctx := testnats.Context(t)
+		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
+			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
+		}
+	}
+	confirmed(t, "before the hold")
+
+	hold.HoldReconnect(t, conn)
+	answerByName(t, hold, conn, []heldRow{
+		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
+			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
+			if !errors.Is(err, ErrWindowEndedBeforePublish) {
+				return fmt.Errorf("%w, which is not ErrWindowEndedBeforePublish", err)
+			}
+			return err
+		}),
+	})
+	if n := published.Load(); n != 0 {
+		t.Fatalf("the core publish made during the held handshake was called %d time(s), want none", n)
+	}
+
+	releaseUntilConnected(t, hold, conn)
+	confirmed(t, "once the hold was released")
+	if n := published.Load(); n != 0 {
+		t.Fatalf("the core publish made during the held handshake was called %d time(s) after the hold's release, want none", n)
 	}
 }

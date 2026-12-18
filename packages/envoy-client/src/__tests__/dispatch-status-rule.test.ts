@@ -4,12 +4,14 @@ import { join } from "node:path";
 import type { StatusChangeEntry } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
+import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 // The parent-status rule from the `dispatch` command: the three options of `dispatch issue-update`
 // (`--include-children`, `--unlink-children`, `--include-parent`), which send
@@ -17,7 +19,10 @@ import { ToolInputError } from "../tool-input-errors";
 // issue holding the rule, `dispatch issues --json`, and a comment of Dispatch's system actor read
 // back. One fake Dispatch serves the whole file, as in `priorities-command.test.ts`, and answers
 // the route with the answers the real server wrote (`TestStatusChangeAnswersMatchTheirFixtures`
-// in packages/envoy/internal/dispatch/api), read from there rather than copied.
+// in packages/envoy/internal/dispatch/api), read from there rather than copied. Each 200 answer
+// carries the write_recipients that server answered, which the command prints after the issues
+// (`withWriteRecipients`): the dry run's known empty audience, and the call's unknown one, since
+// that test's server resolves no destination.
 
 interface Recorded {
   readonly method: string;
@@ -72,10 +77,8 @@ function entriesOf(answer: Answer, keep: readonly string[]): Answer {
   };
 }
 
-/** `answer` as the route answers the same call made with `status`: the issue and each entry carry
- *  it in place of the recorded one. The recorded call with include_children closes the issue,
- *  which only a person signed in at a browser may send, so this command's call of it moves the
- *  issues to another status. */
+/** `answer` as the route answers the same call made with `status` and written: the issue and each
+ *  entry carry that status in place of the recorded one. */
 function movedTo(answer: Answer, status: string): Answer {
   const issue = answer.body.issue as Record<string, unknown>;
   const entries = answer.body.changed as StatusChangeEntry[];
@@ -177,6 +180,8 @@ function details(row: Row) {
 let listing: readonly Row[] = ACME;
 /** What the status change route answers next, or no route, as a build older than it does. */
 let statusChange: Answer | "no route" = changed;
+/** What the route answers a dry run next, where it has the route. */
+let statusDryRun: Answer = dryRun;
 /** What a PATCH answers next: the issue, or a refusal. */
 let patchAnswer: Answer | undefined;
 /** What a create answers next. */
@@ -197,65 +202,78 @@ const systemComment = {
   updated_at: AT,
 };
 
+// Behind Dispatch's keyed layer: each answer a handler gives a keyed write, a refusal among them,
+// names the write's key back, as Dispatch's do; the router's 404 for no route and this stand-in's
+// 500 for a request it does not expect name none.
 const server = Bun.serve({
   port: 0,
-  async fetch(request) {
-    const { pathname, search, searchParams } = new URL(request.url);
-    const text = await request.text();
-    const body = text === "" ? undefined : JSON.parse(text);
-    requests.push({ method: request.method, path: pathname, search, body });
-    const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
-    if (pathname === "/api/v1/issues" && request.method === "GET") {
-      const rows = listing.map(summary);
-      // A request with a page's limit is answered a page, and one without the unpaged array.
-      if (!searchParams.has("limit")) return Response.json(rows);
-      return Response.json({
-        issues: rows,
-        total: rows.length,
-        limit: Number(searchParams.get("limit")),
-        offset: Number(searchParams.get("offset")),
-      });
-    }
-    if (pathname === "/api/v1/issues" && request.method === "POST" && createAnswer !== undefined) {
-      return answer(createAnswer);
-    }
-    const status = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/status-change$/);
-    if (status !== null && request.method === "POST") {
-      return statusChange === "no route"
-        ? Response.json(
+  fetch: keyedLayer(
+    async (request: Request) => {
+      const { pathname, search, searchParams } = new URL(request.url);
+      // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
+      if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+      const text = await request.text();
+      const body = text === "" ? undefined : JSON.parse(text);
+      requests.push({ method: request.method, path: pathname, search, body });
+      const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
+      if (pathname === "/api/v1/issues" && request.method === "GET") {
+        const rows = listing.map(summary);
+        // A request with a page's limit is answered a page, and one without the unpaged array.
+        if (!searchParams.has("limit")) return Response.json(rows);
+        return Response.json({
+          issues: rows,
+          total: rows.length,
+          limit: Number(searchParams.get("limit")),
+          offset: Number(searchParams.get("offset")),
+        });
+      }
+      if (
+        pathname === "/api/v1/issues" &&
+        request.method === "POST" &&
+        createAnswer !== undefined
+      ) {
+        return answer(createAnswer);
+      }
+      const status = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/status-change$/);
+      if (status !== null && request.method === "POST") {
+        if (statusChange === "no route") {
+          return Response.json(
             { code: "NOT_FOUND", error: `no route for POST ${pathname}` },
             { status: 404 }
-          )
-        : answer(statusChange);
-    }
-    const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
-    if (messages !== null && request.method === "POST") {
-      return Response.json(
-        {
-          id: MESSAGE_ID,
-          issue_key: messages[1],
-          author: body.actor,
-          body: body.body,
-          to: [],
-          created_at: AT,
-          deliveries: [],
-        },
-        { status: 201 }
-      );
-    }
-    const issue = ACME.find((row) => pathname === `/api/v1/issues/${row.key}`);
-    if (issue !== undefined && request.method === "GET") return Response.json(details(issue));
-    if (issue !== undefined && request.method === "PATCH") {
-      return patchAnswer === undefined ? Response.json(details(issue)) : answer(patchAnswer);
-    }
-    if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
-      return Response.json({ comment: systemComment, replies: [] });
-    }
-    if (pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "comment", id: COMMENT_ID }, edges: [] });
-    }
-    return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
-  },
+          );
+        }
+        return answer(body?.dry_run === true ? statusDryRun : statusChange);
+      }
+      const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
+      if (messages !== null && request.method === "POST") {
+        return Response.json(
+          {
+            id: MESSAGE_ID,
+            issue_key: messages[1],
+            author: body.actor,
+            body: body.body,
+            to: [],
+            created_at: AT,
+            deliveries: [],
+          },
+          { status: 201 }
+        );
+      }
+      const issue = ACME.find((row) => pathname === `/api/v1/issues/${row.key}`);
+      if (issue !== undefined && request.method === "GET") return Response.json(details(issue));
+      if (issue !== undefined && request.method === "PATCH") {
+        return patchAnswer === undefined ? Response.json(details(issue)) : answer(patchAnswer);
+      }
+      if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
+        return Response.json({ comment: systemComment, replies: [] });
+      }
+      if (pathname === "/api/v1/references") {
+        return Response.json({ node: { kind: "comment", id: COMMENT_ID }, edges: [] });
+      }
+      return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
+    },
+    { judged: (response) => response.status !== 404 && response.status !== 500 }
+  ),
 });
 
 afterAll(() => server.stop(true));
@@ -265,6 +283,7 @@ beforeEach(() => {
   requests.length = 0;
   listing = ACME;
   statusChange = changed;
+  statusDryRun = dryRun;
   patchAnswer = undefined;
   createAnswer = undefined;
   stateDir = makeDirectory();
@@ -353,14 +372,30 @@ describe("dispatch issue-update with an option of the status change", () => {
         "ACME-6: status in_progress -> backlog",
         "ACME-5: status todo -> backlog",
         "ACME-4: status in_progress -> backlog",
+        "Recipients: nobody.",
         "",
       ].join("\n")
     );
   });
 
-  // Dispatch takes include_children with done only from a person signed in at a browser, and
-  // every call of this command presents a token: the call is refused before its reason is posted.
-  test("--include-children with --status done is refused before anything is sent", async () => {
+  /** The bodies of the status changes the run sent, in order. */
+  function statusChanges(key: string): Record<string, unknown>[] {
+    return requests
+      .filter(
+        (request) =>
+          request.method === "POST" && request.path === `/api/v1/issues/${key}/status-change`
+      )
+      .map((request) => request.body as Record<string, unknown>);
+  }
+
+  // A close with include_children closes the open issues under the issue together with it, and
+  // Dispatch takes it from every credential that may write the project. The reason is posted
+  // first, as for every close, and the status change carries the option. Before the reason, the
+  // call asks the route's dry run of the same status change, so a close Dispatch refuses posts no
+  // reason. The dry run's record of that close, written, is the answer here. The stand-in's answer
+  // to the posted reason names no write_recipients, so the result says its recipients are unknown.
+  test("--include-children with --status done checks the status change, posts the reason, then closes the issue with the issues under it", async () => {
+    statusChange = movedTo(dryRun, "done");
     const { code, stdout } = await run([
       "issue-update",
       "--issue",
@@ -372,33 +407,112 @@ describe("dispatch issue-update with an option of the status change", () => {
       "--include-children",
     ]);
 
-    expect(code).toBe(2);
-    expect(stdout).toContain("include_children does not go with status done");
-    expect(requests).toEqual([]);
+    expect(code).toBe(0);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
+      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    const [check, body] = statusChanges("ACME-4");
+    expect(Object.keys(body ?? {}).sort()).toEqual(["actor", "include_children", "status"]);
+    expect(body).toMatchObject({ status: "done", include_children: true });
+    expect(check).toEqual({ ...body, dry_run: true });
+    expect(stdout).toBe(
+      [
+        "ACME-6: status in_progress -> done",
+        "ACME-5: status todo -> done",
+        `ACME-4: reason posted as message ${MESSAGE_ID} (dispatch://ACME-4/message/${MESSAGE_ID}); status in_progress -> done`,
+        "Recipients: unknown.",
+        "",
+      ].join("\n")
+    );
   });
 
-  // A refusal lists every problem of the call, so its caller fixes all of them and calls once
-  // (the dispatch skill). With no --reason the same call breaks two parts of the rule: done needs
-  // a reason, and include_children does not go with done. Adding the reason alone still leaves the
-  // second, so the first refusal names both.
-  test("--include-children with --status done and no --reason names both problems before anything is sent", async () => {
+  // A Dispatch from before the close with include_children took it from a token refuses it
+  // 403 BROWSER_SIGN_IN_REQUIRED, and its dry run refuses it the same way: the call stops there,
+  // with no reason on the issue and no close sent.
+  test("a close whose dry run Dispatch refuses posts no reason and sends no close", async () => {
+    const refusal = {
+      code: "BROWSER_SIGN_IN_REQUIRED",
+      error:
+        "Only a person who is signed in at a browser can close the open issues under an issue together with it (include_children with done). This request presents a token.",
+      changed: [],
+    };
+    statusDryRun = { status: 403, body: refusal };
     const { code, stdout } = await run([
       "issue-update",
       "--issue",
       "ACME-4",
       "--status",
       "done",
+      "--reason",
+      "Shipped with its tree.",
       "--include-children",
     ]);
 
-    expect(code).toBe(2);
-    expect(stdout).toContain("status done requires reason");
-    expect(stdout).toContain("include_children does not go with status done");
-    expect(requests).toEqual([]);
+    expect(code).toBe(1);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    expect(statusChanges("ACME-4")).toEqual([
+      { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
+    ]);
+    expect(stdout).toBe(
+      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the reason was not posted and the close was not sent\n`
+    );
   });
 
-  // The same holds when the call names no owner: with no --issue and no LEGION_ISSUE, a document
-  // named rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
+  // A dry run answers 409 PARENT_STATUS_CONFLICT as the rule is on, whatever Dispatch's setting,
+  // so that answer does not say the call is refused: the reason is posted and the call is sent,
+  // and the call's own answer says whether Dispatch took it.
+  test("a close whose dry run answers PARENT_STATUS_CONFLICT still posts the reason and sends the close", async () => {
+    statusDryRun = conflict;
+    statusChange = movedTo(dryRun, "done");
+    const { code, stdout } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "done",
+      "--reason",
+      "Shipped with its tree.",
+      "--include-children",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/status-change",
+      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
+  });
+
+  // A status change with no reason posts nothing before it, so it is sent with no dry run.
+  test("a status change with an option and no reason sends no dry run", async () => {
+    statusChange = movedTo(dryRun, "backlog");
+    const { code } = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "backlog",
+      "--include-children",
+    ]);
+
+    expect(code).toBe(0);
+    expect(statusChanges("ACME-4").map((body) => body.dry_run)).toEqual([undefined]);
+  });
+
+  // A refusal lists every problem of the call, so its caller fixes all of them and calls once, and
+  // so it does when the call names no owner: with no --issue and no LEGION_ISSUE, a document named
+  // rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
   // Supplying the owner alone still leaves the name, so the first refusal names both.
   test("dispatch artifact with no owner and a name that is not Markdown names both problems before anything is sent", async () => {
     const { code, stdout } = await run(["artifact", "--name", "rows.jsonl", "--content", "c"]);
@@ -415,13 +529,19 @@ describe("dispatch issue-update with an option of the status change", () => {
   // issue is a field its schema requires, so with neither --issue nor LEGION_ISSUE the reason's and
   // the options' parts must still be named beside the missing issue: supplying the issue alone
   // leaves both, and the next call is refused again for them.
-  test("issue-update with no owner, --status done and --include-children and no --reason names every problem before anything is sent", async () => {
-    const { code, stdout } = await run(["issue-update", "--status", "done", "--include-children"]);
+  test("issue-update with no owner, --status done, --include-children with --unlink-children and no --reason names every problem before anything is sent", async () => {
+    const { code, stdout } = await run([
+      "issue-update",
+      "--status",
+      "done",
+      "--include-children",
+      "--unlink-children",
+    ]);
 
     expect(code).toBe(2);
     expect(stdout).toContain("issue is required; supply issue or set LEGION_ISSUE");
     expect(stdout).toContain("status done requires reason");
-    expect(stdout).toContain("include_children does not go with status done");
+    expect(stdout).toContain("include_children does not go with unlink_children");
     expect(requests).toEqual([]);
   });
 
@@ -486,7 +606,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(Object.keys(body).sort()).toEqual(["actor", "status", "unlink_children"]);
     expect(body).toMatchObject({ status: "in_progress", unlink_children: true });
     expect(stdout).toBe(
-      ["ACME-3: unlinked from ACME-2", "ACME-2: status todo -> in_progress", ""].join("\n")
+      [
+        "ACME-3: unlinked from ACME-2",
+        "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
+        "",
+      ].join("\n")
     );
 
     // The fixture's own call, both options, prints each issue it changed in the order its steps
@@ -509,6 +634,7 @@ describe("dispatch issue-update with an option of the status change", () => {
         "ACME-1: status backlog -> in_progress",
         "ACME-3: unlinked from ACME-2",
         "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
         "",
       ].join("\n")
     );
@@ -540,7 +666,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(Object.keys(body).sort()).toEqual(["actor", "include_parent", "status"]);
     expect(body).toMatchObject({ status: "in_progress", include_parent: true });
     expect(stdout).toBe(
-      ["ACME-1: status backlog -> in_progress", "ACME-2: status todo -> in_progress", ""].join("\n")
+      [
+        "ACME-1: status backlog -> in_progress",
+        "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
+        "",
+      ].join("\n")
     );
   });
 
@@ -568,9 +699,8 @@ describe("dispatch issue-update with an option of the status change", () => {
         ]);
         expect({ flag, other: name, code }).toEqual({ flag, other: name, code: 2 });
         expect(stdout).toStartWith("dispatch issue-update was not called: 1 problem\n");
-        expect(stdout).toContain(
-          `- With ${field}, give status alone, and reason when the status is done. This call also names ${name}. Send those fields in a call of their own.`
-        );
+        expect(stdout).toContain(`- With ${field}, give status alone`);
+        expect(stdout).toContain(`This call also names ${name}.`);
       }
       // An option says what happens when the status changes, so it needs the status.
       const alone = await run(["issue-update", "--issue", "ACME-2", flag]);
@@ -657,6 +787,33 @@ describe("dispatch issue-update with an option of the status change", () => {
       ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
     ]);
   });
+
+  // A close's dry run goes to the same route, so a Dispatch without it is told the same way before
+  // the reason is posted, and the issue gets no reason.
+  test("a close with --include-children on a Dispatch without the route posts no reason", async () => {
+    statusChange = "no route";
+    const base = `http://127.0.0.1:${server.port}`;
+    const error: unknown = await executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: { issue: "ACME-4", status: "done", reason: "Shipped.", include_children: true },
+      cwd: stateDir,
+      host: "omp",
+      sessionId: "ses-1",
+      config: { url: base, credential: bearerCredential(TOKEN) },
+      env: {},
+      sleep: async () => {},
+    }).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(messageFor(error)).toBe(
+      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children, unlink_children or include_parent, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
+    );
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      ...Array(4).fill("POST /api/v1/issues/ACME-4/status-change"),
+    ]);
+  });
 });
 
 describe("a PARENT_STATUS_CONFLICT", () => {
@@ -691,6 +848,18 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     };
   }
 
+  /** Dispatch's refusal of a write that moves ACME-4 out of work while ACME-5, its child, is in
+   *  work. */
+  const todoChildRefusal: Answer = {
+    status: 409,
+    body: {
+      code: "PARENT_STATUS_CONFLICT",
+      error:
+        "this change would leave a parent's status out of line with its children's. ACME-5 (todo) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
+      issues: [{ key: "ACME-5", title: "Child in work", status: "todo", relation: "child" }],
+    },
+  };
+
   // Whichever command Dispatch refuses, the CLI prints the refusal, each issue that holds the
   // rule as `KEY [status] title`, and what the refused command's caller does next, and exits 1,
   // as it prints a near copy's refusal: `dispatch issue-update` names its flags that move the
@@ -718,7 +887,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     // The status change refused midway: the steps before the refusal changed ACME-8, and the
     // refusal names the child filed between two steps. The fake answers the refusal the real
     // server wrote for such a call, made with include_children: the CLI prints a refusal the same
-    // whichever option the call passed, and this command never sends include_children with done.
+    // whichever option the call passed.
     statusChange = conflictMidway;
     const midway = await run([
       "issue-update",
@@ -833,16 +1002,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
   // that move the children go with --status alone, so the caller is told to run the status change
   // first, in a call of its own, and the reparent after it, without --status.
   test("a reparent beside --status refused for a child says to run the status change first, then the reparent", async () => {
-    const childRefusal: Answer = {
-      status: 409,
-      body: {
-        code: "PARENT_STATUS_CONFLICT",
-        error:
-          "this change would leave a parent's status out of line with its children's. ACME-5 (todo) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
-        issues: [{ key: "ACME-5", title: "Child in work", status: "todo", relation: "child" }],
-      },
-    };
-    patchAnswer = childRefusal;
+    patchAnswer = todoChildRefusal;
     const reparent = await run([
       "issue-update",
       "--issue",
@@ -854,7 +1014,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(reparent.code).toBe(1);
     expect(reparent.stdout.split("\n")).toEqual([
-      `PARENT_STATUS_CONFLICT: ${errorOf(childRefusal)}`,
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
       "ACME-5 [todo] Child in work",
       expect.stringMatching(
         /--unlink-children\b.*--include-children\b.*--status alone\b.*\bfirst\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7\b(?! --status)/
@@ -888,22 +1048,122 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
   });
 
-  // Since main's #4896 a parent may be an issue of another project, and Dispatch refuses a
-  // credential scoped to one project each step that writes an issue of another project (403
-  // PROJECT_SCOPE). The CLI does not know its credential's scope, so where an issue the refusal
-  // names, which a flag of the line writes, is in another project than the issue the call names
-  // (by --issue, or by LEGION_ISSUE), the line says that such a credential is refused that step,
-  // and that a person, or a credential that names no project, must make it. A refusal that names
-  // only issues of the call's own project says nothing of projects.
-  test("a refusal naming an issue of another project says a credential scoped to one project is refused that step", async () => {
-    const scopeRefused = (flags: string, key: string, named: string) =>
+  // The status change moves the issue's sequence, and another session may write the issue between
+  // it and the reparent.
+  test("a fenced reparent beside --status refused for a child says the reparent is decided again from a new read", async () => {
+    patchAnswer = todoChildRefusal;
+    const reparent = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--parent",
+      "ACME-7",
+      "--status",
+      "backlog",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(reparent.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-4").body).toMatchObject({ expected_sequence: 7 });
+    const lines = reparent.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
+      "ACME-5 [todo] Child in work",
       expect.stringMatching(
-        new RegExp(
-          `${flags}.*\\b${key}\\b.*\\b${named}\\b.*\\b403 PROJECT_SCOPE\\b.*\\ba person\\b.*\\bno project\\b`
-        )
-      );
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\blast_seq\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("other flags");
+  });
 
-    // A status change of ACME-5 refused for its parent BETA-1, which --include-parent would move.
+  // The command the advice names holds none of the call's other changes, so an agent that copied
+  // it alone would drop them, --title here.
+  test("a fenced reparent beside --status and --title refused for a child says the other changes go with the reparent", async () => {
+    patchAnswer = todoChildRefusal;
+    const reparent = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--parent",
+      "ACME-7",
+      "--status",
+      "backlog",
+      "--title",
+      "T",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(reparent.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-4").body).toMatchObject({ expected_sequence: 7 });
+    const lines = reparent.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
+      "ACME-5 [todo] Child in work",
+      expect.stringMatching(
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\bchanges\b.*\blast_seq\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("other flags");
+  });
+
+  // A fenced status change beside another field is split in two, and another session may write
+  // the issue between the two calls.
+  test("a fenced status change beside --title refused for its parent says the second call is decided again from a new read", async () => {
+    const parentRefusal = doneParentRefusal("ACME-5");
+    patchAnswer = parentRefusal;
+    const retitle = await run([
+      "issue-update",
+      "--issue",
+      "ACME-5",
+      "--status",
+      "in_progress",
+      "--title",
+      "Child back in work",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(retitle.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-5").body).toMatchObject({ expected_sequence: 7 });
+    const lines = retitle.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(parentRefusal)}`,
+      "ACME-4 [done] Parent closed with its tree",
+      expect.stringMatching(
+        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*--label\b.*\blast_seq\b.*--expected-sequence\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("--blocked-by");
+  });
+
+  // Since main's #4896 a parent may be an issue of another project. A credential that names one
+  // project writes an issue of another project in each step of a status change, as a credential
+  // that names no project does. Only a private project it does not name is refused, and no
+  // project is private yet. So a refusal that names an issue of another project prints the same
+  // lines as one that names an issue of the call's own project: the refusal, the issue, and the
+  // flags that move it, with no line that says the credential is refused a step. This holds
+  // whether the call names its issue by --issue or by LEGION_ISSUE.
+  test("a refusal naming an issue of another project prints the lines of one naming an issue of the call's own project", async () => {
+    /** The lines `argv` prints, under `host`, when Dispatch refuses it with `refusal`. */
+    const printed = async (
+      refusal: Answer,
+      argv: readonly string[],
+      host: Record<string, string> = omp
+    ): Promise<string[]> => {
+      patchAnswer = refusal;
+      const refused = await run(argv, host);
+      expect(refused.code).toBe(1);
+      return refused.stdout.split("\n");
+    };
+
+    // A status change of ACME-5 refused for its parent, which --include-parent would move: ACME-4,
+    // of its own project, or BETA-1, of another.
+    const ownParent = doneParentRefusal("ACME-5");
     const otherParent: Answer = {
       status: 409,
       body: {
@@ -915,60 +1175,54 @@ describe("a PARENT_STATUS_CONFLICT", () => {
         ],
       },
     };
-    patchAnswer = otherParent;
     for (const [argv, host] of [
       [["issue-update", "--issue", "ACME-5", "--status", "in_progress"], omp],
       [["issue-update", "--status", "in_progress"], { ...omp, LEGION_ISSUE: "ACME-5" }],
     ] as const) {
-      const refused = await run(argv, host);
-      expect(refused.code).toBe(1);
-      expect(refused.stdout.split("\n")).toEqual([
+      const own = await printed(ownParent, argv, host);
+      expect(own).toEqual([
+        `PARENT_STATUS_CONFLICT: ${errorOf(ownParent)}`,
+        "ACME-4 [done] Parent closed with its tree",
+        parentFlags,
+        "",
+      ]);
+      expect(await printed(otherParent, argv, host)).toEqual([
         `PARENT_STATUS_CONFLICT: ${errorOf(otherParent)}`,
         "BETA-1 [done] Epic of another project",
-        scopeRefused("dispatch issue-update --status\\b.*--include-parent\\b", "BETA-1", "ACME-5"),
-        "",
+        ...own.slice(2),
       ]);
     }
 
-    // A status change of ACME-4 refused for its child BETA-7, which --unlink-children and
-    // --include-children would write, alone and beside a reparent.
-    const otherChild: Answer = {
+    // A status change of ACME-4 refused for its child, which --unlink-children and
+    // --include-children would write, alone and beside a reparent: ACME-5, of its own project, or
+    // BETA-7, of another.
+    const childRefusal = (key: string, title: string): Answer => ({
       status: 409,
       body: {
         code: "PARENT_STATUS_CONFLICT",
-        error:
-          "this change would leave a parent's status out of line with its children's. BETA-7 (in_progress) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
-        issues: [
-          {
-            key: "BETA-7",
-            title: "Child of another project",
-            status: "in_progress",
-            relation: "child",
-          },
-        ],
+        error: `this change would leave a parent's status out of line with its children's. ${key} (in_progress) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.`,
+        issues: [{ key, title, status: "in_progress", relation: "child" }],
       },
-    };
-    patchAnswer = otherChild;
+    });
+    const ownChild = childRefusal("ACME-5", "Child in work");
+    const otherChild = childRefusal("BETA-7", "Child of another project");
     for (const argv of [
       ["issue-update", "--issue", "ACME-4", "--status", "backlog"],
       ["issue-update", "--issue", "ACME-4", "--parent", "ACME-7", "--status", "backlog"],
     ]) {
-      const refused = await run(argv);
-      expect(refused.code).toBe(1);
-      expect(refused.stdout.split("\n")).toEqual([
-        `PARENT_STATUS_CONFLICT: ${errorOf(otherChild)}`,
-        "BETA-7 [in_progress] Child of another project",
-        scopeRefused("--unlink-children\\b.*--include-children\\b", "BETA-7", "ACME-4"),
+      const own = await printed(ownChild, argv);
+      expect(own).toEqual([
+        `PARENT_STATUS_CONFLICT: ${errorOf(ownChild)}`,
+        "ACME-5 [in_progress] Child in work",
+        childFlags,
         "",
       ]);
+      expect(await printed(otherChild, argv)).toEqual([
+        `PARENT_STATUS_CONFLICT: ${errorOf(otherChild)}`,
+        "BETA-7 [in_progress] Child of another project",
+        ...own.slice(2),
+      ]);
     }
-
-    // The same refusal for a parent of the call's own project says nothing of projects.
-    patchAnswer = doneParentRefusal("ACME-5");
-    const ownProject = await run(["issue-update", "--issue", "ACME-5", "--status", "in_progress"]);
-    expect(ownProject.code).toBe(1);
-    expect(ownProject.stdout).toContain("--include-parent");
-    expect(ownProject.stdout).not.toContain("PROJECT_SCOPE");
   });
 });
 

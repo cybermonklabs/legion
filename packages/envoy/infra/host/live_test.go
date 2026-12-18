@@ -2,8 +2,6 @@
 
 package host_test
 
-//ci:builds packages/envoy/infra ./cmd/pulumi-resource-envoy-infra its pulumitest.Plugin call builds the provider with go build (`packages/envoy/infra/internal/pulumitest/pulumitest.go#buildPlugin`)
-
 import (
 	"crypto/rand"
 	"encoding/hex"
@@ -14,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -129,6 +130,7 @@ func listener(properties map[string]any) map[string]any {
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -176,6 +178,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -204,6 +207,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 					fmt.Sprintf("PORT=%d", port),
 					"ENVOY_MACHINE_ID=live-test",
 					"NATS_URLS=" + natsURL,
+					"ENVOY_LISTENER_ROLE=host",
 				},
 				"healthcheck": map[string]any{
 					"tests":       []string{"CMD", "curl", "-f", healthURL},
@@ -220,7 +224,9 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	}})
 	s.Up()
 
-	// Program B: the same provider and values, as a listener that adopts both resources.
+	// Program B: the same provider and values, as a listener that adopts both resources. Program
+	// A's container renders the host role, so B is a host user's listener (hostUser), and the
+	// input reaches the container's environment through the plugin's schema.
 	s.SetProgram(map[string]any{"resources": map[string]any{
 		"docker": dockerProvider,
 		"live": listener(map[string]any{
@@ -229,6 +235,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 			"image":         image,
 			"port":          port,
 			"containerName": name,
+			"hostUser":      true,
 			"adopt":         map[string]any{"container": "listener-live", "image": "envoy-image-live"},
 		}),
 	}})
@@ -265,6 +272,10 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
+	// No listener creates a bucket it copies, so the server holds them before the seeded listener
+	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
+	// user, so the provisioning connection presents the seed too.
+	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 
@@ -300,14 +311,90 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 		"the unseeded listener's log shows NATS refusing it:\n%s", logs)
 }
 
+// pulumiSDK is the module of the Pulumi Go SDK, which the SDK consumer resolves at the version
+// this module's go.mod requires.
+const pulumiSDK = "github.com/pulumi/pulumi/sdk/v3"
+
+// goOutput runs the go command in dir and returns its stdout, failing the test with its stderr
+// when it exits non-zero.
+func goOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	var stderr strings.Builder
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "go %s in %s:\n%s", strings.Join(args, " "), dir, stderr.String())
+	return string(out)
+}
+
+// writeConsumerModule writes the SDK consumer's go.mod and go.sum in dir from this module's own,
+// and returns the version of pulumiSDK that this module's go.mod requires. The go.mod takes the go
+// line of ../go.mod and every module it requires, at its version, but each module it replaces,
+// since the consumer copies none of its replace directives. The go.sum is the union of the sums
+// the workspace this module is tested in keeps, each line once and in sorted order, as a go.sum
+// is: that workspace is the repository's go.work (four directories up), and it keeps the sums of
+// its modules' graphs in the go.sum of each module it uses and in its go.work.sum.
+func writeConsumerModule(t *testing.T, dir string) string {
+	t.Helper()
+	var mod struct {
+		Go      string
+		Require []struct{ Path, Version string }
+		Replace []struct{ Old struct{ Path string } }
+	}
+	edit := goOutput(t, ".", "mod", "edit", "-json", filepath.Join("..", "go.mod"))
+	require.NoError(t, json.Unmarshal([]byte(edit), &mod), "go mod edit -json ../go.mod:\n%s", edit)
+	replaced := map[string]bool{}
+	for _, r := range mod.Replace {
+		replaced[r.Old.Path] = true
+	}
+	var goMod strings.Builder
+	fmt.Fprintf(&goMod, "module example.com/sdkconsumer\n\ngo %s\n\nrequire (\n", mod.Go)
+	var pinned string
+	for _, r := range mod.Require {
+		if replaced[r.Path] {
+			continue
+		}
+		fmt.Fprintf(&goMod, "\t%s %s\n", r.Path, r.Version)
+		if r.Path == pulumiSDK {
+			pinned = r.Version
+		}
+	}
+	goMod.WriteString(")\n")
+	require.NotEmpty(t, pinned, "../go.mod requires no %s", pulumiSDK)
+	root := filepath.Join("..", "..", "..", "..")
+	work := goOutput(t, ".", "work", "edit", "-json", filepath.Join(root, "go.work"))
+	var workspace struct{ Use []struct{ DiskPath string } }
+	require.NoError(t, json.Unmarshal([]byte(work), &workspace), "go work edit -json %s:\n%s", filepath.Join(root, "go.work"), work)
+	sumFiles := []string{filepath.Join(root, "go.work.sum")}
+	for _, use := range workspace.Use {
+		sumFiles = append(sumFiles, filepath.Join(root, use.DiskPath, "go.sum"))
+	}
+	var sums []string
+	for _, file := range sumFiles {
+		b, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for line := range strings.Lines(string(b)) {
+			if line = strings.TrimSpace(line); line != "" {
+				sums = append(sums, line)
+			}
+		}
+	}
+	slices.Sort(sums)
+	sums = slices.Compact(sums)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod.String()), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), []byte(strings.Join(sums, "\n")+"\n"), 0o600))
+	return pinned
+}
+
 // TestLiveGoConsumersCanUseTheSDK generates the Go SDK from the plugin, as a consumer's
 // `pulumi package add` does, and builds a program that constructs a listener through it.
 func TestLiveGoConsumersCanUseTheSDK(t *testing.T) {
 	plugin := pulumitest.Plugin(t)
 	dir := t.TempDir()
+	pinned := writeConsumerModule(t, dir)
 	for file, content := range map[string]string{
 		"Pulumi.yaml": "name: sdk-consumer\nruntime: go\n",
-		"go.mod":      "module example.com/sdkconsumer\n\ngo 1.27.1\n",
 		"main.go": `package main
 
 import (
@@ -334,9 +421,17 @@ func main() {
 	}
 
 	// package add writes the SDK under sdks/, points go.mod at it and resolves the program's
-	// imports. The program is a module of its own, outside this workspace.
+	// imports with go mod tidy. The program is a module of its own, outside this workspace. It
+	// starts from this module's requirements and from every sum the workspace keeps for this
+	// module's graph, in the go.sum of each module of the repository's go.work and its
+	// go.work.sum, so tidy resolves this module's pinned graph and needs no read of the checksum
+	// database.
 	t.Setenv("GOWORK", "off")
 	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
+	// A consumer that loses the pin builds against a Pulumi SDK this module never built with.
+	resolved := strings.TrimSpace(goOutput(t, dir, "list", "-m", "-f", "{{.Version}}", pulumiSDK))
+	require.Equal(t, pinned, resolved, "the SDK consumer resolved %s %s, not this module's %s %s",
+		pulumiSDK, resolved, pulumiSDK, pinned)
 	build := exec.Command("go", "build", "./...")
 	build.Dir = dir
 	out, err := build.CombinedOutput()

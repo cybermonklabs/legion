@@ -1,9 +1,9 @@
 package sandbox
 
-// ghprojection.go is the GitHub projection model of a pod: what each role's gh volume projects
+// ghprojection.go is the GitHub projection model of a pod: what each slot's gh volume projects
 // (ghProjection, ghProjectionOf), the drift check that compares it with what a pod created now
-// would project (movedGhDirs, which driftedInPod asks), and the directory helpers both read. The
-// refresher reads the same model (ghcredential.go's servedLayout).
+// would project (movedGhDirs, movedGhDirsOfKind, which driftedFacets asks), and the directory
+// helpers both read. The refresher reads the same model (ghcredential.go's servedLayout).
 
 import (
 	"slices"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
@@ -66,10 +67,11 @@ import (
 // directories a bundle holds depend on it: among them is the owner the pod writes to, which is
 // the role's own and not the project's.
 //
-// The two pods without a Secret projection are not the same. One with no gh volume at all is no
-// pod of this runtime's making and stays unmoved: this runtime does not know what it holds. One
-// whose gh volume is an EmptyDir was launched with no directories at all (volumes: a Secret
-// projection with no items would project every key of the Secret, the launcher token among
+// The two pods without a Secret projection are not the same. One with no gh volume of role at
+// all stays unmoved: a pod built without role (lackedRoles) has no gh of that role to move, and
+// any other such pod is no pod of this runtime's making, whose holdings this runtime does not
+// know. One whose gh volume is an EmptyDir was launched with no directories at all (volumes: a
+// Secret projection with no items would project every key of the Secret, the launcher token among
 // them), so it holds the empty set — a controller whose project had no owner yet reads every
 // owner the daemon serves now as lacking, and the first owner its project gains remakes it.
 // The comparison runs one way only: a directory the pod holds that the daemon no longer serves
@@ -77,17 +79,33 @@ import (
 // deleting its disk for. The daemon's set comes sorted (Options.GitHubDirs), and the pod's is
 // sorted here, so each is searched and named in one order.
 func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	name := roleVolume(ghVolume, role)
+	moved, _, ok := r.movedGhDirsOfKind(pod, role)
+	return moved, ok
+}
+
+// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its three reasons is: the two
+// layouts from before contract 152 break (runtime.DriftGhRepositoryDir, runtime.DriftGhNoPairs),
+// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail, and
+// an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
+// repository the pod already works keeps its token.
+//
+// A slot the deployment puts behind the broker's proxy (proxiesGitHubIn of a pod built now) is read
+// for its App's tokens alone: one whose gh volume still projects its Secret was built before, and
+// drains (runtime.DriftGhProxy), since its role keeps working on the tokens the refresher keeps
+// current until the pod is replaced; one whose volume projects nothing was built behind the proxy
+// and holds no directory to compare.
+func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
+	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
 	if r.proxiesGitHubIn(nil, role) {
 		if projected.secret {
 			return movedAddress{where: name + " projects the role's App tokens", held: ghDirsName(ghOwnerDirs(projected.dirs)),
-				handed: "no token: the role's forwarder's placeholders (runtime.kubernetes.agent_secrets.github)"}, true
+				handed: "no token: the role's forwarder's placeholders (runtime.kubernetes.agent_secrets.github)"}, runtime.DriftGhProxy, true
 		}
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
 	held := projected.dirs
 	slices.Sort(held)
@@ -98,25 +116,33 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 	// installation. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
-			handed: "the owner directories alone"}, true
+			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
 	}
 	// A pod launched with no directory at all projects no Secret and so no pairs file either,
 	// and a launch now would hand it the same empty directory: it is compared for its owner
 	// directories alone, below.
 	if projected.secret && !projected.pairs {
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
-			handed: "the same directories beside the configured renames the wrappers route by"}, true
+			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	served := ghOwnerDirs(r.gitHubDirs(repo, podAppRoles(podKindFor(role))))
+	apps, err := podAppRoles(r.roleApps.Deployed, podKindFor(role).roles(r.issueRoles))
+	if err != nil {
+		// No pod reaches this: a kind's roles are Legion's and the keys of the runtime's
+		// roleApps.Deployed (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
+		// would be the daemon's own and not the pod's, read alike for every pod of the kind, so it
+		// moves no pod.
+		return movedAddress{}, "", false
+	}
+	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {
 		_, found := slices.BinarySearch(owned, dir)
 		return !found
 	})
 	if !lacking {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
-	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, true
+	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
@@ -131,11 +157,12 @@ type ghProjection struct {
 }
 
 // ghProjectionOf is what role's gh volume of pod projects, and whether pod has such a volume at
-// all: one with none is no pod of this runtime's making. It reads the volume, never its mount, so
-// it reads the controller's pod in either of its layouts: the single-role form mounts the volume
-// at GHConfigDir and the roles-dir form under the controller's directory of RolesDir.
+// all: one with none is a pod built without role, or no pod of this runtime's making. It reads the
+// volume, never its mount, so it reads the controller's pod in either of its layouts: the
+// single-role form mounts the volume at GHConfigDir and the roles-dir form under the controller's
+// directory of RolesDir.
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {
 		return ghProjection{}, false
@@ -156,33 +183,42 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	return projected, true
 }
 
-// podAppRoles are the GitHub Apps a pod of kind holds a bundle of, each named once
-// (appauth.AppRoleFor): both of them for an issue pod, whose six roles run as one or the other,
-// and the review App alone for the project controller's. It is what the record of the
-// directories a mint found GitHub refuses is read for (movedGhDirs, appauth.LeftOut).
-func podAppRoles(kind podKind) []appauth.AppRole {
+// podAppRoles are the GitHub Apps a pod whose roles are roles holds a bundle of under a deployment
+// that defines the roles of deployed, each named once (appauth.AppRoleFor over deployed): both of
+// them for an issue pod, whose roles run as one or the other, and the review App alone for the
+// project controller's. A role of an issue's plan adds no App to its pod: it acts as one of the
+// two. It is what the record of the directories a mint found GitHub refuses is read for
+// (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's error.
+func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
-	for _, role := range kind.roles() {
-		if app := appauth.AppRoleFor(role); !slices.Contains(apps, app) {
+	for _, role := range roles {
+		app, err := appauth.AppRoleFor(role, deployed, appauth.Planned{})
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(apps, app) {
 			apps = append(apps, app)
 		}
 	}
-	return apps
+	return apps, nil
 }
 
-// PodAppRoles is podAppRoles of the pod role runs in (podKindFor): both Apps for a workflow role,
-// whose issue pod projects the directories every role's bundle holds and no more (gitHubBundles,
-// volumes), and the review App alone for the project controller. A role's container holds only
-// the directories of that projection, so a caller that says which owners a role's token reaches
-// in a pod of this runtime reads them for these Apps together (internal/daemon's plan.appOwners),
-// as the drift check does (movedGhDirs).
-func PodAppRoles(role claim.Role) []appauth.AppRole { return podAppRoles(podKindFor(role)) }
+// PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
+// deployed: both Apps for a workflow role, whose issue pod projects the directories every role's
+// bundle holds and no more (gitHubBundles, volumes), and the review App alone for the project
+// controller; an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each
+// acting as its App. A role's container holds only the directories of that projection, so a
+// caller that says which owners a role's token reaches in a pod of this runtime reads them for
+// these Apps together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs).
+// A role of the pod that acts as no App is AppRoleFor's error.
+func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
+	return podAppRoles(deployed, podKindFor(role).roles(issueRolesOf(deployed)))
+}
 
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
 // holding no slash, where a repository's directory a pod launched before bundles held owner
-// directories alone projects is
-// `<owner>/<repo>`. It is what movedGhDirs compares, a repository directory a pod lacks being no
-// address of its own.
+// directories alone projects is `<owner>/<repo>`. It is what movedGhDirs compares, a repository
+// directory a pod lacks being no address of its own.
 func ghOwnerDirs(dirs []string) []string {
 	owners := make([]string, 0, len(dirs))
 	for _, dir := range dirs {

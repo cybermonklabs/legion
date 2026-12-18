@@ -32,8 +32,9 @@
 # fails naming the commit it lacks, so a shallow clone never gives a short list.
 #
 # Run from anywhere in the clone: bash scripts/daemon-contract-order.sh --stamp HEAD
-# CI runs it in release.yaml's legion_build, worker-image.yaml's build and
-# ci-job-daemon-go.yaml's daemon-go jobs; scripts/daemon-contract-order.test.sh tests it.
+# CI runs it in release.yaml's legion_build, worker-image.yaml's build and, through
+# bazel/go/contract-order-status.sh, the stamped test runs of ci.yaml's test legs;
+# scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 export LC_ALL=C
 
@@ -74,8 +75,8 @@ done
 
 # The paths below are the repository's, from the top of its working tree, while ls-tree and
 # diff-tree take a pathspec, and ls-tree prints names, relative to the directory git runs in. So
-# the script reads from the top wherever it is started: ci-job-daemon-go.yaml starts it in
-# packages/daemon, where those reads would find no entry and print `v1:` alone.
+# the script reads from the top wherever it is started: started in packages/daemon, those reads
+# would find no entry and print `v1:` alone.
 top=$(git rev-parse --show-toplevel) || die "not in a git checkout"
 cd "$top"
 
@@ -86,7 +87,6 @@ tip=$(git rev-parse --verify --quiet "${main}^{commit}") ||
 work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-contract-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-# Every commit <rev> holds, and main's first-parent line, newest first.
 git rev-list "$head" >"$work/held"
 git rev-list --first-parent "$tip" >"$work/main"
 
@@ -127,8 +127,6 @@ added() {
     sed -En "s#^([0-9]+) ${entry#^}#\\1 \\2#p" | sort -s -k1,1n -k2,2 | cut -d' ' -f2
 }
 
-# rank <set>: the ids of the file <set> (in id order) in the order standard input first names
-# them, then the ones it never names, in id order.
 rank() {
   awk '
     FILENAME == ARGV[1] { order[++n] = $1; wanted[$1] = 1; next }
@@ -143,12 +141,8 @@ comm -12 "$work/at-base" "$work/at-rev" >"$work/first"
 comm -13 "$work/at-base" "$work/at-rev" >"$work/then"
 
 {
-  # 1. Main's first-parent history up to B, each commit read against its first parent, and the
-  # root alone.
   git rev-list --first-parent --reverse --parents "$base" | awk '{ print (NF > 1 ? $1 " " $2 : $1) }' |
     added | rank "$work/first"
-  # 2. <rev>'s first-parent line past B: in the order it adds them where it holds no merge
-  # commit, else none named, so rank prints them in id order.
   git rev-list --first-parent --reverse --parents "$head" "^$base" >"$work/line"
   if awk 'NF > 2 { found = 1 } END { exit !found }' "$work/line"; then
     rank "$work/then" </dev/null

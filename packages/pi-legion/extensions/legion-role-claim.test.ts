@@ -7,10 +7,14 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
-import type { ZodNumberProperty } from "@legion/pi-shared/pi-types";
+import type { ZodNumberProperty, ZodStringProperty } from "@legion/pi-shared/pi-types";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment, type EnvironmentRestore } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import type legionEntryDefault from "./legion";
@@ -61,6 +65,10 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
 const envoyConfigDirectory = temporaryDirectory("legion-role-claim-envoy-config");
 const envoyConfigFile = join(envoyConfigDirectory, "envoy.json");
 
+/** The pane's state directory (`LEGION_STATE_DIR`, where its boot writes the jj overlay) and its
+ *  working directory: the row's own, removed after it, never a fixed path another run writes. */
+const paneDirectory = temporaryDirectories("legion-role-claim-pane");
+
 /** The Envoy and Legion entries, each loaded once the environment below is in place. The one row
  *  of this file reads them from its own body, and nothing starts a pane before the `beforeAll`
  *  that fills them. */
@@ -105,9 +113,9 @@ beforeAll(async () => {
   envoyEntry.setNatsConnectForTests(natsStandInConnect);
   const legionEntry = await import("./legion.ts?legion-entry");
   legionExtension = legionEntry.default;
-  // The boot's capability report measures through this host rather than the production one, which
-  // reaches Oh My Pi's own modules and runs the pane's `gh` and `dispatch`; what the rows say is
-  // `legion.test.ts`'s to pin.
+  // The boot's capability report measures through this host rather than the production one
+  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
+  // and runs the pane's commands; what the rows say is `legion.test.ts`'s to pin.
   legionEntry.setLegionCapabilityHostForTests(() => ({
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
@@ -118,6 +126,8 @@ beforeAll(async () => {
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async () => ({ code: 1, stdout: "", stderr: "no command runs in this test" }),
   }));
 });
@@ -156,6 +166,7 @@ const originalEnvironment = {
   LEGION_TREE: process.env.LEGION_TREE,
   LEGION_STATE_DIR: process.env.LEGION_STATE_DIR,
   HOME: process.env.HOME,
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
   DISPATCH_URL: process.env.DISPATCH_URL,
   DISPATCH_TOKEN: process.env.DISPATCH_TOKEN,
   DISPATCH_STATE_DIR: process.env.DISPATCH_STATE_DIR,
@@ -165,6 +176,7 @@ const originalEnvironment = {
 let dispatchState = "";
 beforeEach(() => {
   process.env.HOME = "/nonexistent-home-for-legion-tests";
+  Object.assign(process.env, bunCacheOff);
   delete process.env.DISPATCH_URL;
   delete process.env.DISPATCH_TOKEN;
   dispatchState = mkdtempSync(join(tmpdir(), "legion-role-claim-dispatch-"));
@@ -200,7 +212,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   process.env.ENVOY_URL = "http://envoy.test";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   process.env.LEGION_BOOT_TOKEN = bootToken;
-  process.env.LEGION_STATE_DIR = "/tmp/legion-state";
+  process.env.LEGION_STATE_DIR = paneDirectory("state");
   process.env.LEGION_TREE = tree;
   process.env.LEGION_ROLE = "architect";
   process.env.LEGION_ISSUE = tree;
@@ -239,13 +251,14 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     return Response.json({ session_id: sessionID, machine_id: "test", dir: "/tmp", topics: [] });
   }) as typeof fetch;
   const activeTools = ["read", "task", "wait"];
-  const property = (): ZodNumberProperty => ({
+  const property = (): ZodNumberProperty & ZodStringProperty => ({
     optional: property,
     nullable: property,
     describe: property,
     int: property,
     min: property,
     max: property,
+    regex: property,
   });
   const createPi = () => ({
     zod: {
@@ -277,7 +290,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const envoyPi = createPi();
   const legionPi = createPi();
   const context: Context = {
-    cwd: "/tmp/legion-workspace",
+    cwd: paneDirectory("workspace"),
     sessionManager: {
       getSessionId: () => sessionID,
       getSessionFile: () => "/tmp/legion-root.jsonl",
@@ -308,10 +321,11 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
 
   // The boot is over and the name is not taken (INFRA-1573): the claim runs at the session's
   // first turn, so nothing has reached the listener yet and the only managed intervals are the
-  // stall watch's sweep every Legion session arms, and the session activity report every claimed
-  // session sends on change (INFRA-945).
+  // stall watch's sweep every Legion session arms, the session activity report every claimed
+  // session sends on change (INFRA-945), and the capability schedule's own 5 s ticks every claimed
+  // session measures on (INFRA-927).
   expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(2);
+  expect(intervals).toHaveLength(3);
 
   // The first turn: `legion.ts` answers `agent_start` by telling the claim session its turn has
   // started, and the claim runs behind that signal, awaited by nothing of the host.
@@ -320,13 +334,13 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await agentStart({}, context);
   await roleClaimed.promise;
 
-  // Three managed intervals now: the two the boot armed, and the role claimant's own heartbeat,
+  // Four managed intervals now: the three the boot armed, and the role claimant's own heartbeat,
   // armed by the claim. The heartbeat is the one this test drives.
-  expect(intervals).toHaveLength(3);
+  expect(intervals).toHaveLength(4);
   // Establishing the role claimant registers before the role is applied, then
   // refreshes it after the claim.
   expect(registrations).toHaveLength(2);
-  intervals[2]?.();
+  intervals[3]?.();
   await heartbeatRegistration.promise;
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({

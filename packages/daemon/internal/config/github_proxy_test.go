@@ -51,18 +51,21 @@ func TestTheGitHubProxyMapSettlesByRole(t *testing.T) {
 }
 
 // Each refusal of the github member names the key and the rule it breaks: a value that is no
-// mapping, a key that is no Legion role or names one twice, a list that is empty or holds no
-// strings, a name the broker could hold no secret under, and a name given twice.
+// mapping, a key of no name's shape (by its line alone), a key that is no Legion role nor a role
+// of the deployment (checkDeploymentRoleKeys) or names one twice, a list that is empty or holds no
+// strings, a name the broker could hold no secret under (as written only where it has a key's
+// shape, by its number otherwise), and a name given twice.
 func TestTheGitHubProxyMapRefusesWhatNoRoleCouldAskFor(t *testing.T) {
 	const key = "runtime.kubernetes.agent_secrets.github"
 	for _, tc := range []struct{ name, lines, want string }{
 		{"not a mapping", "        - LEGION_IMPLEMENT_APP\n", key + " must be a mapping of a role to the secret names its GitHub access goes through the broker's proxy under"},
+		{"a key of no name's shape", "        Tester: [LEGION_IMPLEMENT_APP]\n", "under " + key + ", whose name has no key's shape"},
 		{"an unknown role", "        coder: [LEGION_IMPLEMENT_APP]\n", key + ` names "coder", which is not a Legion role`},
 		{"a role twice", "        tester: [A_APP]\n        tester: [B_APP]\n", key + " names tester twice"},
 		{"an empty list", "        tester: []\n", key + ".tester names no secret: give the role at least one, or leave it out"},
 		{"no strings", "        tester: [1]\n", key + ".tester must be an array of non-empty strings"},
 		{"a lowercase name", "        tester: [legion_app]\n", key + `.tester entry "legion_app" is no secret name: uppercase letters, digits and single underscores, starting with a letter`},
-		{"a dotted name", "        tester: [LEGION.APP]\n", key + `.tester entry "LEGION.APP" is no secret name`},
+		{"a dotted name", "        tester: [LEGION.APP]\n", key + ".tester entry 1 is no secret name"},
 		{"a name twice", "        tester: [A_APP, A_APP]\n", key + ".tester names A_APP twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,15 +93,17 @@ func TestTheGitHubKindsHostsSettleAsWritten(t *testing.T) {
 
 // A github map with no github_hosts is refused: a forwarder that knew no GitHub host would send
 // every call before its first grant straight out. A host list that is empty, holds a port, a URL,
-// a name that is no DNS name or one name twice is refused naming the entry.
+// a name that is no DNS name or one name twice is refused naming the entry: as written where it
+// has a path's shape, and by its number where it holds a scheme's or a port's colon or a `*`.
 func TestTheGitHubKindsHostsRefuseWhatNoProxyBinds(t *testing.T) {
 	const key = "runtime.kubernetes.agent_secrets.github_hosts"
 	for _, tc := range []struct{ name, hosts, want string }{
 		{"none", "", key + " is required when runtime.kubernetes.agent_secrets.github names a role"},
 		{"an empty list", "      github_hosts: []\n", key + " names no host"},
-		{"a port", "      github_hosts: [api.github.com:443]\n", key + ` entry "api.github.com:443" is no host name`},
-		{"a URL", "      github_hosts: ['https://api.github.com']\n", key + ` entry "https://api.github.com" is no host name`},
-		{"a bare wildcard", "      github_hosts: ['*']\n", key + ` entry "*" is no host name`},
+		{"a port", "      github_hosts: [api.github.com:443]\n", key + " entry 1 is no host name"},
+		{"a URL", "      github_hosts: ['https://api.github.com']\n", key + " entry 1 is no host name"},
+		{"a bare wildcard", "      github_hosts: [github.com, '*']\n", key + " entry 2 is no host name"},
+		{"an underscore", "      github_hosts: [api_github.com]\n", key + ` entry "api_github.com" is no host name`},
 		{"a host twice", "      github_hosts: [github.com, GitHub.com]\n", key + " names github.com twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

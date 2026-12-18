@@ -1,11 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import type { DispatchEvent } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  type DispatchEvent,
+} from "@legion/contracts";
 
 import { bearerCredential } from "../bearer";
-import { type CarriedItem, renderInbound, wholeCarriedBody } from "../delivery";
+import {
+  type CarriedItem,
+  type RenderInboundResult,
+  renderInbound,
+  renderWithWholeBody,
+  WHOLE_BODY_TIMEOUT_MS,
+  wholeCarriedBody,
+} from "../delivery";
 import { DispatchClient } from "../dispatch-http";
 import { eventTextsWhole } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
+import { readInboundCard } from "../inbound-card";
 
 const SERVER = "https://dispatch.example";
 const COMMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -187,7 +199,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const body = await wholeCarriedBody(client, ITEM, SESSION);
     const whole = renderInbound(envelopeOf(cutEvent), SESSION, undefined, body);
 
-    expect(body).toBe(STORED_BODY);
+    expect(body).toEqual({ body: STORED_BODY });
     expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(whole.content).not.toContain("first part only");
@@ -229,7 +241,9 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(rode.content).not.toContain("first part only");
   });
 
-  test("an item deleted since the event reads as the deleted line", async () => {
+  // A delete clears the body, so the card's body is empty and the deleted line every read prints
+  // for a deleted post stands beside it as its body note, never in the body's place.
+  test("an item deleted since the event has an empty body and the deleted line as its note", async () => {
     const deletion = {
       deleted_at: "2026-09-10T00:00:00Z",
       deleted_by: { kind: "user", id: "alice" },
@@ -237,18 +251,19 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const mark = "Deleted by user alice at 2026-09-10T00:00:00Z";
     const deleted = dispatch(false, { body: "", ...deletion }, { body: "", ...deletion }).client;
     // The event's carried part embeds the picture, so the card lists it until the body read whole
-    // replaces that part: the deleted line is the only body the card may draw from.
+    // replaces that part.
     const cutWithPicture = {
       ...cutEvent,
       payload: { ...comment, body: STORED_BODY, body_truncated: true, artifact_name: "" },
     };
     expect(renderInbound(envelopeOf(cutWithPicture), SESSION).pictures).toEqual([PICTURE]);
 
-    // The delete cleared the body, which the card would otherwise print empty.
     const body = await wholeCarriedBody(deleted, ITEM, SESSION);
-    expect(body).toBe(mark);
+    expect(body).toEqual({ body: "", mark });
     const whole = renderInbound(envelopeOf(cutWithPicture), SESSION, undefined, body);
-    expect(whole.content).toContain(mark);
+    const card = readInboundCard(whole.content);
+    expect(card?.bodyNote).toBe(mark);
+    expect(card?.words).toBeUndefined();
     expect(whole.content).not.toContain(CARRIED_BODY);
     expect(whole.content).not.toContain("first part only");
     expect(whole.pictures).toBeUndefined();
@@ -258,22 +273,23 @@ describe("renderInbound and a body an event did not carry whole", () => {
         { resource: "message", id: MESSAGE_ID, issueKey: "DSP-1" },
         SESSION
       )
-    ).toBe(mark);
+    ).toEqual({ body: "", mark });
   });
 
-  // A card that re-reads the post prints the mark. The re-read gives the words the post holds
-  // now, which an edit since the event replaced, so the card says it was edited and when, beside
-  // those words, as every line that prints an edited post does.
-  test("a card that re-reads an item edited since carries the edited mark beside its words", async () => {
+  // A card that re-reads the post holds the words the post holds now, which an edit since the
+  // event replaced, so it says it was edited and when: as its body note, so its body is the stored
+  // body alone and the live view can match it against its own stored copy.
+  test("a card that re-reads an item edited since holds its words and the edited mark as its note", async () => {
     const edit = { body: STORED_BODY, edited_at: "2026-09-10T00:00:00Z" };
-    const marked = `${STORED_BODY} · edited 2026-09-10T00:00:00Z`;
+    const marked = { body: STORED_BODY, mark: "edited 2026-09-10T00:00:00Z" };
     const { client, requests } = dispatch(false, edit, edit);
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
-    expect(body).toBe(marked);
+    expect(body).toEqual(marked);
     expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
     const whole = renderInbound(envelopeOf(cutEvent), SESSION, undefined, body);
-    expect(whole.content).toContain(`body: ${JSON.stringify(marked)}`);
+    expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
+    expect(readInboundCard(whole.content)?.bodyNote).toBe("edited 2026-09-10T00:00:00Z");
     expect(whole.content).not.toContain("first part only");
     expect(
       await wholeCarriedBody(
@@ -281,7 +297,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
         { resource: "message", id: MESSAGE_ID, issueKey: "DSP-1" },
         SESSION
       )
-    ).toBe(marked);
+    ).toEqual(marked);
   });
 
   // A card that prints only what its delivery frame carried is a delivery Dispatch already sent,
@@ -311,5 +327,76 @@ describe("renderInbound and a body an event did not carry whole", () => {
     );
     expect(kept.content).toContain(`body: ${CARRIED_BODY}`);
     expect(kept.content).not.toContain("· edited");
+  });
+
+  // A read at a cut leaves out the body of a post its event cut and an edit since replaced
+  // (`Dispatch-As-Of-Absent`). Such a post can carry its edit time all the same, and the card
+  // then keeps the part its event carried, never an edit mark with no words before it.
+  test("a body a read at a cut leaves out keeps the part the event carried", async () => {
+    const cut = "2026-09-09T12:00:00Z";
+    const { body: _left, ...edited } = { ...comment, edited_at: "2026-09-09T06:00:00Z" };
+    const fetchImpl = async (_input: RequestInfo | URL): Promise<Response> =>
+      new Response(JSON.stringify({ comment: edited, replies: [] }), {
+        headers: {
+          "Content-Type": "application/json",
+          [DISPATCH_AS_OF_HEADER]: "2026-09-09T12:00:00.000000Z",
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/comment/body",
+        },
+      });
+    const client = new DispatchClient(SERVER, bearerCredential("token"), fetchImpl as typeof fetch);
+
+    expect(await wholeCarriedBody(client, ITEM, SESSION, { asOf: cut })).toBeUndefined();
+    expect(await eventTextsWhole(client, [cutEvent], { asOf: cut })).toEqual([
+      { text: CARRIED_BODY, at: cutEvent.created_at },
+    ]);
+  });
+});
+
+// The one read every host makes before it shows a card whose body its event carried in part: the
+// client for the shared bound, the read, and the card again with the body read whole.
+describe("renderWithWholeBody", () => {
+  const SESSION = "ses_reader";
+  const render = (whole: Parameters<typeof renderInbound>[3]) =>
+    renderInbound(envelopeOf(cutEvent), SESSION, undefined, whole);
+
+  test("reads the cut item through a client given the shared bound, and renders the card again", async () => {
+    const edit = { body: STORED_BODY, edited_at: "2026-09-10T00:00:00Z" };
+    const { client, requests } = dispatch(false, edit, edit);
+    const bounds: number[] = [];
+
+    const whole = await renderWithWholeBody(
+      render(undefined),
+      SESSION,
+      async (ms) => {
+        bounds.push(ms);
+        return client;
+      },
+      render
+    );
+
+    expect(bounds).toEqual([WHOLE_BODY_TIMEOUT_MS]);
+    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
+    expect(readInboundCard(whole.content)?.bodyNote).toBe("edited 2026-09-10T00:00:00Z");
+  });
+
+  test("keeps the card as it is where the event carried the body whole, or no read answers", async () => {
+    const rode = renderInbound(envelopeOf(wholeEvent), SESSION);
+    let asked = 0;
+    const counted = async () => {
+      asked += 1;
+      return dispatch().client;
+    };
+    expect(await renderWithWholeBody(rode, SESSION, counted, render)).toBe(rode);
+    expect(asked).toBe(0);
+
+    const cut: RenderInboundResult = render(undefined);
+    for (const client of [
+      async () => undefined,
+      async () => Promise.reject(new Error("no config")),
+      async () => dispatch(true).client,
+    ]) {
+      expect(await renderWithWholeBody(cut, SESSION, client, render)).toBe(cut);
+    }
   });
 });

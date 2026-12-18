@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -43,19 +44,18 @@ import (
 )
 
 // The names the Sandbox runtime puts on the controller's pod and in its launcher's private
-// directory, written out because they are package sandbox's own (manifest.go's poolKey,
-// poolValue, gvisor, microVMRuntimeClass and computeClassKey, names.go's labelSandbox and
-// bootTokenKey, drift.go's podShapeAnnotation, podkind.go's --microvm): a test of what the daemon
-// renders reads them off the pod the fake cluster made, as an operator reads them off the
-// cluster.
+// directory, written out because they are package sandbox's own (manifest.go's gvisor and
+// computeClassKey, names.go's labelSandbox and bootTokenKey, drift.go's podShapeAnnotation,
+// podkind.go's --microvm), or the runtime_class and default_memory a microvm block that names
+// neither key loads to (internal/config), which this test's block names: a test of what the daemon
+// renders reads them off the pod the fake cluster made, as an operator reads them off the cluster.
 const (
-	controllerSandboxPoolKey       = "legion.dev/pool"
-	controllerSandboxPoolValue     = "legion"
 	controllerSandboxComputeKey    = "cloud.google.com/compute-class"
 	controllerSandboxLabel         = "legion.dev/sandbox"
 	controllerSandboxShapeKey      = "legion.dev/pod-shape"
 	controllerSandboxGVisorClass   = "gvisor"
 	controllerSandboxMicroVMClass  = "microvm"
+	controllerSandboxDefaultMemory = 256
 	controllerSandboxBootTokenFile = "LEGION_BOOT_TOKEN"
 	controllerSandboxMicroVMFlag   = "--microvm"
 )
@@ -108,9 +108,12 @@ type controllerSandboxSetting struct {
 // (SandboxConfig.Controller in package sandbox).
 func (s controllerSandboxSetting) microVM() bool { return s.sandbox.Type == config.SandboxMicroVM }
 
-// controllerSandboxBlock is the microvm block both settings name.
+// controllerSandboxBlock is the microvm block both settings name, with the runtime_class and
+// default_memory a file that names neither key loads to: the loader settles both for every block it
+// reads, and the sandbox renders what it is given, so a block built by hand carries them too.
 func controllerSandboxBlock() *config.MicroVMConfig {
-	return &config.MicroVMConfig{ComputeClass: controllerSandboxComputeClass, StorageClass: controllerSandboxDiskClass}
+	return &config.MicroVMConfig{ComputeClass: controllerSandboxComputeClass, StorageClass: controllerSandboxDiskClass,
+		RuntimeClass: controllerSandboxMicroVMClass, DefaultMemory: controllerSandboxDefaultMemory}
 }
 
 // controllerSandboxScheduling is the operator's scheduling in both settings, as
@@ -147,28 +150,29 @@ type controllerSandboxPlacement struct {
 
 // placement is the controller's pod a daemon on s renders: under microvm, the microvm
 // RuntimeClass, the operator's selector with the block's ComputeClass in place of Scale-Out, the
-// pool's toleration, the operator's other one and the class's, Scale-Out's dropped, the label,
-// the flag, and the recorded runtime and compute class (the block names no metadata endpoint, and
-// the controller's shape records no disk class); under gvisor, the pod as the operator's
-// scheduling is written, with none of those.
+// operator's other toleration and the class's, Scale-Out's dropped, the label, the flag, and the
+// recorded runtime class, guest memory and compute class (the shape records the block's own
+// runtime class and guest memory, names no metadata endpoint, and the controller's shape records no
+// disk class); under gvisor, the pod as the operator's scheduling is
+// written, with none of those.
 func (s controllerSandboxSetting) placement() controllerSandboxPlacement {
-	pool := controllerSandboxToleration(controllerSandboxPoolKey, controllerSandboxPoolValue)
 	dedicated := controllerSandboxToleration("dedicated", "legion")
 	if s.microVM() {
 		return controllerSandboxPlacement{
 			runtimeClass: controllerSandboxMicroVMClass,
-			nodeSelector: map[string]string{controllerSandboxPoolKey: controllerSandboxPoolValue, "kubernetes.io/arch": "amd64",
-				controllerSandboxComputeKey: controllerSandboxComputeClass},
-			tolerations: []corev1.Toleration{pool, dedicated, controllerSandboxToleration(controllerSandboxComputeKey, controllerSandboxComputeClass)},
-			microVM:     true,
-			shape:       map[string]any{"runtime_class": controllerSandboxMicroVMClass, "compute_class": controllerSandboxComputeClass},
+			nodeSelector: map[string]string{"kubernetes.io/arch": "amd64", controllerSandboxComputeKey: controllerSandboxComputeClass},
+			tolerations:  []corev1.Toleration{dedicated, controllerSandboxToleration(controllerSandboxComputeKey, controllerSandboxComputeClass)},
+			microVM:      true,
+			shape: map[string]any{
+				"runtime_class": controllerSandboxMicroVMClass, "default_memory": float64(controllerSandboxDefaultMemory),
+				"compute_class": controllerSandboxComputeClass,
+			},
 		}
 	}
 	return controllerSandboxPlacement{
 		runtimeClass: controllerSandboxGVisorClass,
-		nodeSelector: map[string]string{controllerSandboxPoolKey: controllerSandboxPoolValue, "kubernetes.io/arch": "amd64",
-			controllerSandboxComputeKey: controllerSandboxScaleOut},
-		tolerations: []corev1.Toleration{pool, controllerSandboxToleration(controllerSandboxComputeKey, controllerSandboxScaleOut), dedicated},
+		nodeSelector: map[string]string{"kubernetes.io/arch": "amd64", controllerSandboxComputeKey: controllerSandboxScaleOut},
+		tolerations:  []corev1.Toleration{controllerSandboxToleration(controllerSandboxComputeKey, controllerSandboxScaleOut), dedicated},
 	}
 }
 
@@ -363,6 +367,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 		})
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = r.pods.launchers.podGone
+	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	// Registered before any boot, so it runs after every daemon's stop: the logs it prints carry
 	// the shutdown's own lines.
@@ -380,10 +385,10 @@ func (r *controllerSandboxRig) boot() {
 	r.t.Helper()
 	cfg := r.cfg
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	r.d = startDaemonWithin(r.t, cfg, overrides{
+	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: heldSocketListen(r.apiSocket, cfg.Port), streamListen: heldSocketListen(r.streamSocket, cfg.WorkerStreamPort),
 		runtime: r.runtimeFor(cfg), clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-	}, logger, 30*time.Second)
+	}, logger)
 	r.d.client.Timeout = controllerSandboxStep
 }
 
@@ -408,7 +413,7 @@ func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 // GitHub bundle and the owners' directories, the provisioning tokens and repository set every
 // runtime is refused without (checkSupervision), and the rig's `legion` and agent command.
 func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
-	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	) (legionruntime.Runtime, error) {
 		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil),
@@ -416,13 +421,17 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
 		}
-		opts.Conns, opts.StreamURL, opts.Store = listener, address, st
+		opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps = listener, address, st, roleApps
 		opts.Tokens = idleRigTokens{}
-		opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			rendered := ghconfig.Render("ghs_controller_sandbox", string(appauth.AppRoleFor(role)), time.Now().Add(time.Hour))
+		opts.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			app, err := opts.RoleApps.Of(ctx, issue, role)
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
+			rendered := ghconfig.Render("ghs_controller_sandbox", string(app), time.Now().Add(time.Hour))
 			owner := strings.ToLower(repo.Owner())
 			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-		}
+		}, opts.RoleApps)
 		opts.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 			rendered := ghconfig.Render("ghs_controller_sandbox", string(appauth.Review), time.Now().Add(time.Hour))
 			owner := controllerSandboxOwner
@@ -756,7 +765,7 @@ func controllerSandboxLegionTool(t *testing.T, dir string) string {
 		": >" + shellQuote(filepath.Join(dir, "run-")) + "\"$LEGION_GENERATION\"\n" +
 		"while [ ! -e " + shellQuote(filepath.Join(dir, "die-")) + "\"$LEGION_GENERATION\" ]; do sleep 0.1; done\n" +
 		"exit 1\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the controller's legion stand-in: %v", err)
 	}
 	return path

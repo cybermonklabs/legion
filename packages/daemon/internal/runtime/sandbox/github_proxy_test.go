@@ -3,7 +3,6 @@ package sandbox
 import (
 	"encoding/json"
 	"maps"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // proxiedSecrets is the broker enrollment of the golden runtime with the tester's GitHub behind
@@ -126,10 +126,10 @@ func TestARoleBehindTheProxyIsStartedWithItsForwarder(t *testing.T) {
 		}
 	}
 	pod := podOf(t, r, spec)
-	if gh := volumeNamed(pod, roleVolume(ghVolume, claim.RoleTester)); gh == nil || gh.Secret != nil || gh.EmptyDir == nil {
+	if gh := volumeNamed(pod, roleVolume(claim.SlotVolumeGH, claim.RoleTester)); gh == nil || gh.Secret != nil || gh.EmptyDir == nil {
 		t.Errorf("the tester's gh volume is %+v, want an empty directory projecting nothing of its Secret", gh)
 	}
-	if gh := volumeNamed(pod, roleVolume(ghVolume, claim.RoleArchitect)); gh == nil || gh.Secret == nil {
+	if gh := volumeNamed(pod, roleVolume(claim.SlotVolumeGH, claim.RoleArchitect)); gh == nil || gh.Secret == nil {
 		t.Errorf("the architect's gh volume is %+v, want its Secret's projection, as before", gh)
 	}
 
@@ -182,7 +182,7 @@ func TestAForwarderRoutesByTheAppTokenBundlesRule(t *testing.T) {
 // alone, and every other role, the controller included, is checked.
 func TestARoleTheMapLeavesOutIsToldNoForwarderFlag(t *testing.T) {
 	r := proxiedRuntime(t)
-	for _, role := range forwarderRoles {
+	for _, role := range r.launcherRoles() {
 		if role == claim.RoleTester {
 			continue
 		}
@@ -200,18 +200,35 @@ func TestARoleTheMapLeavesOutIsToldNoForwarderFlag(t *testing.T) {
 	}
 }
 
-// Each role's forwarder listens on a loopback port of its own, since every role of an issue pod
-// shares the pod's network namespace.
-func TestEveryRolesForwarderHasAPortOfItsOwn(t *testing.T) {
-	want := map[claim.Role]string{
-		claim.RoleArchitect: "127.0.0.1:12801", claim.RolePlanner: "127.0.0.1:12802", claim.RoleImplementer: "127.0.0.1:12803",
-		claim.RoleTester: "127.0.0.1:12804", claim.RoleReviewer: "127.0.0.1:12805", claim.RoleMerger: "127.0.0.1:12806",
-		claim.RoleController: "127.0.0.1:12807",
-	}
-	for role, address := range want {
-		if got := forwarderAddress(role); got != address {
-			t.Errorf("forwarderAddress(%s) = %s, want %s", role, got, address)
+// Each slot's forwarder listens on a loopback port of its own, its place among its pod's slots in
+// the order the pod's launcher names them, since every slot of an issue pod shares the pod's
+// network namespace and they run at once: Legion's roles, a parallel task's numbered agent and a
+// plan agent alike. A generation reads its slot's port off the pod it builds (l.roles) or off the
+// pod it keeps (keptPod.forwarder), and the controller's one slot, in a pod of its own, takes the
+// first.
+func TestEverySlotsForwarderHasAPortOfItsOwn(t *testing.T) {
+	slots := append(slices.Clone(claim.Roles), "implementer-2", "coder")
+	seen := map[string]claim.Role{}
+	for place, slot := range slots {
+		address := forwarderAddress(slots, slot)
+		if want := "127.0.0.1:" + strconv.Itoa(12801+place); address != want {
+			t.Errorf("forwarderAddress(%s) = %s, want %s", slot, address, want)
 		}
+		if other, taken := seen[address]; taken {
+			t.Errorf("the %s's forwarder and the %s's both listen on %s", slot, other, address)
+		}
+		seen[address] = slot
+	}
+	if got := forwarderAddress([]claim.Role{claim.RoleController}, claim.RoleController); got != "127.0.0.1:12801" {
+		t.Errorf("the controller's forwarder listens on %s, want 127.0.0.1:12801", got)
+	}
+	r := proxiedRuntime(t)
+	if got := launchOf(t, r, workerSpec(t)).forwarderListen(); got != "127.0.0.1:12804" {
+		t.Errorf("the tester's launch tells its forwarder %s, want 127.0.0.1:12804, its place among the pod's slots", got)
+	}
+	kept := launch{spec: workerSpec(t), roles: slices.Clone(claim.Roles), kept: &keptPod{proxied: true, forwarder: "127.0.0.1:12809"}}
+	if got := kept.forwarderListen(); got != "127.0.0.1:12809" {
+		t.Errorf("a launch that keeps a pod tells its forwarder %s, want the kept pod's 127.0.0.1:12809", got)
 	}
 }
 
@@ -220,22 +237,40 @@ func TestEveryRolesForwarderHasAPortOfItsOwn(t *testing.T) {
 // gVisor's netstack firstEphemeral, pkg/tcpip/ports/ports.go), below Linux's default range
 // (32768-60999, the range a runc pod and a developer box read in ip_local_port_range), and below
 // the 2000 ports the load test takes just under a gVisor pod's range (14000-15999,
-// packages/envoy/loadtest/common.sh).
+// packages/envoy/loadtest/common.sh). However many slots a pod holds, the slot whose port would be
+// 14000 is the first forwarderPort refuses, which gitHubBundles refuses the pod for.
 //
-// The named revert: put the ports back at 47801 and up, and every one is inside both ranges.
+// The named revert: put the base back at 47800, and every port is inside both ranges.
 func TestNoForwarderPortIsAnEphemeralOne(t *testing.T) {
 	const belowEverything = 14000
-	for _, role := range forwarderRoles {
-		_, portText, err := net.SplitHostPort(forwarderAddress(role))
-		if err != nil {
-			t.Fatal(err)
-		}
-		port, err := strconv.Atoi(portText)
-		if err != nil {
-			t.Fatal(err)
+	var slots []claim.Role
+	for place := 0; ; place++ {
+		slot := claim.Role(claim.NumberedAgentName(claim.RoleImplementer, place+claim.FirstAgentNumber))
+		slots = append(slots, slot)
+		port, fits := forwarderPort(slots, slot)
+		if !fits {
+			if port != belowEverything {
+				t.Errorf("the first slot refused a forwarder port would take %d, want %d", port, belowEverything)
+			}
+			return
 		}
 		if port >= belowEverything || port < 1024 {
-			t.Errorf("the %s's forwarder port %d is not in 1024-%d, below every ephemeral range a pod may have", role, port, belowEverything-1)
+			t.Errorf("the forwarder port %d of the slot at place %d is not in 1024-%d, below every ephemeral range a pod may have", port, place, belowEverything-1)
+		}
+	}
+}
+
+// A slot is behind the proxy where the deployment names the role it is named for: a role's own
+// slot, and a numbered agent's (`tester-2`, a parallel task's second tester) by its role. A plan
+// agent of another name is named by no key the configuration can hold, so it keeps its App's
+// tokens. The decision is the slot's for the pod's life, whatever role its claim's step is on.
+func TestASlotIsBehindTheProxyWhereTheRoleItIsNamedForIs(t *testing.T) {
+	r := proxiedRuntime(t)
+	for slot, want := range map[claim.Role]bool{
+		claim.RoleTester: true, "tester-2": true, claim.RoleReviewer: false, "reviewer-2": false, "coder": false,
+	} {
+		if got := r.proxiesGitHubIn(nil, slot); got != want {
+			t.Errorf("proxiesGitHubIn(nil, %s) = %v, want %v", slot, got, want)
 		}
 	}
 }
@@ -255,7 +290,7 @@ func TestNoMapStartsNoForwarder(t *testing.T) {
 	if _, set := envOf(workerOf(t, r, spec))["HTTPS_PROXY"]; set {
 		t.Fatal("a runtime with no github map tells a role HTTPS_PROXY")
 	}
-	if gh := volumeNamed(podOf(t, r, spec), roleVolume(ghVolume, claim.RoleTester)); gh == nil || gh.Secret == nil {
+	if gh := volumeNamed(podOf(t, r, spec), roleVolume(claim.SlotVolumeGH, claim.RoleTester)); gh == nil || gh.Secret == nil {
 		t.Fatalf("the tester's gh volume is %+v, want its Secret's projection", gh)
 	}
 }
@@ -323,9 +358,10 @@ func TestARoleBehindTheProxyGetsNoAppToken(t *testing.T) {
 }
 
 // A pod whose tester projects its App's tokens has drifted once the deployment puts the tester's
-// GitHub behind the proxy, so the update round replaces it; a pod built with the tester behind the
-// proxy has not, and a launch that keeps such a pod starts the tester with its forwarder, where a
-// launch that keeps the older pod starts it as that pod was built.
+// GitHub behind the proxy, by a kind that drains (runtime.DriftGhProxy): its tester keeps working
+// on those tokens until the pod is replaced. A pod built with the tester behind the proxy has not
+// drifted, and a launch that keeps such a pod starts the tester with its forwarder, where a launch
+// that keeps the older pod starts it as that pod was built.
 func TestAPodWhoseRoleProjectsTokensDriftsOnceTheRoleIsBehindTheProxy(t *testing.T) {
 	before, err := configure(goldenOptions())
 	if err != nil {
@@ -344,9 +380,12 @@ func TestAPodWhoseRoleProjectsTokensDriftsOnceTheRoleIsBehindTheProxy(t *testing
 		t.Run(name, func(t *testing.T) {
 			podSpec := podOf(t, tc.built, spec)
 			pod := &corev1.Pod{Spec: podSpec}
-			moved, drifted := after.movedGhDirs(pod, claim.RoleTester)
+			moved, kind, drifted := after.movedGhDirsOfKind(pod, claim.RoleTester)
 			if drifted != tc.drifted {
-				t.Fatalf("movedGhDirs = %v, %v; want drifted %v", moved, drifted, tc.drifted)
+				t.Fatalf("movedGhDirsOfKind = %v, %q, %v; want drifted %v", moved, kind, drifted, tc.drifted)
+			}
+			if drifted && (kind != runtime.DriftGhProxy || !kind.Drains()) {
+				t.Fatalf("the drift is of kind %q (drains %v), want %q, which drains", kind, kind.Drains(), runtime.DriftGhProxy)
 			}
 			if after.proxiesGitHubIn(&podSpec, claim.RoleTester) == tc.drifted {
 				t.Fatalf("proxiesGitHubIn of %s = %v, want %v", name, !tc.drifted, !tc.drifted)

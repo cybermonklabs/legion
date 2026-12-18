@@ -26,9 +26,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -62,7 +62,12 @@ func LauncherDir(root string) string { return filepath.Join(root, "bin") }
 // 127). Its two callers pass their own executable and their own PATH: a tmux daemon's boot
 // (internal/daemon) and `legion controller start` on the operator's machine (cmd/legion). A
 // test's boot of the daemon may pass another legion in place of its own (overrides.paneLegion).
-func Install(root, legionExecutable, path string) error {
+//
+// modes is what a deployment whose panes run as a user of their own gives the directory and its
+// scripts: 02750 and 0750 of that user's group, so a pane runs the wrappers its PATH leads with
+// (installScript). The zero Modes, a deployment that names no pane user, is 0700, as the
+// directory and its scripts have always been.
+func Install(root, legionExecutable, path string, modes paneuser.Modes) error {
 	if !filepath.IsAbs(legionExecutable) {
 		return fmt.Errorf("legion launcher target %q is not an absolute path", legionExecutable)
 	}
@@ -71,27 +76,27 @@ func Install(root, legionExecutable, path string) error {
 		return fmt.Errorf("resolve %s: %w", LauncherDir(root), err)
 	}
 	legion := shellprefix.Literal(legionExecutable)
-	if err := installScript(bin, "legion", "#!/bin/sh\nexec "+legion+" \"$@\"\n"); err != nil {
+	if err := installScript(bin, "legion", "#!/bin/sh\nexec "+legion+" \"$@\"\n", modes); err != nil {
 		return err
 	}
-	if err := installScript(bin, "gh", "#!/bin/sh\nexec "+legion+" gh \"$@\"\n"); err != nil {
+	if err := installScript(bin, "gh", "#!/bin/sh\nexec "+legion+" gh \"$@\"\n", modes); err != nil {
 		return err
 	}
-	if err := installWrapper(bin, legion, path, "git", imageGit); err != nil {
+	if err := installWrapper(bin, legion, path, "git", imageGit, modes); err != nil {
 		return err
 	}
-	return installWrapper(bin, legion, path, "jj", imageJJ)
+	return installWrapper(bin, legion, path, "jj", imageJJ, modes)
 }
 
 // installWrapper writes bin's script name (git, jj), which execs legion, quoted, as
 // `legion <name> --after <bin>`, unless the first executable program of that name on path,
 // leaving out bin itself, is the image's wrapper at image (imageGit, imageJJ): it then removes the
 // script of that name an earlier Install wrote.
-func installWrapper(bin, legion, path, name, image string) error {
+func installWrapper(bin, legion, path, name, image string, modes paneuser.Modes) error {
 	if isImage(firstOnPath(path, name, bin), image) {
 		return removeScript(bin, name)
 	}
-	return installScript(bin, name, "#!/bin/sh\nexec "+legion+" "+name+" --after "+shellprefix.Literal(bin)+" -- \"$@\"\n")
+	return installScript(bin, name, "#!/bin/sh\nexec "+legion+" "+name+" --after "+shellprefix.Literal(bin)+" -- \"$@\"\n", modes)
 }
 
 // firstOnPath is the first executable program named name (git, jj) on path, leaving out each
@@ -142,51 +147,20 @@ func Path(path, root string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// installScript writes one 0700 script into a 0700 directory, replacing any earlier one atomically.
-func installScript(dir, name, contents string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// installScript writes one script into the launcher directory, replacing any earlier one
+// atomically: it writes the script under a new hidden name beside it and renames it over the old
+// one (paneuser.Modes.WriteFile), which holds the fork lock from the open to the close, since an
+// agent runs the script by name off its PATH as soon as the rename lands. The directory is
+// brought to the mode a pane enters it by at every install, and the script to the mode a pane
+// runs it at before its rename, so a pane never finds one it cannot run: 02750 and 0750 of the
+// pane user's group under a pane user (paneuser.Modes), and the 0700 Legion has always written
+// without one.
+func installScript(dir, name, contents string, modes paneuser.Modes) error {
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("chmod %s: %w", dir, err)
-	}
-	temporaryPath, err := writeTemporary(dir, name, contents)
-	if temporaryPath != "" {
-		defer func() { _ = os.Remove(temporaryPath) }()
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, filepath.Join(dir, name)); err != nil {
-		return fmt.Errorf("install %s script: %w", name, err)
+	if err := modes.WriteFile(filepath.Join(dir, name), modes.Program(), contents); err != nil {
+		return fmt.Errorf("write %s script: %w", name, err)
 	}
 	return nil
-}
-
-// writeTemporary writes contents to a new 0700 file in dir and answers its path, which is set once
-// the file exists, a failure after that included. It holds syscall.ForkLock for reading from the
-// create to the close, which keeps every fork of this process out of that span: a child forked
-// then would hold the script's write descriptor until its own exec, and the kernel refuses to exec
-// a file open for writing (ETXTBSY, Go issue 22315), so a git or gh this process or another starts
-// through the installed wrapper could fail. internal/leakguard's writeCopyFile holds the lock the
-// same way.
-func writeTemporary(dir, name, contents string) (string, error) {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	temporary, err := os.CreateTemp(dir, "."+name+"-")
-	if err != nil {
-		return "", fmt.Errorf("create %s script: %w", name, err)
-	}
-	if _, err := temporary.WriteString(contents); err != nil {
-		_ = temporary.Close()
-		return temporary.Name(), fmt.Errorf("write %s script: %w", name, err)
-	}
-	if err := temporary.Chmod(0o700); err != nil {
-		_ = temporary.Close()
-		return temporary.Name(), fmt.Errorf("chmod %s script: %w", name, err)
-	}
-	if err := temporary.Close(); err != nil {
-		return temporary.Name(), fmt.Errorf("close %s script: %w", name, err)
-	}
-	return temporary.Name(), nil
 }

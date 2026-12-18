@@ -2,8 +2,8 @@
 // auth service admits (internal/cipher/natscallout): a session's broker access token beside a
 // proof of its key over the server's nonce (Session), or a service's platform identity token
 // (Service). Each comes as the nats.Option a connection is dialled with and a Keeper that holds the
-// open connection to a credential the server still admits, reconnecting it before the user the
-// service answered with expires.
+// open connection to a credential the server still admits, reconnecting it on a fresh one before
+// the old one lapses.
 package natscred
 
 import (
@@ -19,8 +19,7 @@ import (
 )
 
 // Keeper holds an open connection to a live credential: it reconnects nc with a fresh one before
-// the user its current one was admitted as expires. Keep returns when ctx ends or nc closes,
-// whoever closes it (untilClosed).
+// the current one lapses. Keep returns when ctx ends or nc closes, whoever closes it (untilClosed).
 type Keeper interface {
 	Keep(ctx context.Context, nc *nats.Conn)
 }
@@ -85,14 +84,16 @@ const signTimeout = 10 * time.Second
 // its Client.RenewalAt. A presented token that lapses after the first token's renewal is kept
 // until the loop's second token, so the connection is not cut for nothing; one that lapses before
 // it moves to the first, since the server would drop the connection at its expiry before the
-// second landed. The service answers a session's user with its token's expiry, so either way the
-// connection moves to a later token before the server drops it.
+// second landed. The service answers a session's user with its token's expiry, or ten minutes after
+// its decision where that comes first, so the server also closes the connection then, and nats.go
+// reconnects with the token the client holds, which the service decides again.
 func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 	credential := &sessionCredential{
 		key:     client.Key(),
 		current: client.Token,
 		run:     client.Run,
 		renewal: client.RenewalAt,
+		now:     client.Now,
 	}
 	return credential.option(), credential
 }
@@ -105,6 +106,8 @@ type sessionCredential struct {
 	current func(context.Context) (*cipherclient.Token, error)
 	run     func(context.Context, func(context.Context, *cipherclient.Token) error) error
 	renewal func(*cipherclient.Token) time.Time
+	// now is the clock a connection's proof is signed at: the client's (Client.Now).
+	now func() time.Time
 
 	mu        sync.Mutex
 	presented string
@@ -128,7 +131,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
 	}
-	proof, err := cipherclient.ConnectionProof(c.key, token.AccessToken, string(nonce))
+	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), c.now())
 	if err != nil {
 		return nil, err
 	}

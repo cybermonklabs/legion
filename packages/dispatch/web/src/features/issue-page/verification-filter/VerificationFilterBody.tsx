@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,25 +10,26 @@ import {
 } from "react";
 
 import type { Actor, CheckBlock } from "../../../api/types";
+import { Chip } from "../../../components/Chip";
+import { shortCommit } from "../../../lib/commits";
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -40,7 +42,8 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
-import { chipName, type NodeChip, type TreeNode } from "../issue-tree";
+import { chipName } from "../first-line";
+import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
 import { NODE_EDITED_MARKS } from "../NodeRow";
@@ -64,12 +67,12 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,
   STATEMENT_STATES,
   type StatementReading,
-  shortCommit,
   statementCounts,
   type VerificationReading,
   verificationReading,
@@ -148,7 +151,7 @@ export function queryTyped(query: string): boolean {
  * - **One commit, drawn once.** The summary names the commit the issue's results are read
  *   against; no result draws a commit of its own, on its line or in its opened facts, and a
  *   result recorded against another commit says so in its check's word, "Out of date".
- * - **Seven states, each a word and a shape.** A check's state is the page's own
+ * - **Each state has a word and a shape.** A check's state is the page's own
  *   (`NODE_STATE_WORDS.check`), drawn with the shape its token carries (`NodeGlyph`), so no
  *   state is told from another by colour alone.
  * - **Covered, never proven.** The summary counts the statements that carry a check as
@@ -160,22 +163,36 @@ export function queryTyped(query: string): boolean {
  *   from reaching past its card or over another at any width (the old tab's defect).
  *
  * A check's four attributes and what its result recorded are its node's facts
- * (`check-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
+ * (`check-node-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
  * check's row and while the reader has pressed it open, as the outline opens a focused node's
  * body: a `run` as a command with its own copy control, a screenshot as a picture, `when` as
  * words. A statement no check serves carries its gap in full, where the picture draws "No check
  * proves this".
+ *
+ * An address that names a row the tree draws puts the focus on that row, once per following of
+ * the address and once every read the page's tree is built from has settled, as the Spec view's
+ * address does (`SpecFilterBody`), and that row takes the tab stop as the focus does, from where
+ * the reader may move it on. A reader who acted since they followed the address keeps the focus
+ * where they put it, and the tab stop where it was.
  */
 export function VerificationFilterBody({
+  addressActs,
   addressed,
   checks,
   context,
   namesLine,
   published,
   reads,
+  readsSettled = false,
+  reveal,
   view,
   whole,
 }: {
+  /** The original following's shared watch, started above the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
+   *  before the page and views; see the module doc of `components/focus-place.ts`.
+   *  Absent when this body is mounted without the page host. */
+  addressActs?: RefObject<AbortController | undefined>;
   /** The node the address names (`named`, its id) and the call told whether the body draws a row
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
    *  it draws changes, once all three reads have answered (`slots/view-verification.tsx`). */
@@ -210,6 +227,16 @@ export function VerificationFilterBody({
    *  out. A read that has answered once stays answered when a later refetch fails: the body
    *  draws what it last answered. */
   reads: VerificationReads;
+  /** Whether every read the page's tree is built from has answered, with its data or with its
+   *  failure (`useOutlineReads`'s `readsSettled`), which the row the address names waits on
+   *  before it takes the focus and the tab stop (`reveal`). False where none is given, so a body
+   *  given no address lands nowhere. */
+  readsSettled?: boolean;
+  /** The id of the node the address names (`useAddressTarget`'s last node of `reveal`). Where
+   *  the tree draws a row of its own for that node, the row takes the focus and the tab stop once
+   *  per following of the address, unless the reader has acted since they followed it
+   *  (`addressActs`). */
+  reveal?: string;
   /** The tree as the Verification filter left it (`presetView`). */
   view: TreeNode;
   /** The Verification view with no words query, where a query is typed: what the issue holds,
@@ -303,9 +330,32 @@ export function VerificationFilterBody({
   // The row that holds the tree's one tab stop, by its id in `rows`: the issue's at first. A
   // row the reader's narrowing took out hands it back to the issue's row, in this render rather
   // than in an effect after it, so the tree is never drawn without its stop.
+  // Once every read the page's tree is built from has settled, the row the address names takes
+  // the stop, once per following of the address, only while the tree draws that row and only
+  // where the reader has not acted since they followed the address, as the Spec view's does
+  // (`SpecFilterBody`); a key the reader presses moves it on from there, Home to the issue's row
+  // included, as from any row, and a narrowing that takes the row out hands it back to the
+  // issue's row as above. With no address naming a row the stop is as it was.
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
+  // Before the landing's frame, the addressed row gets the stop once per following and row
+  // (`stopGiven`) if the reader has not acted; see `components/focus-place.ts`'s module doc.
+  // Capturing that act once keeps later renders from moving the stop, while `keyMovedIn` keeps
+  // the stop the reader's key chose even when this body is drawn without the stage.
+  const { acted, following } = useAddressActed(addressActs);
+  const addressRow =
+    readsSettled && reveal !== undefined && rows.includes(reveal) ? reveal : undefined;
+  const [stopGiven, setStopGiven] = useState<string | undefined>(undefined);
+  const [keyMovedIn, setKeyMovedIn] = useState<string | undefined>(undefined);
+  if (addressRow !== undefined && stopGiven !== `${following}:${addressRow}`) {
+    setStopGiven(`${following}:${addressRow}`);
+    if (keyMovedIn !== following && !acted) setRovingId(addressRow);
+  }
   const tabIndexFor = (id: string): 0 | -1 => (id === rovingId ? 0 : -1);
+  // An address that names a row puts the focus on it once every read the page's tree is built
+  // from has settled, as the Spec view's does (`useAddressLanding`).
+  const tree = useRef<HTMLDivElement>(null);
+  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -393,6 +443,8 @@ export function VerificationFilterBody({
       // it is, still bring that row back on screen where the reader scrolled it off.
       const id = to.dataset.verificationRow;
       if (id !== undefined) setRovingId(id);
+      // In this following the address's row takes the stop no more (`keyMovedIn`).
+      if (id !== undefined) setKeyMovedIn(following);
       moveToRow(to);
       return;
     }
@@ -430,6 +482,7 @@ export function VerificationFilterBody({
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onKeyDown={keyDown}
+        ref={tree}
         role="tree"
         tabIndex={-1}
       >
@@ -715,10 +768,10 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
   results: STATE_LINES.results_unreadable,
 };
 
-/** The seven states a check can be in, in the order the page declares them. */
+/** The states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
-const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
+export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
 
 /** The body's measure (the prototype's `.ver`): at 760 px and below the width of the element
  *  around it less 20 px, 10 px under what stands above it; from 761 px up 1180 px wide, or that
@@ -841,14 +894,8 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
   unknown: pageHairBg,
 };
 
-/** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- *  border alike: an outline in the system's text colour, so the chip that is on is still told
- *  from the rest by more than its `aria-pressed`. */
-const FORCED_PRESSED =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
-
 /** How a check's state is coloured: the passed green and the failed red the page already draws
- *  a check in, and the quiet grey for the five that are neither. */
+ *  a check in, and the quiet grey for the states that are neither. */
 function checkTone(state: CheckState): string {
   if (state === "passed") return pageStateText.passed;
   return state === "failed" ? pageStateText.failed : pageStateText.quiet;
@@ -858,7 +905,7 @@ function checkTone(state: CheckState): string {
  * How the issue stands, in one card over the table (the prototype's `.vsum`): how many
  * statements carry a check, the bar of how they stand, the count in each state, the one commit
  * the page names for the issue's results, drawn here and nowhere else, and how many of the
- * issue's checks stand in each of the seven states a check can be in, each by its word and its
+ * issue's checks stand in each state a check can be in, each by its word and its
  * shape, so the shapes the table draws are named once over it. It is the issue's whatever a
  * words query left of it.
  */
@@ -961,6 +1008,9 @@ function Summary({
   );
 }
 
+/** The chips in their order: All, which is no state (`undefined`), then each state. */
+const VERIFICATION_CHIP_ORDER = [undefined, ...STATEMENT_STATES] as const;
+
 /** The chips over the table (the prototype's `.vchips`): All, and one per state a statement can
  *  be in with how many of the issue's stand in it. Pressing one draws those statements alone,
  *  pressing it again or pressing All draws them all, as the filter row's own controls work.
@@ -977,41 +1027,28 @@ function Chips({
   onPress: (state: StatementState | undefined) => void;
   total: number;
 }): ReactNode {
-  const chip = (on: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${FORCED_PRESSED} ${
-      on ? `${pageInkFill} ${pageInkBorder}` : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   return (
     <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      <button
-        aria-pressed={onlyState === undefined}
-        className={chip(onlyState === undefined)}
-        data-verification-chip="all"
-        onClick={() => onPress(undefined)}
-        type="button"
-        {...pageChrome}
-      >
-        {VERIFICATION_WORDS.all}{" "}
-        <span className="text-xs font-medium" {...authorText}>
-          {total}
-        </span>
-      </button>
-      {STATEMENT_STATES.map((state) => (
-        <button
-          aria-pressed={onlyState === state}
-          className={chip(onlyState === state)}
-          data-verification-chip={state}
-          key={state}
-          onClick={() => onPress(onlyState === state ? undefined : state)}
-          type="button"
-          {...pageChrome}
-        >
-          {VERIFICATION_WORDS.states[state]}{" "}
-          <span className="text-xs font-medium" {...authorText}>
-            {counts[state]}
-          </span>
-        </button>
-      ))}
+      {VERIFICATION_CHIP_ORDER.map((state) => {
+        const selected = state === onlyState;
+        const name = state ?? "all";
+        return (
+          <Chip
+            hooks={{ "data-verification-chip": name }}
+            key={name}
+            onClick={() => onPress(selected ? undefined : state)}
+            pageShape="pill"
+            selected={selected}
+          >
+            <span {...pageChrome}>
+              {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
+            </span>{" "}
+            <span className="text-xs font-medium" {...authorText}>
+              {state === undefined ? total : counts[state]}
+            </span>
+          </Chip>
+        );
+      })}
     </div>
   );
 }
@@ -1417,7 +1454,7 @@ function Check({
  *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
  *  its facts: the page names one commit for the issue's results, once, in the summary, and a
  *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. */
+ *  opens leave out the `commit` fact `check-node-facts.ts`'s `resultFacts` gives every result. */
 function LatestResult({
   opened,
   result,
@@ -1476,7 +1513,7 @@ function LatestResult({
  *  (`agent-role.ts`), never an identifier, and the page's own words where the model holds none.
  *  An agent's whole title is drawn nowhere in the view, which opens no body that would give it. */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(actor);
   const kind = authorKind(actor);
   const name = agentText.author(actor);
   return (

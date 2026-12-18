@@ -32,14 +32,14 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
 			calls := 0
-			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				calls++
 				return bus.StoredAck{}, row.err
 			}
 			deps := harness.publishDeps(t)
 			deps.delivery = &cfg
 			role := "keep-unconfirmed"
-			recorder, _ := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"for whoever holds the role next"}`)
+			recorder, _ := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_keep_unconfirmed_sender","message":"for whoever holds the role next"}`)
 			if calls == 0 {
 				t.Fatalf("control: the publish made no keep; answered %d %s", recorder.Code, recorder.Body.String())
 			}

@@ -34,6 +34,7 @@ func freeCredits(gate *RefreshGate) int {
 // correction; and a correction that takes back a credit whose machine is deciding grants it at the
 // second, both while the turn still holds one of the share.
 func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *testing.T) {
+	t.Parallel()
 	gate := NewRefreshGate(wakeRate)
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.RefreshGate = gate })
 	h.reach(StateIdle)
@@ -82,10 +83,10 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 	}
 }
 
-// A credit its machine no longer holds for a refresh wake is kept through the first correction
+// A credit its machine holds for no launch of the lane is kept through the first correction
 // after its admission and taken back at the second: the first correction keeps it, as every
 // credit granted since the correction before is kept (RefreshGate.Correct), and the second asks
-// the machine, which is between decisions, finds the credit no longer held for a wake, takes it
+// the machine, which is between decisions, finds the credit held for no owed launch, takes it
 // back and says so. A machine that is deciding at the second correction keeps the credit (the
 // running-turn row above holds that) until a later correction finds it between decisions. The loss
 // is planted as a path that no decision's end reaches would make it: a locked section outside
@@ -99,6 +100,7 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 // granted since the previous correction included, takes it back at the first; and a probe that
 // does not read the refresh wake the machine waits on takes back the credit it still holds.
 func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// plant is the path planted after the credited post parked its wake, nil for none.
@@ -179,13 +181,14 @@ func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testi
 // The negative control is the settle of an untaken credit removed from Machine.Handle: each
 // ignored post's credit then stays out, and the gate grants nothing after the rate's worth.
 func TestACreditedRefreshPostAClaimIgnoresGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateSuspended, StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			gate := NewRefreshGate(wakeRate)
 			h := pacedHarness(t, wakeRate, func(d *Deps) { d.RefreshGate = gate })
 			if state == StateRetired {
 				h.reach(StateIdle)
-				h.must(RequestStop{Claim: h.token})
+				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 			} else {
 				h.reach(state)
 			}

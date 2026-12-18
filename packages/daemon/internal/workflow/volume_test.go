@@ -55,9 +55,9 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Pods: wakePods(t, pool), Linger: time.Hour, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)))
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	return &volumeRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
 
@@ -424,10 +424,10 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 
 	// The tree's own linger, as the close writes it: the root is done and holds a linger_until,
 	// which is what record.TreeLingers reads.
-	if _, err := rig.pool.Exec(context.Background(), `update issues set phase = 'done', status = 'done',
-		linger_until = $1 where key = 'LEGION-208'`, volumeAt.Add(time.Hour)); err != nil {
-		t.Fatalf("linger the tree: %v", err)
-	}
+	lingering := issueRecord(t, rig.pool, "LEGION-208")
+	until := volumeAt.Add(time.Hour)
+	lingering.Status, lingering.LingerUntil = "done", &until
+	seedAt(t, rig.pool, *lingering, phase.Done)
 	rig.report(t, fullSweep())
 	if rows := outboxRows(t, rig.pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows for a lingering tree, want none", rows)
@@ -500,7 +500,7 @@ func TestANameTheRoleChoseReachesTheArchitectQuotedAndOnOneLine(t *testing.T) {
 // directory".
 func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T) {
 	t.Parallel()
-	const pack, under = "/legion/feed/pack", "/legion/feed/pack/under"
+	const pack, under = "/legion/repos/pack", "/legion/repos/pack/under"
 	for _, tc := range []struct {
 		name  string
 		sweep func(*record.VolumeNearFull)
@@ -594,9 +594,9 @@ func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
 
 	// A size read only in part is a size all the same, and a count of sizes left out follows
 	// the clause rather than parting it from the sizes it speaks of.
-	sweep.Sizes = []record.VolumeSize{{Path: "/legion/feed/pack", Bytes: 1, Refused: "/legion/feed/pack/under", Refusals: 2}}
+	sweep.Sizes = []record.VolumeSize{{Path: "/legion/repos/pack", Bytes: 1, Refused: "/legion/repos/pack/under", Refusals: 2}}
 	sweep.SizesOmitted = 4
-	if reason := volumeNoticeReason("LEGION-208", sweep); !strings.Contains(reason, `the first at "/legion/feed/pack/under"`+clause+"; 4 more sizes are left out of this report") {
+	if reason := volumeNoticeReason("LEGION-208", sweep); !strings.Contains(reason, `the first at "/legion/repos/pack/under"`+clause+"; 4 more sizes are left out of this report") {
 		t.Errorf("the sentence of a size read in part does not say it between that size and the count left out: %s", reason)
 	}
 

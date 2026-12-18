@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -357,8 +358,7 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -390,32 +390,48 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It needs
-// the person scope, so the deployment's shared token is turned away and a person's own token
-// reads the same list their browser reads.
-func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
+// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It belongs
+// to no project, so every credential reads it on both versions and reads the same list: a person's
+// browser, the deployment's shared token, a personal token holding no scope and one holding the
+// person scope.
+func TestListUsersAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list users: status=%d body=%s", response.Code, response.Body.String())
+	unscoped := personalTokenHolding(t, database)
+	personScoped := personalTokenHolding(t, database, model.ScopePerson)
+	readers := []struct {
+		name string
+		read func(target string) *httptest.ResponseRecorder
+	}{
+		{"a person's browser", func(target string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		}},
+		{"the shared token", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		}},
+		{"a personal token holding no scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, unscoped)
+		}},
+		{"a personal token holding the person scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, personScoped)
+		}},
 	}
-	users := decodeBody[struct {
-		Users []struct {
-			Login string `json:"login"`
-		} `json:"users"`
-	}](t, response)
-	if len(users.Users) != 2 || users.Users[0].Login != "alice" || users.Users[1].Login != "bob" {
-		t.Fatalf("users = %#v, want alice then bob", users)
-	}
-	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), codeScopeRequired)
-	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), `"login":"alice"`) {
-		t.Fatalf("a person's own token lists users: status=%d body=%s", own.Code, own.Body.String())
+	for _, reader := range readers {
+		v1 := reader.read("/api/v1/users")
+		if v1.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
+		}
+		users := decodeBody[listUsersResponse](t, v1).Users
+		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
+			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
+		}
+		v2 := reader.read("/api/v2/users")
+		if v2.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
+		}
+		if got := decodeBody[page[dispatchUser]](t, v2).Items; !slices.Equal(got, users) {
+			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
+		}
 	}
 }
 
@@ -423,9 +439,9 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
+		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {
@@ -475,19 +491,21 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 }
 
 // GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (gateRouteScopes): both for a person at a browser, the set its own
-// row names for a personal token, none at all for the two credentials a deployment
-// configures rather than a person, and legion-status alone for a Legion daemon's own broker
-// token, whose broker granted it. A named broker token that names a person and no project holds
-// none, even when its answer holds legion-status: Dispatch reads that scope only on a token
-// scoped to one project. A credential holding none is answered an empty array and
-// never null, so a reader need not tell "this credential holds no scope" from "this build does
-// not say". A personal token holding the person scope is still kind `agent`, since the kind
-// names the credential and the owner names the person it acts for. Only an access token the
-// secrets broker issued is answered a project_scope, its own: the two broker rows answer named,
-// and every other row answers none, which the dispatch command reads as the credential carrying
-// none. The server reads broker tokens through a stub broker (newBrokerTokenRigOn), so one server
-// answers every row.
+// decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
+// person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
+// maker gave it, none at all for the two credentials a deployment configures rather than a person,
+// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
+// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
+// consented_token_test.go answers; no shared token or service-account token holds it. A named
+// broker token that names a person and no project holds none, even when its answer holds
+// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
+// holding none is answered an empty array and never null, so a reader need not tell "this
+// credential holds no scope" from "this build does not say". A personal token holding the person
+// scope is still kind `agent`, since the kind names the credential and the owner names the person
+// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
+// own: the two broker rows answer named, and every other row answers none, which the dispatch
+// command reads as the credential carrying none. The server reads broker tokens through a stub
+// broker (newBrokerTokenRigOn), so one server answers every row.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -507,7 +525,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
 			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove},
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding both scopes",
@@ -526,6 +544,33 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopePerson},
+		},
+		{
+			name: "a personal token holding p0 alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeP0)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeP0},
+		},
+		{
+			name: "a personal token holding issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeIssueCreate)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeIssueCreate},
+		},
+		{
+			name: "a personal token holding person, approve and p0",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
 		},
 		{
 			name: "the deployment's shared token",

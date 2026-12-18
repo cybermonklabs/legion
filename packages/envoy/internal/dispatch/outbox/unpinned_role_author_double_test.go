@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The session that wrote the thread a comment replies to is sent that comment in the pass that
@@ -61,7 +61,7 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
 	const author = "ses_wrote_the_thread_root"
 	const claimant = "ses_claims_the_issue"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 	route := target
 
@@ -103,8 +103,7 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 		t.Fatalf("the comment reached %v, want %s among them: no mention of it names the thread root's author, so its copy goes in the pass that reads the event; held back for the unnamed mention it would wait out that attempt's lease (model.DeliveryClaimLapse = %v), which is what every unrelated session paid before this head",
 			reached, authorSubject, model.DeliveryClaimLapse)
 	}
-	waitFor(t, "the thread author's copy", func() bool { return len(wrote.received()) > 0 })
-	copies := wrote.received()
+	copies := wrote.receivedNow(t, rig.client)
 	if len(copies) != 1 {
 		t.Fatalf("%s was sent %+v in the pass that read event %d, want its author copy alone", author, copies, comment.ID)
 	}
@@ -124,7 +123,7 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 		t.Fatalf("the comment reached %v, want %s not among them: that session claims the issue, so its copy waits for an attempt that names no session yet and whose role this read can name no holder for",
 			reached, claimantSubject)
 	}
-	if got := claims.received(); len(got) != 0 {
+	if got := claims.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("%s was sent %+v while the mention of %s was live and named no session, want nothing: the sender can pin that mention to the issue's claimant", claimant, got, target)
 	}
 	if at := publishedAt(t, rig.database, comment.ID); at != nil {
@@ -174,7 +173,7 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
 	const follower = "ses_follows_the_ask"
 	const claimant = "ses_claims_the_issue"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -211,8 +210,7 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 		t.Fatalf("the comment reached %v, want %s among them: no mention of it names the ask's follower, so its copy goes in the pass that reads the event; held back for the unnamed mention it would wait out that attempt's lease (model.DeliveryClaimLapse = %v), which is what every unrelated session paid before this head",
 			reached, followerSubject, model.DeliveryClaimLapse)
 	}
-	waitFor(t, "the ask follower's copy", func() bool { return len(follows.received()) > 0 })
-	copies := follows.received()
+	copies := follows.receivedNow(t, rig.client)
 	if len(copies) != 1 {
 		t.Fatalf("%s was sent %+v in the pass that read event %d, want its follower copy alone", follower, copies, comment.ID)
 	}
@@ -232,7 +230,7 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 		t.Fatalf("the comment reached %v, want %s not among them: that session claims the issue, so its copy waits for an attempt that names no session yet and whose role this read can name no holder for",
 			reached, claimantSubject)
 	}
-	if got := claims.received(); len(got) != 0 {
+	if got := claims.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("%s was sent %+v while the mention of %s was live and named no session, want nothing: the sender can pin that mention to the issue's claimant", claimant, got, target)
 	}
 
@@ -274,7 +272,7 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 	t.Parallel()
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
 	const writer = "ses_wrote_the_spec"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -310,8 +308,7 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 		t.Fatalf("the comment reached %v, want %s among them: no mention of it names the session the issue's primary document credits, so its copy goes in the pass that reads the event; held back for the unnamed mention it would wait out that attempt's lease (model.DeliveryClaimLapse = %v), which is what every unrelated session paid before this head",
 			reached, writerSubject, model.DeliveryClaimLapse)
 	}
-	waitFor(t, "the primary document author's copy", func() bool { return len(wrote.received()) > 0 })
-	copies := wrote.received()
+	copies := wrote.receivedNow(t, rig.client)
 	if len(copies) != 1 {
 		t.Fatalf("%s was sent %+v in the pass that read event %d, want its document author copy alone", writer, copies, comment.ID)
 	}

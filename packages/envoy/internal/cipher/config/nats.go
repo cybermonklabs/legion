@@ -10,8 +10,11 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // NATSAccountVariable is the setting ParseNATSAccount reads.
@@ -66,17 +69,21 @@ func ParseNATSAccount(raw string) (string, error) {
 }
 
 // loadNATSCallout reads the NATS auth service's settings (Config.NATS). BROKER_NATS_SERVICES is
-// parsed first (ParseNATSServices), so an entry of no form is refused for its form before any rule
+// parsed first (ParseNATSServices, each entry's issuer names read by the identity provider of its
+// account's kind, of identities), so an entry of no form is refused for its form before any rule
 // here reads its kind or its account, and BROKER_NATS_ACCOUNT next (ParseNATSAccount). None set is
 // no service; BROKER_NATS_SERVICES alone is no service either, when every entry of it is an edge
 // listener's, which the broker reads for GET /v1/project-repositories whether or not it answers a
 // hub; any other set needs BROKER_NATS_URLS and the three seed files, each holding a seed of its
-// own kind; BROKER_NATS_K8S_AUDIENCE needs k8sIssuer, BROKER_K8S_OIDC_ISSUER. A hub URL carrying
-// user info, or one that is no URL, is refused by its place in the list (hubURLRefusal). A refusal
+// own kind. Each kind of audience a service's token needs is its own identity provider's variable
+// (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE), read by that provider
+// (boot.Settings.NATSAudience) and checked against the listed entries where Load reads them
+// (boot.Settings.Serves). A hub URL carrying user info, an "@" after its host, a query or a
+// fragment, or one that is no URL, is refused by its place in the list (hubURLRefusal). A refusal
 // carries no seed, no hub URL and no value of BROKER_NATS_ACCOUNT; one of BROKER_NATS_SERVICES
 // quotes its entry (ParseNATSServices).
-func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout, error) {
-	services, err := ParseNATSServices(getenv(NATSServicesVariable))
+func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
+	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
 		return NATSCallout{}, err
 	}
@@ -90,8 +97,6 @@ func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout,
 		IssuerSeedFile: strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
 		XKeySeedFile:   strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
 		Services:       services,
-		K8sAudience:    strings.TrimSpace(getenv("BROKER_NATS_K8S_AUDIENCE")),
-		GoogleAudience: strings.TrimSpace(getenv("BROKER_NATS_GOOGLE_AUDIENCE")),
 		Account:        account,
 	}
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
@@ -105,7 +110,7 @@ func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout,
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		settings.K8sAudience == "" && settings.GoogleAudience == "" && rawAccount == "" {
+		!identities.NATSAudience() && rawAccount == "" {
 		// No service: only edge listeners' entries are read without one. Any other entry is
 		// the auth service's alone, which this broker would not run, so it is refused rather than
 		// silently admitting nothing.
@@ -130,9 +135,6 @@ func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout,
 		if _, err := ReadSeedFile(file.setting, file.path, file.kind); err != nil {
 			return NATSCallout{}, err
 		}
-	}
-	if settings.K8sAudience != "" && k8sIssuer == "" {
-		return NATSCallout{}, errors.New("BROKER_NATS_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, whose projected tokens a service presents to the NATS auth service")
 	}
 	return settings, nil
 }
@@ -162,30 +164,27 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	return nil
 }
 
-// edgeListenerEntries is the first edge-listener entry of Services that names a Kubernetes
-// account and the first that names a Google one, each "" when there is none: the callers of the
-// broker's API whose identity tokens need the cluster's issuer and Google's audience.
-func (n NATSCallout) edgeListenerEntries() (kubernetes, google string) {
+// edgeEntries is every edge-listener entry of Services, in the order the setting listed them:
+// the callers of the broker's API whose identity tokens need their own provider's audience.
+func (n NATSCallout) edgeEntries() []NATSService {
+	var edges []NATSService
 	for _, entry := range n.Services {
-		switch {
-		case entry.Kind != NATSEdgeListener:
-		case entry.Google:
-			if google == "" {
-				google = entry.Text
-			}
-		case kubernetes == "":
-			kubernetes = entry.Text
+		if entry.Kind == NATSEdgeListener {
+			edges = append(edges, entry)
 		}
 	}
-	return kubernetes, google
+	return edges
 }
 
 // hubURLRefusal is why entry, one of BROKER_NATS_URLS, cannot name the hub, or "" when it can. The
 // service connects as the user its seed names, so user info in a URL is a credential it never
-// uses, and the broker writes the URLs into its start line and the service's connect error. An
-// entry with no scheme is read as nats.go dials it, as nats://<entry> (nats.go, parseServerURL),
-// and one that does not parse is refused too: nats.go could not dial it, and the parse error
-// quotes it whole. The reason names neither the entry nor its user info.
+// uses, and the broker writes the URLs into its start line and the service's connect error; a
+// query or a fragment is where a person can put a token too, and nats.go needs neither to dial a
+// hub. An entry with no scheme is read as nats.go dials it, as nats://<entry> (nats.go,
+// parseServerURL), and one that does not parse is refused too: nats.go could not dial it, and the
+// parse error quotes it whole. An "@" after the host is refused as user info: a token holding a
+// "/" written as the user parses with its head as the host and the "@" in the path. The reason
+// names neither the entry nor its user info.
 func hubURLRefusal(entry string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry
@@ -194,35 +193,38 @@ func hubURLRefusal(entry string) string {
 	switch {
 	case err != nil:
 		return "is not a URL nats.go can dial"
-	case parsed.User != nil:
+	case parsed.User != nil || natsurl.UserinfoPastHost(parsed):
 		return "carries user info: the NATS auth service connects as the user BROKER_NATS_SEED_FILE names, so name the hub by its address alone"
+	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(entry, "#"):
+		return "carries a query or a fragment: the NATS auth service needs neither to dial the hub, so name the hub by its address alone"
 	}
 	return ""
 }
 
 // ReadSeedFile is the key pair the nkey seed in the file at path makes, refused, naming setting
-// and never the seed, when path is unset or unreadable or its trimmed contents are not a seed of
-// kind. It is the one reader of the NATS auth service's seeds: the broker's start checks each with
-// it (loadNATSCallout), and the service reads its keys with it (natscallout.Start).
+// and never the path or the seed, when path is unset or unreadable (fileerr.Class) or its trimmed
+// contents are not a seed of kind: the path can be a seed pasted where it goes. It is the one
+// reader of the NATS auth service's seeds: the broker's start checks each with it
+// (loadNATSCallout), and the service reads its keys with it (natscallout.Start).
 func ReadSeedFile(setting, path string, kind nkeys.PrefixByte) (nkeys.KeyPair, error) {
 	if path == "" {
 		return nil, fmt.Errorf("the NATS auth service needs %s", setting)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s names %s, which could not be read: %w", setting, path, err)
+		return nil, fmt.Errorf("%s names a file that cannot be read: %s", setting, fileerr.Class(err))
 	}
 	seed := []byte(strings.TrimSpace(string(raw)))
 	prefix, _, err := nkeys.DecodeSeed(seed)
 	if err != nil {
-		return nil, fmt.Errorf("%s names %s, which holds no nkey seed", setting, path)
+		return nil, fmt.Errorf("%s names a file that holds no nkey seed", setting)
 	}
 	if prefix != kind {
-		return nil, fmt.Errorf("%s names %s, which holds a %s seed where it needs a %s seed", setting, path, prefix, kind)
+		return nil, fmt.Errorf("%s names a file that holds a %s seed where it needs a %s seed", setting, prefix, kind)
 	}
 	pair, err := nkeys.FromSeed(seed)
 	if err != nil {
-		return nil, fmt.Errorf("%s names %s, whose seed makes no key: %w", setting, path, err)
+		return nil, fmt.Errorf("%s names a file whose seed makes no key", setting)
 	}
 	return pair, nil
 }

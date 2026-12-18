@@ -26,8 +26,6 @@ covers() {
     *) return 1 ;;
   esac
 }
-resource_of() { if [ "$1" = signing ]; then echo "//secretmanager.googleapis.com/projects/${PROJECT_NUMBER:-$PROJECT}/secrets/$SIGNING_SECRET"; else echo "${CHECK_RESOURCE[$1]}"; fi; }
-
 # The project number, which Secret Manager's resource names use.
 PROJECT_NUMBER="" PROJECT_NUMBER_ERROR=""
 if [ -z "$PROJECT" ]; then
@@ -40,7 +38,8 @@ else
   PROJECT_NUMBER="$(jq -r '.projectNumber // ""' "$WORK/project.json" 2>/dev/null || true)"
   [ -n "$PROJECT_NUMBER" ] || PROJECT_NUMBER_ERROR="gcloud projects describe $PROJECT answered no projectNumber"
 fi
-CHECK_RESOURCE[signing]="$(resource_of signing)"
+# The signing key's resource, by the project number Secret Manager names it by.
+CHECK_RESOURCE[signing]="//secretmanager.googleapis.com/projects/${PROJECT_NUMBER:-$PROJECT}/secrets/$SIGNING_SECRET"
 
 step="code: IAM"
 if [ "${#IAM_PREVIEWS[@]}" -eq 0 ]; then
@@ -64,8 +63,8 @@ else
   # The previews' own custom roles, so a role the code declares is read as the code declares it.
   while IFS="$US" read -r -u 3 what name permissions _; do
     [ "$what" = role ] || continue
-    role_perms_file="$WORK/roles/$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')"
-    printf '%s\n' "${permissions//,/$'\n'}" | sed '/^$/d' | sort -u >"$role_perms_file"
+    role_file "$name"
+    printf '%s\n' "${permissions//,/$'\n'}" | sed '/^$/d' | sort -u >"$ROLE_FILE"
   done 3<"$WORK/preview.rec"
   judged=0
   while IFS="$US" read -r -u 3 what a b c d e f; do
@@ -83,15 +82,20 @@ else
             unknown "$step" "$f grants $d, whose permissions are unknown: $ROLE_ERROR"
             continue
           fi
-          granted="$(tr ' ' '\n' <<<"${CHECK_PERMS[$check]}" | grep -xF -f "$ROLE_FILE" | paste -sd, || true)"
+          role_granted "$check"
+          granted="$GRANTED"
           [ -n "$granted" ] || continue
           judged=$((judged + 1))
           attached="$a:$b"
           [ "$a" != serviceaccount ] || attached="//iam.googleapis.com/projects/-/serviceAccounts/${b##*/}"
           iam_verdict "$check" "$e" "$d" "$attached" code
-          [ "$VERDICT" != finding ] ||
-            finding "$e" "$(held_text "$check" "$granted") on $(resource_of "$check") through $d, declared by $f$NOTE" \
-              "$d" "$(resource_of "$check")" "$(held_list "$check" "$granted")" "$attached"
+          case "$VERDICT" in ok | skip) continue ;; esac
+          held "$check" "$granted"
+          sentence="$HELD_TEXT on ${CHECK_RESOURCE[$check]} through $d, declared by $f$NOTE"
+          case "$VERDICT" in
+            finding) finding "$e" "$sentence" "$d" "${CHECK_RESOURCE[$check]}" "$HELD_LIST" "$attached" ;;
+            unknown) unknown "$step" "$sentence" ;;
+          esac
         done
         ;;
     esac

@@ -70,8 +70,9 @@ var sweepBatch = 1000
 var sweepMaxBatches = 10
 
 // sweepStatements are Sweep's statements for state deleted row by row, $1 the batch. Each
-// selects its batch by primary key through 0016's, 0018's, 0021's or 0042's *_expires index on
-// the predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole.
+// selects its batch by primary key through 0016's, 0018's, 0021's or 0042's *_expires index,
+// 0046's approve_grants_expires or 0052's result_grants_expires, on the predicate it sweeps by,
+// oldest first, so a table of mostly live rows is never read whole.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
 		where expires_at < now() - interval '1 hour' order by expires_at limit $1)`},
@@ -89,6 +90,13 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
 		where expires_at <= now() order by expires_at limit $1)`},
+	{"result grants", `delete from result_grants where id in (select id from result_grants
+		where expires_at <= now() order by expires_at limit $1)`},
+	// Every review trades an approve grant of its own (ApproveGrants), which no read serves once it
+	// has ended, so an ended one goes. The proxy's own copy of its values goes at its pod's next
+	// read of a new grant, by the one rule proxy.Server's valuesFor states.
+	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
+		where expires_at <= now() order by expires_at limit $1)`},
 }
 
 // sweepRefreshCandidates reads the next $1 refresh tokens after the cursor ($2, $3) in
@@ -98,11 +106,16 @@ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_
 
 // sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
 // terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
-// no redeemable row: active, unexpired, and in its rotation's grace or never rotated.
+// no redeemable row: active, unexpired, and in its rotation's grace or never rotated. Its family
+// check reads 0063's oauth_refresh_tokens_redeemable in one range, the family's active rows never
+// rotated or still in their grace, so it reads those few rows rather than every row the family's
+// rotations left active, and a family's retries, whose ended branches are inactive, add no rows to
+// it. It writes the grace test as that index's expression, which the planner matches only to the
+// same expression, and the test means what `grace_until is null or grace_until >= now()` means.
 const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and r.active and r.expires_at > now() and (r.grace_until is null or r.grace_until >= now()))`
+		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())`
 
 // sweepCursor is where the refresh sweep's walk over oauth_refresh_tokens stands: the last
 // (expires_at, signature) it examined. Its zero value sorts before every row.
@@ -115,14 +128,14 @@ type sweepCursor struct {
 // polling one is answered expired_token, not invalid_grant as for an unknown code), DPoP proofs
 // and nonces past theirs, access tokens past theirs, narrowed ones included, lapsed session
 // bindings, the two replay stores' remembered JWT ids past theirs, pod-session registrations past
-// theirs, and every refresh token of a family (rows sharing
-// request_id) none of whose rows is still redeemable (active, unexpired, and in its
-// rotation's grace or never rotated). A family with a redeemable row keeps all its rows, so
-// replaying one of its rotated tokens still finds it and revokes the family. Each kind is
-// worked in batches of sweepBatch, each its own statements, until a batch comes up short or
-// sweepMaxBatches have run; what is left waits for the next Sweep. Refresh tokens are walked
-// with a cursor held on the Store: each batch examines the sweepBatch rows after the last one
-// examined, deleted or kept, and a short batch returns the cursor to the start, so a live
+// theirs, CI runs' result grants and persons' approve grants past theirs, and every refresh token
+// of a family (rows sharing request_id) none of whose rows is still redeemable (active,
+// unexpired, and in its rotation's grace or never rotated). A family with a redeemable row keeps
+// all its rows, so replaying one of its rotated tokens still finds it and revokes the family.
+// Each kind is worked in batches of sweepBatch, each its own statements, until a batch comes up
+// short or sweepMaxBatches have run; what is left waits for the next Sweep. Refresh tokens are
+// walked with a cursor held on the Store: each batch examines the sweepBatch rows after the last
+// one examined, deleted or kept, and a short batch returns the cursor to the start, so a live
 // family's rows are read once per pass over the table rather than every tick.
 func (s *Store) Sweep(ctx context.Context) error {
 	db := s.db(ctx)
@@ -189,6 +202,12 @@ type Store struct {
 	// it must be set before the provider serves the token-exchange grant.
 	ExchangeSubject func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error)
 
+	// exchangeSubjectTypes and exchangeActorTypes are the token types the exchange client may
+	// present as a subject token and as an actor token (ExchangeTypes): every type the broker's
+	// identity providers register, configured or not. The provider sets them before it serves
+	// the token-exchange grant.
+	exchangeSubjectTypes, exchangeActorTypes []string
+
 	// testWriteHook, when set, runs in writePodSession once its insert of a pod's first
 	// registration for a session has returned, before RegisterPodSession commits, given the
 	// context that carries the write's transaction. It exists only so a test can hold one
@@ -202,10 +221,16 @@ type Store struct {
 	// nothing.
 	sessionPairs map[string][]string
 
+	// sessionHandovers is the reviewed configuration's declaration for each session name
+	// (SetSessionHandovers), read only by a claim carrying the registrar the exchange proved.
+	// nil declares no handover.
+	sessionHandovers map[string]SessionHandover
+
 	// Reserved maps each session name the configuration fixes to the principal it fixes it for,
-	// so BindSession refuses a pair any name the configuration fixes, even one another principal
-	// still holds as an ordinary claim. oauth.New sets it from the exchange policy the provider is
-	// composed with (exchange.Set.Reservations), the same map the provider's own fixed claim and
+	// so BindSession and BindExchangeSession refuse a pair or a handover any name the configuration
+	// fixes, even one another principal still holds as an ordinary claim. oauth.New sets it from
+	// the exchange policy the provider is composed with (exchange.Set.Reservations), the same map
+	// the provider's own fixed claim and
 	// ReserveSessions read. nil reserves nothing. It must be set before the store serves an
 	// enrollment or a token exchange.
 	Reserved map[string]string
@@ -328,13 +353,16 @@ func sessionOf(request oauth2.Requester) (*oauth2.DefaultSession, error) {
 	return nil, fmt.Errorf("oauthstore stores *oauth2.DefaultSession and *ExchangeSession sessions, got %T", request.GetSession())
 }
 
-// ErrUnstorableText is a request the store keeps no row of, because text it would write holds a
-// control character: a key or value of the form a stored request carries, or a DPoP proof's jti.
-// Postgres writes U+0000 in neither text nor jsonb, so such a write failed and answered 500 where
-// the caller sent a request nobody could serve; the other control characters are refused with it,
-// since no client of the broker writes one in any of those fields. The provider answers it 400
-// invalid_request REQUEST_INVALID (oauth.Provider.writeError), and nothing is written.
-var ErrUnstorableText = errors.New("oauthstore: the request holds a control character, which the store does not keep")
+// ErrUnstorableText is a request the store keeps no row of, because text it would write cannot be
+// stored: a key or value of the form a stored request carries, or a DPoP proof's jti, holds a
+// control character (unicode.IsControl, U+0000 among them), or a proof's jti and htu together are
+// longer than maxStoredProofKey. Postgres writes U+0000 in neither text nor jsonb, and refuses a
+// key too long for the primary key's btree (SQLSTATE 54000), so such a write failed and answered
+// 500 where the caller sent a request nobody could serve; the other control characters are
+// refused with it, since no client of the broker writes one in any of those fields. The provider
+// answers it 400 invalid_request REQUEST_INVALID (oauth.Provider.writeError), and nothing is
+// written.
+var ErrUnstorableText = errors.New("oauthstore: the request holds a control character, or a DPoP proof whose jti and target URI are too long together, which the store does not keep")
 
 // holdsControl reports whether s holds a control character (unicode.IsControl: Cc, U+0000 among
 // them).
@@ -865,6 +893,16 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 	return nil
 }
 
+// The statements that read a refresh token family by its request_id outside the sweep:
+// RotateRefreshToken's end of an earlier branch, and RevokeRefreshToken's read of the family's
+// credentials and its revoke of the family. 0063's oauth_refresh_tokens_redeemable leads with
+// request_id and holds every row, inactive ones included, so it serves each of them.
+const (
+	refreshFamilyEndOtherBranches = `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`
+	refreshFamilyCredentials      = `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`
+	refreshFamilyRevoke           = `update oauth_refresh_tokens set active = false where request_id = $1 and active`
+)
+
 // RotateRefreshToken starts the redeemed refresh token's grace (refreshGrace from its first
 // rotation; a retry within it does not extend it) and revokes the request's access tokens. A
 // token redeemed again within its grace (a client retrying a refresh whose answer it lost) ends
@@ -878,7 +916,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signat
 		return fmt.Errorf("rotate refresh token: %w", err)
 	}
 	if again {
-		if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`, requestID, signature); err != nil {
+		if _, err := s.db(ctx).Exec(ctx, refreshFamilyEndOtherBranches, requestID, signature); err != nil {
 			return fmt.Errorf("end the earlier redemption's branch: %w", err)
 		}
 	}
@@ -910,7 +948,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 	if s.Reused == nil {
 		return errors.New("oauthstore: a reused refresh token's credential has no Reused step to end it")
 	}
-	rows, err := state.tx.Query(ctx, `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`, requestID)
+	rows, err := state.tx.Query(ctx, refreshFamilyCredentials, requestID)
 	if err != nil {
 		return fmt.Errorf("read a reused family's credential: %w", err)
 	}
@@ -923,7 +961,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 			return fmt.Errorf("end a reused family's credential: %w", err)
 		}
 	}
-	if _, err := state.tx.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
+	if _, err := state.tx.Exec(ctx, refreshFamilyRevoke, requestID); err != nil {
 		return fmt.Errorf("revoke refresh tokens: %w", err)
 	}
 	return nil
@@ -971,7 +1009,7 @@ var ErrNoCredentialHeld = errors.New("oauthstore: the subject holds no launcher 
 // expired, or was revoked after it was found.
 //
 // It is how a person's read trade names the credential the sign-in already holds, keyed by
-// exchange.PersonSubject, without minting, moving or extending it. A sign-in's credential is the
+// google.PersonSubject, without minting, moving or extending it. A sign-in's credential is the
 // one unrevoked row of its subject that names no pod (IssueTokenLoginTx's conflict target for a
 // login bound to no pod), so the lookup finds at most one row.
 func LockHeldCredential(ctx context.Context, subject string) (string, error) {
@@ -1053,15 +1091,17 @@ func KeyHoldsReadToken(ctx context.Context, db Querier, thumbprint string) (bool
 }
 
 // EndCredential deactivates, in tx, every access and refresh token whose session names the
-// launcher credential, so revoking the credential also ends the machine login's tokens.
-func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// launcher credential, so revoking the credential also ends the machine login's tokens. It
+// answers how many live access tokens it ended.
+func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, error) {
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
-		return fmt.Errorf("end the credential's refresh tokens: %w", err)
+		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
-		return fmt.Errorf("end the credential's access tokens: %w", err)
+	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	if err != nil {
+		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
 	}
-	return nil
+	return int(tag.RowsAffected()), nil
 }
 
 // DeleteCredentialTokens deletes, in tx, every access and refresh token whose session names the
@@ -1083,13 +1123,20 @@ func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string)
 // database's, so the margin covers skew between the two.
 const jtiRetentionMargin = time.Minute
 
+// maxStoredProofKey bounds the bytes of a recorded proof's jti and htu together, under the primary
+// key (jti, htu)'s btree limit of 2,704 bytes a tuple: the tuple adds to the two texts at most 26
+// bytes (its header, a length header for each column and alignment), and 2,048 leaves that and
+// more.
+const maxStoredProofKey = 2048
+
 // CheckAndSetDPoPProofUsed records a DPoP proof as used until exp plus jtiRetentionMargin, keyed
 // on its jti and target URI (htu), and reports whether it already was. The insert, or the takeover
 // of an expired record of the same key, is one statement, so two requests presenting the same
-// proof cannot both see it unused. Sweep deletes expired records. A jti holding a control character
-// is ErrUnstorableText, and records nothing.
+// proof cannot both see it unused. Sweep deletes expired records. A proof whose jti holds a control
+// character, or whose jti and htu are over maxStoredProofKey bytes together, is ErrUnstorableText,
+// and records nothing.
 func (s *Store) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	if holdsControl(jti) {
+	if holdsControl(jti) || len(jti)+len(htu) > maxStoredProofKey {
 		return false, ErrUnstorableText
 	}
 	var recorded bool

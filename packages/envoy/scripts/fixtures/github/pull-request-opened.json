@@ -11,11 +11,15 @@
     },
     "head": {
       "sha": "1111111111111111111111111111111111111111",
-      "ref": "acceptance-driver"
+      "ref": "acceptance-driver",
+      "repo": {
+        "full_name": "example-org/example-repo"
+      }
     },
     "base": {
       "ref": "main"
     },
+    "state": "open",
     "merged": false,
     "updated_at": "2026-09-07T03:00:00Z"
   },
