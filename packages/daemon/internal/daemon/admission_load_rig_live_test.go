@@ -2217,8 +2217,9 @@ type loadConsumerReading struct {
 	Error      string    `json:"error,omitempty"`
 }
 
-// loadConsumers is the daemon's three durable consumers.
-var loadConsumers = []string{"legion-go-" + loadProject + "-dispatch", "legion-go-" + loadProject + "-github", "legion-go-" + loadProject + "-wake"}
+// loadConsumers is the daemon's four durable consumers.
+var loadConsumers = []string{"legion-go-" + loadProject + "-dispatch", "legion-go-" + loadProject + "-github", "legion-go-" + loadProject + "-wake",
+	intake.NoticeReportConsumerName(loadProject)}
 
 // jetStreamReadings reads each consumer's pending count and the age of its next message from
 // JetStream.

@@ -12,9 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The runner's own rows of the notice core's table (PR-6 of INFRA-3570's plan): what the runner
@@ -103,18 +107,22 @@ func TestTheNoticeCoreRaisesNoRowADropTook(t *testing.T) {
 
 // NT-22: a publish to the recipient and a publish to the controller are each carried until the
 // listener answers them. With the listener failing each topic's first two publishes, the row
-// publishes again on each attempt, and ends once a session took the notice: one notice reached the
-// architect, and the controller, told the next notice the same way, got exactly one.
+// publishes again on each attempt until the stream stores one for the topic's session, and ends at
+// Envoy's receipt that the session took it: one notice reached the architect, and the controller,
+// told the next notice the same way, got exactly one.
 func TestTheNoticeCoreCarriesEachPublishUntilItIsAnswered(t *testing.T) {
 	t.Parallel()
 	t.Run("to the recipient", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
-		r.listener.failFirst(architectTopic(t, "LEGION-1"), 2)
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.failFirst(topic, 2)
 		id := r.queue("LEGION-1", phaseFinished)
-		r.runUntilGone(id, 6)
-		if published := r.listener.to(architectTopic(t, "LEGION-1")); len(published) != 3 {
+		r.runUntilPublished(topic, 3, 6)
+		r.report(intake.NoticeReportTaken, topic, id)
+		r.requireGone(id)
+		if published := r.listener.to(topic); len(published) != 3 {
 			t.Fatalf("published to the architect %d times, want 3: two failures, then the one it took", len(published))
 		}
 		r.untold(r.controllerTopic())
@@ -124,7 +132,9 @@ func TestTheNoticeCoreCarriesEachPublishUntilItIsAnswered(t *testing.T) {
 		r := newCoreRig(t, false, true)
 		r.listener.failFirst(r.controllerTopic(), 2)
 		id := r.queue("LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning})
-		r.runUntilGone(id, 6)
+		r.runUntilPublished(r.controllerTopic(), 3, 6)
+		r.report(intake.NoticeReportTaken, r.controllerTopic(), id)
+		r.requireGone(id)
 		if published := r.listener.to(r.controllerTopic()); len(published) != 3 {
 			t.Fatalf("published to the controller %d times, want 3: two failures, then the one it took", len(published))
 		}
@@ -132,6 +142,109 @@ func TestTheNoticeCoreCarriesEachPublishUntilItIsAnswered(t *testing.T) {
 			t.Fatalf("outage writes %+v, want none: the controller took the notice", joins)
 		}
 	})
+}
+
+// runUntilPublished runs the outbox, a minute later each time, until topic was published n times,
+// at most runs times.
+func (r *coreRig) runUntilPublished(topic string, n, runs int) {
+	r.t.Helper()
+	for range runs {
+		r.after(time.Minute)
+		if len(r.listener.to(topic)) >= n {
+			return
+		}
+	}
+	r.t.Fatalf("published to %s %d times after %d runs, want %d\nlog:\n%s", topic, len(r.listener.to(topic)), runs, n, r.logged.String())
+}
+
+// requireGone fails the row unless the outbox no longer holds row id.
+func (r *coreRig) requireGone(id int64) {
+	r.t.Helper()
+	if _, held := r.nextAt(id); held {
+		r.t.Fatalf("row %d is still in the outbox, want it gone\nlog:\n%s", id, r.logged.String())
+	}
+}
+
+// The notice core's reader of Envoy's reports (noticeReports): Envoy's receipt that the
+// architect's session took the notice ends it, with no copy for the controller at the core's
+// bound; Envoy's dead letter of the architect's copy sends it to the controller at once; and a
+// report whose key names no row of the daemon's, or a dead letter of a target the notice has left,
+// changes nothing.
+func TestEnvoysReportsOfANoticeEndItOrMoveItOn(t *testing.T) {
+	t.Parallel()
+	t.Run("a receipt ends the notice and the controller gets no copy", func(t *testing.T) {
+		t.Parallel()
+		r := newCoreRig(t, false, true)
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.unhold(topic)
+		id := r.queue("LEGION-1", phaseFinished)
+		r.run()
+		r.report(intake.NoticeReportTaken, topic, id)
+		r.requireGone(id)
+		r.after(noticeBound + time.Minute)
+		r.untold(r.controllerTopic())
+	})
+	t.Run("a dead letter sends the notice to the controller at once", func(t *testing.T) {
+		t.Parallel()
+		r := newCoreRig(t, false, true)
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.unhold(topic)
+		id := r.queue("LEGION-1", phaseFinished)
+		r.run()
+		r.untold(r.controllerTopic())
+		r.report(intake.NoticeReportExpired, topic, id)
+		r.toldOnce(r.controllerTopic(), "phase-finished")
+		r.report(intake.NoticeReportExpired, topic, id)
+		r.toldOnce(r.controllerTopic(), "phase-finished")
+	})
+	t.Run("control: a report of no row of the daemon's changes nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newCoreRig(t, false, true)
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.unhold(topic)
+		id := r.queue("LEGION-1", phaseFinished)
+		r.run()
+		r.report(intake.NoticeReportTaken, topic, id+1000)
+		if _, held := r.nextAt(id); !held {
+			t.Fatalf("row %d left the outbox at a receipt of another row, want it held", id)
+		}
+		r.untold(r.controllerTopic())
+	})
+}
+
+// A notice whose publish the runner holds - one no longer owed after the core raised it, which is
+// never published (noticeStale), or a role message held behind another - is not stranded by the
+// core's rule that a notice awaiting its publish's answer stays put: the runner answers the core
+// that the held publish failed, it did not happen, so the core asks it again on the row's backoff
+// and moves the notice on to the controller at its bound, as it does for a publish the listener
+// failed. The architect is never published to.
+func TestANoticeWhosePublishTheRunnerHoldsReachesTheControllerAtTheBound(t *testing.T) {
+	t.Parallel()
+	r := newCoreRig(t, false, true)
+	architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+	topic := architectTopic(t, "LEGION-1")
+	id := r.queue("LEGION-1", phaseFinished)
+	row := r.queuedRow(id)
+	var payload record.Notice
+	if err := json.Unmarshal(row.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	job := r.runner.architectNoticeJob(row, payload, notice.RoleTarget(strings.TrimPrefix(topic, notify.RoleTopicPrefix)), treeSnapshot{}, nil)
+	job.deliver = func(context.Context, string) (deliveryAnswer, error) {
+		return deliveryAnswer{}, wait.Errorf("the phase-finished notice of LEGION-1 is no longer owed: it is not published")
+	}
+	end := r.clock.Add(noticeBound + fault.BackoffMost + time.Minute)
+	for r.clock.Before(end) && len(r.listener.to(r.controllerTopic())) == 0 {
+		_ = r.runner.runNotice(context.Background(), r.queuedRow(id), job)
+		r.clock = r.clock.Add(fault.BackoffMost)
+	}
+	if published := r.listener.to(topic); len(published) != 0 {
+		t.Fatalf("published to the architect %v, want nothing: the publish was held", noticeKinds(published))
+	}
+	r.toldOnce(r.controllerTopic(), "phase-finished")
 }
 
 // NT-23: an upgrade notice its owner cannot take is written on its issue as a Dispatch message,

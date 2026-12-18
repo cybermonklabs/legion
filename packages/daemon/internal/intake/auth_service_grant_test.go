@@ -205,7 +205,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), NoticeReportConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, countedFixturePool(pool), spec); err != nil {

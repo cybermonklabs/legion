@@ -138,9 +138,12 @@ type deliveryAnswer struct {
 // then the clock, and carries out the effects the core asked for this message, in order: a publish
 // to the recipient or to the controller, whose answer goes back to the core; a start of the
 // target; a message on the issue; an alert; a write into the outage item. A publish the listener
-// did not take is published again at the row's next attempt, on its backoff, and the row runs
-// again no later than the end of Envoy's keep at its target, when the core moves it on. The row
-// ends once the core holds the message no more and every effect it asked for it is carried out.
+// did not take, and one the job held, which did not happen and so answers the core as failed, is
+// published again at the row's next attempt, on its backoff. A publish answered is ended by Envoy's
+// receipt and moved on by its dead letter (noticeReports), and the row runs again no later than
+// the end of the core's bound there (keep plus lag), when the core moves it on where neither came.
+// The row ends once the core holds the message no more and every effect it asked for it is carried
+// out.
 func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job noticeJob) error {
 	if r.notices == nil {
 		return fmt.Errorf("%s: the notice core has no Envoy publisher", job.what)
@@ -228,7 +231,15 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			answer, err := job.deliver(ctx, f.Role)
 			if err != nil {
+				// A publish the job held did not happen: the core reads it as failed, which it
+				// asks again on the row's backoff and moves on from at its bound, so a notice that
+				// awaits a publish's answer is never left with none (the core's awaiting rule).
 				hold(f, err)
+				o := notice.Outcome{Kind: notice.Failed}
+				failed = true
+				if run, err = r.settleOwed(ctx, id, f, &o); err != nil {
+					return err
+				}
 				continue
 			}
 			o := noticeOutcome(answer.delivery, answer.published)
@@ -395,28 +406,36 @@ func noticeOutcome(delivery notify.Delivery, err error) notice.Outcome {
 }
 
 // stepNotice locks the project's notice core, gives it the events events builds from the state it
-// holds, at the runner's time (never before the core's clock), and saves what the core answers.
-// Each row whose notice the core asked an effect of is made due at once, so its own attempt
-// carries the effect out.
+// holds, at the runner's time (never before the core's clock), and saves what the core answers, in
+// a transaction of its own (stepNoticeIn).
 func (r *outbox) stepNotice(ctx context.Context, events func(context.Context, pgx.Tx, *noticeRun, core.Time) ([]notice.Event, error)) (noticeRun, error) {
 	var run noticeRun
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if run, err = lockNoticeRun(ctx, tx, r.dispatchProject); err != nil {
-			return err
-		}
-		at := max(core.Time(r.now().UnixMilli()), run.State.Now)
-		evs, err := events(ctx, tx, &run, at)
-		if err != nil {
-			return err
-		}
-		owed := len(run.Owed)
-		for _, e := range evs {
-			applyNotice(&run, e)
-		}
-		return r.saveNoticeRun(ctx, tx, &run, slices.Clone(run.Owed[owed:]))
+		run, err = r.stepNoticeIn(ctx, tx, events)
+		return err
 	})
 	return run, err
+}
+
+// stepNoticeIn is stepNotice in tx, the caller's transaction: an intake fact's, for Envoy's report
+// of a notice (noticeReports). Each row whose notice the core asked an effect of is made due at
+// once, so its own attempt carries the effect out.
+func (r *outbox) stepNoticeIn(ctx context.Context, tx pgx.Tx, events func(context.Context, pgx.Tx, *noticeRun, core.Time) ([]notice.Event, error)) (noticeRun, error) {
+	run, err := lockNoticeRun(ctx, tx, r.dispatchProject)
+	if err != nil {
+		return run, err
+	}
+	at := max(core.Time(r.now().UnixMilli()), run.State.Now)
+	evs, err := events(ctx, tx, &run, at)
+	if err != nil {
+		return run, err
+	}
+	owed := len(run.Owed)
+	for _, e := range evs {
+		applyNotice(&run, e)
+	}
+	return run, r.saveNoticeRun(ctx, tx, &run, slices.Clone(run.Owed[owed:]))
 }
 
 // applyNotice is one step of the core under its default limits, its effects owed and each notice

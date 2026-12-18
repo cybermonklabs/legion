@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -214,6 +215,26 @@ func (r *coreRig) after(d time.Duration) {
 	r.run()
 }
 
+// report applies Envoy's report of kind - its dead letter (intake.NoticeReportExpired) or its
+// receipt (intake.NoticeReportTaken) - of row's notice, of the copy it kept or forwarded on topic,
+// as the notice-report consumer applies one (noticeReports), and runs the outbox.
+func (r *coreRig) report(kind, topic string, row int64) {
+	r.t.Helper()
+	report := intake.NoticeReport{Kind: kind, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Key: record.OutboxKey(row),
+		At: r.clock, Report: fmt.Sprintf("%s-%s-%d", kind, topic, row)}
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := noticeReports{r: r.runner}.Apply(ctx, tx, report)
+		return err
+	}); err != nil {
+		r.t.Fatalf("apply Envoy's %s of row %d on %s: %v", kind, row, topic, err)
+	}
+	r.run()
+}
+
+// noticeBound is the notice core's bound at each target: Envoy's keep and its longest expiry lag
+// (noticeLimits), past which the core moves a notice on where no report came.
+const noticeBound = noticeKeep + noticeLag
+
 // noticeKinds is each publish's notice kind, for a failure's message.
 func noticeKinds(published []outboxPublish) []string {
 	var out []string
@@ -279,16 +300,18 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 				record.OutboxKey(first), record.OutboxKey(second), r.logged.String())
 		}
 	})
-	t.Run("F3 a notice to a failed architect whose start is queued goes to the controller at the keep's end", func(t *testing.T) {
+	t.Run("F3 a notice to a failed architect whose start is queued goes to the controller at Envoy's dead letter", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateFailed, "ses_arch")
 		r.queueStartLater("LEGION-1")
-		r.listener.unhold(architectTopic(t, "LEGION-1"))
-		r.queue("LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.unhold(topic)
+		id := r.queue("LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 		r.run()
+		r.after(noticeKeep + time.Minute)
 		r.untold(r.controllerTopic())
-		r.after(time.Hour + time.Minute)
+		r.report(intake.NoticeReportExpired, topic, id)
 		r.toldOnce(r.controllerTopic(), "pull-request-missing")
 	})
 	t.Run("F4 a notice to a retired architect goes to the controller", func(t *testing.T) {
@@ -341,7 +364,9 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		topic := architectTopic(t, "LEGION-1")
 		r.listener.refuse(topic, fmt.Errorf("publish notice: %w", notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_arch"}))
 		id := r.queue("LEGION-1", phaseFinished)
-		end := r.clock.Add(time.Hour + time.Minute)
+		// The core moves the notice on at the first failure at or past its bound, and the row's
+		// next run publishes it to the controller, one backoff later at most.
+		end := r.clock.Add(noticeBound + fault.BackoffMost + time.Minute)
 		r.run()
 		for r.clock.Before(end) {
 			next, ok := r.nextAt(id)
@@ -355,19 +380,33 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 			r.run()
 		}
 		if published := r.listener.to(topic); len(published) < 5 {
-			t.Fatalf("published to the architect %d times before the keep's end, want at least five: no copy limit\nlog:\n%s", len(published), r.logged.String())
+			t.Fatalf("published to the architect %d times before the bound, want at least five: no copy limit\nlog:\n%s", len(published), r.logged.String())
 		}
 		r.toldOnce(r.controllerTopic(), "phase-finished")
 	})
-	t.Run("F11 a notice the listener keeps waits for the keep's end, then the controller", func(t *testing.T) {
+	t.Run("F11 a notice the listener keeps waits for Envoy's dead letter, then the controller", func(t *testing.T) {
+		t.Parallel()
+		r := newCoreRig(t, false, true)
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+		topic := architectTopic(t, "LEGION-1")
+		r.listener.unhold(topic)
+		id := r.queue("LEGION-1", phaseFinished)
+		r.run()
+		r.after(noticeKeep + time.Minute)
+		r.untold(r.controllerTopic())
+		r.report(intake.NoticeReportExpired, topic, id)
+		r.toldOnce(r.controllerTopic(), "phase-finished")
+	})
+	t.Run("F11 with no dead letter, a notice the listener keeps goes to the controller at the core's bound", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		r.queue("LEGION-1", phaseFinished)
 		r.run()
+		r.after(noticeKeep + time.Minute)
 		r.untold(r.controllerTopic())
-		r.after(time.Hour + time.Minute)
+		r.after(noticeLag)
 		r.toldOnce(r.controllerTopic(), "phase-finished")
 	})
 	t.Run("F12 an owner notice to a suspended owner goes to the controller in its own run", func(t *testing.T) {
@@ -388,18 +427,19 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 			t.Fatalf("outage writes %+v, want the notice written into the outage item\nlog:\n%s", joins, r.logged.String())
 		}
 	})
-	t.Run("C2 a controller notice the registered controller does not take goes into the outage item at the keep's end", func(t *testing.T) {
+	t.Run("C2 a controller notice the registered controller does not take goes into the outage item at the core's bound", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		r.listener.holds(string(claim.ControllerToken("legion")), "ses_other")
 		r.queue("LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning})
 		r.run()
+		r.after(noticeKeep + time.Minute)
 		if joins := r.dispatch.outages(); len(joins) != 0 {
-			t.Fatalf("outage writes %+v before the keep's end, want none", joins)
+			t.Fatalf("outage writes %+v before the core's bound, want none", joins)
 		}
-		r.after(time.Hour + time.Minute)
+		r.after(noticeLag)
 		if joins := r.dispatch.outages(); len(joins) != 1 {
-			t.Fatalf("outage writes %+v at the keep's end, want the notice written into the outage item\nlog:\n%s", joins, r.logged.String())
+			t.Fatalf("outage writes %+v at the core's bound, want the notice written into the outage item\nlog:\n%s", joins, r.logged.String())
 		}
 	})
 	t.Run("U1 a disk notice to a retired architect is written on its issue with one alert and no controller copy", func(t *testing.T) {
@@ -502,7 +542,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 			t.Fatalf("recorded wakes = %d, want the one the core's start took", wakes)
 		}
 	})
-	t.Run("R2 a hook prompt no session took within its keep goes to the controller, not onto the issue", func(t *testing.T) {
+	t.Run("R2 a hook prompt no session took goes to the controller at the core's bound, not onto the issue", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, pool, listener, clock := roleRig(t)
 		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
@@ -511,14 +551,16 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		runner.dispatch = posts
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, *clock))
 		runOnce(t, runner)
+		*clock = clock.Add(noticeKeep + time.Minute)
+		runOnce(t, runner)
 		if told := listener.to(controllerTopic()); len(told) != 0 {
-			t.Fatalf("published to the controller %+v before the keep's end, want nothing", told)
+			t.Fatalf("published to the controller %+v before the core's bound, want nothing", told)
 		}
-		*clock = clock.Add(time.Hour + time.Minute)
+		*clock = clock.Add(noticeLag)
 		runOnce(t, runner)
 		runOnce(t, runner)
 		if told := listener.to(controllerTopic()); len(told) != 1 {
-			t.Fatalf("published to the controller %+v at the keep's end, want the hook prompt once", told)
+			t.Fatalf("published to the controller %+v at the core's bound, want the hook prompt once", told)
 		}
 		if written := posts.postsOn("LEGION-208"); len(written) != 0 {
 			t.Fatalf("messages on LEGION-208 %q, want none: the controller has the prompt", written)
