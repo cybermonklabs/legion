@@ -23,6 +23,9 @@ const (
 	timedOutCause    = "a timed-out scan"
 	recreatedCause   = "a recreated bucket"
 	unconfirmedCause = "a read whose stream could not be confirmed"
+	// unsettledCause is a read whose consumer delivered nothing for the scan idle timeout while
+	// it waited for the records stored while its scan ran (completeRead).
+	unsettledCause = "a read that did not reach the records stored while it scanned"
 	// scheduledCause is the read a completed read arms (WithScheduledRead, armScheduledRead).
 	scheduledCause = "a scheduled read"
 )

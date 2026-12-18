@@ -44,8 +44,9 @@
 //     read at the pass's start, within kvchunk.WriteBound (1 minute) (kvchunk.CollectionReady,
 //     which says why that names every chunk a manifest stored before that read of the stream
 //     names, and kvwatch.Watcher.WaitCaughtUp the one window it waits out: a manifest the
-//     replaced watcher delivered and the current read swept; a pass whose copy stays behind is
-//     skipped with a WARN).
+//     replaced watcher delivered before the current read installed, which that read completes
+//     only once its own watcher has delivered; a pass whose copy stays behind is skipped with a
+//     WARN).
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
 //     that record. The record's head is written only at the revision the write read (kv.Update
@@ -398,6 +399,27 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 		return nil, err
 	}
 	return kv.entryOf(key, message), nil
+}
+
+// LastRevisionFromLeader is the stream sequence of the newest message the bucket's stream holds on
+// a key keys matches (a pattern of keys, as kvwatch.WithKeys names one, wildcards allowed), read
+// from the stream's leader with a stream message get of last_by_subj, as NewestFromLeader reads one
+// key's; 0 where no key it matches holds a message. Refusals, errors and ctx are GetFromLeader's.
+//
+// A kvwatch watcher of some of the bucket's keys reads it once its scan has ended, for the newest
+// record its consumer must deliver before its read completes (kvwatch's settleFor): the stream's
+// LastSeq may be a key it does not watch, which its consumer never delivers.
+func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return message.Sequence, nil
 }
 
 // leaderMessage sends one stream message get of the bucket's stream, which its leader alone

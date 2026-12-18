@@ -145,9 +145,10 @@ type Progress struct {
 // The one window left is a record stored after the current read's own stream read, past its
 // Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
 // applied, which the read's marks keep (Copy.BeginRead names the gaps they miss), or one the
-// replaced watcher delivered before the install, which the read can sweep until the current
-// watcher delivers it. Neither counts toward applied, so a barrier whose LastSeq reaches such a
-// record waits for the current watcher's own delivery of it.
+// replaced watcher delivered before the install, which the current read does not complete without:
+// it completes only once the current watcher has delivered the newest record its keys held when its
+// scan ended (completeRead). Neither counts toward applied, so a barrier whose LastSeq reaches such
+// a record waits for the current watcher's own delivery of it.
 //
 // What it does not prove: it does not prove the copy still follows its bucket (the caller checks
 // Following before and after), nor that no record landed after the stream read, nor that the copy

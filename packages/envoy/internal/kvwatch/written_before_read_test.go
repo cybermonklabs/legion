@@ -17,8 +17,8 @@ import (
 // lets it go, as heldCreate does, once the watcher has received its whole scan, its nil included:
 // a record the test writes while it holds is one the watcher's snapshot does not hold, which the
 // watcher delivers only after its nil. It holds those later records back until the test delivers
-// them, so the read completes with no delivery of them, as it does when such an update has not
-// arrived by then. scanned closes once the scan's nil has arrived.
+// them (deliverLater), as when such an update has not arrived by the scan's end; the read waits for
+// them before it completes (completeRead). scanned closes once the scan's nil has arrived.
 type createdThenWritten struct {
 	scanned, release, deliver chan struct{}
 	letOnce, deliverOnce      sync.Once
@@ -75,13 +75,14 @@ func (s *seen) holdAt(key string, revision uint64) {
 }
 
 // A key written through to the copy after a read's watcher was created, and before that read
-// began, survives the read's completion. The bucket holds it, but the watcher's snapshot does not:
-// the scan delivers nothing of it, and the watcher delivers its record only after the scan's end.
-// Its revision is past the stream's last sequence that the watch read before it created the
-// watcher, and that is the read's evidence of it (kvwatch.Copy.BeginRead). A copy that dropped it
-// would answer without a key its own write had just put there until that update arrived, and until
-// the next read when the connection closed first. A key the copy held from before, at a revision
-// the stream had reached by then and which the bucket no longer holds, is still swept.
+// began, is in the copy once the read completes, and the read does not complete before its watcher
+// has delivered the key's record. The bucket holds the record, but the watcher's snapshot does not:
+// the scan delivers nothing of it, and the watcher delivers it only after the scan's end. A read
+// that completed at that end would follow its bucket without a record another writer stored there,
+// so the read waits, once its scan has ended, for its watcher to deliver the newest record of its
+// keys (completeRead), and arms the scan's idle wait for it. Its revision is past the stream's last
+// sequence that the watch read before it created the watcher. A key the copy held from before, at
+// a revision the stream had reached by then and which the bucket no longer holds, is still swept.
 func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -90,7 +91,9 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 	into := newSeen()
 	into.holdAt("gone-from-the-bucket", 1)
 	held := newCreatedThenWritten(t)
-	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), into, kvwatch.WithStreamProbeInterval(0))
+	var timers pending
+	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), into,
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Receive(t, "the read's watcher to receive its whole scan", held.scanned)
@@ -103,6 +106,15 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 	}
 	held.let()
+	// The scan arms one idle wait as the read installs; a read that waits past its scan's end for
+	// the held record arms a second, and one that completed at that end follows its bucket.
+	eventually(t, "the read to complete or wait for the held record", func() bool {
+		return w.Following() || len(timers.idleWaits()) >= 2
+	})
+	if w.Following() {
+		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
+	}
+	held.deliverLater()
 	eventually(t, "the read's completion", w.Following)
 	if !into.has("written-through") || into.has("gone-from-the-bucket") || !into.has("one") {
 		t.Fatalf("after the read: written-through key %v, gone key %v, bucket key %v; want the written key and the bucket's kept, the gone key swept",
