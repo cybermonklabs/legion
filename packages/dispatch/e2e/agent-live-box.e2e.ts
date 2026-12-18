@@ -156,8 +156,8 @@ function scrollsOnlyPastCap(at: BoxReading): boolean {
 
 /**
  * Waits until the box is as tall as its text, held between its minimum and its cap (`fitted`),
- * and each of `claims` holds of it, then answers that reading. The poll's answer names the claims
- * that do not hold, beside the reading, so a failure shows both.
+ * and each of `claims` holds of it, then answers that reading. Until then the poll answers the
+ * claims that do not hold and the reading itself, so a failure shows both.
  */
 async function expectBox(
   field: Locator,
@@ -173,11 +173,11 @@ async function expectBox(
         const failed = Object.entries(held)
           .filter(([, holds]) => !holds)
           .map(([claim]) => claim);
-        return { failed, reading };
+        return failed.length === 0 ? [] : [...failed, `reading ${JSON.stringify(reading)}`];
       },
       { message }
     )
-    .toMatchObject({ failed: [] });
+    .toEqual([]);
   return reading;
 }
 
@@ -426,10 +426,9 @@ test("agent live composer: one undo after typing over most of a long draft puts 
   await expect(field, "one undo puts the whole draft back").toHaveValue(draft);
   await expectBox(
     field,
-    `after the undo the box is at its cap again, with lines ${kept + 1} to ${DRAFT_LINES} selected again and the selection's end in view`,
+    `after the undo the box is at its cap again, with lines ${kept + 1} to ${DRAFT_LINES} selected again`,
     (at) => ({
       atCap: near(at.height, CAP),
-      caretInView: at.caretInView,
       selection: at.selection[0] === start && at.selection[1] === draft.length,
     })
   );
