@@ -267,7 +267,7 @@ const procfs = existsSync("/proc/self/stat");
 
 /** One process of the machine: its pid, its parent's pid, the bounded tokens of its environment,
  *  when it started, and whether its read could tell its tokens at all. */
-interface Listed {
+export interface Listed {
   readonly pid: number;
   readonly ppid: number;
   readonly tokens: readonly string[];
@@ -418,13 +418,28 @@ async function listedAtYielding(entry: string): Promise<Listed | undefined> {
  *  seconds (`processTableYielding`). Only the exit and signal listeners read it so (`stopAll`),
  *  since nothing may wait there; `runBounded` reads `processTableYielding`.
  *
+ *  Each name the read of `/proc` gives is read once, here and in `processTableYielding`: Bun's
+ *  `readdir` and `readdirSync` of `/proc` under gVisor give one name several times once the
+ *  machine runs a few hundred processes, where coreutils' `ls -f` in the same sandbox gives each
+ *  once. Measured in gVisor pods of 7 CPUs (`4.19.0-gvisor`, bun 1.4.4) on 2026-12-18: with 307
+ *  processes no read repeated a name; the worst of five reads listed 2 235 pid names for 407
+ *  processes, 2 767 for 507, 3 506 for 707 and 4 558 for 1 007, and each of 50 reads in a row
+ *  with 1 007 processes repeated names. A table read from such a listing holds a process several
+ *  times: a stuck child's failure counted one process five times ("it had 5 processes still
+ *  running", every line the same pid), and each process's files were read as many times over, on
+ *  the path of every bounded child's end (`runBounded`). `readProc` is that read, the names of
+ *  `/proc`: `bounded-subprocess.test.ts` hands each table a read that names one process three
+ *  times, as such a kernel's would, and holds the table to list it once.
+ *
  *  Without `/proc`, one `ps` lists them, run by `Bun.spawnSync` with no bound: a `ps` that never
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
  *  bounded child; Linux lists its processes under `/proc` and never runs it. */
-function processTable(): Listed[] | undefined {
+export function processTable(
+  readProc: () => readonly string[] = () => readdirSync("/proc")
+): Listed[] | undefined {
   if (procfs) {
     const table: Listed[] = [];
-    for (const entry of readdirSync("/proc")) {
+    for (const entry of new Set(readProc())) {
       const listed = listedAt(entry);
       if (listed !== undefined) table.push(listed);
     }
@@ -462,8 +477,8 @@ const entriesAtOnce = 16;
  *  holds up its own reader alone, and the table lists the entries in the order the directory
  *  gave them, as `processTable` does, whatever order their reads end in. The table is read over
  *  a longer time than one pass, and a process that started or ended meanwhile is listed or not as
- *  one pass would list one that did so during its own reads. Without `/proc` it is
- *  `processTable`'s one `ps`.
+ *  one pass would list one that did so during its own reads. `readProc` is its read of the names
+ *  of `/proc`, as `processTable`'s is. Without `/proc` it is `processTable`'s one `ps`.
  *
  *  Why no read is synchronous. Measured on a dev box of 288 CPUs and 18 000 to 19 300 processes
  *  on 2026-11-22: one synchronous pass took 0.8 s to 5.4 s at a load average of 1 800 to 2 000,
@@ -477,9 +492,11 @@ const entriesAtOnce = 16;
  *  entries brought the request to 1 ms to 362 ms; but at about 53 000 processes one synchronous
  *  read of a `/proc/<pid>/environ` took 1.5 s to 2.4 s by itself, and the loop was held 2.9 s to
  *  3.7 s at a stretch. A read that waits off the loop delays the kill alone. */
-async function processTableYielding(): Promise<Listed[] | undefined> {
+export async function processTableYielding(
+  readProc: () => Promise<readonly string[]> = () => readdir("/proc")
+): Promise<Listed[] | undefined> {
   if (!procfs) return processTable();
-  const entries = await readdir("/proc");
+  const entries = [...new Set(await readProc())];
   const listed: (Listed | undefined)[] = [];
   let next = 0;
   await Promise.all(
