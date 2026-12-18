@@ -279,10 +279,12 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 // posts failure on each head where its journal holds a success with no merge and no later failure,
 // whatever the state of that pull request now, reads the merge-bot check at the current head of
 // each open pull request, the window's subjects or not, and posts failure on each success there
-// that did not merge. A head whose journal row records the failure posted is not read again. The
-// sweep keeps what it read across steps: a step that cannot read a head, or whose lease is about to
-// end, stops there, and the next step reads only what is left, so the sweep ends however many open
-// pull requests there are.
+// that did not merge. The list of open pull requests carries each head's check runs, so the bot
+// reads a head alone only where the list's page did not hold its check runs whole, and a list it
+// cannot read merges nothing. A head whose journal row records the failure posted is not read
+// again. The sweep keeps what it read across steps: a step that cannot read a head, or whose lease
+// is about to end, stops there, and the next step reads only what is left, so the sweep ends
+// however many open pull requests there are.
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
@@ -291,13 +293,59 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			t.Fatalf("want %q before %q; calls=\n%s", post, merge, strings.Join(g.calls, "\n"))
 		}
 	}
+	// checkReads is each read of one head's check runs alone (MergeBotCheck) so far.
+	checkReads := func(g *landingGitHub) []string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.checkReads)
+	}
+	// unpageAll leaves the list's page of each open pull request with no whole read of its check
+	// runs, so the sweep reads each head alone.
+	unpageAll := func(g *landingGitHub) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, p := range g.pulls {
+			g.unpaged[p.head] = true
+		}
+	}
 	t.Run("a success its journal does not hold", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.checks["head-3"] = "success"
 		r.step(t)
 		before(t, g, "post #3 head-3 failure", "merge #1 head-1")
+		if reads := checkReads(g); len(reads) != 0 {
+			t.Errorf("the list's pages read every open head's check runs whole, yet the sweep read %v alone", reads)
+		}
 		if !landed(t, r) {
 			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
+		}
+	})
+	t.Run("a head whose page of check runs is not whole is read alone", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.unpaged["head-3"] = true
+		g.checks["head-3"] = "success"
+		r.step(t)
+		before(t, g, "post #3 head-3 failure", "merge #1 head-1")
+		if reads := checkReads(g); !slices.Equal(reads, []string{"head-3 success"}) {
+			t.Errorf("the sweep read %v alone, want head-3 once: every other head's page was whole", reads)
+		}
+		if !landed(t, r) {
+			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
+		}
+	})
+	t.Run("a list that cannot be read merges nothing", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.listFail = true
+		r.step(t)
+		if len(g.merges()) != 0 || len(g.posts()) != 0 {
+			t.Fatalf("with the open pull request list unreadable the bot merged %v and posted %v", g.merges(), g.posts())
+		}
+		g.mu.Lock()
+		g.listFail = false
+		g.mu.Unlock()
+		r.step(t)
+		if !landed(t, r) {
+			t.Fatalf("after the list came back: staging=%+v calls=%v", r.first(t), g.calls)
 		}
 	})
 	t.Run("a journalled success on a closed pull request or an earlier head", func(t *testing.T) {
@@ -407,7 +455,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	})
 	t.Run("an unreadable check run merges nothing", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		g.checkReadFail["head-2"] = true
+		g.unpaged["head-2"], g.checkReadFail["head-2"] = true, true
 		r.step(t)
 		if len(g.merges()) != 0 || len(g.posts()) != 0 {
 			t.Fatalf("with a check run unreadable the bot merged %v and posted %v", g.merges(), g.posts())
@@ -422,6 +470,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	})
 	t.Run("a step that cannot read every head keeps what it read", func(t *testing.T) {
 		r, g := newLandingRig(t)
+		unpageAll(g)
 		g.checkReadFail["head-3"] = true
 		r.step(t)
 		g.mu.Lock()
@@ -450,6 +499,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.pulls[7] = &landingPull{head: "head-7", base: botBranch}
 		g.pulls[8] = &landingPull{head: "head-8", base: botBranch}
+		unpageAll(g)
 		g.checkReadFail["head-8"] = true
 		r.step(t)
 		g.mu.Lock()
@@ -469,6 +519,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	})
 	t.Run("a lease about to end reads no more heads", func(t *testing.T) {
 		r, g := newLandingRig(t)
+		unpageAll(g)
 		lease := r.b.WindowLease
 		r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
 			return lease(ctx, func(ctx context.Context) error {

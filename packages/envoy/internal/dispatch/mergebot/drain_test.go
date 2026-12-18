@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -186,5 +187,50 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	g.mu.Unlock()
 	if !resolved {
 		t.Fatalf("the stack call was not read to its end: calls=%v", g.calls)
+	}
+}
+
+// A drained row says the drain that wrote it read every head of the rows before it clear, and the
+// bot posted no success since, so a later drain reads only the heads of rows written after the
+// latest drained row. Here a success stands on head-8, whose row is older than the drained row,
+// and on head-9, whose row is newer: drain reads head-9 alone, posts failure there, and writes its
+// drained row once a read of head-9 shows it.
+func TestMergeBotDrainReadsOnlyTheHeadsOfRowsAfterTheLatestDrainedRow(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.mu.Lock()
+	g.pulls[8] = &landingPull{head: "head-8", base: botBranch, closed: true}
+	g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
+	g.checks["head-8"], g.checks["head-9"] = "success", "success"
+	g.mu.Unlock()
+	failed := func(number int, head string) {
+		t.Helper()
+		if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,posted_at,layers)
+			values ($1,$2,'failure_posted','base',now(),jsonb_build_array(jsonb_build_object('number',$3::integer,'head',$4::text,'commit','')))`,
+			stagingRepo, r.first(t).ID, number, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed(8, "head-8")
+	if err := r.s.JournalDrained(t.Context(), stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	failed(9, "head-9")
+	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	for range 4 {
+		r.step(t)
+		if drained, err := r.s.Drained(t.Context(), stagingRepo); err != nil {
+			t.Fatal(err)
+		} else if drained {
+			break
+		}
+	}
+	g.mu.Lock()
+	reads := slices.Clone(g.checkReads)
+	g.mu.Unlock()
+	if drained, err := r.s.Drained(t.Context(), stagingRepo); err != nil || !drained || g.check("head-9") != "failure" || !slices.Contains(reads, "head-9 failure") {
+		t.Fatalf("drain wrote no drained row (%v, %v), or left head-9 at %q, after the check reads %v; calls=%v", drained, err, g.check("head-9"), reads, g.calls)
+	}
+	if slices.ContainsFunc(reads, func(read string) bool { return strings.HasPrefix(read, "head-8 ") }) || g.check("head-8") != "success" {
+		t.Fatalf("drain read head-8, whose row the latest drained row follows: reads %v, head-8 at %q", reads, g.check("head-8"))
 	}
 }

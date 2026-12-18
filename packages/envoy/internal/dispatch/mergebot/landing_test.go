@@ -64,6 +64,10 @@ type landingGitHub struct {
 	// checkReads is each read, in order: the head and its answer.
 	checkReadFail map[string]bool
 	checkReads    []string
+	// unpaged is a head whose page of the open pull request list holds no whole read of the App's
+	// merge-bot check runs there, and listFail answers the list with an error.
+	unpaged  map[string]bool
+	listFail bool
 	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
 	// recorded before it, and prepared whether it asked for the workflows profile; failPrepare
 	// answers the mint with an error.
@@ -152,14 +156,22 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 }
 
 // OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
-// its head now, whether or not the window's read holds it.
-func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.MergeLayer, error) {
+// its head now, whether or not the window's read holds it, with the App's merge-bot check there
+// unless the head is unpaged.
+func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var open []mergebot.MergeLayer
+	if g.listFail {
+		return nil, errors.New("the open pull request list was not read whole")
+	}
+	var open []mergebot.HeadCheck
 	for _, n := range slices.Sorted(maps.Keys(g.pulls)) {
 		if p := g.pulls[n]; !p.closed && !p.merged {
-			open = append(open, mergebot.MergeLayer{Number: n, Head: p.head})
+			h := mergebot.HeadCheck{Number: n, Head: p.head, Read: !g.unpaged[p.head]}
+			if h.Read {
+				h.Check = g.checks[p.head]
+			}
+			open = append(open, h)
 		}
 	}
 	return open, nil
@@ -360,7 +372,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
 		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, failPostAt: map[string]bool{},
-		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, texts: map[string]string{}}
+		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, unpaged: map[string]bool{}, texts: map[string]string{}}
 	for _, layers := range stacks {
 		g.stacks[layers[len(layers)-1]] = layers
 	}

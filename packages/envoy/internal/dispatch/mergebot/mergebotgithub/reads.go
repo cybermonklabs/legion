@@ -460,17 +460,26 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
-// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
-// the App that posts the bot's check posted (WithWriterApp, else the reads' own App), "" where it
-// posted none: GitHub takes the check from that App alone. Reads of an App whose id is unknown
-// cannot tell its runs from another's, so they answer an error.
-func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+// checkApp is the App that posts the bot's merge-bot check (WithWriterApp, else the reads' own
+// App): GitHub takes the check from that App alone. Reads of an App whose id is unknown cannot tell
+// its runs from another's, so they answer an error.
+func (r Reads) checkApp() (int64, error) {
 	app := r.client.AppID()
 	if r.writer != nil {
 		app = r.writer.id
 	}
 	if app <= 0 {
-		return "", errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+		return 0, errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+	}
+	return app, nil
+}
+
+// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
+// the App that posts the bot's check posted (checkApp), "" where it posted none.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app, err := r.checkApp()
+	if err != nil {
+		return "", err
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

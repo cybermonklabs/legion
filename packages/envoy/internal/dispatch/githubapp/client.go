@@ -647,9 +647,10 @@ const installationsCacheTTL = 10 * time.Minute
 
 // New builds a client from the loaded App credentials. It returns (nil, nil)
 // when app is nil or carries no private key — the caller keeps the nil client
-// and methods answer ErrNoAppKey — and an error only for a malformed key, so
-// a misconfigured deployment fails at boot. base overrides the GitHub API
-// origin (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
+// and methods answer ErrNoAppKey — and an error only for a malformed key or an
+// API origin the REST client cannot be built on (buildREST), so a misconfigured
+// deployment fails at boot. base overrides the GitHub API origin
+// (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
 func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app == nil || app.PEM == "" {
 		return nil, nil
@@ -1487,13 +1488,14 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 }
 
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls cost by
-// caller kind, all three read at once (githubrate.Counter.OwnWithPoints): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. All three
-// are empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql, points map[string]int) {
+// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls measured
+// and the bound of the points it could not measure, each by caller kind, all four read at once
+// (githubrate.Counter.OwnWithPoints): the calls of every client that counts on this client's
+// Counter, which in Dispatch is the whole process's. All four are empty, never nil, for a client
+// built without one (WithRateCounter).
+func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}, map[string]int{}
+		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	}
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
 }
