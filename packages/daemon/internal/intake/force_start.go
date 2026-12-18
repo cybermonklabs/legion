@@ -171,7 +171,7 @@ func ForceStartLifecycleChanged(events []json.RawMessage, after, through int64, 
 		if status.Changed {
 			return true, nil
 		}
-		if !slices.Contains(issueEventTypes, event.Type) {
+		if !IsIssueEvent(event.Type) {
 			continue
 		}
 		var payload struct {

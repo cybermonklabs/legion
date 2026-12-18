@@ -59,7 +59,7 @@ type feedRead struct {
 func (r feedRead) String() string { return fmt.Sprintf("%s/%d", r.key, r.id) }
 
 // feedStep is one call a handling made of the rig: a read of the feed (read set), or a preparation
-// (preparer PrepareRepository or PrepareArtifact) of fact.
+// (preparer PrepareRepository, PrepareArtifact or PrepareForceStart) of fact.
 type feedStep struct {
 	read     *feedRead
 	preparer string
@@ -78,7 +78,8 @@ func (s feedStep) String() string {
 // reader (read) answers the event it stores under the key and the id asked and true, false where
 // it stores none (a forged row stores none), and failure while one is set; each read and each
 // preparation is kept, in order (steps). PrepareRepository hands the issue on with PreparedAgainst
-// set to marker where one is set, and PrepareArtifact hands the review on as it is.
+// set to marker where one is set, and PrepareArtifact and PrepareForceStart hand their fact on as
+// it is.
 type dispatchFeed struct {
 	mu      sync.Mutex
 	events  map[feedRead]json.RawMessage
@@ -171,6 +172,13 @@ func (f *dispatchFeed) prepareArtifact(_ context.Context, artifact DispatchArtif
 	return artifact, nil
 }
 
+func (f *dispatchFeed) prepareForceStart(_ context.Context, force ForceStart) (ForceStart, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.steps = append(f.steps, feedStep{preparer: "PrepareForceStart", fact: force})
+	return force, nil
+}
+
 // log is every read and preparation made so far, in order.
 func (f *dispatchFeed) log() []feedStep {
 	f.mu.Lock()
@@ -207,7 +215,7 @@ func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Now: func() time.Time { return readBackNow },
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
-		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact, PrepareForceStart: f.prepareForceStart}
 }
 
 // factsHandler is a handler that keeps each fact it is handed, in order: each its ReadFact reads
@@ -555,8 +563,8 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 }
 
 // requirePreparedWith fails t unless the preparer of fact's type, and no other, was handed fact
-// once: PrepareRepository an issue fact, PrepareArtifact a review, version or digest fact, and
-// neither any other fact.
+// once: PrepareRepository an issue fact, PrepareArtifact a review, version or digest fact,
+// PrepareForceStart a Force start request, and none any other fact.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
 	var want []feedStep
@@ -565,6 +573,8 @@ func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 		want = []feedStep{{preparer: "PrepareRepository", fact: fact}}
 	case DispatchArtifact:
 		want = []feedStep{{preparer: "PrepareArtifact", fact: fact}}
+	case ForceStart:
+		want = []feedStep{{preparer: "PrepareForceStart", fact: fact}}
 	}
 	if got := r.feed.prepared(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the preparers were handed %v, want %v", got, want)
@@ -668,6 +678,36 @@ func checkStatePair(t *testing.T) capturedPair {
 	fixture := readCheckStateChangedFixture(t)
 	event := checkStateEvent(t, fixture, "ACME-1", 41, fixture.CheckForm)
 	envelope := editedJSON(t, envelopeJSON(t, "dispatch-941", "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair := pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+// forceStartPair is a pair of the read-back built from the authorized request Dispatch's Force
+// start route stores (model.ForceStartRequest) in its issue.force_start_requested event, event 951
+// of ACME-1 at sequence 41, and the Envoy envelope carries that event on the subject Dispatch's
+// publisher would name it by, in the shape digestPair's has. The daemon decodes only the request's
+// id and the event's sequence; the request itself is read again by its id before it applies
+// (PrepareForceStart).
+func forceStartPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.issue.force_start_requested"
+	event, err := json.Marshal(map[string]any{
+		"id": 951, "issue_key": "ACME-1", "seq": 41, "notify": true, "type": "issue.force_start_requested",
+		"created_at": "2026-12-08T12:00:00Z", "actor": map[string]any{"kind": "user", "id": "owner@example.test"},
+		"payload": map[string]any{
+			"request_id": "b812db76-195c-432d-a076-389a9ce25b14", "project": "ACME", "issue": "ACME-1", "last_seq": 41,
+			"labels": []string{"legion"}, "actor": map[string]any{"kind": "user", "id": "owner@example.test"},
+			"credential_kind": "cookie", "scopes": []string{"force-start"},
+			"created_at": "2026-12-08T12:00:00Z", "deadline": "2026-12-08T12:01:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := editedJSON(t, envelopeJSON(t, "dispatch-951", "dispatch", string(event)), func(fields map[string]any) {
 		fields["topic"] = subject
 	})
 	pair := pairOf(t, event, envelope)

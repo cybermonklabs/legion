@@ -106,6 +106,10 @@ func TestForceStartDurableIntakeRetriesPreparationBeforeApplying(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	// Every Dispatch fact applies as Dispatch stores it (ReadDispatchEvent), so the feed stores the
+	// request's event under the id its envelope names.
+	feed := capturedFeed(t)
+	spec.ReadDispatchEvent = feed.read
 	var calls atomic.Int32
 	spec.PrepareForceStart = func(_ context.Context, fact ForceStart) (ForceStart, error) {
 		if calls.Add(1) == 1 {
@@ -137,6 +141,7 @@ func TestForceStartDurableIntakeRetriesPreparationBeforeApplying(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	encoded = feed.renumbered(t, encoded, 21)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.force_start_requested", encoded)
 	testwait.Eventually(t, "the authorized Force start prepared and applied", func() bool { return writeCount(t, pool) == 1 })
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))

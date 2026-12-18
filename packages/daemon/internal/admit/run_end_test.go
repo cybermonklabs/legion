@@ -100,7 +100,7 @@ func appliedFactKinds(t *testing.T) []string {
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep ForceStart Handover
 			LingerDeadline MergeRead OwedPass SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {

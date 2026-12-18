@@ -110,20 +110,18 @@ func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
 	}
 }
 
-// A pass that gives one issue its slot back changes the slot holders, so the decision it read no
-// longer covers the line, and the same pass starts no new run on that decision: another issue's
-// first phase, which waits for a slot, waits on. No fact after the pass is sure to run a pass, so
-// the pass asks for the next rank read itself once it commits, from the judgement its block was
-// taken from, with the returned issue among the holders, and writes no rank state. The answer to
-// that ask covers the line the pass left, so the answer's own pass starts that first phase on the
-// free slot, ahead of the issue behind it, and asks for the line it leaves in turn. The pass is an
-// owed pass over a store with the state events on, as the daemon's timer runs it, and the
-// decision is current for the line before it, so the pass asks nothing before it promotes.
+// A pass that gives one issue its slot back and starts another's first phase in one round leaves
+// slot holders and a line that the decision it read no longer covers, and no fact after it is
+// sure to run a pass. So the pass asks for the next rank read itself once it commits, from the
+// judgement its block was taken from, and writes no rank state. The returned issue's run continues
+// on its permit; the first phase is a new run the current decision ranks, so it starts on the free
+// slot. The pass is an owed pass over a store with the state events on, as the daemon's timer runs
+// it, and the decision is current for the line before it, so the pass asks nothing before it
+// promotes.
 func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T) {
 	t.Parallel()
 	const queued = "LEGION-3"
 	pool, a := migratedPool(t), publishingAdmission(t, 2)
-	reads := countReads(a)
 	// The work of rankFirst came back. rankSecond is a root at admitted whose design gate stands
 	// open, so its own first phase waits for a slot. queued stays in the line behind the full cap.
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)
@@ -142,33 +140,20 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	if applied := settleOwedPasses(t, pool, a); applied != 1 {
 		t.Fatalf("%d owed passes applied, want one", applied)
 	}
-	assertNotStarted(t, pool, rankSecond, "the pass that gave "+rankFirst+" its slot back")
-	if got := issue(t, pool, rankSecond).Phase; got != phase.Admitted {
-		t.Fatalf("%s stands at %s after the pass, want it at admitted: its first phase waits for a decision that covers the line", rankSecond, got)
+	if !holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) || holdsSlot(t, pool, queued) {
+		t.Fatalf("slots after the pass = %+v, want %s and %s holding and %s waiting", slots(t, pool), rankFirst, rankSecond, queued)
 	}
-	if !holdsSlot(t, pool, rankFirst) || holdsSlot(t, pool, queued) {
-		t.Fatalf("slots after the pass = %+v, want %s holding its slot again and %s waiting", slots(t, pool), rankFirst, queued)
+	if got := issue(t, pool, rankSecond).Phase; got == phase.Admitted {
+		t.Fatalf("%s stands at admitted after the pass, want its first phase started on the slot it took", rankSecond)
 	}
-	assertWaiting(t, pool, []string{rankSecond, queued})
+	assertWaiting(t, pool, []string{queued})
 	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst}) || !slices.Equal(ask.Returned, []string{rankSecond}) ||
-		!slices.Equal(ask.Starting, []string{queued}) || !slices.Equal(ask.Waiting, []string{rankSecond, queued}) {
-		t.Fatalf("ask after the pass = %+v, want %s holding, %s returned and %s starting, both waiting for a slot", ask, rankFirst, rankSecond, queued)
+	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 ||
+		!slices.Equal(ask.Starting, []string{queued}) || !slices.Equal(ask.Waiting, []string{queued}) {
+		t.Fatalf("ask after the pass = %+v, want %s and %s holding, and %s alone starting and waiting for a slot", ask, rankFirst, rankSecond, queued)
 	}
 	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, seeded) {
 		t.Fatalf("rank after the pass = %+v, unread %+v; want the seeded state %+v standing, since the pass writes none", got, got.Unread, seeded)
-	}
-
-	assertTheAnswerStarts(t, pool, a, reads, ask, rankSecond, rankFirst)
-	if got := issue(t, pool, rankSecond).Phase; got == phase.Admitted {
-		t.Fatalf("%s stands at admitted after the answer, want its first phase started on the slot it took", rankSecond)
-	}
-	assertNotStarted(t, pool, queued, "the answer")
-	assertWaiting(t, pool, []string{queued})
-	ask = rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 ||
-		!slices.Equal(ask.Starting, []string{queued}) || !slices.Equal(ask.Waiting, []string{queued}) {
-		t.Fatalf("ask after the answer = %+v, want %s and %s holding, and %s alone starting and waiting for a slot", ask, rankFirst, rankSecond, queued)
 	}
 }
 
@@ -303,6 +288,9 @@ func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.
 			t.Parallel()
 			const older, newer, holder, joiner = "LEGION-31", "LEGION-32", "LEGION-9", "LEGION-40"
 			pool, a := migratedPool(t), quiet(t, 1)
+			// The returned work below is not a run an earlier release left in flight: it has to earn
+			// its first permit, so it waits behind the full cap rather than continuing.
+			firstAdmissionProject(t, pool, testProject)
 			seedSlotted(t, pool, holder, "A")
 			for key, priority := range map[string]record.Priority{older: tc.older, newer: tc.newer} {
 				issue := quietRootRecord(key, "A", phase.Implementing)
@@ -531,9 +519,15 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 				t.Fatalf("holding = %v, want sorted keys %s, %s", ask.Holding, low, high)
 			}
 			answer := buildRuleRank(t, pool, a, ask, revisions)
+			// The release ends high's run, its permit with its row: a run that only gave its row
+			// back keeps its permit and takes the row back at the next pass (restoreThenRefresh).
 			tc.edit(&answer, func() {
+				generation := issue(t, pool, high).Generation
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := a.store.ReleaseSlot(t.Context(), tx, high); err != nil {
+						t.Fatal(err)
+					}
+					if err := a.store.ClearRunPermit(t.Context(), tx, high, generation); err != nil {
 						t.Fatal(err)
 					}
 				})
@@ -588,7 +582,7 @@ func TestRankP0BandGrantsNoCapacityException(t *testing.T) {
 	rankBoot(t, pool, a)
 	ask := rankAsk(t, a)
 	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankFirst, rankSecond}}}
+	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankSecond, rankFirst}}}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 	if holdsSlot(t, pool, rankFirst) || holdsSlot(t, pool, rankSecond) {
 		t.Fatalf("slots = %+v, want neither candidate outside the ceiling, whatever band the answer names", slots(t, pool))

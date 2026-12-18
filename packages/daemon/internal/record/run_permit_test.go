@@ -111,7 +111,7 @@ func TestRunPermitFirstSlotGrantSurvivesWaitReleaseAndFreshReaders(t *testing.T)
 		case phase.AwaitingChildren:
 			written.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "continue the work", Reason: "open child", Since: at}
 		}
-		inTx(t, st, func(tx pgx.Tx) { must(t, putIssue(ctx, tx, records, written)) })
+		inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, written, standing) })
 		assertPermit()
 	}
 	inTx(t, st, func(tx pgx.Tx) {

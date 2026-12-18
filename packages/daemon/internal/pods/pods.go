@@ -281,6 +281,10 @@ func StartWaitsForPodSQL(row string) string {
 // these resumes with the tree's current re-admission identity. Their shape cannot carry
 // needsSlot, which requires a worker task; they wait for the canonical run permit instead.
 // Admission grants that permit with the counted row, or without a row under a slotless rule.
+// A resume names the accepting phase only where its claim runs the member's open acceptance
+// (admit's standingRunPhase); every other role's resume names none, since a start that names a
+// phase is held to that run (record.Store.StepStands). So the row's phase is accepting or empty,
+// and the member's own phase, read from its record, is what says it stands in accepting.
 //
 // Only a current, in-workflow resume of the current tree run waits here, and only while the
 // tree's lifecycle is open under the workflow (treelifecycle.Lifecycle.OpenUnderWorkflow, keyed
@@ -291,7 +295,7 @@ func StartWaitsForPodSQL(row string) string {
 // of statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
 func FirstAdmissionWaitSQL(outOfWorkflowParam string) string {
 	return `outbox.kind = 'supervise' and coalesce(outbox.payload->>'op', '') = 'start'
-	and coalesce(outbox.payload->>'phase', '') = 'accepting'
+	and coalesce(outbox.payload->>'phase', '') in ('', 'accepting')
 	and coalesce(outbox.payload->>'task', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
 	and exists (select 1 from issues admission_issue join issues admission_root on admission_root.key = admission_issue.tree
 		where admission_issue.key = outbox.issue and admission_issue.phase = 'accepting'

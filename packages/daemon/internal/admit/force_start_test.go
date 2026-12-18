@@ -95,7 +95,7 @@ func prepareForce(t *testing.T, pool *pgxpool.Pool, a *Admission, d *forceDispat
 }
 func applyForce(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, fact intake.ForceStart) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "force-test", id, fact, Handlers(a.store, testProject, a.engine, a)...)
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "force-test", id, fact, Handlers(a.store, testProject, a.engine, a)...)
 	if err != nil {
 		t.Fatalf("apply Force start: %v", err)
 	}

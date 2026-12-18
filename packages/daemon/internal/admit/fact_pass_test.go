@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -308,7 +309,7 @@ func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission,
 func factToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, fact intake.Fact, before func(context.Context, pgx.Tx)) *passJudgement {
 	t.Helper()
 	var final *passJudgement
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -355,7 +356,7 @@ func TestAdmissionFactReadBudgetsWithAndWithoutPublication(t *testing.T) {
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				beforeReads, beforeEvents := reads.live, len(admissionEvents(t, pool))
-				if result, err := intake.ApplyFact(t.Context(), pool, "pass-budget", id, fact,
+				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "pass-budget", id, fact,
 					Handlers(reads, testProject, a.engine, a)...); err != nil || result.Refusal != nil {
 					t.Fatalf("apply %s: %+v, %v", id, result, err)
 				}
@@ -379,7 +380,12 @@ func TestAdmissionFactReadBudgetsWithAndWithoutPublication(t *testing.T) {
 			assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 
 			// The promotion changed both the line and its holders. Its replacement ask must
-			// describe that committed snapshot, not the line the accepted answer promoted.
+			// describe that committed snapshot, not the line the accepted answer promoted. With the
+			// state events on, the promotion's own pass asks once its block's reader judged the
+			// records it left (endPass); with them off, no reader judged them, and the next pass asks.
+			if !publishing {
+				apply("next-pass", intake.ControllerTick{})
+			}
 			finalAsk := rankAsk(t, a)
 			if len(finalAsk.Starting) != 0 || len(finalAsk.Returned) != 0 || len(finalAsk.Waiting) != 0 ||
 				!slices.Equal(finalAsk.Holding, []string{rankFirst}) {
@@ -492,7 +498,7 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 			putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
 			seedLifecycle(t, pool, root)
 			registerController(t, pool)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {
 					return err
 				}
@@ -726,7 +732,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 			pool := migratedPool(t)
 			a, reads := passCounted(t, 1)
 			seedWaiting(t, pool, root, "A")
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {
 					return err
 				}

@@ -110,7 +110,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		// The close's own pass reads the project once: its first read, then the waiter it gave a
 		// row back read again by key (refreshWritten), so its restore needs no second project read.
 		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "blocker-finishes", intake.DispatchIssue{
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "blocker-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2,
 			Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
 		}, Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
@@ -142,7 +142,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		// childrenWaits takes the parent back, then the parent it gave a row back read again by key
 		// (refreshWritten), so the restore needs no third project read.
 		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", intake.DispatchIssue{
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-done", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
 			Title: spChild, Parent: spParent, Rank: "z",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
@@ -169,7 +169,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 	}{
 		{name: "a person's answer returns the architect above a full ceiling", answer: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-			result, err := intake.ApplyFact(t.Context(), pool, "controller", "person-answered", intake.ControllerTick{}, engineStub{}, admission)
+			result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "controller", "person-answered", intake.ControllerTick{}, engineStub{}, admission)
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
 			}
@@ -178,7 +178,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			// The answer's own pass reads the project once: its first read, then the root it resumed
 			// on its permit read again by key (refreshWritten), so the resume needs no second project read.
 			reads := countReads(admission)
-			result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
+			result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
 				Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)},
 				Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 			if err != nil || result.Refusal != nil {
@@ -311,7 +311,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		// The close reads the project once, then refreshes the returning run by key after restoring
 		// its row (refreshWritten), so the restore needs no second project read.
 		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "prerequisite-after-send-back-finishes", intake.DispatchIssue{
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "prerequisite-after-send-back-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
@@ -358,7 +358,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		// approval's open gate lets the same pass run (refreshWritten). Neither refresh needs a
 		// second project read.
 		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "design-approved", intake.DispatchArtifact{Key: "LEGION-100",
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "design-approved", intake.DispatchArtifact{Key: "LEGION-100",
 			ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice},
 			Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 		if err != nil || result.Refusal != nil {
@@ -419,7 +419,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 		// start of the closed child (finishFencedStarts), then the parent it gave a row back read
 		// again by key (refreshWritten), so the restore needs no fourth project read.
 		reads := countReads(admission)
-		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-finishes", intake.DispatchIssue{
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-finishes", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: spChild,
 			Parent: spParent, Rank: "A",
 		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
@@ -444,7 +444,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 		assertRowHolders(t, pool, "LEGION-300")
 		other := slots(t, pool)[0]
 		answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-		result, err := intake.ApplyFact(t.Context(), pool, "controller", "answer", intake.ControllerTick{}, engineStub{}, admission)
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "controller", "answer", intake.ControllerTick{}, engineStub{}, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("answer = %+v, %v", result.Refusal, err)
 		}
@@ -554,7 +554,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 					t.Fatalf("rolled-back release lost its hold or kept its row: %v", err)
 				}
 				// An unrelated fact must not inherit the rolled-back release's effective holds.
-				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "still-held", intake.DispatchIssue{
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "still-held", intake.DispatchIssue{
 					Key: "LEGION-852", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 					Status: "todo", Title: "A title edit while another root is held", Rank: "c", HandedOver: true,
 				}, admission.engine, admission); err != nil {
@@ -564,7 +564,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 					t.Fatal("a later fact inherited the rolled-back hold release")
 				}
 				// Use the real fact boundary without answering its rank ask or polling afterwards.
-				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "caught-up", position, admission); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "caught-up", position, admission); err != nil {
 					t.Fatal(err)
 				}
 				got := issue(t, pool, "LEGION-850")
@@ -604,7 +604,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 		if !errors.Is(err, rollback) || record.Continues(issue(t, pool, "LEGION-853")) || holdsSlot(t, pool, "LEGION-853") {
 			t.Fatalf("rolled-back first pass left durable permission or capacity: %v", err)
 		}
-		if _, err := intake.ApplyFact(t.Context(), pool, "controller", "retry-cutover", intake.ControllerTick{}, admission); err != nil {
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "controller", "retry-cutover", intake.ControllerTick{}, admission); err != nil {
 			t.Fatal(err)
 		}
 		if got := issue(t, pool, "LEGION-853"); !record.Continues(got) || !holdsSlot(t, pool, got.Key) {

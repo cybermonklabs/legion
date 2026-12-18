@@ -314,7 +314,7 @@ func TestTheCeilingAndSignalsStopOnlyNewRuns(t *testing.T) {
 		// readRank.
 		apply := func(id string, fact intake.Fact) {
 			t.Helper()
-			result, err := intake.ApplyFact(t.Context(), pool, "test-recovery", id, fact,
+			result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test-recovery", id, fact,
 				Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)

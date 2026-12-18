@@ -265,6 +265,9 @@ func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
+	// The member below is no run an earlier release left in flight, so it holds no permit: the
+	// project's cutover is taken before it is seeded.
+	firstAdmissionProject(t, pool, testProject)
 	seedSlotted(t, pool, "LEGION-100", "A")
 	// The member stands in held, where the hold put it; the start its implementer was owed names
 	// the phase it stood in before, which the fence repair ends.

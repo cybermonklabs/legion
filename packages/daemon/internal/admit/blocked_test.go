@@ -443,7 +443,10 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 			} {
 				t.Run(carry.name, func(t *testing.T) {
 					pool := migratedPool(t)
-					admission := quiet(t, 1)
+					// With the state events on, as every daemon with a workflow runs them, the
+					// promotion's own pass asks for the next rank read (endPass), whose answer's
+					// pass gives a started run that waits its row back.
+					admission := publishingAdmission(t, 1)
 					door.seed(t, pool, carry.at)
 
 					door.arrive(t, pool, admission)
@@ -666,7 +669,8 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
+			// With the state events on, as every daemon with a workflow runs them (endPass).
+			admission := publishingAdmission(t, 1)
 			parent := root
 			putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: root, Tree: root, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A",

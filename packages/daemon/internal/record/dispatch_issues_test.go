@@ -687,7 +687,7 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 	// exactly where permitted says so.
 	put := func(tx pgx.Tx, issue Issue, permitted bool, row rowOf) {
 		t.Helper()
-		must(t, putIssue(t.Context(), tx, records, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		if row != noRow {
 			must(t, records.PutSlot(t.Context(), tx, Slot{Issue: issue.Key, Index: slot, AdmittedAt: at}))
 			slot++

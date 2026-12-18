@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -326,15 +327,25 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 						t.Fatalf("raw accepting resume %+v escaped first admission or changed its taskless shape", start)
 					}
 				}
-				// A stale member generation cannot reuse its old open step or raw resumes.
+				// A stale member generation cannot reuse its old open step or raw resumes. The record
+				// alone moves to the next generation (recordtest.WriteIssue): seeding the member there
+				// (putIssue) would open a step of that generation, which is no stale step.
 				current := issue(t, pool, rmAccepting)
 				stale := current
 				stale.Generation++
-				putIssue(t, pool, stale)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), stale); err != nil {
+						t.Fatalf("move %s to generation %d: %v", rmAccepting, stale.Generation, err)
+					}
+				})
 				if slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
 					t.Fatal("a stale member step/resume supplied admission to another generation")
 				}
-				putIssue(t, pool, current)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), current); err != nil {
+						t.Fatalf("move %s back to generation %d: %v", rmAccepting, current.Generation, err)
+					}
+				})
 				root := issue(t, pool, rmRoot)
 				staleRoot := root
 				staleRoot.ReadmittedGeneration--
@@ -385,8 +396,10 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 				beforeIDs := startIDs()
 				// Free capacity without answering the newly invalidated delivery-rank ask. The fact
 				// owes its pass (the pass rule, Apply), and the owed pass gives the row back and
-				// asks for the read.
-				result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "accepting-capacity-free",
+				// asks for the read. A new run the last decision ranks starts on it whether or not it
+				// is current (newRunsOf), so the member's first admission comes from the owed pass or
+				// from the answer's own pass, never from its stored resumes.
+				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "accepting-capacity-free",
 					intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
 						Type: "issue.closed", Status: "done", Title: rmActive, Rank: "A"},
 					Handlers(record.NewStore(), testProject, a.engine, a)...)
@@ -394,9 +407,6 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 					t.Fatalf("free capacity = %+v, %v", result.Refusal, err)
 				}
 				settleOwedPasses(t, pool, a)
-				if record.Continues(issue(t, pool, rmAccepting)) {
-					t.Fatal("accepting work bypassed the shared rank's first-admission decision")
-				}
 				drainRank(t, pool, a)
 				got := issue(t, pool, rmAccepting)
 				if got.RunPermit == nil || got.RunPermit.Generation != member.Generation ||

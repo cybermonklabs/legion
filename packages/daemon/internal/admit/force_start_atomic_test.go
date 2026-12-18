@@ -73,7 +73,7 @@ func TestForceStartRollsBackPermitTaskDecisionAndPublicationOnFailure(t *testing
 				a.store = faulty
 				a.engine = workflow.New(faulty, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 				fact := prepareForce(t, pool, a, d)
-				_, err := intake.ApplyFact(t.Context(), pool, "force-test", "failed", fact, Handlers(a.store, testProject, a.engine, a)...)
+				_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "force-test", "failed", fact, Handlers(a.store, testProject, a.engine, a)...)
 				if err == nil {
 					t.Fatal("atomic fault returned success")
 				}
@@ -255,7 +255,7 @@ func TestForceStartConcurrentDeliveriesCommitOneDecisionAndOneTask(t *testing.T)
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			_, err := intake.ApplyFact(context.Background(), pool, "concurrent", id, fact, Handlers(a.store, testProject, a.engine, a)...)
+			_, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "concurrent", id, fact, Handlers(a.store, testProject, a.engine, a)...)
 			errs <- err
 		}(id)
 	}

@@ -61,14 +61,21 @@ func (s *Postgres) PutForceStartDecision(ctx context.Context, tx pgx.Tx, decisio
 	return nil
 }
 
+// InitialStartQueued answers whether issue's first start of generation is queued with the entry
+// that carries its task: an architect's entry on its phases row, a worker's on the run of its plan
+// task's step (step_starts), where the worker's entry lives.
 func (s *Postgres) InitialStartQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var started bool
 	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox o join phases p on p.issue = o.issue
-			and p.role = o.payload->>'role' and p.entry = (o.payload->>'entry')::bigint
+		select 1 from outbox o
 		where o.issue = $1 and o.kind = 'supervise' and o.payload->>'op' = 'start'
 			and o.payload->>'generation' = $2 and nullif(o.payload->>'task', '') is not null
-			and (o.payload->>'entry')::bigint > 0 and p.entry_task = o.payload->>'task'
+			and (o.payload->>'entry')::bigint > 0
+			and (exists (select 1 from phases p where p.issue = o.issue and p.role = o.payload->>'role'
+					and p.entry = (o.payload->>'entry')::bigint and p.entry_task = o.payload->>'task')
+				or exists (select 1 from step_starts r where r.issue = o.issue and r.generation = $2::bigint
+					and r.task = o.payload->>'planTask' and r.entry = (o.payload->>'entry')::bigint
+					and r.entry_task = o.payload->>'task'))
 	)`, issue, fmt.Sprint(generation)).Scan(&started)
 	if err != nil {
 		return false, fmt.Errorf("read the initial task and entry of %s: %w", issue, err)

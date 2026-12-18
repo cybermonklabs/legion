@@ -355,10 +355,6 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	// The fact's reads of the project's live records are counted in the context it hands down
 	// (factReadsKey), so a read outside any fact, which runs beside this one, counts in none.
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
-	if _, force := fact.(intake.ForceStart); force {
-		_, refusal, err := op.applyFact(ctx, tx, fact)
-		return intake.Result{Refusal: refusal}, err
-	}
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := op.applyRankRead(ctx, tx, read)
 		if err != nil || !matched {
@@ -446,6 +442,23 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		if err := a.tickWake(ctx, tx, final); err != nil {
 			return err
 		}
+	}
+	// A pass's own promotions change the slot holders, and often the line, after the judgement
+	// they were made from, so the decision that judgement read no longer covers them for the slots
+	// reading (record.LineFacts.RankRefresh). No later fact is sure to run a pass that asks for the
+	// next read: a fact that ran a pass owes none for its own writes, and a fact that writes no
+	// record owes none at all (the pass rule, Apply). So the pass asks here, where it admitted an
+	// issue and the judgement a reader above took finds the decision not current or due a refresh.
+	// The ask comes after the readers, so it lists the line and the holders they read. It writes no
+	// rank state: the block was taken from this judgement, and a rank write after it would change
+	// what a judgement reads (putRankState). It takes no judgement of its own either: with the
+	// state events on, the block's reader took one after every pass that admitted, and with them
+	// off the pass asks only where a wake took one. The ask's serial is above that of every ask the
+	// pass made before it, and above the one a rank read's answer reserved (applyRankRead), so it is
+	// the ask that stands once the fact commits (askRank). A pass the project's pause stops admits
+	// nothing, so it asks nothing here either (promoteHolds).
+	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
+		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
 }
@@ -3502,9 +3515,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 	}
-	// Whether a current delivery rank decision ordered the line before the pass gave any row: the
-	// pass's end marks the rank unread only where none did (finalRank).
-	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
 	refreshed, restored, err := a.restoreThenRefresh(ctx, tx, issues, slots, facts, heldKeys, &moves)
@@ -3518,6 +3528,18 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return 0, released, err
 		}
 		a.judged(read, rows, facts, line, dropped)
+	}
+	// Where no current decision orders the line, the pass marks the rank unread and asks for the
+	// next read over the line as it stands before any new run starts (needRank), and new runs start
+	// only from the entries the last decision ranks (newRunsOf). A current decision due a refresh for
+	// the slots reading still orders the whole line: the pass asks for that read and writes no rank
+	// state. Continuations took their rows back above (restoreThenRefresh) whatever the decision.
+	if !facts.RankCurrent {
+		if err := a.needRank(ctx, tx, a.last); err != nil {
+			return 0, released, err
+		}
+	} else if facts.RankRefresh {
+		a.askRank(ctx, rankAskOf(a.project, a.last))
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -3553,12 +3575,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	// A new run starts only from the entries a delivery rank decision orders (newRunsOf): an entry
 	// the last decision does not rank stands behind the ones it ranks and waits for a fresh read,
-	// and a changed rank of an entry it ranks reorders it at that read. Continuations still go on
-	// whatever the decision; the pass's end asks for the line they leave, or for the read the slots
-	// reading needs (finalRank).
+	// and a changed rank of an entry it ranks reorders it at that read.
 	line, heldNew := promotable(line, newRunsOf(line, facts, a.cap))
 	if len(line) == 0 && a.cap <= 0 {
-		return 0, released, a.finalRank(ctx, tx, decided)
+		return 0, released, nil
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
@@ -3660,6 +3680,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || candidate.Kind == record.LineQueuedRoot && facts.Gates[issue.Tree].Open()
 				admitted++
+				promoted = append(promoted, issue.Key)
 				continue
 			}
 			if candidate.Kind == record.LineAnswered {
@@ -3795,6 +3816,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return admitted, released, err
 		}
 		a.judged(read, rows, facts, line, dropped)
+		if !facts.RankCurrent {
+			if err := a.needRank(ctx, tx, a.last); err != nil {
+				return admitted, released, err
+			}
+		}
 		line, heldNew = promotable(line, newRunsOf(line, facts, a.cap))
 		waits.stop(heldNew)
 	}
@@ -3808,36 +3834,30 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	return admitted, released, a.finalRank(ctx, tx, decided)
+	return admitted, released, nil
 }
 
 // finalRank ends a pass that ran past the project's pause on the judgement of the transaction's
 // final records (finalJudgement), which the readers of the pass's end (endPass) take again
 // without judging again, and asks for the next delivery rank read where that judgement finds the
-// decision not current, or current but read for other holders, waiters or returned keys than the
-// pass leaves (record.LineFacts.RankRefresh), so the ask lists the line, the holders and the
-// waiters the pass leaves (rankAskOf). A decision due only that refresh still orders the line,
-// and the pass writes no rank state for it. decided says whether a current decision ordered the
-// line before the pass gave any row (promoteHolds). Where none did, the pass started no new run
-// the last decision does not rank, and it marks the rank unread as it asks (needRank). Where the
-// pass's own rows — a permitted run's row given back, a promotion — left a current decision
-// behind, it asks and writes no rank state: no later fact is sure to run a pass that asks (the
-// pass rule, Apply). The fact's settlement asks again with decided false where its own writes
-// changed the line after the pass (SettleFact), since no decision ordered the line its rows leave.
-// The ask's serial is above that of every ask the pass made before it and above the one a rank
-// read's answer reserved (applyRankRead), so it is the ask that stands once the fact commits
-// (askRank). A pass the project's pause stops asks nothing: the resume's own pass finds the line
-// with no current decision and asks then.
+// decision not current, so the ask lists the line, the holders and the waiters the pass leaves
+// (rankAskOf). A current decision, one due a refresh for the slots reading among them, asks nothing
+// here: the pass asked for that refresh over the line before its new runs (promoteHolds), and the
+// pass's end asks again where its own new runs left the decision behind (endPass). decided says
+// whether a current decision ordered the line before the pass gave any row (promoteHolds). Where
+// none did, the pass started no new run the last decision does not rank, and it marks the rank
+// unread as it asks (needRank). Where the pass's own rows left that decision behind, it asks and
+// writes no rank state: no later fact is sure to run a pass that asks (the pass rule, Apply). The
+// fact's settlement asks again with decided false where its own writes changed the line after the
+// pass (SettleFact), since no decision ordered the line its rows leave. The ask's serial is above
+// that of every ask the pass made before it and above the one a rank read's answer reserved
+// (applyRankRead), so it is the ask that stands once the fact commits (askRank). A pass the
+// project's pause stops asks nothing: the resume's own pass finds the line with no current
+// decision and asks then.
 func (a *operation) finalRank(ctx context.Context, tx pgx.Tx, decided bool) error {
 	judged, err := a.finalJudgement(ctx, tx)
-	if err != nil {
+	if err != nil || judged.judgedFacts.RankCurrent {
 		return err
-	}
-	if facts := judged.judgedFacts; facts.RankCurrent {
-		if facts.RankRefresh {
-			a.askRank(ctx, rankAskOf(a.project, judged))
-		}
-		return nil
 	}
 	if !decided {
 		return a.needRank(ctx, tx, judged)
@@ -5517,8 +5537,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
+		// A taskless resume waiting for its run's first admission carries no task the task/run fence
+		// could find open; its own predicate already holds it to the current member and tree run
+		// (pods.FirstAdmissionWaitSQL), so that predicate stands in for the fence.
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Stands {
+			owed.Generation == issue.Generation && (owed.Stands || owed.FirstAdmission) {
 			kept = append(kept, owed)
 			tokens = append(tokens, owed.Claim)
 			continue

@@ -188,15 +188,21 @@ func TestAnAnsweredRootResumesAtOnceAndRestoresItsRow(t *testing.T) {
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
 	assertWaiting(t, pool, []string{"LEGION-208"})
 
-	// Apply the tick itself, not a fixture rank-reader round trip. This pass resumes the
-	// continuation before a rank answer, changing the line that any earlier ask described.
-	// drainRank's general discarded-decision guard remains correct for tests of new admission.
-	if result, err := intake.ApplyFact(t.Context(), pool, "controller", "tick-2",
+	// No current decision orders the line: the boot's unread state stands, as before the first
+	// read of Dispatch. The answered root's run resumes all the same, since a continuation needs no
+	// rank decision; the tick itself is applied, not a fixture rank-reader round trip.
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutRankState(context.Background(), tx, testProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonBoot, Since: fixedNow}}); err != nil {
+			t.Fatalf("seed the boot's unread rank state: %v", err)
+		}
+	})
+	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "controller", "tick-2",
 		intake.ControllerTick{}, engineStub{}, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the answer's tick = %+v, %v", result.Refusal, err)
 	}
 	if state := readTestRank(t, pool, admission); state.Unread == nil {
-		t.Fatal("the answer's tick unexpectedly required a current rank decision")
+		t.Fatal("the answer's tick wrote a current rank decision, want the unread state standing: no read was answered")
 	}
 	root := issue(t, pool, "LEGION-208")
 	if root.Phase != phase.Admitted || root.Awaiting != nil {

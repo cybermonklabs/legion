@@ -1514,6 +1514,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
 			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the hand-over, not %+v", got, oldWait)
 		}
+		// The wait the hand-over left: its promotion keeps its start, task and moment, and words its
+		// reason as the re-admitted tree's first run.
+		handed := *got.ChildrenWait
 		if got.Status != "todo" || got.HandedOverFrom != root || holdsSlot(t, pool, child) || record.Continues(got) {
 			t.Fatalf("the handed-over child = status %s, handed over from %q, permit %+v, slots %v; want its new generation waiting for first admission",
 				got.Status, got.HandedOverFrom, got.RunPermit, pnSlotted(t, pool))
@@ -1527,7 +1530,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		closeTree(t, pool, admission, "filler-ends", spFiller, spFiller)
 		got = issue(t, pool, child)
 		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) || !record.Continues(got) ||
-			got.Generation != 2 || got.Phase != phase.AwaitingChildren || !sameHeldStart(got.ChildrenWait, &held) {
+			got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+			got.ChildrenWait.Start != handed.Start || got.ChildrenWait.Task != handed.Task || !got.ChildrenWait.Since.Equal(handed.Since) {
 			t.Fatalf("the admitted carried root = %+v on slots %v, want its new permit with its child wait intact and no capacity reserved", got, pnSlotted(t, pool))
 		}
 		assertSlots(t, pool, nil)

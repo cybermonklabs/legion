@@ -323,7 +323,13 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	}
 	parent := deref(got.Parent)
 	got.Parent = nil
-	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
+	// The permit is a pointer, which %+v would print by its address, a new one at every read.
+	permit := "none"
+	if got.RunPermit != nil {
+		permit = fmt.Sprintf("%+v", *got.RunPermit)
+	}
+	got.RunPermit = nil
+	return fmt.Sprintf("%+v under %q permit %s %v", withoutMovement(*got), parent, permit, claims)
 }
 
 // mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
@@ -615,6 +621,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 					admission := quiet(t, 4)
 					place.seed(t, pool, members)
 					outcome.seed(t, pool, place.subject, issue(t, pool, place.subject).Tree, place.generation)
+					mnwCutOver(t, pool)
 					gates := mnwGateIdentity(mnwGates(t, pool, place.gateFrom))
 					treeRun := issue(t, pool, place.root).TreeRun()
 					others := map[string]string{}
@@ -687,6 +694,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwSnapshot(t, pool, mnwChild)
 		mnwGate(t, pool, mnwChild)
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
+		mnwCutOver(t, pool)
 		gates := mnwGateIdentity(mnwGates(t, pool, mnwChild))
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 		others := map[string]string{mnwRoot: mnwState(t, pool, mnwRoot), mnwMember: mnwState(t, pool, mnwMember)}
@@ -937,6 +945,19 @@ func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key strin
 	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, Cause: "no candidate answered"})
 }
 
+// mnwCutOver takes the project's run permit cutover over the fixture as seeded, as the first pass
+// after an upgrade takes it over the runs an earlier release left (record.Store.CutOverRunPermits):
+// the members already at work hold their permits before the request, so the request's pass, which
+// would otherwise take the cutover itself, changes nothing of theirs.
+func mnwCutOver(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, _, err := record.NewStore().CutOverRunPermits(context.Background(), tx, testProject, fixedNow); err != nil {
+			t.Fatalf("cut over the established fixture runs: %v", err)
+		}
+	})
+}
+
 // A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
 // with no rename configured and no row that bears on their merge: their class is NONE. A todo on
 // each queues the merge read and starts nothing: no generation rises, nothing of the tree clears,
@@ -953,6 +974,7 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
+		mnwCutOver(t, pool)
 		if class := mnwClass(t, pool, mnwRoot); class != record.MergeHistoryNone {
 			t.Fatalf("the class of %s = %s, want NONE", mnwRoot, class)
 		}
@@ -1302,6 +1324,7 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		values ('legion', $1, 1, 5, 6, 10, 0, 'implementer', '{}', now())`, mnwMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", mnwMember, err)
 	}
+	mnwCutOver(t, pool)
 	before := issue(t, pool, mnwRoot)
 	member := mnwState(t, pool, mnwMember)
 
