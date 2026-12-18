@@ -171,20 +171,23 @@ func outboxRecordOf(where string) string {
 // TestTheKeyCensusCountsAnEventKeyedAgainstItsParent: the key census (KeyCensus, which
 // `envoy-dispatch key-census` prints) counts each row of events, and of a table keyed from an event,
 // whose key is not its parent's or that holds neither key nor owner, written over the seeded world
-// as the table owner with no trigger firing: PUB-1's event keyed PRIV, the direct message's event
-// with neither, the expiry of PUB-1's event's copy keyed PRIV, an expiry of a copy of PRIV's
-// document's event keyed PUB, and PRIV's access change keyed PUB. Before those writes it counts no
-// row of any table, so each count is the rows written, and every other table's stays 0.
+// as the table owner with no trigger firing. Each wrong row meets one arm of eventSubjectMismatch:
+// the direct message's event with neither key nor owner (the count arm), PRIV's project event keyed
+// PUB (the project arm), PUB-1's event keyed PRIV and the expiry of its copy keyed PRIV (the issue
+// arm), an expiry of a copy of PRIV's document's event keyed PUB (the document arm), and the
+// priority event owned by person:alice (the deployment arm); and PRIV's access change keyed PUB.
+// Before those writes it counts no row of any table, so each count is the rows written, and every
+// other table's stays 0.
 //
-// Controls: eventSubjectMismatch without its issue arm counts 1 row of events, not 2, and 1 of
+// Controls: eventSubjectMismatch without its issue arm counts 3 rows of events, not 4, and 1 of
 // outbox_role_copy_expiries, not 2; without its document arm, 1 of outbox_role_copy_expiries; with
-// neither, 0.
+// neither, 3 of events and 0 of outbox_role_copy_expiries.
 func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	seedKeyWorld(t, ctx, database)
-	want := map[string]int64{"events": 2, "outbox_role_copy_expiries": 2, "project_access_changes": 1}
+	want := map[string]int64{"events": 4, "outbox_role_copy_expiries": 2, "project_access_changes": 1}
 	read := func(after string) map[string]int64 {
 		census, err := KeyCensus(ctx, database.Pool)
 		if err != nil {
@@ -216,6 +219,8 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 		`set local session_replication_role = replica`,
 		`update events set subject_project = 'PRIV' where payload->>'seed' = 'issue'`,
 		`update events set subject_owner = null, subject_parties = null where payload->>'seed' = 'direct message'`,
+		`update events set subject_project = 'PUB' where payload->>'seed' = 'project'`,
+		`update events set subject_owner = 'person:alice', subject_parties = '{person:alice}' where payload->>'seed' = 'priority'`,
 		`update outbox_role_copy_expiries set project_key = 'PRIV' where dedupe_key = 'seed'`,
 		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome, project_key)
 			select id, 'reviewer', 1, 10, 'document', now(), now(), null, null, 'PUB' from events where payload->>'seed' = 'project document'`,

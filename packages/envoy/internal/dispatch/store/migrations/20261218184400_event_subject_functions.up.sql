@@ -10,9 +10,9 @@
 -- - dispatch_subject_of_message takes a message's columns rather than its id, so a messages trigger
 --   can call it for the row its own insert is writing.
 -- - dispatch_subject_of_event gives the deployment an event of no owner whose payload names nothing
---   readable only for the kinds it names; an event of any other kind of no owner whose payload names
---   no session is left unkeyed, so the key census names it, flip slice 3's check refuses it, and no
---   new kind of event becomes readable to every full member unseen
+--   readable only for the kinds it names. An event of any other kind of no owner whose payload names
+--   no session gets no owner by default: it is left unkeyed, the key census names it, and flip
+--   slice 3's check refuses it, until this function names its kind
 --   (store.TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment).
 -- - The key triggers read an event's issue `for key share`, as each issue-keyed key trigger does
 --   (20261217062945), so an insert and the issue's move serialize and the move's re-key
