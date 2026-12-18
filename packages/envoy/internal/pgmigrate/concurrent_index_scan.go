@@ -97,6 +97,10 @@ func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 	}
 	r.head = concurrentBuildHead
 	unique := r.keyword("unique")
+	// CONTROL M5, never merged: the scanner's refusal of a unique build, as main had it.
+	if unique {
+		return admitted, errors.New("non-transactional migration must create a non-unique index")
+	}
 	if err := r.keywords("index", "concurrently", "if", "not", "exists"); err != nil {
 		return admitted, err
 	}
