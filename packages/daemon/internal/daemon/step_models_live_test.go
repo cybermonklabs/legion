@@ -1748,7 +1748,9 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.t.Helper()
 	pane := r.panes[event.token]
 	var state string
-	settled := testwait.Holds(stepModelsWait, testwait.Poll, func() bool {
+	// Each question reads the operator's claim listing from the daemon's store, so it is asked at
+	// the 50 ms the driver's other waits on the claims take (liveAgentProof.await), not at Poll.
+	settled := testwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		state = held.State
