@@ -15,7 +15,7 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -28,7 +28,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, err = s.readerViewing(r, who)
+	who, err := s.readerViewing(r, caller, caller.Recorded())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

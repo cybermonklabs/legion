@@ -730,7 +730,8 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // (Components.Mode == "none"), also reads that reason's stored display tree
 // (components_reason_tree, readDisplayTrees).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, r, ok := s.resolveCaller(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -739,10 +740,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	// The caller's projects are read only for a count the read answers (readerViewing): the read of
 	// the row alone, the Legion daemon's, reads none.
-	counter := s.requestReader(r)
+	counter := caller.Recorded()
 	if wants("referenced_by_count") {
 		var err error
-		if counter, err = s.readerViewing(r, counter); err != nil {
+		if counter, err = s.readerViewing(r, caller, counter); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -786,7 +787,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.ReferencedByCount = &parts.referencedByCount
 	}
 	if wants("open_asks") {
-		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
+		asks, err := s.openIssueAsksV2(r.Context(), r, caller, key, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -821,9 +822,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
-// asks answers it (askV2), those whose block is in the document inDocument alone where it is not
-// "".
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
+// asks answers it (askV2) for caller (completeAsksV2), those whose block is in the document
+// inDocument alone where it is not "".
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, caller model.Actor, key, inDocument string) ([]askV2, error) {
 	read := askV2Read{order: "a.created_at, a.id"}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
@@ -834,7 +835,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, caller, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -961,7 +962,8 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 // the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
 // route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, r, ok := s.resolveCaller(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -975,7 +977,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	_, decisions, err := s.decisionEntries(r.Context(), caller.Recorded(), key, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -990,7 +992,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			if questions, err = s.openIssueAsksV2(r.Context(), r, caller, key, spec.ID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

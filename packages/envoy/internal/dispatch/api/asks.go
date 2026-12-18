@@ -1070,7 +1070,8 @@ type issueAskRow struct {
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	caller, r, ok := s.resolveCaller(w, r)
+	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
@@ -1088,11 +1089,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
-	who, err = s.readerViewing(r, who)
+	who, err := s.readerViewing(r, caller, caller.Recorded())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1184,7 +1181,7 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
@@ -1196,7 +1193,8 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	// The ask read is the one caller that serialises the count; the write paths load the row
 	// only to check its owner and answer from their own re-read, so they do not pay for it. The
 	// same goes for the part ids of its options and of its answer, and its part revision.
-	counter, err := s.readerViewing(r, who)
+	who := caller.Recorded()
+	counter, err := s.readerViewing(r, caller, who)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

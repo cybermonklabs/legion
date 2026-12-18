@@ -53,10 +53,11 @@ type issueDecisions struct {
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
+	who := caller.Recorded()
 	key := r.PathValue("key")
 	// One reader for the whole answer: the open questions are the same ask rows the ask list
 	// answers, so a caller that asked for the trees is given each question's here too. The
@@ -74,7 +75,7 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if specFound {
-		viewing, err := s.readerViewing(r, who)
+		viewing, err := s.readerViewing(r, caller, who)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

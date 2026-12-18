@@ -722,13 +722,21 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 	return nil
 }
 
-// readLenses is the lens read of the node address names, for who (nodeLenses). The node is
-// decoded as the /nodes/{id} routes decode theirs (decodeNodeAddress: a dispatch:// address by
-// text.ParseRef and refs.TargetOf, or a store address) and read through the registry with who's
-// visibility (lensReadNode, through refs.Node), so an address that decodes to nothing, a node of a
-// kind no lens stands on (lensStandsOnKinds), a node nobody holds and a node who may not see all
-// answer one 404 NOT_FOUND, in the same words but the address. A kind no lens stands on is refused
-// before anything is read, so that answer is the same whatever the store holds.
+// readLenses is the lens read of the node address names, for who, whose credential reads the
+// projects viewer names (nodeLenses). The node is decoded as the /nodes/{id} routes decode theirs
+// (decodeNodeAddress: a dispatch:// address by text.ParseRef and refs.TargetOf, or a store address)
+// and read through the registry with who's visibility (lensReadNode, through refs.Node), so an
+// address that decodes to nothing, a node of a kind no lens stands on (lensStandsOnKinds), a node
+// nobody holds, a node who may not see and a node of a project viewer does not read
+// (unreadProject) all answer one 404 NOT_FOUND, in the same words but the address. A kind no lens
+// stands on is refused before any node is read, so that answer is the same whatever the store
+// holds.
+//
+// Holding the node read to viewer holds the whole answer to it: every lens the answer holds
+// stands under the issue of that node, since a lens is invoked on a node under the issue its
+// route names (FindNodeUnderIssue) and triggered only by a lens of that issue
+// (findEndUnderIssue), so every lens of a chain is too; a finding and a risk stand under their
+// lens; and a risk's checks are of its own project (graphstore.TuplePreventedBy).
 //
 // A lens on a block a version removed, on a retired document or on a block of one, or on a block
 // of a comment or a part of an ask a revision removed, names that node at the version of its
@@ -747,7 +755,7 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 // than a statement for each depth, then their rows in batches (lensWalk.loadChain). Every
 // statement that binds a list of lenses or of registry targets binds at most lensReadBatch of
 // them, so either read answering more sends one such statement for each batch.
-func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
+func readLenses(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, address string, wholeChain bool) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
@@ -758,7 +766,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	if err != nil {
 		return nodeLenses{}, err
 	}
-	if !found {
+	if !found || unreadProject(viewer, node.Project) {
 		return nodeLenses{}, notFound
 	}
 	on := farEndOf(node, address)
@@ -992,7 +1000,9 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 // answerLenses is either version's lens read of address for the caller (readLenses), of the whole
 // chain where wholeChain says so. The caller is read first, so a credential that does not read is
 // refused before the query is; then an empty address, which each route passes where its query
-// names no one read, is 400 INVALID_QUERY in the route's own words, missing.
+// names no one read, is 400 INVALID_QUERY in the route's own words, missing. The projects the
+// caller reads are read once for the request, whatever the address names (withRequestViewer,
+// requestViewer), so whether that read runs says nothing of whether the node exists.
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -1003,7 +1013,13 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
+	r = requestWithViewer(r, actor)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), viewer, address, wholeChain)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
