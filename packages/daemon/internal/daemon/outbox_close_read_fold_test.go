@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -224,5 +225,70 @@ func TestAFoldAfterACrashKeepsTheClimb(t *testing.T) {
 	}
 	if lines := r.logged(closeReadFoldedLine, closeReadLeftIssue); len(lines) != 1 || lines[0]["row"] != float64(fresh) || lines[0]["folded_row"] != float64(leftover) {
 		t.Fatalf("the fold lines = %v, want one naming row %d folded into row %d\n%s", lines, leftover, fresh, r.logs.String())
+	}
+}
+
+// failingFold is the record store whose fold fails, as one whose statements the database refuses.
+type failingFold struct{ record.Store }
+
+func (failingFold) FoldCloseReads(context.Context, pgx.Tx, record.OutboxRow) ([]record.FoldedRead, error) {
+	return nil, errors.New("the database refused the fold")
+}
+
+// A retry whose fold fails rolls its whole transaction back: the row whose read failed stays
+// leased at the attempts it had and runs again when its lease lapses, as any retry that cannot be
+// recorded does, and the row the event queued stands as the ask queued it. One line says the
+// retry was not recorded.
+func TestAFoldThatFailsLeavesTheRowsAsTheyWere(t *testing.T) {
+	t.Parallel()
+	r := newCloseReadFoldRig(t)
+	r.runner.records = failingFold{r.records}
+	r.board.resultsErr = closeReadLeftTimeout(closeReadLeftIssue)
+	r.run()
+	r.wantQueued()
+
+	if rows := r.readRows(closeReadLeftIssue); !slices.Equal(rows, []int64{r.running, r.queued}) {
+		t.Fatalf("the close_read rows after the fold failed = %s; want rows %d and %d as they were", r.describe(rows), r.running, r.queued)
+	}
+	if state := rowStateOf(t, r.pool, r.running); state.attempts != 12 || state.leaseToken == "" || state.leaseUntil == nil || !state.leaseUntil.After(time.Now()) {
+		t.Fatalf("row %d after its retry's fold failed = %d attempts, lease %q until %v; want its 12 attempts under the run's live lease: nothing of the retry committed",
+			r.running, state.attempts, state.leaseToken, state.leaseUntil)
+	}
+	if state := rowStateOf(t, r.pool, r.queued); state.attempts != 0 || !state.nextAt.Equal(r.queuedAt) || state.leaseToken != "" {
+		t.Fatalf("row %d after the other row's fold failed = %d attempts, due %s, lease %q; want it as the ask queued it, due %s",
+			r.queued, state.attempts, state.nextAt.Format(time.RFC3339Nano), state.leaseToken, r.queuedAt.Format(time.RFC3339Nano))
+	}
+	lines := slices.DeleteFunc(loggedMessages(t, r.logs.String(), "outbox row retry not recorded; it runs again when its lease expires"),
+		func(line map[string]any) bool { return line["row"] != float64(r.running) })
+	if len(lines) != 1 {
+		t.Fatalf("the lines that row %d's retry was not recorded = %v, want one\n%s", r.running, lines, r.logs.String())
+	}
+}
+
+// A retry that folds a read into the row whose read failed gives that row the earlier run of
+// failures of the two, and forgets the folded row (closeReadStreaks.folded): a read that kept
+// failing while another read answered keeps its hour at the next answer's sweep, though the row it
+// now runs on began failing after that answer.
+func TestAFoldKeepsTheEarlierRunOfFailures(t *testing.T) {
+	t.Parallel()
+	var streaks closeReadStreaks
+	t0 := closeReadLeftStart
+	older := record.OutboxRow{ID: 7, Kind: record.OutboxKindCloseRead, Issue: "LEGION-210"}
+	newer := record.OutboxRow{ID: 8, Kind: record.OutboxKindCloseRead, Issue: "LEGION-210"}
+	streaks.failed(older, t0)
+	if due := streaks.answered(1, t0.Add(10*time.Second)); len(due) != 1 {
+		t.Fatalf("the first answer's sweep chose %v, want row %d, failing since before it", due, older.ID)
+	}
+	streaks.failed(newer, t0.Add(20*time.Second))
+	streaks.folded(newer, []int64{older.ID})
+
+	if _, held := streaks.failing[older.ID]; held {
+		t.Fatalf("row %d is still noted as failing after its fold, want it forgotten", older.ID)
+	}
+	if _, chosen := streaks.chosen[older.ID]; chosen {
+		t.Fatalf("row %d is still noted as chosen after its fold, want it forgotten", older.ID)
+	}
+	if due := streaks.answered(2, t0.Add(30*time.Second)); len(due) != 0 {
+		t.Fatalf("the second answer's sweep chose %v, want none: row %d runs the read that has failed since %s, before the first answer", due, newer.ID, t0)
 	}
 }

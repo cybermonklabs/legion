@@ -52,9 +52,12 @@ import (
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
 // which doubles from a second to an hour (retryDelay, workflow.ReadAgainMost): an event that
-// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). A read
-// that failed after Dispatch's results answered carries the Verification document they named, by
-// which a version or an approval of that document is such an event while the reads fail.
+// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). An event
+// that comes while the row runs queues a second row, since this read may predate it; the failed
+// read's row keeps the issue's one read, folding that row into itself, due no later than that row
+// was and climbing on from the greater failed attempts (retryCloseRead). A read that failed after
+// Dispatch's results answered carries the Verification document they named, by which a version or
+// an approval of that document is such an event while the reads fail.
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
@@ -65,13 +68,14 @@ import (
 // again, so the row a runner held when its issue left the workflow ends with the attempt that was
 // in flight rather than retrying.
 //
-// A read that answers makes due now each failing read of the project whose run of failures began
-// after the previous read that answered (closeReadStreaks): a read whose route recovered then reads
-// again at once rather than at the end of its hour's backoff, while a read that kept failing as
-// others answered, as one issue's route can, keeps its hour. A read that fails after another read
-// of the project answered during its attempt retries on the short backoff where that answer would
-// have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could not move a row
-// whose attempt was in flight.
+// A read that answers folds nothing: a row an event queued while it ran still reads, since the
+// event may postdate the answer. It makes due now each failing read of the project whose run of
+// failures began after the previous read that answered (closeReadStreaks): a read whose route
+// recovered then reads again at once rather than at the end of its hour's backoff, while a read that
+// kept failing as others answered, as one issue's route can, keeps its hour. A read that fails after
+// another read of the project answered during its attempt retries on the short backoff where that
+// answer would have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could
+// not move a row whose attempt was in flight.
 //
 // It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
 // Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
@@ -238,6 +242,26 @@ func (s *closeReadStreaks) ended(id int64) {
 	defer s.mu.Unlock()
 	delete(s.failing, id)
 	delete(s.chosen, id)
+}
+
+// folded forgets each row of ids, which row's retry folded into row (retryCloseRead), and gives
+// row the earliest run of failures of itself and those rows: a read that kept failing while other
+// reads answered keeps its hour at the next answer's sweep, though the row it now runs on began
+// failing since.
+func (s *closeReadStreaks) folded(row record.OutboxRow, ids []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	streak, held := s.failing[row.ID]
+	for _, id := range ids {
+		if gone, ok := s.failing[id]; ok && (!held || gone.since.Before(streak.since)) {
+			streak, held = closeReadStreak{issue: row.Issue, since: gone.since}, true
+		}
+		delete(s.failing, id)
+		delete(s.chosen, id)
+	}
+	if held {
+		s.failing[row.ID] = streak
+	}
 }
 
 // answered notes that the read of row id answered at now, forgets that row, and answers each

@@ -1166,28 +1166,101 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
-// retry returns row to the outbox, due again after its backoff (retryDelay), or after the short
-// backoff (fault.Backoff) where cause is a close read that failed after another read answered
-// (answeredMeanwhile), or after the wait GitHub asks for when cause carries GitHub's rate limit
-// and asks for longer, or at the moment cause names when it is a wait that knows when it ends
-// (wait.Until) and that moment is still ahead: a lingering tree's close waiting for a member's
-// production check names the check's bound, and the row runs again then rather than climbing its
-// backoff for days. A named moment already past is the backoff's.
+// retry returns row to the outbox, due again at retryDue's moment for its failed attempts. A read
+// of an issue's checks whose read failed first folds into its own row every other read of its issue
+// that waits (retryCloseRead), so a failing issue keeps one read. A wait (wait.ErrWaiting) is no
+// failed read and folds nothing.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
-	delay := retryDelay(row.Kind, row.Attempts)
-	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
-		delay = fault.Backoff(row.Attempts)
+	if row.Kind == record.OutboxKindCloseRead && !errors.Is(cause, wait.ErrWaiting) {
+		return r.retryCloseRead(ctx, row, now, cause)
 	}
-	if after, _ := githubrest.RetryAfter(cause); after > delay {
-		delay = after
+	return r.retryAt(ctx, row, r.retryDue(row, row.Attempts, now, cause, nil), cause)
+}
+
+// retryDue is when row runs again after an attempt that ended in cause at now, attempts being the
+// failed attempts its backoff counts before this one: after that backoff (retryDelay), or after
+// the short backoff (fault.Backoff) where cause is a close read that failed after another read
+// answered (answeredMeanwhile); no later than each moment of sooner, and never before now; then
+// after the wait GitHub asks for when cause carries GitHub's rate limit and asks for longer; or at
+// the moment cause names when it is a wait that knows when it ends (wait.Until) and that moment is
+// still ahead: a lingering tree's close waiting for a member's production check names the check's
+// bound, and the row runs again then rather than climbing its backoff for days. A named moment
+// already past is the backoff's.
+func (r *outbox) retryDue(row record.OutboxRow, attempts int, now time.Time, cause error, sooner []time.Time) time.Time {
+	delay := retryDelay(row.Kind, attempts)
+	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
+		delay = fault.Backoff(attempts)
 	}
 	nextAt := now.Add(delay)
+	for _, at := range sooner {
+		if at.Before(nextAt) {
+			nextAt = at.UTC()
+		}
+	}
+	if nextAt.Before(now) {
+		nextAt = now
+	}
+	if after, _ := githubrest.RetryAfter(cause); now.Add(after).After(nextAt) {
+		nextAt = now.Add(after)
+	}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	return nextAt
+}
+
+// retryCloseRead is retry of a read of an issue's checks whose read failed. An ask for a read that
+// finds the issue's row running queues a second row (workflow's askCloseRead), since the running
+// read may have read Dispatch before the ask's event, and a row a crashed process left leased waits
+// again beside the next one once its lease lapses; each would otherwise climb a backoff of its own
+// from a second, as many reads again as one row makes. So, in one transaction that runs only while
+// row's lease still holds it, the retry folds every such row of the issue into row
+// (record.Store.FoldCloseReads) and returns row to the outbox (record.Store.RetryOutbox). Row then
+// counts the greatest failed attempts of itself and the rows it folded, and this failure, and is
+// due on its backoff from that count, no later than any folded row was due, since a folded row may
+// carry an event's read, and never before now. A lease no longer row's folds and retries nothing,
+// as RetryOutbox matches nothing then; any other failure rolls the whole transaction back, the
+// waiting rows stand, and row runs again when its lease lapses (settle). Once the transaction
+// commits, one line names each row folded, and the outbox's memory of the project's failing reads
+// takes the folded rows' runs of failures into row's (closeReadStreaks.folded).
+func (r *outbox) retryCloseRead(ctx context.Context, row record.OutboxRow, now time.Time, cause error) error {
+	var folded []record.FoldedRead
+	var attempts int
+	var nextAt time.Time
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		folded, err = r.records.FoldCloseReads(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		attempts = row.Attempts
+		sooner := make([]time.Time, 0, len(folded))
+		for _, read := range folded {
+			attempts = max(attempts, read.Attempts)
+			sooner = append(sooner, read.NextAt)
+		}
+		nextAt = r.retryDue(row, attempts, now, cause, sooner)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
+	}); err != nil {
+		if errors.Is(err, record.ErrOutboxLeaseLost) {
+			return nil
+		}
+		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
+	}
+	if len(folded) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(folded))
+	for _, read := range folded {
+		ids = append(ids, read.ID)
+		r.log.Info("outbox close read failed with another read of its issue waiting; the waiting read is folded into this row",
+			"row", row.ID, "issue", row.Issue, "folded_row", read.ID, "folded_due", read.NextAt.UTC(), "folded_attempts", read.Attempts,
+			"attempts", attempts+1, "due", nextAt)
+	}
+	r.closeReads.folded(row, ids)
+	return nil
 }
 
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A read of an issue's checks that fails no longer leaves a second read of the issue climbing a backoff of its own beside it.
+  An ask for the read while the issue's read is in flight, from an event, the boot or the controller's tick, queues a second read, since the read in flight may predate the ask; the failure of the read in flight now folds that read into its own row, which reads no later than the folded read was due and then backs off from the greater failed attempts of the two.
+  Each fold logs one INFO line, `outbox close read failed with another read of its issue waiting; the waiting read is folded into this row`, naming the row, the issue, the folded row with its due time and failed attempts, and the row's failed attempts and due time.
+  A read that answers folds nothing.
+time: 2026-12-18T09:41:41Z
+custom:
+    Issue: INFRA-3663
