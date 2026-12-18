@@ -16,6 +16,8 @@ const rewriteInstructionsMax = 2_000
 // of its own, not a member of POST /asks/{id}/rewrites, because a build that does not know the
 // member would rewrite without the instructions and answer 202 (cmd/dispatch/README.md, "Two
 // builds at once"); a build that does not know this route answers 404, which the page sends again.
+// For the same reason the route refuses a member this type does not declare, rather than ignore it
+// (instructedRewriteBody): a member it takes later ships as a route of its own too.
 type askRewriteInput struct {
 	Instructions string `json:"instructions"`
 }
@@ -27,8 +29,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Auth: authAny,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
-			"and answers as it does: 202 at once with {ask_id, started, rewrite}. Instructions of white space alone " +
-			"rewrite with none, and more than " +
+			"and answers as it does: 202 at once with {ask_id, started, rewrite}. The body is optional: no body, {} and " +
+			"instructions of white space alone rewrite with none. A member the body does not declare is 400 INVALID_JSON " +
+			"naming it, and instructions of null 400 INVALID_JSON, before the ask is read. More than " +
 			routeDescriptionNumbers.Sprintf("%d", rewriteInstructionsMax) + " characters, counted as code points once the " +
 			"white space at both ends is trimmed, is 400 REWRITE_INSTRUCTIONS_TOO_LONG before any run starts. A run's " +
 			"instructions are its rewrite's instructions in every ask read, and the reason of its applied rewrite's " +
@@ -45,7 +48,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.rewriteAskWithInstructions,
 		Resource: "instructed-rewrites", Kind: kindCollection,
 		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Body:        requestBody{Kind: bodyJSON, Type: askRewriteInput{}},
+		Body:        requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
