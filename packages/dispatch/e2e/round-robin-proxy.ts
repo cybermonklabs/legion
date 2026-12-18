@@ -17,37 +17,48 @@
  *    browser context, websocket upgrades included. The header wins. Any other value of any of
  *    them is refused (400), never read as no pin. A pinned request takes no turn from the
  *    alternation.
- *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
- *    live socket, quiesce every document) goes to both processes whatever its pin, since each
- *    holds its own connections and rooms, or to the remaining process alone while the other is
- *    stopped. The answer is A's, or the first non-2xx of A's and B's.
+ *  - Server-wide `/_test/` hooks already fan out through the shared database. They enter A once,
+ *    or the remaining process while A is stopped, so one keyed call cannot wait on its duplicate.
+ *    An `as=interrupt` fixture must enter A: a frozen B cannot configure that answer. Other,
+ *    process-local hooks still go to both processes, answering A's or the first non-2xx.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
- *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
- *    serving again (while a process is stopped, every pinned or unpinned request and websocket
- *    upgrade that would go to it goes to the other, and logs name the process that answered),
- *    and `POST /_proxy/reset` empties both lists, disarms the answer capture below and starts
- *    both alternations over at A while leaving the stopped set as it is.
+ *    `GET /_proxy/rum` every custom RUM action the receiver below took, as the SDK sent it, in the
+ *    order it came, `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process
+ *    stopped or serving again (while a process is stopped, every pinned or unpinned request and
+ *    websocket upgrade that would go to it goes to the other, and logs name the process that
+ *    answered), and `POST /_proxy/reset` empties the three lists and any retained bodies,
+ *    disarms the answer capture below and starts both alternations over at A while leaving the
+ *    stopped set, and whether bodies are retained, as they are.
+ *  - `POST /_proxy/bodies/arm` with `{pattern, maxBytes}` retains, until `POST /_proxy/bodies/disarm`,
+ *    the bytes of each GET whose path matches, as the upstream encoded them; `GET
+ *    /_proxy/bodies/{id}` answers one by its response attribution id and deletes it. The browser
+ *    still receives the upstream's own bytes, streamed unless the answer capture is armed.
  *  - `POST /_proxy/answers/start` arms the answer capture and empties it. From then on the proxy
  *    reads each HTTP answer an upstream gives whole before it answers with it, and records it:
  *    the upstream request no longer ends when its client leaves, so the record does not depend on
  *    the client reading the answer. `GET /_proxy/answers` lists them (`{answers, waiting}`:
  *    `answers` in the order the proxy finished reading them, each `{id, method, path, upstream,
- *    status, text, bytes}`, the body decoded from UTF-8 and its length in bytes, or `{id, method,
- *    path, upstream, status, unread}` with why its body could not be read, `status` null where
- *    the upstream gave none; `waiting` the `{id, method, path, upstream}` of each request whose
- *    whole answer has not come yet, `id` the one `/_proxy/requests` and the answer's
- *    `responseAttributionHeader` give it), and refuses with 409 while no capture is armed. `POST
- *    /_proxy/answers/stop` disarms it and drops what it held. A request records into the capture
- *    armed when it was forwarded. While armed, an answer reaches its client only once the
- *    upstream has ended it, so an event stream does not stream, and an answer whose body broke
- *    off is answered 502. A websocket upgrade is not captured.
- *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself.
+ *    status, text, bytes}`, the body decoded from its content coding and from UTF-8 and its
+ *    decoded length in bytes, or `{id, method, path, upstream, status, unread}` with why its body
+ *    could not be read or decoded, `status` null where the upstream gave none; `waiting` the
+ *    `{id, method, path, upstream}` of each request whose whole answer has not come yet, `id` the
+ *    one `/_proxy/requests` and the answer's `responseAttributionHeader` give it), and refuses with
+ *    409 while no capture is armed. `POST /_proxy/answers/stop` disarms it and drops what it held.
+ *    A request records into the capture armed when it was forwarded. While armed, an answer
+ *    reaches its client, encoded as the upstream sent it, only once the upstream has ended it, so
+ *    an event stream does not stream, and an answer whose body broke off is answered 502. A
+ *    websocket upgrade is not captured.
+ *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself, and keeps
+ *    each custom action of them (`e2e/inbox-open-press.multiprocess.e2e.ts` reads the page's own
+ *    marks there).
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the lists'
  *  rows as `ProxiedRequest`, `ProxiedSocket` and `CapturedAnswers`, imported as types only:
  *  importing this file's values starts the listener. */
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+
 import type { RumEvent } from "@datadog/browser-rum-slim";
 
 import { harnessPorts } from "./harness-ports";
@@ -90,7 +101,8 @@ export interface ProxiedSocket {
 
 /** One answer an upstream gave while the answer capture was armed, as `GET /_proxy/answers` lists
  *  it: its request, the upstream's status (null where the upstream gave none), and either the
- *  whole body as UTF-8 text with its length in bytes or why the proxy could not read it. */
+ *  whole body, decoded from its content coding, as UTF-8 text with its decoded length in bytes,
+ *  or why the proxy could not read or decode it. */
 export type CapturedAnswer = ProxiedRequest & { readonly status: number | null } & (
     | { readonly text: string; readonly bytes: number }
     | { readonly unread: string }
@@ -135,6 +147,7 @@ const upstreams: Record<DispatchProcess, { readonly name: string; readonly origi
 
 let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
+let rumActions: RumEvent[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
 const stopped = new Set<DispatchProcess>();
@@ -143,6 +156,154 @@ const stopped = new Set<DispatchProcess>();
  *  given its answer. */
 let capture: AnswerCapture | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
+const BODY_WAIT_MS = 5_000;
+const MAX_RETAINED_BYTES = 512 * 1024 * 1024;
+let bodyCapture: { readonly pattern: RegExp; readonly maxBytes: number } | undefined;
+let retainedBytes = 0;
+const retainedBodies = new Map<
+  string,
+  {
+    readonly chunks: Uint8Array<ArrayBuffer>[];
+    readonly encoding: string;
+    readonly expectedBytes: number | null;
+    bytes: number;
+    error: string | null;
+    ended: boolean;
+    readonly done: Promise<void>;
+    readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  }
+>();
+
+function releaseBody(id: string): void {
+  const body = retainedBodies.get(id);
+  if (body === undefined) return;
+  retainedBytes -= body.bytes;
+  body.chunks.length = 0;
+  body.bytes = 0;
+  retainedBodies.delete(id);
+  void body.reader.cancel().catch(() => undefined);
+}
+
+function retainBody(
+  id: string,
+  response: Response,
+  maxBytes: number
+): ReadableStream<Uint8Array<ArrayBuffer>> | null {
+  if (response.body === null) return null;
+  // A clone keeps the relayed stream the upstream's own, so Bun still sends its Content-Length;
+  // a `tee()` branch is sent chunked instead.
+  const retained = response.clone().body;
+  if (retained === null) return response.body;
+  const reader = retained.getReader();
+  const length = response.headers.get("content-length");
+  const entry = {
+    bytes: 0,
+    chunks: [] as Uint8Array<ArrayBuffer>[],
+    done: Promise.resolve(),
+    encoding: response.headers.get("content-encoding") ?? "identity",
+    ended: false,
+    error: null as string | null,
+    expectedBytes: length !== null && /^\d+$/.test(length) ? Number(length) : null,
+    reader,
+  };
+  retainedBodies.set(id, entry);
+  Object.assign(entry, {
+    done: (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (entry.error !== null) continue;
+          if (entry.bytes + value.byteLength > maxBytes) {
+            entry.error = `the retained body exceeded ${maxBytes} bytes`;
+          } else if (retainedBytes + value.byteLength > MAX_RETAINED_BYTES) {
+            entry.error = `retained bodies exceeded ${MAX_RETAINED_BYTES} bytes`;
+          } else {
+            entry.chunks.push(value);
+            entry.bytes += value.byteLength;
+            retainedBytes += value.byteLength;
+            continue;
+          }
+          retainedBytes -= entry.bytes;
+          entry.chunks.length = 0;
+          entry.bytes = 0;
+        }
+        entry.ended = true;
+      } catch (error) {
+        entry.error = `the upstream body failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    })(),
+  });
+  return response.body;
+}
+
+async function answerBody(id: string): Promise<Response> {
+  const body = retainedBodies.get(id);
+  if (body === undefined) {
+    return Response.json(
+      { code: "BODY_NOT_RETAINED", error: `no retained body ${id}` },
+      { status: 404 }
+    );
+  }
+  const { promise: waited, resolve } = Promise.withResolvers<void>();
+  // A retained branch may finish just after the browser's branch; this bounds that same-stream lag.
+  const timer = setTimeout(resolve, BODY_WAIT_MS);
+  await Promise.race([body.done, waited]);
+  clearTimeout(timer);
+  const error =
+    body.error ??
+    (!body.ended
+      ? "the retained body did not reach the end"
+      : body.expectedBytes !== null && body.expectedBytes !== body.bytes
+        ? `the retained body held ${body.bytes} of ${body.expectedBytes} bytes`
+        : null);
+  const bytes = error === null ? body.bytes : null;
+  const blob = error === null ? new Blob(body.chunks) : null;
+  const encoding = body.encoding;
+  releaseBody(id);
+  if (blob === null || bytes === null) {
+    return Response.json({ code: "BODY_UNAVAILABLE", error }, { status: 409 });
+  }
+  return new Response(blob, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Proxy-Body-Bytes": String(bytes),
+      "X-Proxy-Body-Encoding": encoding,
+    },
+  });
+}
+
+async function armBodies(request: Request): Promise<Response> {
+  const input = (await request.json().catch(() => null)) as {
+    pattern?: unknown;
+    maxBytes?: unknown;
+  } | null;
+  if (
+    typeof input?.pattern !== "string" ||
+    !Number.isSafeInteger(input.maxBytes) ||
+    Number(input.maxBytes) < 1
+  ) {
+    return Response.json(
+      { code: "INVALID_BODY_CAPTURE", error: "arm takes a pattern string and a positive maxBytes" },
+      { status: 400 }
+    );
+  }
+  let pattern: RegExp;
+  try {
+    pattern = new RegExp(input.pattern);
+  } catch (error) {
+    return Response.json(
+      {
+        code: "INVALID_BODY_CAPTURE",
+        error: `invalid pattern: ${error instanceof Error ? error.message : String(error)}`,
+      },
+      { status: 400 }
+    );
+  }
+  for (const id of [...retainedBodies.keys()]) releaseBody(id);
+  bodyCapture = { maxBytes: Number(input.maxBytes), pattern };
+  return new Response(null, { status: 204 });
+}
 
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
   return dispatchProcesses[turns[kind]++ % dispatchProcesses.length] as DispatchProcess;
@@ -237,11 +398,28 @@ async function forward(
   if (capture !== undefined) return forwardWhole(request, forwarded, capture, url, headers, body);
   try {
     const response = await relayHttp(request, url, headers, body);
-    return attributed(response, response.body, forwarded);
+    return attributed(response, relayedBody(request, url, response, forwarded.id), forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     return unreachable(upstream, "E2E_PROCESS_UNREACHABLE", `did not answer: ${why}`);
   }
+}
+
+/** The body the client is answered with for `response`: the upstream's own stream, of which a GET
+ *  whose path the armed body retention matches keeps a copy under its request log id `id`. */
+function relayedBody(
+  request: Request,
+  url: URL,
+  response: Response,
+  id: string
+): ReadableStream<Uint8Array<ArrayBuffer>> | null {
+  const retention = bodyCapture;
+  return retention !== undefined &&
+    request.method === "GET" &&
+    response.ok &&
+    retention.pattern.test(url.pathname)
+    ? retainBody(id, response, retention.maxBytes)
+    : response.body;
 }
 
 /** `response` with `body` in place of its own, naming in `responseAttributionHeader` the request
@@ -280,16 +458,20 @@ async function forwardWhole(
   try {
     const response = await relayHttp(request, url, headers, body, null);
     status = response.status;
-    if (response.body === null) {
+    const stream = relayedBody(request, url, response, forwarded.id);
+    if (stream === null) {
       into.answers.push({ ...forwarded, bytes: 0, status, text: "" });
       return attributed(response, null, forwarded);
     }
     // The client's copy is the upstream's body as relayHttp would hand it on, held until the
     // record's copy has been read to its end.
-    const [relayed, recorded] = response.body.tee();
-    const bytes = new Uint8Array(await new Response(recorded).arrayBuffer());
-    const text = new TextDecoder().decode(bytes);
-    into.answers.push({ ...forwarded, bytes: bytes.byteLength, status, text });
+    const [relayed, recorded] = stream.tee();
+    const wire = Buffer.from(await new Response(recorded).arrayBuffer());
+    into.answers.push({
+      ...forwarded,
+      status,
+      ...capturedBody(wire, response.headers.get("content-encoding")),
+    });
     return attributed(response, relayed, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
@@ -306,7 +488,40 @@ async function forwardWhole(
   }
 }
 
-const ownRoutes: Record<string, { readonly method: string; readonly answer: () => Response }> = {
+/** The decoders of the content codings Dispatch answers in, which `relayHttp` hands on as the
+ *  upstream encoded them: gzip for its JSON answers
+ *  (packages/envoy/internal/dispatch/api/response_compression.go), and br as well for its assets. */
+const contentDecoders: Readonly<Record<string, (wire: Buffer) => Buffer>> = {
+  br: (wire) => brotliDecompressSync(wire),
+  deflate: (wire) => inflateSync(wire),
+  gzip: (wire) => gunzipSync(wire),
+  identity: (wire) => wire,
+  "x-gzip": (wire) => gunzipSync(wire),
+};
+
+/** A captured answer's body as its client reads it: `wire` decoded from `encoding`, its
+ *  `Content-Encoding`, and then from UTF-8, with its decoded length in bytes; or why it could not
+ *  be decoded. */
+function capturedBody(
+  wire: Buffer,
+  encoding: string | null
+): { readonly text: string; readonly bytes: number } | { readonly unread: string } {
+  const coding = encoding?.trim().toLowerCase() || "identity";
+  const decode = Object.hasOwn(contentDecoders, coding) ? contentDecoders[coding] : undefined;
+  if (decode === undefined) return { unread: `the proxy decodes no content coding "${coding}"` };
+  try {
+    const decoded = decode(wire);
+    return { bytes: decoded.byteLength, text: new TextDecoder().decode(decoded) };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { unread: `its ${coding} body did not decode: ${why}` };
+  }
+}
+
+const ownRoutes: Record<
+  string,
+  { readonly method: string; readonly answer: (request: Request) => Response | Promise<Response> }
+> = {
   "/_proxy/answers": {
     answer: () =>
       capture === undefined
@@ -337,11 +552,22 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     },
     method: "POST",
   },
+  "/_proxy/bodies/arm": { answer: armBodies, method: "POST" },
+  "/_proxy/bodies/disarm": {
+    answer: () => {
+      bodyCapture = undefined;
+      for (const id of [...retainedBodies.keys()]) releaseBody(id);
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
   "/_proxy/requests": { answer: () => Response.json(requests), method: "GET" },
   "/_proxy/reset": {
     answer: () => {
       requests = [];
       sockets = [];
+      for (const id of [...retainedBodies.keys()]) releaseBody(id);
+      rumActions = [];
       capture = undefined;
       turns.http = 0;
       turns.websocket = 0;
@@ -349,6 +575,7 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     },
     method: "POST",
   },
+  "/_proxy/rum": { answer: () => Response.json(rumActions), method: "GET" },
   "/_proxy/sockets": { answer: () => Response.json(sockets), method: "GET" },
 };
 
@@ -379,10 +606,19 @@ function answerStoppedToggle(
   return new Response(null, { status: 204 });
 }
 
-function answerOwn(request: Request, path: string): Response {
+function answerOwn(request: Request, path: string): Response | Promise<Response> {
   const toggle = /^\/_proxy\/(stopped|started)(?:\/|$)/.exec(path);
   if (toggle !== null) {
     return answerStoppedToggle(request, path, toggle[1] as "stopped" | "started");
+  }
+  const retained = /^\/_proxy\/bodies\/([0-9a-f-]{36})$/.exec(path)?.[1];
+  if (retained !== undefined) {
+    return request.method === "GET"
+      ? answerBody(retained)
+      : Response.json(
+          { code: "METHOD_NOT_ALLOWED", error: `${path} answers GET only` },
+          { headers: { Allow: "GET" }, status: 405 }
+        );
   }
   const route = Object.hasOwn(ownRoutes, path) ? ownRoutes[path] : undefined;
   if (route === undefined) {
@@ -397,11 +633,11 @@ function answerOwn(request: Request, path: string): Response {
       { headers: { Allow: route.method }, status: 405 }
     );
   }
-  return route.answer();
+  return route.answer(request);
 }
 
 // A status only this receiver returns for the SDK's app-created Inbox view. That status travels
-// back through Dispatch's forward and tells the walk that the beacon arrived, without retaining it.
+// back through Dispatch's forward and tells the walk that the beacon arrived.
 async function receiveRum(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { headers: { Allow: "POST" }, status: 405 });
@@ -410,9 +646,14 @@ async function receiveRum(request: Request): Promise<Response> {
     return new Response(null, { status: 403 });
   }
   try {
-    const hasInboxView = (await request.text()).split("\n").some((line) => {
-      if (!line) return false;
-      const event = JSON.parse(line) as RumEvent;
+    const events = (await request.text())
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as RumEvent);
+    rumActions.push(
+      ...events.filter((event) => event?.type === "action" && event.action.type === "custom")
+    );
+    const hasInboxView = events.some((event) => {
       const view = event?.type === "view" ? event.view : undefined;
       return view?.name === "/" && typeof view.id === "string";
     });
@@ -429,7 +670,7 @@ const listener = Bun.serve<RoundRobinSocket>({
   idleTimeout: 0,
   port: ports.dispatch.port,
   async fetch(request, server) {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
     if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
     const pin = pinOf(request, pathname);
@@ -462,6 +703,22 @@ const listener = Bun.serve<RoundRobinSocket>({
     }
     const targets = runningProcesses();
     if (targets.length === 0) return noProcessRunning();
+    const serverFanout =
+      pathname === "/api/v1/live/_test/disconnect" ||
+      pathname === "/api/v1/live/_test/rotate" ||
+      pathname === "/api/v1/artifacts/_test/quiesce" ||
+      /^\/api\/v1\/agents\/[^/]+\/stream\/_test\/publish$/.test(pathname);
+    if (serverFanout) {
+      if (searchParams.get("as") === "interrupt" && !targets.includes("a"))
+        return Response.json(
+          {
+            code: "TEST_HOOK_UNAVAILABLE",
+            error: "the interrupt fixture requires the current server on A",
+          },
+          { status: 503 }
+        );
+      return forward(request, targets.includes("a") ? "a" : targets[0], headers, body);
+    }
     if (targets.length === 1) return forward(request, targets[0], headers, body);
     const [a, b] = await Promise.all([
       forward(request, "a", headers, body),
