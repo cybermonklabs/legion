@@ -1381,8 +1381,7 @@ func (s *server) beginMeaningRead(ctx context.Context, parameters searchParamete
 // readScan is scan with what a search adds to it. A search of the present adds the BM25 read's
 // plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
 // search also cover the fill-progress read before the BM25 read. A search at a cut adds nothing:
-// it runs no BM25 read and counts with a statement of its own. No search raises work_mem here:
-// the capped count raises it around itself alone (countBM25).
+// it runs no BM25 read and counts with a statement of its own.
 func (p searchParameters) readScan(scan []string) []string {
 	if p.versions != nil {
 		return scan
@@ -1390,14 +1389,22 @@ func (p searchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
+// countScan is what the capped count of a search of the present runs under, set right before it
+// and set back right after it (countBM25): searchCountWorkMem for a search that names a project or
+// several, and nothing, the server's default, for a search of every project.
+func (p searchParameters) countScan() []string {
+	if !p.namesProjects() {
+		return nil
+	}
+	return []string{searchCountWorkMem}
+}
+
 // searchCountWorkMemSize is the work_mem the capped count of a search of the present that names a
-// project or several runs at (countBM25), so its bitmap of the GIN index (searchBM25CountSQL) of
-// every project's rows that hold a word of the query stays exact: lossy, it makes the count test
-// the words again on every row of each lossy block. The count is a statement of its own, so the
-// setting holds for that one statement and its one bitmap, and every other statement of the
-// search runs at the server's default. cmd/dispatch/README.md's keyword search section holds the
-// measurement, the choice of 16 MB, why a search of every project keeps the default and the memory
-// it can take.
+// project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
+// of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
+// exact: lossy, it makes the count test the words again on every row of each lossy block.
+// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
+// search of every project keeps the default and the memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem is the setting of searchCountWorkMemSize, made right before the capped count,
@@ -3243,8 +3250,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		// The count's time is the statement step's, as it was while the count was a CTE of the
-		// page statement.
+		// The count's time is the statement step's.
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

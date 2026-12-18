@@ -1614,9 +1614,17 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
 					requireKeyed(t, name+", its bm25 read", "with values", read, true)
 					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
-					requireCountReadsTheGINIndex(t, name, countPlan(t, ctx, fixture.database, parameters, searchPlanSettings...))
-					requireCountReadsTheGINIndex(t, name+", generic plan",
-						countGenericPlan(t, ctx, connection, fmt.Sprintf("growing_count_%d_%d", set, number), parameters))
+					// The count is a statement of its own, which pgx prepares and a keyword
+					// transaction leaves to plan_cache_mode's default, so both its plans count.
+					_, count := parameters.statements().bm25For(parameters)
+					engine, err := readSearchEngine(ctx, connection, parameters.text)
+					if err != nil {
+						t.Fatalf("read %q: %v", parameters.text, err)
+					}
+					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("growing_count_%d_%d", set, number), count,
+						searchBM25CountArguments(parameters, engine)) {
+						requireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", plan.plan)
+					}
 				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				var plans []searchStatementPlan

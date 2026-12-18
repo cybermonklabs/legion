@@ -249,8 +249,8 @@ func TestStatementTimings(t *testing.T) {
 	// turn, the statement bound to the read's and the count's answers on this database, read once
 	// here (bm25ReadAnswered). The read runs under what searchParameters.readScan adds for this
 	// scoped search of the present, the BM25 read's plan settings; the count after
-	// searchBM25ReadPlanReset, which readBM25 sends after the read, and at searchCountWorkMem, which
-	// countBM25 sets for this scoped search; and the page after searchCountWorkMemReset, at the
+	// searchBM25ReadPlanReset, which readBM25 sends after the read, and under what
+	// searchParameters.countScan sets for this scoped search; and the page after searchCountWorkMemReset, at the
 	// server's work_mem. The before side, which counts inside its one statement, runs at the count's
 	// work_mem (countWorkMem), so the count compares under one setting and the after side's other
 	// statements have no more memory than the before side's.
@@ -263,11 +263,11 @@ func TestStatementTimings(t *testing.T) {
 	if !afterParameters.namesProjects() {
 		t.Fatalf("the pairs measure a scoped search of the present, but afterParameters names no project")
 	}
-	countWorkMem := []string{searchCountWorkMem}
+	countWorkMem := afterParameters.countScan()
 	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
 		Setup: afterParameters.readScan(nil)}
 	count := benchtime.Statement{SQL: present.bm25Count, Args: searchBM25CountArguments(afterParameters, engine),
-		Setup: []string{searchBM25ReadPlanReset, searchCountWorkMem}}
+		Setup: append([]string{searchBM25ReadPlanReset}, countWorkMem...)}
 	countReset := []string{searchCountWorkMemReset}
 	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments, Setup: countWorkMem},

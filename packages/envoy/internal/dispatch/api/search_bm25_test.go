@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -1073,8 +1072,8 @@ func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, plan json.RawM
 const searchItemsSearchIndex = "search_items_search"
 
 // countPlan is the plan Postgres builds for the capped count of parameters, the count statement
-// countBM25 runs (searchStatements.bm25For), under settings and countBM25's own work_mem for a
-// search that names projects, in a transaction of its own, after search_items_queue is drained.
+// countBM25 runs (searchStatements.bm25For), under settings and the count's own
+// (searchParameters.countScan), in a transaction of its own, after search_items_queue is drained.
 func countPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	_, count := parameters.statements().bm25For(parameters)
@@ -1091,9 +1090,7 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	if parameters.namesProjects() {
-		settings = append(slices.Clone(settings), searchCountWorkMem)
-	}
+	settings = append(slices.Clone(settings), parameters.countScan()...)
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -1104,24 +1101,6 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)
 	}
 	return explaintest.OnePlan(t, raw)
-}
-
-// countGenericPlan is the generic plan of the capped count of parameters (countPlan's statement),
-// prepared under name on connection and read under searchPlanSettings: the plan the count, which
-// pgx prepares, settles on from its sixth run on a connection where the transaction leaves
-// plan_cache_mode to the server, as a keyword search's does (searchKeywordScan).
-func countGenericPlan(t *testing.T, ctx context.Context, connection *pgxpool.Conn, name string, parameters searchParameters) json.RawMessage {
-	t.Helper()
-	_, count := parameters.statements().bm25For(parameters)
-	if count == "" {
-		t.Fatalf("a search of %+v has no count statement to explain", parameters)
-	}
-	engine, err := readSearchEngine(ctx, connection, parameters.text)
-	if err != nil {
-		t.Fatalf("read %q: %v", parameters.text, err)
-	}
-	types, literals := statementLiterals(t, connection, count, searchBM25CountArguments(parameters, engine))
-	return explaintest.GenericPlan(t, ctx, connection, name, count, types, literals, searchPlanSettings...)
 }
 
 // requirePresentSearchReads holds a search of the present for parameters to its reads of

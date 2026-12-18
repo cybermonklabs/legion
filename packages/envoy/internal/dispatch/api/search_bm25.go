@@ -690,9 +690,8 @@ const searchIssueAboveItsDocument = 1e-9
 // the items whose search_items row the capped count keeps (searchBM25Counted), counted to
 // searchTotalCap and capped past it, plus each fused hit with no row that matches the words and
 // meets the query's conditions (meets). The count is a statement of its own (searchBM25CountSQL),
-// which countBM25 runs in the same transaction before this statement, and this statement binds its
-// answer (p.count), since Postgres reads work_mem once for a whole statement and the count alone
-// needs more of it than the server's default. While the GIN index the count reads is missing
+// which countBM25 runs in the same transaction before this statement and which says why, and this
+// statement binds its answer (p.count). While the GIN index the count reads is missing
 // (missing holds searchBM25CountIndex, as while it builds after a deploy), no count statement runs
 // and the statement counts inside itself instead: the same predicate, the label first, tested on
 // the fused hits alone, by key, rather than scan search_items for every match, which reads no
@@ -776,16 +775,16 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if statement == "" {
 		return read, nil
 	}
-	scoped := parameters.namesProjects()
+	scan := parameters.countScan()
 	batch := &pgx.Batch{}
-	if scoped {
-		store.QueueExec(batch, "raise the capped count's work_mem", searchCountWorkMem)
+	for _, setting := range scan {
+		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
 	var matched int64
 	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
-	if scoped {
+	if len(scan) > 0 {
 		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -982,11 +981,17 @@ type searchBM25Read struct {
 // conditions, q's three filters, the date window's end where the search names one, the credential
 // and the viewer.
 func searchBM25CountArguments(parameters searchParameters, engine searchEngine) []any {
+	return append(searchBM25FilterArguments(parameters, engine), refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+}
+
+// searchBM25FilterArguments are the arguments the read and the count bind before the credential and
+// the viewer: the ranked words, the project, the conditions, the status, the author and the window.
+func searchBM25FilterArguments(parameters searchParameters, engine searchEngine) []any {
 	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
 		arguments = append(arguments, parameters.until)
 	}
-	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	return arguments
 }
 
 // searchBM25ReadArguments binds the read's arguments: the count's (searchBM25CountArguments), and,
@@ -995,14 +1000,14 @@ func searchBM25CountArguments(parameters searchParameters, engine searchEngine) 
 // pgx's simple protocol writes the words into the SQL text, making the query constant for
 // pg_textsearch's ranked scan, and rejects an unused argument, so the name is bound only when the
 // read uses it. Its quoting requires standard_conforming_strings on. It writes []byte as a bytea
-// literal, so the credential and viewer JSON, the last two of the count's, are passed as strings.
+// literal, so the credential and the viewer JSON are passed as strings.
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	arguments := append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25CountArguments(parameters, engine)...)
-	for at := len(arguments) - 2; at < len(arguments); at++ {
-		if encoded, ok := arguments[at].([]byte); ok {
-			arguments[at] = string(encoded)
-		}
+	credential := refs.VisibilityArg(parameters.who)
+	if encoded, ok := credential.([]byte); ok {
+		credential = string(encoded)
 	}
+	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
+		credential, string(access.VisibilityArgument(parameters.viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}

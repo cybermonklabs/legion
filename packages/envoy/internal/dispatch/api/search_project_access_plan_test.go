@@ -148,14 +148,10 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if meaning {
 			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 		}
-		var scan []string
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
-			// What the search's transaction holds once readBM25 has set the read's plan settings
-			// back, and countBM25 the count's work_mem: searchParameters.readScan's, less those.
-			scan = slices.DeleteFunc(parameters.readScan(nil), func(setting string) bool { return setting == searchBM25ReadPlanSettings })
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: arguments, scan: scan}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -181,7 +177,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	}
 	// count is a capped count (countBM25), bound to the read's values, in a transaction that holds
 	// what its search's does when it runs: the read's plan settings set back, and the count's own
-	// work_mem where the search names projects.
+	// settings (searchParameters.countScan).
 	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
 		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {
@@ -191,11 +187,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		var scan []string
-		if p.namesProjects() {
-			scan = []string{searchCountWorkMem}
-		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: scan}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
