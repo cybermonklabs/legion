@@ -61,6 +61,11 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 			"See [x](/issues/a`b) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
 		},
 		{
+			"a backtick in a nested link's address before a later code span",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside DEMO-21.",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
 			"a backtick in an autolink before a link and a code span",
 			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside DEMO-21.",
 			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside [DEMO-21](dispatch://DEMO-21).",

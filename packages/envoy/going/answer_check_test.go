@@ -225,6 +225,74 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 	}
 }
 
+// TestTheCheckRefusesABlockWritingANumberNoReadReturned: the block the server draws beside a reply
+// shows only what its read returned, so a title that writes a number no read of the run returned
+// and the words do not write, such as the 5 of "Top 5 DEMO statuses", is refused with the sentence
+// that names the number and the field (BlockNumber), and the reply asked for again draws the block
+// without it. A title that writes the person's own number, such as the 7 of "closed in the last 7
+// days", an issue key, or a count the read returned stands as written. Either way the block the
+// run reports parses (ParseBlock), so the server draws it.
+func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
+	t.Parallel()
+	const (
+		words  = "Chart the DEMO issues closed in the last 7 days by status."
+		counts = "DEMO has 3 issues in progress and 2 done."
+		clean  = "DEMO issues by status"
+	)
+	chart := func(title string) goingtest.Block {
+		return goingtest.Block{Kind: going.BlockChart, Title: title,
+			Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	}
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	for _, c := range []struct {
+		name, title string
+		// asked is the sentence the run asks again with, and "" where it asks none.
+		asked string
+	}{
+		{"the person's own number", "DEMO issues closed in the last 7 days", ""},
+		{"an issue key", "Children of DEMO-12 by status", ""},
+		{"a count the read returned", "3 DEMO issues in progress", ""},
+		{"a number no read returned", "Top 5 DEMO statuses", fmt.Sprintf(going.BlockNumber, 5, "title")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, read,
+				goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart(c.title)}, Chunk: 5},
+				goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart(clean)}, Chunk: 5})
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(words, stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+				return going.Read{Tables: map[string][]map[string]any{"statuses": {
+					{"status": "in_progress", "count": 3},
+					{"status": "done", "count": 2},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			asked, title := map[int]string{}, c.title
+			if c.asked != "" {
+				asked[2], title = c.asked, clean
+			}
+			requests := model.Requests()
+			if len(requests) != 2+len(asked) {
+				t.Fatalf("model served %d calls, want the read, the reply and %d asks again", len(requests), len(asked))
+			}
+			askedAgain(t, requests, asked)
+			final := stream.reported(t).Final
+			if final == nil || final.Block.Title != title {
+				t.Fatalf("the run reported %+v, want the chart titled %q", final, title)
+			}
+			if _, err := going.ParseBlock(final.Block); err != nil {
+				t.Errorf("the chart the run reported does not parse, so the server draws none: %v", err)
+			}
+		})
+	}
+}
+
 // TestTheShortAnswerBeginsAgainWhereALaterCallGoesBackOnWhatStreamed: the words a model writes as
 // its answer beside a read it calls, such as "Calling read_progress for DEMO.", stream as that
 // call writes them, and the call after the read writes the answer anew, with the read's counts,

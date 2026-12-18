@@ -249,7 +249,9 @@ var blockSpecFields = map[string][]string{
 // ParseBlock holds the block the answer wrote to its kind's schema: a kind of the seven, a spec
 // that is one JSON object naming only that kind's fields, a source among the kind's reads, the
 // fields it draws named, and nothing written where a field holds a name. ErrNoBlock is kind none;
-// any other error is a block that is dropped.
+// any other error is a block that is dropped. A number its title or a label writes is the run's
+// check's to hold, which knows what the run read and what the words write (answerRun.blockNumber):
+// "Children of DEMO-12" and "closed in the last 7 days" parse.
 func ParseBlock(final FinalBlock) (Block, error) {
 	kind := strings.TrimSpace(final.Kind)
 	if kind == "" || kind == BlockNone {
@@ -286,13 +288,7 @@ func ParseBlock(final FinalBlock) (Block, error) {
 	if err := spec.settle(kind); err != nil {
 		return Block{}, err
 	}
-	title := strings.TrimSpace(final.Title)
-	for _, drawn := range []struct{ name, text string }{{"title", title}, {"label", spec.Label}, {"compare_label", spec.CompareLabel}} {
-		if number := standaloneNumber.FindString(drawn.text); number != "" {
-			return Block{}, fmt.Errorf("going: a block holds no number of the model's, and its %s writes %q: every number a block shows is the read's, so write the %s without it", drawn.name, strings.TrimSpace(number), drawn.name)
-		}
-	}
-	return Block{Kind: kind, Title: title, Source: spec.Source, Params: spec.Params, spec: spec}, nil
+	return Block{Kind: kind, Title: strings.TrimSpace(final.Title), Source: spec.Source, Params: spec.Params, spec: spec}, nil
 }
 
 // settle checks the fields kind draws are named, and fills the ones a kind fixes or defaults.
@@ -541,8 +537,3 @@ func fillTimeline(rows []map[string]any) ([]map[string]any, error) {
 	}
 	return drawn, nil
 }
-
-// standaloneNumber matches a number written on its own in text a block draws, such as "42" or
-// "3.5%": a number of the model's, which a block's title and labels may not carry (ParseBlock). A
-// digit inside a word, as in P0 or Q3, is part of a name.
-var standaloneNumber = regexp.MustCompile(`(^|[^\p{L}\p{N}_])[+-]?\p{Nd}[\p{Nd},.]*%?($|[^\p{L}\p{N}_])`)

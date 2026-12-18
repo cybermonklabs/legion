@@ -4,13 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"log/slog"
-
 	"net/http"
-
 	"slices"
-
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -238,7 +234,9 @@ type Request struct {
 // it (beginAgain), so the stream carries the answer the run accepts and never words the model
 // left behind. A service that refuses that request with a 400, or answers it with a reply that
 // does not fit the schema, is asked the same again for prose, whose text frames are the prose
-// itself; the run then has no block, and reports the refusal. But once the check refused a reply
+// itself; the run then has no block, and reports the refusal. Where that refusal came on the run's
+// last model call, no call is left to ask for prose with, and the run ends ANSWER_FAILED, as it
+// does where the service refuses the prose call too. But once the check refused a reply
 // and the run asked the model again, such a 400 or such a reply ends the run as a reply the
 // server's own rules refuse does, with the server's sentence beside no block after a replace frame
 // where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
@@ -305,10 +303,22 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	prose := a.formatRefused.Load()
 	if !prose {
 		result, runErr = run.attempt(answering, call, deadline, calls, filter, true)
+		// Every call the attempt made counts, a structured request refused with a 400 included,
+		// which leaves no step: a prose attempt has what is left of the run's calls.
+		calls -= run.steps.callsMade()
 		again := a.refusedAgain(run, result, runErr)
-		prose = !again && a.refused(run, result, runErr)
+		refusal := !again && a.refused(run, result, runErr)
+		prose = refusal && calls > 0
 		switch {
 		case prose:
+			// The status or the fault alone: the service's own error text, and the detail of a
+			// malformed reply, can echo the question's words.
+			slog.Warn("going: the model service refused this run's structured request, or its reply did not fit, so this run answers in prose",
+				"status", result.Status, "fault", result.Fault)
+		case refusal:
+			// The refusal came on the run's last call, so no call is left to ask for prose
+			// with: the run ends as the attempt ended, ANSWER_FAILED (faultCode), as it ends
+			// where the service refuses the prose call too.
 		case runErr == nil && result.Fault == "":
 			// agentloop accepted the value as an object of finalSchema, every one of which
 			// reads as a Final. Where the check accepted no reply, agentloop returned this one
@@ -346,18 +356,9 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		default:
 			outcome.StructuredOutput = ""
 		}
-		// Every call the attempt made counts, a structured request refused with a 400 included,
-		// which leaves no step: the prose attempt has what is left of the run's calls.
-		calls -= run.steps.callsMade()
 	}
 	if prose {
-		if calls < 1 {
-			// The structured attempt spent every call the run had, so there is none left to
-			// ask for prose with: the run ends as a run past its call bound does.
-			result = agentloop.Result{Fault: agentloop.FaultCalls}
-		} else {
-			result, runErr = run.attempt(answering, call, deadline, calls, filter, false)
-		}
+		result, runErr = run.attempt(answering, call, deadline, calls, filter, false)
 	}
 	// runErr is a callback's error or the context ending. The one callback the calls are given
 	// here is the filter's, whose error is emit's own, which run.send kept: that is the one
@@ -416,14 +417,14 @@ func (a *Answerer) give(run *answerRun, filter *answerFilter, final Final, refus
 }
 
 // refused reports whether a structured attempt's ending is the service refusing the structured
-// request, which the run answers by asking again for prose: a 400, or a reply that does not fit
-// the schema, which says less about the service than a 400 does and so is answered for this run
-// alone. A 400 whose detail names the structured output (structuredOutputRefusal) also sets the
-// process's flag so no later run asks; any other 400 - a context too long, a content filter - is
-// this run's alone. Neither is a refusal once the answer had begun to reach the reader: asked
-// again, the answer would be written twice. Run calls it only for an attempt that did not ask the
-// model again; one that did ends such a reply with the server's own sentence (refusedAgain), which
-// sets the process's flag for the same 400s.
+// request, which the run answers by asking again for prose where a call is left to ask with (Run):
+// a 400, or a reply that does not fit the schema, which says less about the service than a 400
+// does and so is answered for this run alone. A 400 whose detail names the structured output
+// (structuredOutputRefusal) also sets the process's flag so no later run asks; any other 400 - a
+// context too long, a content filter - is this run's alone. Neither is a refusal once the answer
+// had begun to reach the reader: asked again, the answer would be written twice. Run calls it
+// only for an attempt that did not ask the model again; one that did ends such a reply with the
+// server's own sentence (refusedAgain), which sets the process's flag for the same 400s.
 func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error) bool {
 	if runErr != nil || run.readErr != nil {
 		return false
@@ -434,18 +435,12 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 		// whether or not the prose call can be made, since it is the service that refused. The
 		// status alone is logged: the service's own error text can echo the question's words.
 		if a.formatRefusedBy(result.Detail) {
-			slog.Warn("going: the model service refused the structured answer, so this process answers in prose from now on",
-				"status", result.Status)
-		} else {
-			slog.Warn("going: the model service refused this run's structured request for a cause that names no structured output, so this run alone answers in prose",
+			slog.Warn("going: the model service refused the structured answer, so no later run of this process asks for one",
 				"status", result.Status)
 		}
 		return !run.answered()
-	case result.Fault == agentloop.FaultMalformed && !run.answered():
-		// The fault alone: the detail of a malformed reply quotes the model's own words, which
-		// may echo the question's.
-		slog.Warn("going: the model's reply did not fit the structured answer, so this run answers in prose")
-		return true
+	case result.Fault == agentloop.FaultMalformed:
+		return !run.answered()
 	}
 	return false
 }
@@ -678,8 +673,8 @@ type answerRun struct {
 	// and one that ends while it is clear ends it SERVER_BUSY (faultCode). It stays set while
 	// agentloop waits to make a call again after a 429 or another outage status, a wait the reader
 	// is told of on a 429 alone (waiting); agentloop enters that wait only where the run's deadline
-	// lies past the wait's end (its waitable), so the window never ends a run there, and only a stop
-	// does.
+	// lies past the wait's end (its waitable), so the window never ends a run there, and only a
+	// writer that refuses the wait frame does (waiting).
 	callOut atomic.Bool
 	// pacer is the answerer's pacer, AnswererConfig.Pace: nil where the answerer was configured
 	// with none, so no attempt is paced or charged, and drawn the tokens it drew for the HTTP
@@ -697,8 +692,8 @@ type answerRun struct {
 	stop context.CancelFunc
 	// emitErr is the stream writer's failure, the one failure Run hands back to its caller.
 	emitErr error
-	// ending is how the run ended, which its log line names (ended, stopped). Run's own
-	// goroutine reads and writes it.
+	// ending is how the run ended, which its log line names (ended). Run's own goroutine reads
+	// and writes it.
 	ending runEnding
 	// steps is the run's steps as its log line says them.
 	steps answerSteps

@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+
 			"frame carries, flushed as it is written, and the stream ends on %s or %s. Its position is the "+
 			"Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads "+
-			"nothing. Any pod serves it, since the frames are rows: a run past its ends_at that stored no ending is "+
-			"ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
+			"nothing. Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
+			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
 			"reply, such as one whose call the model's capacity could not fit into the time left, ends with the "+
 			"error %s, Dispatch too busy to finish it. Once a comment or an issue message whose text the run gave "+
 			"its model is deleted, every read of the stream gives none of the run's frames and only the error %s, "+

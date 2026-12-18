@@ -257,8 +257,9 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		// run under the answer (going.go). The run has its one ending, which is the one every
 		// reader of it is written, so there is nothing to store and nothing to report.
 	default:
-		// The run holds no terminal frame, so whoever reads it past its ends_at ends it with the
-		// deadline's error, exactly as it ends a run whose pod died.
+		// The run holds no terminal frame, so whoever reads it past its ends_at by
+		// goingRunEndingGrace ends it with the deadline's error, exactly as it ends a run whose pod
+		// died.
 		slog.Warn("dispatch going: the answer's frames could not be stored", "request", request.ID, "error", err)
 	}
 }
@@ -330,12 +331,12 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // record and not the process that took the POST, so the stream of a run this pod never ran is the
 // same stream, and a reader that drops resumes from the frame it holds (Last-Event-ID).
 //
-// A run past its ends_at with no terminal frame stored is ended by this reader, with the
-// deadline's error, and the stream ends on whatever terminal frame that write answers
-// (endGoingRun settles which one). That is how a stream ends when the pod that took the POST is
-// gone: nothing else stores that run's ending until the sweep reaches it (sweepGoingRequests,
-// once a maintenance pass). A run given a post that has since been deleted is written
-// goingWithdrawal's frame and nothing else.
+// A run past its ends_at by goingRunEndingGrace with no terminal frame stored is ended by this
+// reader, with the deadline's error, and the stream ends on whatever terminal frame that write
+// answers (endGoingRun settles which one). That is how a stream ends when the pod that took the
+// POST is gone: nothing else stores that run's ending until the sweep reaches it
+// (sweepGoingRequests, once a maintenance pass). A run given a post that has since been deleted is
+// written goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
 	// is what this route compares the run's author with, and a credential resolves at a cost -

@@ -27,5 +27,15 @@ const (
 	CountsWithoutRead       = countsWithoutRead
 	ChartBeforeRead         = chartBeforeRead
 	ChartWithoutRead        = chartWithoutRead
+	BlockNumber             = blockNumber
 	UncheckedAnswer         = uncheckedAnswer
+)
+
+// The parts of a run's system message (answerRun.systemMessage), so a test holds how a message is
+// composed of them and reads none of their words.
+const ReadRules = readRules
+
+var (
+	AnswerRules = answerRules
+	RosterRule  = rosterRule
 )

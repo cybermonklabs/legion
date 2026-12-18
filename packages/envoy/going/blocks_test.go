@@ -77,9 +77,8 @@ func TestNoBlockIsOfferedWithoutAReadThatFillsIt(t *testing.T) {
 }
 
 // A spec is held to its kind's schema: an unknown kind, a spec that is no object, a field the kind
-// does not take - a number the model wrote among them - a read outside the kind's, a field the
-// kind draws left unnamed, and a number of the model's in the title or a label the block draws are
-// each dropped; kind none is no block.
+// does not take - a number the model wrote among them - a read outside the kind's, and a field the
+// kind draws left unnamed are each dropped; kind none is no block.
 func TestParseBlockDropsWhatDoesNotFitTheKindsSchema(t *testing.T) {
 	if _, err := going.ParseBlock(going.FinalBlock{Kind: going.BlockNone}); !errors.Is(err, going.ErrNoBlock) {
 		t.Errorf("ParseBlock(none) = %v, want ErrNoBlock", err)
@@ -93,11 +92,6 @@ func TestParseBlockDropsWhatDoesNotFitTheKindsSchema(t *testing.T) {
 		"no y":                   {Kind: going.BlockChart, Spec: `{"source":"read_project_activity","params":{},"table":"weeks","x":"week"}`},
 		"a mark no chart draws":  {Kind: going.BlockChart, Spec: `{"source":"read_project_activity","params":{},"table":"weeks","x":"week","y":"events","mark":"pie"}`},
 		"params that is no args": {Kind: going.BlockAgentStatus, Spec: `{"source":"read_roster","params":"all"}`},
-		"a number in the title":  {Kind: going.BlockChart, Title: "Top 5 weeks", Spec: `{"source":"read_project_activity","params":{},"table":"weeks","x":"week","y":"events"}`},
-		"a number in a label": {Kind: going.BlockMetric,
-			Spec: `{"source":"read_delivery","params":{"view":"measures"},"table":"totals","field":"successful_deploys","label":"12 deploys"}`},
-		"a number in a compare label": {Kind: going.BlockMetric,
-			Spec: `{"source":"read_delivery","params":{"view":"measures"},"table":"totals","field":"successful_deploys","compare":"deploys_with_prs","compare_label":"of 9"}`},
 	} {
 		if _, err := going.ParseBlock(block); err == nil || errors.Is(err, going.ErrNoBlock) {
 			t.Errorf("%s: ParseBlock(%+v) = %v, want the block dropped", name, block, err)
@@ -107,6 +101,25 @@ func TestParseBlockDropsWhatDoesNotFitTheKindsSchema(t *testing.T) {
 		Spec: `{"source":"read_project_activity","params":{"project":"DEMO","weeks":4},"table":"weeks","x":"week","y":"events"}`})
 	if err != nil || block.Source != going.ReadProjectActivity || string(block.Params) != `{"project":"DEMO","weeks":4}` {
 		t.Fatalf("ParseBlock(chart) = %+v, %v, want the activity read with its arguments", block, err)
+	}
+}
+
+// TestParseBlockLeavesTheNumbersOfItsWordsToTheCheck: a title that writes an issue key, such as
+// "Children of DEMO-12", or a number the person's words wrote, such as the 7 of "closed in the last
+// 7 days", parses: ParseBlock knows neither the words nor the run's reads, and the check holds such
+// a number to both (TestTheCheckRefusesABlockWritingANumberNoReadReturned).
+func TestParseBlockLeavesTheNumbersOfItsWordsToTheCheck(t *testing.T) {
+	for _, block := range []going.FinalBlock{
+		{Kind: going.BlockChart, Title: "DEMO issues closed in the last 7 days",
+			Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`},
+		{Kind: going.BlockChart, Title: "Children of DEMO-12 by status",
+			Spec: `{"source":"read_progress","params":{"issue":"DEMO-12"},"table":"statuses","x":"status","y":"count"}`},
+		{Kind: going.BlockChart, Title: "DEMO issues by status",
+			Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`},
+	} {
+		if _, err := going.ParseBlock(block); err != nil {
+			t.Errorf("ParseBlock(%q) = %v, want the block parsed", block.Title, err)
+		}
 	}
 }
 

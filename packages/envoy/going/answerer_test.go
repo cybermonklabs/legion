@@ -371,21 +371,22 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 	}
 }
 
-// TestTheSystemMessageNamesOnlyTheToolsTheCallOffers: a run whose caller lets it read nothing, as
-// the going-request route's at this head, is told to call no read tool, and a run that holds the
-// roster is told of the roster: each tool the call's system message names is a tool the call
-// offers.
-func TestTheSystemMessageNamesOnlyTheToolsTheCallOffers(t *testing.T) {
+// TestTheSystemMessageIsComposedOfTheRulesOfTheReadsTheRequestHolds: a run whose caller lets it
+// read nothing, as the going-request route's at this head, is sent answerRules alone, so it is told
+// of no read it is not offered; a run that holds a read is sent readRules after them, and one that
+// holds the roster rosterRule after those. The test holds the composition and reads none of the
+// rules' words.
+func TestTheSystemMessageIsComposedOfTheRulesOfTheReadsTheRequestHolds(t *testing.T) {
 	t.Parallel()
 	noop := func(context.Context, json.RawMessage) (going.Read, error) { return going.Read{}, nil }
-	tools := []string{contracts.GoingSearchTool, going.ReadRoster, going.ReadProgress, going.ReadArchitecture, going.ReadProjectActivity, going.ReadDelivery}
 	for _, c := range []struct {
 		name  string
 		reads map[string]going.ReadFunc
-		named string
+		want  string
 	}{
-		{name: "no read held", named: contracts.GoingSearchTool},
-		{name: "the roster held", reads: map[string]going.ReadFunc{going.ReadRoster: noop}, named: going.ReadRoster},
+		{name: "no read held", want: going.AnswerRules},
+		{name: "a read held", reads: map[string]going.ReadFunc{going.ReadProgress: noop}, want: going.AnswerRules + "\n" + going.ReadRules},
+		{name: "the roster held", reads: map[string]going.ReadFunc{going.ReadRoster: noop}, want: going.AnswerRules + "\n" + going.ReadRules + "\n" + going.RosterRule},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -397,16 +398,8 @@ func TestTheSystemMessageNamesOnlyTheToolsTheCallOffers(t *testing.T) {
 			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			sent := model.Requests()[0]
-			system := sent.Messages[0].Content
-			if !strings.Contains(system, c.named) {
-				t.Errorf("the system message names no %s, which the call offers", c.named)
-			}
-			for _, tool := range tools {
-				offered := slices.ContainsFunc(sent.Tools, func(offered goingtest.Tool) bool { return offered.Name == tool })
-				if strings.Contains(system, tool) && !offered {
-					t.Errorf("the system message names %s, which the call does not offer", tool)
-				}
+			if system := model.Requests()[0].Messages[0].Content; system != c.want {
+				t.Errorf("the system message is not the rules of the reads the request holds, in order:\n%s\nwant\n%s", system, c.want)
 			}
 		})
 	}
@@ -685,6 +678,54 @@ func TestAStructuredCallRefusedWithA400IsOneOfTheRunsCalls(t *testing.T) {
 	stream.ended(t)
 	if got := len(model.Requests()); got != contracts.GoingModelCallMax {
 		t.Fatalf("the model served %d calls, want %d: the refused structured call and the prose attempt's %d", got, contracts.GoingModelCallMax, contracts.GoingModelCallMax-1)
+	}
+}
+
+// TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed: a structured call the service refuses on
+// the run's last model call - with a 400, or with a reply that does not fit the schema - leaves no
+// call to ask for prose with, so the run ends ANSWER_FAILED, as it does where the service refuses
+// the prose call that follows the same refusal one call earlier (the control), and logs no prose
+// answer it never asks for.
+func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
+	search := func(id string) goingtest.Reply {
+		return goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: id, Name: contracts.GoingSearchTool, Arguments: `{"q":"broadcast order"}`}}}
+	}
+	refused := goingtest.Reply{Status: http.StatusBadRequest,
+		Message: "The response was filtered due to the prompt triggering the content management policy."}
+	malformed := goingtest.Reply{Text: "The broadcast order is settled."}
+	for _, c := range []struct {
+		name    string
+		replies []goingtest.Reply
+		// prose says the run's last call asked for prose.
+		prose bool
+	}{
+		{"a 400 on the last call", []goingtest.Reply{search("call_1"), search("call_2"), search("call_3"), refused}, false},
+		{"a reply that does not fit on the last call", []goingtest.Reply{search("call_1"), search("call_2"), search("call_3"), malformed}, false},
+		{"a 400 one call earlier, then on the prose call", []goingtest.Reply{search("call_1"), search("call_2"), refused, refused}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
+				t.Errorf("error code = %s, want %s: the service refused the run's last call", got, contracts.GoingErrorAnswerFailed)
+			}
+			requests := model.Requests()
+			if len(requests) != contracts.GoingModelCallMax {
+				t.Fatalf("the model served %d calls, want %d", len(requests), contracts.GoingModelCallMax)
+			}
+			if structured := requests[len(requests)-1].Structured(); structured == c.prose {
+				t.Errorf("the last call asked for a structured reply: %v, want %v", structured, !c.prose)
+			}
+			if inProse := strings.Contains(logged.String(), "in prose"); inProse != c.prose {
+				t.Errorf("the log says the run answers in prose: %v, want %v:\n%s", inProse, c.prose, logged.String())
+			}
+		})
 	}
 }
 

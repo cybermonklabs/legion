@@ -4,9 +4,11 @@ body: |-
   `agentloop`. Its stream gains the `replace` frame, which voids what streamed of an answer the
   server refused before the answer it accepts, and the `wait` frame, while a model call waits out a
   429 the model service answered; and the error `SERVER_BUSY`, where the run's window ends with no
-  model call waiting on its reply, beside `ANSWER_DID_NOT_ARRIVE`, where one does. The window stays
-  30 seconds. A run makes at most four model calls, a structured request the service refused with a
-  400 among them. The fault logs name the model service's status, and no longer its own error text.
+  model call waiting on its reply, beside `ANSWER_DID_NOT_ARRIVE`, where one does. A `text` frame
+  can now carry one link, a time, such as `[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`, its
+  words escaped. The window stays 30 seconds. A run makes at most four model calls, a structured
+  request the service refused with a 400 among them. The fault logs name the model service's
+  status alone, where they named its status and its error code.
 time: 2026-12-18T07:28:50Z
 custom:
     Issue: pr10240

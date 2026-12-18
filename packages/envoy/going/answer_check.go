@@ -87,24 +87,29 @@ import (
 //     (noAnswerAfterNamedRows);
 //   - the words name a chart, a table or a kind of block that draws counts (checkedKinds), and
 //     the answer writes a whole number (answerNumbers) that is none of the counts and totals the
-//     reads the run made returned and none of the numbers the words write
-//     (givesAnUnreturnedNumber), whatever block the reply draws or does not draw: a number no read
-//     returned, or one the model worked out from them, such as a difference of two counts, which
-//     the reader would take for Dispatch's. A number inside an issue key, a date or a time, or a
-//     day or a year written beside a month's name, is no such number, nor is one the words write
-//     on their own, such as the 7 of "closed in the last 7 days", which the reader wrote;
+//     reads the run made returned and none of the numbers the words write (unreturnedNumber),
+//     whatever block the reply draws or does not draw: a number no read returned, or one the model
+//     worked out from them, such as a difference of two counts, which the reader would take for
+//     Dispatch's. A number inside an issue key, a date or a time, or a day or a year written beside
+//     a month's name, is no such number, nor is one the words write on their own, such as the 7 of
+//     "closed in the last 7 days", which the reader wrote;
+//   - the server draws the block the reply writes (drawnBlock), and its title or a label it shows
+//     writes such a number, such as the 5 of "Top 5 statuses" (blockNumber): the block shows only
+//     what its read returned, and the reader would take that number for the read's;
 //   - the words name a chart or a table (chartKinds), the server draws no block beside the reply
 //     (no block, a block whose spec does not parse, one of a kind the words do not name, one
 //     filled by a read the request does not hold, or one the read the run made cannot fill:
 //     Block.Fill), and the answer names a chart, a graph, a plot or a table (ChartTerms), which
 //     the reader would look for beside it.
 //
-// The last two hold a reply the others pass, numbers first (unbacked). Where the request holds a
-// read that fills a kind of block among checkedKinds the words name (heldSources) and the run can
-// still make a read, the sentence names those reads and asks the model to call one and answer
-// with the counts it holds (countsBeforeRead, chartBeforeRead); otherwise it asks for the answer
-// without a number that no read returned and without naming a chart or a table
-// (countsWithoutRead, chartWithoutRead).
+// The last three hold a reply the others pass, numbers first (unbacked), and one sentence says
+// each of them that refuses it. Where the request holds a read that fills a kind of block among
+// checkedKinds the words name (heldSources) and the run can still make a read, the answer's
+// sentence names those reads and asks the model to call one and answer with the counts it holds
+// (countsBeforeRead, chartBeforeRead); otherwise it asks for the answer without a number that no
+// read returned and without naming a chart or a table (countsWithoutRead, chartWithoutRead). The
+// block's sentence names the number and where the block writes it, and asks for the block without
+// it (blockNumber).
 //
 // A reply is held to one rule more unless a rule above refuses it for its answer of no answer
 // (noAnswerAfterKindRows): where the words name a chart, a table or a kind of block that draws
@@ -159,17 +164,29 @@ func (r *answerRun) check(value json.RawMessage, last bool) error {
 		rows = r.noAnswerAfterKindRows(final.Answer)
 	}
 	r.noAnswerInvited = invitesNoAnswer(rows) || invitesNoAnswer(first)
+	return besides(first, rows)
+}
+
+// besides is refusal and also as one refusal, as check asks again with every refusal of a reply in
+// one sentence: refusal's sentence, then also's. A refusal that has the call that answers it call
+// a read (agentloop.CallOneOf) stays one, and the two invite the answer of no answer where either
+// does (invitesNoAnswer). Either alone where the other is nil.
+func besides(refusal, also error) error {
 	switch {
-	case rows == nil:
-		return first
-	case first == nil:
-		return rows
+	case also == nil:
+		return refusal
+	case refusal == nil:
+		return also
 	}
-	sentence := first.Error() + " " + rows.Error()
-	if one, reads := errors.AsType[agentloop.CallOneOf](first); reads {
-		return agentloop.CallOneOf{Sentence: sentence, Tools: one.Tools}
+	sentence := refusal.Error() + " " + also.Error()
+	joined := errors.New(sentence)
+	if one, reads := errors.AsType[agentloop.CallOneOf](refusal); reads {
+		joined = agentloop.CallOneOf{Sentence: sentence, Tools: one.Tools}
 	}
-	return errors.New(sentence)
+	if invitesNoAnswer(refusal) || invitesNoAnswer(also) {
+		return invitation{joined}
+	}
+	return joined
 }
 
 // firstRules is check's rules but its last (noAnswerAfterKindRows): the refusal of the first of
@@ -190,7 +207,7 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 				return refusal, true
 			}
 		}
-		return r.unbacked(final.Answer, false, last), false
+		return r.unbacked(final.Answer, nil, last), false
 	}
 	if !read {
 		_, held := r.request.Reads[block.Source]
@@ -207,13 +224,13 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 		}
 		// The server fills the block from a read the request holds, and draws none from one it
 		// does not.
-		return r.unbacked(final.Answer, held, last), false
+		return r.unbacked(final.Answer, shown(block, held), last), false
 	}
 	_, unfilled := block.Fill(made.answer)
 	lacksCount := slices.Contains(countedKinds, block.Kind) && len(made.counts) > 0 && !givesACount(final.Answer, made.counts)
 	switch {
 	case !noAnswer && !lacksCount:
-		return r.unbacked(final.Answer, unfilled == nil, last), false
+		return r.unbacked(final.Answer, shown(block, unfilled == nil), last), false
 	case unfilled != nil:
 		why, tables := strings.TrimPrefix(unfilled.Error(), "going: "), readTables(made.answer)
 		if noAnswer {
@@ -226,10 +243,10 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 	return refuse(noCountBesideRead, source.tool, source.arguments), false
 }
 
-// blockRead is the block a reply writes and the read that would fill it, as firstRules and draws
-// read them: the block its spec parses to (ParseBlock), the source of its read, and the read the
-// run made of that source (made), where read reports that the run made one. ok reports that the
-// spec parses and the words name the block's kind; where it does not, the rest is unset.
+// blockRead is the block a reply writes and the read that would fill it, as firstRules and
+// drawnBlock read them: the block its spec parses to (ParseBlock), the source of its read, and the
+// read the run made of that source (made), where read reports that the run made one. ok reports
+// that the spec parses and the words name the block's kind; where it does not, the rest is unset.
 func (r *answerRun) blockRead(final FinalBlock) (block Block, source readSource, made madeRead, read, ok bool) {
 	block, err := ParseBlock(final)
 	if err != nil || !slices.Contains(r.named, block.Kind) {
@@ -528,38 +545,61 @@ func (r *answerRun) madeOneOf(tools []string) bool {
 // unbacked is check's refusal of a reply the other rules pass, for what no read or block of the run
 // backs: where the words name a chart, a table or a kind of block that draws counts
 // (checkedKinds), an answer that writes a whole number that no read the run made returned and the
-// words do not write (givesAnUnreturnedNumber); and where they name a chart or a table
-// (chartKinds) and the server draws no block beside the reply, as drawn says, an answer that names
-// one (ChartTerms). The sentence names the reads the request holds that fill a kind of block among
-// checkedKinds the words name and asks for one, where the run can still make a read (readLeft:
-// countsBeforeRead, chartBeforeRead), and otherwise asks for the answer without such a number and
-// without naming a chart or a table (countsWithoutRead, chartWithoutRead); nil where neither
-// holds. Run holds the attempt's last reply to it too where agentloop returned that reply
-// without the check (lastRules).
-func (r *answerRun) unbacked(answer string, drawn, last bool) error {
-	counts := r.names(checkedKinds) && r.givesAnUnreturnedNumber(answer)
-	chart := !drawn && r.names(chartKinds) && ChartTerms.MatchString(answer)
+// words do not write (unreturnedNumber); where they name a chart or a table (chartKinds) and the
+// server draws no block beside the reply (drawn is nil), an answer that names one (ChartTerms);
+// and a block the server draws (drawn) that writes such a number where it shows its words
+// (blockNumber). The answer's sentence names the reads the request holds that fill a kind of block
+// among checkedKinds the words name and asks for one, where the run can still make a read
+// (readLeft: countsBeforeRead, chartBeforeRead), and otherwise asks for the answer without such a
+// number and without naming a chart or a table (countsWithoutRead, chartWithoutRead); the block's
+// sentence follows it (besides). nil where none holds. Run holds the attempt's last reply to it
+// too where agentloop returned that reply without the check (lastRules).
+func (r *answerRun) unbacked(answer string, drawn *Block, last bool) error {
+	_, unreturned := r.unreturnedNumber(answer)
+	counts := unreturned && r.names(checkedKinds)
+	chart := drawn == nil && r.names(chartKinds) && ChartTerms.MatchString(answer)
+	block := r.blockNumber(drawn)
 	if !counts && !chart {
-		return nil
+		return block
 	}
 	sources := r.heldSources(true)
 	readable := len(sources) > 0 && r.readLeft(last)
 	switch {
 	case counts && readable:
-		return r.askRead(sources, countsBeforeRead, strings.Join(sources, " or "))
+		return besides(r.askRead(sources, countsBeforeRead, strings.Join(sources, " or ")), block)
 	case counts:
-		return refuse(countsWithoutRead)
+		return besides(refuse(countsWithoutRead), block)
 	case readable:
 		return r.askRead(sources, chartBeforeRead, strings.Join(sources, " or "))
 	}
 	return refuse(chartWithoutRead)
 }
 
+// blockNumber is unbacked's refusal of the block the server draws beside a reply (drawn) where
+// its title, or a label it shows beside its figures, writes a whole number on its own that no read
+// the run made returned and the words do not write (unreturnedNumber), such as the 5 of "Top 5
+// statuses": the block shows only what its read returned, and the reader would take that number
+// for the read's. A number inside an issue key, such as the 12 of "Children of DEMO-12", or a date,
+// and one the words write, such as the 7 of "closed in the last 7 days", is no such number. The
+// sentence names the number and where the block writes it, and asks for the block without it
+// (blockNumber). nil where drawn is nil or writes no such number.
+func (r *answerRun) blockNumber(drawn *Block) error {
+	if drawn == nil {
+		return nil
+	}
+	for _, shows := range []struct{ field, text string }{{"title", drawn.Title}, {"label", drawn.spec.Label}, {"compare_label", drawn.spec.CompareLabel}} {
+		if number, found := r.unreturnedNumber(shows.text); found {
+			return refuse(blockNumber, number, shows.field)
+		}
+	}
+	return nil
+}
+
 // lastRules is the server's own rules of the structured attempt's last reply, which Run holds it
 // to where agentloop returned it without calling the check: the reply to the run's one ask
 // again, or another reply the run had no model call left to ask again for
 // (agentloop.Request.Check). They are the number and chart rule (unbacked), with the block the
-// reply writes drawn or not as the server would draw it (draws), and the no-answer rule
+// reply writes drawn or not as the server would draw it (drawnBlock), and the no-answer rule
 // (noAnswerAfterKindRows), which holds the reply only where the sentence the run asked again with
 // invites no answer of no answer (noAnswerInvited): a sentence that asks the model, where what it
 // names holds none, to say so, asked for the answer of no answer it may give, so a reply that
@@ -568,27 +608,35 @@ func (r *answerRun) unbacked(answer string, drawn, last bool) error {
 // gives the reader the server's own sentence in the reply's place (uncheckedAnswer). nil where
 // the rules pass the reply, which then stands.
 func (r *answerRun) lastRules(final Final) error {
-	if refusal := r.unbacked(final.Answer, r.draws(final.Block), true); refusal != nil || r.noAnswerInvited {
+	if refusal := r.unbacked(final.Answer, r.drawnBlock(final.Block), true); refusal != nil || r.noAnswerInvited {
 		return refusal
 	}
 	return r.noAnswerAfterKindRows(final.Answer)
 }
 
-// draws reports whether the server draws the block a reply writes, as firstRules tells unbacked
-// of the reply it reads: the block's spec parses (ParseBlock), the words name its kind, and its
-// read is one the run made, whose answer fills it (Block.Fill), or one the run did not make and
-// the request holds, which the server makes to fill it.
-func (r *answerRun) draws(final FinalBlock) bool {
+// drawnBlock is the block the server draws beside a reply, as firstRules tells unbacked of the
+// reply it reads: the block's spec parses (ParseBlock), the words name its kind, and its read is
+// one the run made, whose answer fills it (Block.Fill), or one the run did not make and the request
+// holds, which the server makes to fill it. nil where the server draws none.
+func (r *answerRun) drawnBlock(final FinalBlock) *Block {
 	block, _, made, read, ok := r.blockRead(final)
 	if !ok {
-		return false
+		return nil
 	}
 	if !read {
 		_, held := r.request.Reads[block.Source]
-		return held
+		return shown(block, held)
 	}
 	_, unfilled := block.Fill(made.answer)
-	return unfilled == nil
+	return shown(block, unfilled == nil)
+}
+
+// shown is block where the server draws it (drawnBlock), and nil where it draws none.
+func shown(block Block, drawn bool) *Block {
+	if !drawn {
+		return nil
+	}
+	return &block
 }
 
 // names reports whether the words name a kind of block among kinds.
@@ -596,12 +644,13 @@ func (r *answerRun) names(kinds []string) bool {
 	return slices.ContainsFunc(r.named, func(kind string) bool { return slices.Contains(kinds, kind) })
 }
 
-// givesAnUnreturnedNumber reports whether text writes a whole number on its own (answerNumbers)
-// that is none of the counts and totals the reads the run made returned (madeRead.counts) and
-// none of the numbers the words write on their own (asked): a number no read returned, or one
-// worked out from those, such as a difference of two counts. A number the words write, such as
-// the 7 of "closed in the last 7 days", is the reader's own, which the answer may repeat.
-func (r *answerRun) givesAnUnreturnedNumber(text string) bool {
+// unreturnedNumber is the first whole number text writes on its own (answerNumbers) that is none
+// of the counts and totals the reads the run made returned (madeRead.counts) and none of the
+// numbers the words write on their own (asked), and false where it writes none: a number no read
+// returned, or one worked out from those, such as a difference of two counts. A number the words
+// write, such as the 7 of "closed in the last 7 days", is the reader's own, which the answer may
+// repeat.
+func (r *answerRun) unreturnedNumber(text string) (int64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	returned := func(number int64) bool {
@@ -614,10 +663,10 @@ func (r *answerRun) givesAnUnreturnedNumber(text string) bool {
 	}
 	for number := range answerNumbers(text) {
 		if !slices.Contains(r.asked, number) && !returned(number) {
-			return true
+			return number, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // heldSources is each read the request holds that fills a kind of block the words name, in the
