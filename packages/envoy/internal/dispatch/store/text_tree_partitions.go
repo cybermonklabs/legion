@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -105,39 +106,30 @@ func TextTreePartitions(ctx context.Context, q Queryer) ([]TextTreePartition, er
 	if err != nil {
 		return nil, fmt.Errorf("read the partitions of text_trees: %w", err)
 	}
-	var partitions []TextTreePartition
-	var bounds []string
-	for rows.Next() {
+	partitions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (TextTreePartition, error) {
 		var p TextTreePartition
 		var bound string
-		if err := rows.Scan(&p.Name, &bound, &p.DetachPending); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the partitions of text_trees: %w", err)
+		if err := row.Scan(&p.Name, &bound, &p.DetachPending); err != nil {
+			return p, err
 		}
-		partitions = append(partitions, p)
-		bounds = append(bounds, bound)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the partitions of text_trees: %w", err)
-	}
-	for index, bound := range bounds {
 		from, to, err := parseTextTreePartitionBound(bound)
 		if err != nil {
-			return nil, fmt.Errorf("partition %s: %w", partitions[index].Name, err)
+			return p, fmt.Errorf("partition %s: %w", p.Name, err)
 		}
-		partitions[index].From, partitions[index].To = from, to
-	}
-	slices.SortFunc(partitions, func(a, b TextTreePartition) int {
-		switch {
-		case a.From == nil && b.From == nil:
-			return cmp.Compare(a.Name, b.Name)
-		case a.From == nil:
-			return -1
-		case b.From == nil:
-			return 1
-		}
-		return cmp.Compare(*a.From, *b.From)
+		p.From, p.To = from, to
+		return p, nil
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of text_trees: %w", err)
+	}
+	// The legacy partition's MINVALUE is below every version, and no second partition can share it.
+	lower := func(p TextTreePartition) int {
+		if p.From == nil {
+			return math.MinInt
+		}
+		return *p.From
+	}
+	slices.SortFunc(partitions, func(a, b TextTreePartition) int { return cmp.Compare(lower(a), lower(b)) })
 	return partitions, nil
 }
 
@@ -153,8 +145,7 @@ func IsNoTextTreePartition(err error) bool {
 // ensure held back by another ensure or by a retention's detach, which the boot tries again, or a
 // guarded drop held back by a reader of its table, which retention skips.
 func IsLockTimeout(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+	return isLockNotAvailable(err)
 }
 
 // NewestTextTreeVersions is the two newest display-tree versions text_trees holds a row of, newest
@@ -214,7 +205,7 @@ func newestTextTreeVersionsQuery(partitions []TextTreePartition) string {
 }
 
 // ensuredVersions is the set of display-tree versions one database is known to have a partition of
-// text_trees for (Pool.textTreeVersions).
+// text_trees for (Pool.textTreeVersions, which makes it).
 type ensuredVersions struct {
 	mu       sync.Mutex
 	versions map[int]struct{}
@@ -230,9 +221,6 @@ func (e *ensuredVersions) holds(version int) bool {
 func (e *ensuredVersions) add(version int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.versions == nil {
-		e.versions = map[int]struct{}{}
-	}
 	e.versions[version] = struct{}{}
 }
 
@@ -296,7 +284,7 @@ func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 			return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
 		}
 	}
-	return fmt.Errorf("make the partition of display tree version %d: a standalone table %s still holds its name after it was dropped twice", version, name)
+	return fmt.Errorf("make the partition of display tree version %d: a standalone table %s still holds its name after three tries, each dropping it", version, name)
 }
 
 // ensureTextTreePartitionInTx is one try of EnsureTextTreePartition: errTextTreeNameHeld where a
@@ -360,7 +348,6 @@ var errTextTreeAttached = errors.New("the table is attached to text_trees")
 // or not, or is gone already; false and the 55P03 error where the lock wait ended, which retention
 // skips and an ensure answers.
 func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) (bool, error) {
-	dropped := false
 	table := pgx.Identifier{"public", name}.Sanitize()
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeDropLockTimeout.Milliseconds())); err != nil {
@@ -379,15 +366,12 @@ func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) 
 		if attached {
 			return errTextTreeAttached
 		}
-		if _, err := tx.Exec(ctx, `drop table `+table); err != nil {
-			return err
-		}
-		dropped = true
-		return nil
+		_, err := tx.Exec(ctx, `drop table `+table)
+		return err
 	})
 	switch {
 	case err == nil:
-		return dropped, nil
+		return true, nil
 	case errors.Is(err, errTextTreeAttached), isUndefinedTable(err):
 		return false, nil
 	default:
@@ -465,27 +449,27 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("read the standalone text_trees tables: %w", err)
 	}
-	type standalone struct {
-		name    string
-		version int
-	}
-	var below []standalone
-	for _, name := range names {
+	// version is the version a table's name carries - math.MinInt for the legacy table, which goes
+	// first and is below every bound - or false for a version number the name does not hold.
+	version := func(name string) (int, bool) {
 		if name == "text_trees_legacy" {
-			below = append(below, standalone{name: name, version: -1})
-			continue
+			return math.MinInt, true
 		}
-		version, err := strconv.Atoi(strings.TrimPrefix(name, "text_trees_v"))
-		if err == nil && version < bound {
-			below = append(below, standalone{name: name, version: version})
+		v, err := strconv.Atoi(strings.TrimPrefix(name, "text_trees_v"))
+		return v, err == nil
+	}
+	below := make([]string, 0, len(names))
+	for _, name := range names {
+		if v, ok := version(name); ok && v < bound {
+			below = append(below, name)
 		}
 	}
-	slices.SortFunc(below, func(a, b standalone) int { return cmp.Compare(a.version, b.version) })
-	ordered := make([]string, 0, len(below))
-	for _, s := range below {
-		ordered = append(ordered, s.name)
-	}
-	return ordered, nil
+	slices.SortFunc(below, func(a, b string) int {
+		va, _ := version(a)
+		vb, _ := version(b)
+		return cmp.Compare(va, vb)
+	})
+	return below, nil
 }
 
 // DropTextTreePartitionsBelow drops every partition of text_trees whose upper bound is at or below
