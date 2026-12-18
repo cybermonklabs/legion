@@ -154,10 +154,8 @@ var keyFills = []keyFill{
 			`t.project_key is null and t.owner is null`),
 		Census: `select count(*) from public.outbox_role_copy_expiries t
 			left join public.events e on e.id = t.event_id
-			left join public.issues i on i.key = e.issue_key
-			where num_nonnulls(t.project_key, t.owner) <> 1
-				or (e.project_key is not null and t.project_key is distinct from e.project_key)
-				or (e.issue_key is not null and t.project_key is distinct from i.project_key)`,
+			` + eventParents + `
+			where ` + eventSubjectMismatch("t.project_key", "t.owner"),
 	},
 	{
 		Table: "project_access_changes",
@@ -248,22 +246,31 @@ var eventsFill = `
 		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
 		'{}'::text[]`
 
-// eventsCensus counts each event whose subject is not one project or one owner, and each whose
-// project is not the one its own owner columns give: its project_key, its issue's project, or its
-// project document's, and the deployment for the events of no owner that name no project. An event
-// of a session, a message or a conversation file is counted only where it holds neither: a session's
-// project is recorded when it first proves itself (api.recordSessionProject), which can be after the
-// session's first events, and an event keeps the owner it was written with.
-const eventsCensus = `select count(*) from public.events t
-			left join public.issues i on i.key = t.issue_key
-			left join public.artifacts a on a.id = t.artifact_id
-			where num_nonnulls(t.subject_project, t.subject_owner) <> 1
-				or (t.project_key is not null and t.subject_project is distinct from t.project_key)
-				or (t.issue_key is not null and t.subject_project is distinct from i.project_key)
-				or (a.project_key is not null and t.subject_project is distinct from a.project_key)
-				or (num_nonnulls(t.project_key, t.issue_key, t.artifact_id) = 0
-					and t.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
-					and t.subject_owner is distinct from 'deployment')`
+// eventSubjectMismatch is the census's rule for a row keyed by the subject of an event e, its key in
+// the column project and its owner in owner, over e's parents as eventParents joins them: the row is
+// counted where it holds not exactly one of the two, or where its project is not the one e's own
+// owner columns give: e's project_key, its issue's project, or its project document's, and the
+// deployment for the events of no owner that name no project. A row keyed through a session, a
+// message or a conversation file is counted only where it holds neither: a session's project is
+// recorded when it first proves itself (api.recordSessionProject), which can be after the session's
+// first events, and an event keeps the owner it was written with.
+func eventSubjectMismatch(project, owner string) string {
+	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
+				or (e.project_key is not null and ` + project + ` is distinct from e.project_key)
+				or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
+				or (a.project_key is not null and ` + project + ` is distinct from a.project_key)
+				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
+					and ` + owner + ` is distinct from 'deployment')`
+}
+
+// eventParents joins the issue i and the document a of an event e, which eventSubjectMismatch reads.
+const eventParents = `left join public.issues i on i.key = e.issue_key
+			left join public.artifacts a on a.id = e.artifact_id`
+
+var eventsCensus = `select count(*) from public.events e
+			` + eventParents + `
+			where ` + eventSubjectMismatch("e.subject_project", "e.subject_owner")
 
 // keyedFromIssue is the fill and the census of a table whose project_key is the project of the
 // issue its issueColumn names, and, where targetColumn is not empty, whose target_project_key is
