@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -36,13 +37,14 @@ const expiryPassRole = "expiry-pass-held"
 // that context is what the rows test. Every call after the held one goes through.
 //
 // The call's context carries a deadline when the gate sits inside a bound - New puts
-// boundedKeptLanes, probeTimeout, in front of a gate on Deps.KeptLanes - and that deadline counts
-// from the moment the gate is reached, not from the moment the row cuts or freezes the proxy. A
-// held call that deadline ends before the gate opens ended on a healthy connection, before the row
-// acted, and the row would then pass by another path than the call it names. So the gate records
-// such an end (outlived), and the row fails on it: once its own bound was met (requireHeld) and,
-// whatever failed first, as the test ends. An end by cancellation is the product's own - the pass's
-// watcher ending the pass at a connection event - and is not recorded.
+// boundedKeptLanes and boundedKeptExpiryNotices, probeTimeout, in front of a gate on
+// Deps.KeptLanes or Deps.KeptExpiryNotices - and that deadline counts from the moment the gate is
+// reached, not from the moment the row cuts or freezes the proxy. A held call that deadline ends
+// before the gate opens ended on a healthy connection, before the row acted, and the row would
+// then pass by another path than the call it names. So the gate records such an end (outlived),
+// and the row fails on it: once its own bound was met (requireHeld) and, whatever failed first, as
+// the test ends. An end by cancellation is the product's own - the pass's watcher ending the pass
+// at a connection event - and is not recorded.
 type passGate struct {
 	// due counts down the calls the gate lets through; the call that brings it to zero is the one
 	// held. It stays below zero before the gate is armed and after the held call.
@@ -111,8 +113,8 @@ func (g *passGate) requireHeld(t *testing.T) {
 	}
 }
 
-// gatedLanes is the kept-lane reader a process reads its kept lanes and the expiry notices through
-// (Deps.KeptLanes), with a gate in front of its stored-message reads of one subject.
+// gatedLanes is the kept-lane reader a process reads its kept lanes through (Deps.KeptLanes), with
+// a gate in front of its stored-message reads of one subject.
 type gatedLanes struct {
 	KeptLaneReader
 	subject string
@@ -127,6 +129,36 @@ func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq u
 		}
 	}
 	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+}
+
+// gatedNotices is the reader a process reads the expiry notices through (Deps.KeptExpiryNotices),
+// with a gate in front of its reads.
+type gatedNotices struct {
+	KeptExpiryNoticeReader
+	gate *passGate
+}
+
+func (g gatedNotices) Next(ctx context.Context, sequence uint64) (_ envoybus.KeptExpiryEvent, err error) {
+	if g.gate.takes() {
+		defer func() { g.gate.ended <- err }()
+		if err := g.gate.wait(ctx); err != nil {
+			return envoybus.KeptExpiryEvent{}, err
+		}
+	}
+	return g.KeptExpiryNoticeReader.Next(ctx, sequence)
+}
+
+// storedNotices is the reader the rows' held process reads the expiry notices through: the one
+// envoybus.ConnectKeptExpiries makes (bus.KeptExpiryReader), here on the row's own window clock,
+// with each stored message converted to the public event field by field.
+type storedNotices struct{ reader *bus.KeptExpiryReader }
+
+func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
+	stored, err := n.reader.Next(ctx, sequence)
+	if err != nil {
+		return envoybus.KeptExpiryEvent{}, err
+	}
+	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, nil
 }
 
 // gatedClaims is the role bucket a process reads a role's claim from (Deps.RoleClaims), with a gate
@@ -181,7 +213,7 @@ func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envel
 
 // expiryPassCall is one NATS call of the expiry pass (passKeptExpiries) that a row holds at a gate.
 // gateOn puts the gate in front of that call in the Deps of the process under test, whose readers
-// and publisher the row has set to that process's own client; skip is how many calls of the same
+// and publisher the row has set to that process's own clients; skip is how many calls of the same
 // kind the gate lets through once armed, before the one it holds. recorded says the call is the
 // keep's (keepExpiredCopiesAgain), which comes once the notice is recorded, so the row checks, when
 // the call is held, that the notice's expiry is recorded and still owed its keep.
@@ -192,6 +224,7 @@ type expiryPassCall struct {
 	recorded bool
 	keep     bool // the gate holds an asynchronous send, not a read with its own context
 	stored   bool // wait for this read to reach the bus's confirmed flush before moving the clock
+	notices  bool // the held read goes out on the notice reader's connection, not the client's
 }
 
 // expiryPassCalls is each NATS call of the expiry pass, in the order the pass makes them. The gate
@@ -202,9 +235,10 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of the expiry notices",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: keptExpiryNotices, gate: gate}
+			deps.KeptExpiryNotices = gatedNotices{KeptExpiryNoticeReader: deps.KeptExpiryNotices, gate: gate}
 		},
-		stored: true,
+		stored:  true,
+		notices: true,
 	},
 	{
 		// The notice's record reads the copy it names first (recordKeptExpiry, noticedCopy), and
@@ -236,19 +270,32 @@ var expiryPassCalls = []expiryPassCall{
 }
 
 // expiryPassRow is two processes on one database, each with a NATS client of its own: held, whose
-// client reaches the server through proxy and whose expiry pass is held at gate, and working,
-// which reaches the server directly. recorder is the default logger both write to.
+// client and notice reader reach the server through proxy and whose expiry pass is held at gate,
+// and working, which reaches the server directly. recorder is the default logger both write to.
+// window is the clock of held's client's windows and flushes, and noticeWindow the clock of its
+// notice reader's flushes, on the same fake, so a row tells the reader's flush from the client's.
 type expiryPassRow struct {
-	proxy    *testnats.Proxy
-	database *store.Store
-	counter  *sendCounter
-	recorder *logtest.Recorder
-	gate     *passGate
-	held     *process
-	client   *bus.Client
-	working  *process
-	probes   atomic.Int64
-	window   *probeClock
+	proxy        *testnats.Proxy
+	database     *store.Store
+	counter      *sendCounter
+	recorder     *logtest.Recorder
+	gate         *passGate
+	held         *process
+	client       *bus.Client
+	notices      *bus.Client
+	working      *process
+	probes       atomic.Int64
+	window       *probeClock
+	noticeWindow *probeClock
+}
+
+// readWindow is the clock of the flush of call's held read: noticeWindow for the read of the
+// notices, window for every other.
+func (r *expiryPassRow) readWindow(call expiryPassCall) *probeClock {
+	if call.notices {
+		return r.noticeWindow
+	}
+	return r.window
 }
 
 // startExpiryPassRow installs the row's recorder as the default logger, starts the row's two
@@ -257,8 +304,10 @@ type expiryPassRow struct {
 // role's kept lane; the expiry notice of that copy is stored as a listener's walk stores it at the
 // end of the copy's hour; and an event written through held wakes it to scan and then make its
 // expiry pass, which reads the notice, records it and keeps the copy again. held reads the kept
-// lanes, the notices and the role and session buckets through its own client, as cmd/dispatch
-// wires them, so what the proxy does reaches every NATS call of the pass.
+// lanes and the role and session buckets through its own client, as cmd/dispatch wires them, and
+// the notices through a reader with a connection of its own, as cmd/dispatch's
+// envoybus.ConnectKeptExpiries makes it, so what the proxy does reaches every NATS call of the
+// pass.
 func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *clocktest.Fake, silent bool) *expiryPassRow {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -271,11 +320,22 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		windows = clocktest.New(time.Time{})
 	}
 	row.window = &probeClock{Clock: windows, fake: windows}
+	row.noticeWindow = &probeClock{Clock: windows, fake: windows}
 	seedIssue(t, row.database, "T-1", nil)
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
 		holders := roles.NewBuckets(client, roles.Windows{})
 		deps.RoleClaims, deps.Sessions, deps.KeptLanes = holders, holders, client
+		notices, err := bus.ConnectKeptExpiryReader([]string{row.proxy.URL()}, bus.WithName(name+"-notices"),
+			bus.WithWindowClock(row.noticeWindow), bus.WithStartCheck(func(client *bus.Client) error {
+				row.notices = client
+				return nil
+			}))
+		if err != nil {
+			t.Fatalf("connect %s's notice reader: %v", name, err)
+		}
+		t.Cleanup(notices.Close)
+		deps.KeptExpiryNotices = storedNotices{reader: notices}
 		call.gateOn(deps, row.gate)
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
@@ -317,7 +377,9 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 
 // After a cut inside any of the expiry pass's four NATS calls, the holder releases at
 // natsLossGrace and the other process alone publishes what was written after the cut. The three
-// rows that hold a read also check that it ends on cancellation or reconnect, not its deadline.
+// rows that hold a read also check that it ends on cancellation or reconnect, not its deadline:
+// the gate opens once both of held's connections, its client's and its notice reader's, have seen
+// the cut.
 //
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
@@ -328,6 +390,7 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 			row.proxy.Cut()
 			graceEnd := fake.Now().Add(natsLossGrace)
 			waitFor(t, "the cut process's client reporting itself disconnected", func() bool { return !row.client.Connected() })
+			waitFor(t, "the cut process's notice reader reporting itself disconnected", func() bool { return !row.notices.Connected() })
 			row.gate.release()
 			if !call.keep {
 				err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
@@ -355,7 +418,9 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 
 // A silence inside any of the expiry pass's four NATS calls has no connection event. The watcher
 // starts a probe at probeTimeout, and the failed flush ends the pass so the other holder can
-// publish. The silent holder must probe again before it can take back the free hold.
+// publish. The silent holder must probe again before it can take back the free hold. A held read
+// is seen in its confirmed flush on the clock of the connection it went out on (readWindow), and
+// the probe's flush on the client's.
 //
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t *testing.T) {
@@ -375,7 +440,7 @@ func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t
 				row.requireStillHeld(t, event)
 				row.gate.release()
 				if call.stored {
-					row.window.awaitConfirmedReadFlush(t)
+					row.readWindow(call).awaitConfirmedReadFlush(t)
 				}
 			})
 			probeEnd := due.Add(probeTimeout)

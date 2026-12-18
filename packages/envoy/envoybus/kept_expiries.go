@@ -1,0 +1,58 @@
+package envoybus
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+// KeptExpiryEvent is one expiry notice of a copy on a role's kept lane, as the notification stream
+// holds it. DeliveryID is the whole Nats-Msg-Id the notice was stored under, empty for a notice
+// stored under none. Sequence is the notice's own stream sequence, not the sequence of the copy its
+// body names. Subject is the subject it was stored on, and Data its body as stored.
+type KeptExpiryEvent struct {
+	DeliveryID string
+	Sequence   uint64
+	Subject    string
+	Data       []byte
+}
+
+// KeptExpiries owns a connection dedicated to reading the expiry notices.
+type KeptExpiries struct {
+	reader *bus.KeptExpiryReader
+}
+
+// ConnectKeptExpiries opens the reader's connection in the background using the credentials in
+// environment, such as NATS_SERVICE_TOKEN_FILE, as ConnectRooms does. It does not wait for the
+// server, and it neither creates nor changes the notification stream. A non-empty inboxPrefix
+// names the connection's reply inboxes; an empty one keeps nats.go's own.
+func ConnectKeptExpiries(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*KeptExpiries, error) {
+	options := []bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(environment),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+	if inboxPrefix != "" {
+		options = append(options, bus.WithInboxPrefix(inboxPrefix))
+	}
+	reader, err := bus.ConnectKeptExpiryReader(urls, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &KeptExpiries{reader: reader}, nil
+}
+
+// Next reads the first expiry notice the stream holds at or after sequence. Its error is the
+// read's own: one matching nats.ErrMsgNotFound when the stream holds no notice there, and one
+// matching nats.ErrConnectionClosed once Close has run.
+func (r *KeptExpiries) Next(ctx context.Context, sequence uint64) (KeptExpiryEvent, error) {
+	stored, err := r.reader.Next(ctx, sequence)
+	if err != nil {
+		return KeptExpiryEvent{}, err
+	}
+	return keptExpiryEvent(stored), nil
+}
+
+func keptExpiryEvent(m bus.StoredMessage) KeptExpiryEvent {
+	return KeptExpiryEvent{DeliveryID: m.MsgID, Sequence: m.Sequence, Subject: m.Subject, Data: m.Data}
+}
+
+// Close closes the reader's connection. A read after it fails.
+func (r *KeptExpiries) Close() { r.reader.Close() }

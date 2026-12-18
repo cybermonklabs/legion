@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's subscriber routes ask the listener only for the interests of the route's topic and the
+  sessions those interests name (`GET /v1/interests/?subject=`, then `GET /v1/sessions?ids=`), and
+  every reader of a recorded session, role or issue name reads both the old and the project-token
+  subject forms. The outbox reads the listeners' keep-end notices through Envoy's new public reader,
+  `envoybus.ConnectKeptExpiries`, and records each accepted notice's complete stored message id as a
+  receipt mark in the new `outbox_role_expiry_deliveries` table, apart from the expiry it reports.
+time: 2026-12-19T00:02:10Z
+custom:
+    Issue: INFRA-7347

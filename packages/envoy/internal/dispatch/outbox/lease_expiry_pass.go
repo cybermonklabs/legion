@@ -12,10 +12,12 @@ import (
 // it ends that pass when a probe finds the connection silent. It takes that event's channel before
 // it reads the client's state, so an event between the read and the pass still ends the pass.
 //
-// The pass reads NATS through Deps.KeptLanes and the role and session buckets and sends its keeps,
-// all on the client cmd/dispatch publishes through, and a call made while that client reconnects
-// waits for the reconnect up to the call's own bound: 2 s for a read (probeTimeout for one through
-// Deps.KeptLanes, boundedKeptLanes; readTimeout in internal/roles for one of the buckets), 5 s for
+// The pass reads the expiry notices through Deps.KeptExpiryNotices, on the reader's own
+// connection, reads NATS through Deps.KeptLanes and the role and session buckets and sends its
+// keeps, all on the client cmd/dispatch publishes through, and a call made while its connection
+// reconnects waits for the reconnect up to the call's own bound: 2 s for a read (probeTimeout for
+// one through Deps.KeptLanes or Deps.KeptExpiryNotices, boundedKeptLanes and
+// boundedKeptExpiryNotices; readTimeout in internal/roles for one of the buckets), 5 s for
 // a keep (publishAcknowledgementTimeout in internal/bus). serve reads the client's state and arms
 // natsLossGrace only between its passes, so a holder cut inside such a call would start to count
 // the loss only once the call gave up, and release the hold that much later than natsLossGrace

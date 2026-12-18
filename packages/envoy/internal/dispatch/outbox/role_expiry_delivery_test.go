@@ -498,7 +498,9 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 // a walk that took the first one's claim over, which the stream already holds; and both notices
 // read again from the stream's start once the cursor names a stream created again since, at a
 // sequence past every notice this stream holds (keptExpiryStart). Each later read finds the
-// attempt failed with its envelope cleared, and settles nothing and appends nothing. With the
+// attempt failed with its envelope cleared, and settles nothing and appends nothing. The store
+// holds the delivery for both notices, so both are accepted, and their two stored ids are the
+// receipt marks after the first pass, after the late store and after the read again. With the
 // cursor's set back only naming this stream, the read starts past both notices and the cursor
 // stays where the other stream's left it.
 func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
@@ -530,20 +532,29 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
 			}
+			marks := []string{"another listener's store", bus.KeptExpiryMsgID(role, kept.Sequence)}
 
 			passExpiries(t, outbox)
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the first pass, want the two notices' ids %q", got, marks)
+			}
 			expire(t, rig.client, role, kept)
 			if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
 				t.Fatalf("the stream holds %d notices of the copy after the walk that took the claim over stored it, want still two", notices)
 			}
 			passExpiries(t, outbox)
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the late store, want still %q", got, marks)
+			}
 			if _, err := rig.database.Pool.Exec(ctx, `
 				update outbox_kept_expiry_cursor set stream_id = 'a-stream-before-this-one', sequence = sequence + 1000
 			`); err != nil {
 				t.Fatalf("name another stream in the cursor, past every notice this one holds: %v", err)
 			}
 			passExpiries(t, outbox)
-
+			if got := expiryMarks(t, rig.database); !slices.Equal(got, marks) {
+				t.Fatalf("the receipt marks are %q after the read again, want still %q", got, marks)
+			}
 			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
 			streamID, err := rig.client.StreamID(ctx)
 			if err != nil {
@@ -567,10 +578,10 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 
 // A kept delivery's notice that names a post the store does not hold - a comment or a message no
 // row has, under an id in the canonical form a post's takes - is passed over: the pass does not
-// fail, the cursor moves past the notice, no receipt is appended, nothing is recorded, and an
-// attempt of another post recorded under the copy's envelope id is left as it is. With the
-// missing post read as a failure, the pass fails and the cursor stands before the notice, which
-// every later pass reads again.
+// fail, the cursor moves past the notice, no receipt is appended, nothing is recorded, its
+// complete stored id leaves no receipt mark, and an attempt of another post recorded under the
+// copy's envelope id is left as it is. With the missing post read as a failure, the pass fails and
+// the cursor stands before the notice, which every later pass reads again.
 func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -605,6 +616,9 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			}
 			if ends := keptDeliveryExpiryRows(t, rig.database); len(ends) != 0 {
 				t.Fatalf("the outbox recorded the ends %+v of copies, want none for a post the store does not hold", ends)
+			}
+			if marks := expiryMarks(t, rig.database); len(marks) != 0 {
+				t.Fatalf("the receipt marks are %q, want none for a notice of a post the store does not hold", marks)
 			}
 		})
 	}

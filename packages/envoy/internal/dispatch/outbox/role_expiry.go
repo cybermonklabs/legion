@@ -31,10 +31,11 @@ const maxRoleKeeps = roleholder.MaxRoleKeeps
 
 // keptExpiryReadEvery is how often the publisher hold's holder reads the expiry notices when
 // nothing else wakes it (Outbox.serve): the notices come from the listeners over NATS, which wakes
-// no scan, and the outbox reads them from the stream with the stored-message read its grant
-// already holds rather than a subscription of its own. The copy a notice names has waited an hour
-// already, so half a minute more before it is kept again costs its next holder nothing a person
-// could see, and one read of the stream every half minute costs the stream nothing.
+// no scan, and the outbox reads them from the stream with a stored-message read
+// (Deps.KeptExpiryNotices) rather than a subscription of its own. The copy a notice names has
+// waited an hour already, so half a minute more before it is kept again costs its next holder
+// nothing a person could see, and one read of the stream every half minute costs the stream
+// nothing.
 const keptExpiryReadEvery = 30 * time.Second
 
 // The outcomes an outbox_role_copy_expiries row is settled with: the copy kept again on the role's
@@ -66,10 +67,11 @@ var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped
 // more to read, keep or post now; failed, a read, a claim or a prune failed and the holder backs
 // off.
 //
-// A Deps with no kept-lane reader reads no notice and keeps nothing again: the outbox has no
-// stream to read the notices or the copies from, as it makes no keep's handover then
-// (Deps.KeptLanes). Each read through that reader is bounded at probeTimeout, as New bounds every
-// read of it, the scan's batches' handovers among them (boundedKeptLanes).
+// A Deps with no kept-lane reader, or no notice reader, reads no notice (readKeptExpiries), and one
+// with no kept-lane reader keeps nothing again: the outbox has no stream to read the copies from,
+// as it makes no keep's handover then (Deps.KeptLanes). Each read through either reader is bounded
+// at probeTimeout, as New bounds every read of them, the scan's batches' handovers among them
+// (boundedKeptLanes, boundedKeptExpiryNotices).
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
