@@ -6,7 +6,10 @@ import (
 )
 
 // split is source with each `.`, `:` or `/` between two letters or digits written as a space, as
-// the page statement writes it (searchSentinelLateralSQL in internal/dispatch/api/search.go).
+// the page statement writes it (searchSentinelLateralSQL in internal/dispatch/api/search.go). It
+// counts an ASCII letter or digit on each side, where the statement's `[[:alnum:]]` under
+// en_US.utf8 counts a letter of any script: SQL splits `日本語.テキスト` and `é.ü`, and this helper
+// does not. The multibyte row keeps `日本語.テキスト` unsplit, which its answer does not depend on.
 func split(source string) string {
 	out := []byte(source)
 	alnum := func(at int) bool {
@@ -23,10 +26,6 @@ func split(source string) string {
 	return string(out)
 }
 
-// split counts an ASCII letter or digit on each side, where the page statement's `[[:alnum:]]`
-// under en_US.utf8 counts a letter of any script, so a source holding `日本語.テキスト` or `é.ü` is
-// split here where SQL splits it and here alone where it does not. No row below writes one.
-//
 // PartsHeadline writes the headline ts_headline cut from the split text as ts_headline would write
 // it for the source: the separators the split put back, each tag of the source as one space, and
 // the sentinels where the headline holds them. A tag in the cut is the case SearchSnippet cannot
