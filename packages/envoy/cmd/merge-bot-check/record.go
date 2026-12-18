@@ -43,6 +43,7 @@ type ruleset struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredChecks      []requiredCheck `json:"required_status_checks"`
+			AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
 			MaxBuild            *int            `json:"max_entries_to_build"`
 			MaxMerge            *int            `json:"max_entries_to_merge"`
 			GroupingStrategy    *string         `json:"grouping_strategy"`
@@ -192,7 +193,8 @@ type checkRun struct {
 	CompletedAt time.Time `json:"completed_at"`
 	HeadSHA     string    `json:"head_sha"`
 	App         struct {
-		ID int64 `json:"id"`
+		ID   int64  `json:"id"`
+		Slug string `json:"slug,omitempty"`
 	} `json:"app"`
 }
 
