@@ -7,14 +7,18 @@
  *  listings.
  */
 
-import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { compareRule, updateRuleBaseline } from "../tools/census/items";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
@@ -22,8 +26,15 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const censusScript = fileURLToPath(new URL("../tools/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-command");
-const git = hostTool("git") ?? "git";
+// The git binary `git` on PATH runs, never a wrapper (docs/testing/bun-tests.md), linked as `git`
+// into a directory of this file's own: the rows run it by that path, and the directory goes first
+// on the census's PATH, so the census's own `git` is that binary too.
 const withoutGit = skipWithout("git");
+const gitDirectory = temporaryDirectory("census-command-git");
+const git = join(gitDirectory, "git");
+beforeAll(async () => {
+  if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
+});
 const bun = process.execPath;
 
 const baselineFile = "packages/dispatch/e2e/census-baselines/spec-choices.txt";
