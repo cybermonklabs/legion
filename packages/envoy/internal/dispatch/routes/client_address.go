@@ -9,8 +9,8 @@ import (
 )
 
 // forwardedForRefusal is the 400 the router answers a request from a trusted proxy whose
-// X-Forwarded-For names no client that proxy appended, worded as the edge listener words its
-// refusal of the same kind (cmd/listener's edgeForwardedRefusal).
+// X-Forwarded-For names no client that proxy appended, worded as the listener words its refusal of
+// the same kind (cmd/listener's forwardedRefusal).
 const forwardedForRefusal = "Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, " +
 	"the entry the proxy appends, and this request carries no such line"
 

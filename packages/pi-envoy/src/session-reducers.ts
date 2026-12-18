@@ -24,10 +24,16 @@ import {
   ROLE_RECORD,
 } from "./session-records";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
-import { AGENT_STREAM_BRANCH_ENTRY, liveContextReducer } from "./transcript-messages";
+import {
+  AGENT_STREAM_BRANCH_ENTRY,
+  DISPATCH_FIRST_ENTRY,
+  liveContextReducer,
+  RUNTIME_CONTEXT_ENTRY,
+  USER_TURN_ORIGIN_ENTRY,
+  userTurnOriginsReducer,
+} from "./transcript-messages";
 
-/** Custom types read by the delivery and conversation reducers. AskGate's declarations are
- *  composed with these by the extension entry. */
+/** Custom types read by the delivery and conversation reducers. */
 export const ENVOY_UNCARRIED = [
   ROLE_CLAIM_ENTRY,
   LEGION_MANAGED_ENTRY,
@@ -43,6 +49,9 @@ export const ENVOY_UNCARRIED = [
   ANSWERS_SENT_ENTRY,
   STOP_WITHDRAWN_ENTRY,
   AGENT_STREAM_BRANCH_ENTRY,
+  DISPATCH_FIRST_ENTRY,
+  RUNTIME_CONTEXT_ENTRY,
+  USER_TURN_ORIGIN_ENTRY,
 ] as const;
 
 /** The delivery and conversation reducers, using the caller's canonical history-fence error. */
@@ -60,5 +69,6 @@ export function envoySessionReducers(fence: HistoryFence) {
     answers: answersReducer(fence),
     live: liveContextReducer(fence),
     reads: cardReadsReducer(fence),
+    origins: userTurnOriginsReducer(fence),
   };
 }

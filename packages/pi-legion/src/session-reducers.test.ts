@@ -88,13 +88,21 @@ test("generated phase-stall and workspace-notice answers survive repeated cuts a
   }
 });
 
-test("phase restore keeps legacy normalization, report fields and the full-reader message limit", () => {
+test("phase restore keeps legacy normalization, report fields, the wait's unsent news and the full-reader message limit", () => {
   for (const state of ["active", "waiting", "open", "closed", "quiet", "text-call"]) {
     const entries = [
       {
         type: "custom",
         customType: PHASE_STALL_ENTRY,
-        data: { state, count: 8, reported: true, reportKey: "kept", lastMessage: "a".repeat(800) },
+        data: {
+          state,
+          count: 8,
+          reported: true,
+          reportKey: "kept",
+          lastMessage: "a".repeat(800),
+          waitId: "wait-1",
+          unsentNews: [{ waitId: "wait-1", deliveryKey: "card-1" }, { waitId: "" }],
+        },
         id: "valid",
         timestamp: new Date(START).toISOString(),
       },
@@ -114,6 +122,8 @@ test("phase restore keeps legacy normalization, report fields and the full-reade
     expect(expected?.reportKey).toBe("kept");
     expect(expected?.reported).toBe(true);
     expect(expected?.count).toBe(state === "quiet" || state === "text-call" ? 0 : 8);
+    expect(expected?.waitId).toBe("wait-1");
+    expect(expected?.unsentNews).toEqual([{ waitId: "wait-1", deliveryKey: "card-1" }]);
   }
 });
 

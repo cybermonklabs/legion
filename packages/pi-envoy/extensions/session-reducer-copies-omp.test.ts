@@ -39,7 +39,6 @@ const stall = {
 const reducerIds = [
   "pi-envoy.answers",
   "pi-envoy.answers-takes",
-  "pi-envoy.askgate-experiment",
   "pi-envoy.branch-started",
   "pi-envoy.card-reads",
   "pi-envoy.card-times",
@@ -51,6 +50,7 @@ const reducerIds = [
   "pi-envoy.live-context",
   "pi-envoy.replay-ledger",
   "pi-envoy.role-record",
+  "pi-envoy.user-turn-origins",
   "pi-legion.controller-records",
   "pi-legion.phase-stall",
   "pi-legion.workspace-notices",

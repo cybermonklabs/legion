@@ -51,11 +51,7 @@ const Row = z.object({
   witnesses: z.record(z.string(), z.array(z.string()).nonempty()),
   cards: Count,
   hourlyTurns: Count,
-  gatePosts: z.array(z.object({ question: z.string().min(1) })).length(4),
-  gateReviews: z.object({
-    charter: z.array(z.unknown()).length(4),
-    rules: z.array(z.unknown()).length(4),
-  }),
+  askPosts: z.array(z.object({ question: z.string().min(1) })).length(4),
   host: z.object({
     observations: z.array(Observation).nonempty(),
     trace: z.array(Event).nonempty(),
@@ -94,7 +90,7 @@ for (const cell of checks.recordAccounting.cells) {
       envoy: z.string(),
       legion: z.string(),
       answerWordsSha256: Digest,
-      gateQuestionSha256: Digest,
+      askQuestionSha256: Digest,
     })
     .parse(JSON.parse(await readFile(path.join(directory, "inputs.json"), "utf8")));
   for (const [index, row] of rows.entries()) {

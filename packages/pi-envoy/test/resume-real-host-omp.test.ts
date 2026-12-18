@@ -25,6 +25,7 @@ import {
 } from "./resume-host-fallbacks";
 import {
   ANSWER_WORDS,
+  ASK_QUESTION,
   answerAt,
   appendShellBytes,
   assertPartial,
@@ -40,8 +41,6 @@ import {
   fileDigest,
   flush,
   GATE_PATH,
-  GATE_QUESTION,
-  gateWitnesses,
   HOUR,
   idle,
   jsonLines,
@@ -113,7 +112,7 @@ const scenarios = [
   "attempt-command",
   "card-clock",
   "replay-consumer-notice",
-  "answers-gate",
+  "answers",
   "phase-workspace",
 ] as const;
 const producerFamilies = {
@@ -121,7 +120,7 @@ const producerFamilies = {
   "attempt-command": ["handled", "command"],
   "card-clock": ["card"],
   "replay-consumer-notice": ["replay", "consumer", "notice"],
-  "answers-gate": ["answers", "gate", "gateRecord"],
+  answers: ["answers"],
   "phase-workspace": ["phase", "workspace"],
 } as const satisfies Record<(typeof scenarios)[number], readonly (keyof typeof PRODUCERS)[]>;
 
@@ -265,20 +264,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
                 })
               )
             );
-          } else if (scenario === "answers-gate") {
-            proof.services.failGateRecord = true;
-            await prompt(proof, rpc, "Ask the reviewed release question once.", "gate");
-            expect(
-              proof.services.effects.filter(
-                (effect) => effect.path === "/api/v1/issues/PROOF-2/asks"
-              )
-            ).toHaveLength(1);
-            const reviews = gateWitnesses(proof);
-            expect(reviews.charter).toHaveLength(1);
-            expect(reviews.rules).toHaveLength(1);
-            expect(JSON.stringify(reviews.charter[0]!.body.messages)).toContain(
-              "Keep the release on the tested revision."
-            );
+          } else if (scenario === "answers") {
             for (let index = 0; index < 10; index++) {
               await clock(proof, rpc, proof.now + 1_000);
               answerAt(proof, `answer-${index}`);
@@ -350,7 +336,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
             );
           }
           // Each arm starts from the saved clock, so both move to the same new millisecond.
-          if (scenario === "answers-gate") await clock(proof, rpc, proof.now + 1_000);
+          if (scenario === "answers") await clock(proof, rpc, proof.now + 1_000);
           await prompt(
             proof,
             rpc,
@@ -422,7 +408,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
                 .filter((entry) => entry.customType === "envoy-message")
             ).toEqual(before);
           }
-          if (scenario === "answers-gate") {
+          if (scenario === "answers") {
             const request = proof.pane.turns().at(-1);
             const messages = JSON.stringify(request?.body.messages);
             expect(
@@ -479,7 +465,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               proof.services.effects.filter((effect) => effect.path.endsWith("/accept"))
             ).toHaveLength(before);
           }
-          if (scenario === "answers-gate") await clock(proof, rpc, proof.now + 1_000);
+          if (scenario === "answers") await clock(proof, rpc, proof.now + 1_000);
           await prompt(proof, rpc, "The producer effects remain exactly once.");
         });
         const resumedRows = await jsonLines<ObserverRow>(proof.observations);
@@ -843,8 +829,8 @@ for (const partial of [true, false])
         await prompt(
           proof,
           rpc,
-          "Read the complete canonical answer and review the real write.",
-          "gate"
+          "Read the complete canonical answer and make the real write.",
+          "ask"
         );
         await compact(proof, rpc);
       });
@@ -876,12 +862,7 @@ for (const partial of [true, false])
             await idle(rpc);
             await prompt(proof, rpc, "Read the same restored state through this actual binary.");
             await card(proof, rpc, "TRANSPARENCY-NEW-CARD");
-            await prompt(
-              proof,
-              rpc,
-              "The same reviewed question is the next real producer action.",
-              "gate"
-            );
+            await prompt(proof, rpc, "The same question is the next real producer action.", "ask");
           },
           { binary, partial, idStart: 0x76000000, now: saved.now }
         );
@@ -1013,8 +994,8 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
                       await prompt(
                         proof,
                         rpc,
-                        `Reviewed write at hour ${hour}.`,
-                        hour % 6 === 0 ? "gate-subscribe" : "gate"
+                        `Dispatch ask at hour ${hour}.`,
+                        hour % 6 === 0 ? "ask-subscribe" : "ask"
                       );
                       proof.services.gap = false;
                     } else if (minute === 45 && hour % 6 === 0) {
@@ -1068,7 +1049,6 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
                 "consumer",
                 "notice",
                 "answers",
-                "gate",
                 "phase",
                 "phaseReminder",
               ],
@@ -1092,17 +1072,14 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
               return (
                 content.includes("Hourly turn ") ||
                 content.includes("Person message at hour ") ||
-                content.includes("Reviewed write at hour ")
+                content.includes("Dispatch ask at hour ")
               );
             }).length;
-            const reviewed = gateWitnesses(proof);
             const posts = proof.services.effects.filter(
               (effect) => effect.path === "/api/v1/issues/PROOF-2/asks"
             );
             expect(posts).toHaveLength(4);
-            for (const post of posts) expect(post.body.question).toBe(GATE_QUESTION);
-            expect(reviewed.charter).toHaveLength(4);
-            expect(reviewed.rules).toHaveLength(4);
+            for (const post of posts) expect(post.body.question).toBe(ASK_QUESTION);
             expect(cards).toBe(cut * 4 * cardsPerHour);
             expect(hourlyTurns).toBe(cut * 4 * 4);
             // Every one of the 270 records is actually reopened and admitted by the compiled host.
@@ -1127,8 +1104,7 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
               ...row,
               cards,
               hourlyTurns,
-              gatePosts: posts.map((post) => post.body),
-              gateReviews: reviewed,
+              askPosts: posts.map((post) => post.body),
               host: admitted,
             };
             rowCount++;

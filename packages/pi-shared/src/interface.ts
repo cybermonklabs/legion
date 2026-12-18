@@ -111,7 +111,6 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
       regained: undefined,
       slackRoleOwned: false,
       controllerProcess: false,
-      readControllerNotice: undefined,
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },

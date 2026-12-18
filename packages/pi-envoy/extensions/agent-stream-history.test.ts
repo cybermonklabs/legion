@@ -448,10 +448,8 @@ describe("envoy OMP extension", () => {
           .filter(({ subject }) => subject === agentStreamFramesSubject(session))
           .map(({ data }) => JSON.parse(decoder.decode(data)))
       );
-      expect(live.filter(({ id }) => id === "u65")).toEqual([
-        { at: 151, id: "u65" },
-        { at: 151, id: "u65" },
-      ]);
+      // The journal's commit leaves the follow-up where live placed it, so no second frame goes out.
+      expect(live.filter(({ id }) => id === "u65")).toEqual([{ at: 151, id: "u65" }]);
       const replay = await replayAnswer(session, "inbox-follow-up-live-replay");
       expect(placed(replay.frames)).toEqual([
         { at: 151, id: "u65" },
@@ -524,7 +522,10 @@ describe("envoy OMP extension", () => {
     );
     const session = "ses_partial_history";
     const base = sessionContext(session);
-    const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
+    // One origin for every transcript this test builds: the stream reads an entry's own stamp for
+    // a row such as the compaction's, so the whole and the resumed host must hold the same stamps.
+    const origin = Date.now() - 60_000;
+    const stamp = (at: number) => new Date(origin + at).toISOString();
     const preCut = (bodies: readonly string[]) =>
       bodies.filter((id) => id === "pre-reset" || id === "earlier");
     // The record's cut is at `kept`: a `/clear`, a turn after it and a navigation marker lie
@@ -677,7 +678,11 @@ describe("envoy OMP extension", () => {
       const wholeReplay = await replayAnswer(session, "inbox-partial-whole-replay");
       const wholePage = await page(wholeReplay.earlier, "inbox-partial-whole-page");
       expect(wholeReplay.conversation?.id).toBe("branch:before-cut");
-      expect(messagesOf(wholeReplay.frames)).toMatchObject([{ id: "a30" }, { id: "a40" }]);
+      expect(messagesOf(wholeReplay.frames)).toMatchObject([
+        { id: "a30" },
+        { id: "e:omp:compaction" },
+        { id: "a40" },
+      ]);
       expect(messagesOf(wholePage.frames)).toMatchObject([{ id: "a20" }]);
       await fixture.handlers.get("session_shutdown")?.({}, whole.context);
 

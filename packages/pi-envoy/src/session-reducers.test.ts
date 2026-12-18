@@ -17,7 +17,6 @@ import {
   resumedAcross,
   storedState,
 } from "@legion/pi-shared/test/session-reducers";
-import { checkMode, EXPERIMENT_ARM, sessionMode } from "../extensions/askgate/askgate-core";
 import {
   CARD_DELIVERED_ENTRY,
   CardAges,
@@ -57,9 +56,13 @@ import {
 } from "./session-records";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  DISPATCH_FIRST_ENTRY,
+  journalUserTurnIds,
   liveContextReducer,
+  type TurnOrigin,
   transcriptBranchView,
-  transcriptMessages,
+  USER_TURN_ORIGIN_ENTRY,
+  userTurnOriginsReducer,
 } from "./transcript-messages";
 
 class Fence extends Error {}
@@ -435,17 +438,6 @@ test("card wake order and owed startup cards agree with the full-history reader"
   ).toBe(unreadCards(entries, cards, owed));
 });
 
-test("AskGate's malformed newest experiment does not fall back to an older arm", () => {
-  const entries = history([
-    custom("experiments", { features: { askgate_block: { on: false } } }),
-    custom("experiments", { features: {} }),
-    { type: "message", message: { role: "user", timestamp: 4 } },
-  ]);
-  const arm = resumedAcross(EXPERIMENT_ARM, entries, entries, undefined, ["m2"], RESUME);
-  expect(arm === false ? "warn" : "block").toBe(sessionMode(entries));
-  expect(arm === true ? "block" : "warn").toBe(checkMode(undefined, entries));
-});
-
 test("live context reads no pre-cut body and gives the same stream and picture context", () => {
   const entries = history([
     { type: "message", message: { role: "user", timestamp: 0, content: "old" } },
@@ -461,7 +453,6 @@ test("live context reads no pre-cut body and gives the same stream and picture c
   expect(
     resumedAcross(liveContextReducer(fence), entries, entries, undefined, ["m1"], RESUME)
   ).toEqual({
-    messages: [...transcriptMessages(liveContext(entries))],
     pictures: transcriptPictures(liveContext(entries)),
     branch: transcriptBranchView(entries),
   });
@@ -497,8 +488,7 @@ test("live context reads a live body only for its pictures, once, and no pre-cut
     bodies.length = 0;
     const answer = read();
     expect(answer.branch.leaf).toBe("m3");
-    expect(answer.branch.messages).toHaveLength(2);
-    expect(answer.messages).toHaveLength(2);
+    expect(answer.branch.live).toHaveLength(3);
     expect(bodies).toEqual([]);
     const { pictures } = answer;
     expect(bodies).toEqual(["kept", "tail"]);
@@ -528,7 +518,6 @@ test("a compaction keeping no entry reads from itself; one keeping a pre-cut ent
   }
   expect(resumedAcross(liveContextReducer(fence), empty, empty, undefined, ["m2"], RESUME)).toEqual(
     {
-      messages: [...transcriptMessages(liveContext(empty))],
       pictures: transcriptPictures(liveContext(empty)),
       branch: transcriptBranchView(empty),
     }
@@ -582,10 +571,7 @@ test("live context keeps the stream branch's latest reset and marker across cuts
     leaf: "m9",
     resetId: "reset:m2",
   });
-  expect(across.branch.messages).toEqual([
-    { role: "assistant", timestamp: 7, content: "assistant 7" },
-    { role: "assistant", timestamp: 9, content: "assistant 9" },
-  ]);
+  expect(across.branch.live).toEqual(entries.slice(7));
 
   // A `/clear` in the loaded tail starts the view over: the marker before it names nothing.
   const cleared = cutAway(history([...rows, { type: "reset_boundary" }, said("user", 11)]));
@@ -601,6 +587,34 @@ test("live context keeps the stream branch's latest reset and marker across cuts
 
   // A state an earlier version stored carries no branch metadata: the host refuses it.
   expect(reducer.validate({ entries: [], bounded: true })).toBe(false);
+});
+
+// A projection of the view puts the newest Dispatch instructions entry after the latest `/clear`
+// first when the live context starts after it, so a record keeps that one entry of its cut.
+test("live context keeps the newest Dispatch instructions entry before its cut", () => {
+  const said = (role: string, timestamp: number) => ({
+    type: "message",
+    message: { role, timestamp, content: `${role} ${timestamp}` },
+  });
+  const rows = [
+    said("user", 0),
+    custom(DISPATCH_FIRST_ENTRY, { content: "first" }),
+    said("user", 2),
+    custom(DISPATCH_FIRST_ENTRY, { content: "second" }),
+    said("assistant", 4),
+    { type: "compaction", firstKeptEntryId: "m4", summary: "summary" },
+    said("assistant", 6),
+  ];
+  const reducer = liveContextReducer(fence);
+  const entries = history(rows);
+  const across = resumedAcross(reducer, entries, entries, undefined, ["m4"], RESUME);
+  expect(across.branch).toEqual(transcriptBranchView(entries));
+  expect(across.branch.dispatchFirst).toEqual(entries[3]);
+
+  const cleared = history([...rows, { type: "reset_boundary" }, said("user", 8)]);
+  const restarted = resumedAcross(reducer, cleared, cleared, undefined, ["m4"], RESUME);
+  expect(restarted.branch).toEqual(transcriptBranchView(cleared));
+  expect(restarted.branch.dispatchFirst).toBeUndefined();
 });
 
 test("generated mixed histories preserve every reader answer or fence before returning one", () => {
@@ -694,9 +708,15 @@ test("generated mixed histories preserve every reader answer or fence before ret
               words: [`word-${index}`],
             });
           case 15:
-            return custom("experiments", { features: { askgate_block: { on: random(2) === 0 } } });
+            return custom(USER_TURN_ORIGIN_ENTRY, {
+              message_entry_id: `generated-${seed}-${Math.max(0, index - 1 - random(4))}`,
+              origin: ["interactive", "dispatch", "rpc", "ordinary", "legion-daemon"][random(5)],
+            });
           case 16:
-            return custom("experiments", { features: {} });
+            return custom(USER_TURN_ORIGIN_ENTRY, {
+              message_entry_id: `generated-${seed}-${id}`,
+              origin: "legion-controller",
+            });
           case 17:
             return {
               type: "message",
@@ -782,12 +802,33 @@ test("generated mixed histories preserve every reader answer or fence before ret
     for (const messages of [request, request.slice(-16)]) {
       compare(answersReducer(fence), { messages, position: true }, onWholeBranch(branch, messages));
     }
-    const arm = fullAnswer(EXPERIMENT_ARM, entries, branch, now, undefined);
-    expect(arm === false ? "warn" : "block").toBe(sessionMode(entries));
-    expect(arm === true ? "block" : "warn").toBe(checkMode(undefined, entries));
-    compare(EXPERIMENT_ARM, undefined, arm);
+    const turns = journalUserTurnIds(entries);
+    const recorded = new Map<string, TurnOrigin["origin"]>();
+    for (const entry of entries) {
+      const data = entry.data as { message_entry_id?: unknown; origin?: unknown } | undefined;
+      if (
+        entry.customType === USER_TURN_ORIGIN_ENTRY &&
+        typeof data?.message_entry_id === "string" &&
+        data.origin !== "legion-controller"
+      ) {
+        recorded.set(data.message_entry_id, data.origin as TurnOrigin["origin"]);
+      }
+    }
+    const asked = [...turns.slice(0, 32), ...turns.slice(-32), `generated-${seed}-absent`];
+    compare(userTurnOriginsReducer(fence), asked, {
+      turns: turns.length,
+      of: new Map(
+        asked.flatMap((id): [string, TurnOrigin][] => {
+          const place = turns.indexOf(id);
+          const origin = recorded.get(id);
+          if (place === -1 && origin === undefined) return [];
+          return [
+            [id, { ...(place !== -1 && { place }), ...(origin !== undefined && { origin }) }],
+          ];
+        })
+      ),
+    });
     compare(liveContextReducer(fence), undefined, {
-      messages: [...transcriptMessages(liveContext(branch))],
       pictures: transcriptPictures(liveContext(branch)),
       branch: transcriptBranchView(branch),
     });

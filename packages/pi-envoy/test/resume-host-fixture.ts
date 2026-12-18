@@ -28,8 +28,6 @@ import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines"
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, createInbox, headers, type Msg, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
-import charter from "../extensions/askgate/askgate-system.md" with { type: "text" };
-import rules from "../extensions/askgate/rule-check-system.md" with { type: "text" };
 import checks from "./resume-host-checks.json";
 import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 import {
@@ -60,7 +58,7 @@ const GATE_HOST = "127.0.0.1";
 export const GATE_PATH = "/proof/hold-history";
 
 // Keep complete words and full rendered answer messages. This is deliberately not a short
-// stand-in for the former fixture's 2,000-character answer or 3,000-character reviewed write.
+// stand-in for the former fixture's 2,000-character answer or 3,000-character ask.
 export const ANSWER_WORDS = [
   LIST,
   "Keep the release on the tested revision. The session that resumes must recover the same current role, the same command receipts and the same answers that a complete transcript supplies. A transport acknowledgement is not an authorization to execute a command, and a newer record from an abandoned branch must not replace the role of the active branch.",
@@ -71,7 +69,7 @@ export const ANSWER_WORDS = [
   "Keep the phase reminder's count and report suppression, while asking the daemon afresh whether any work is owed. A recreated workspace notice belongs to this process, not an older process or an abandoned branch. Preserve all of these words in the canonical answer body; reducing the body to a repeated character would not exercise the production encoding or the real consumer.",
 ].join("\n\n");
 export const CARD_WORDS = ANSWER_WORDS.slice(0, 1_024);
-export const GATE_QUESTION = `Should the release keep the following verification requirements?\n\n${ANSWER_WORDS}\n\n${ANSWER_WORDS}`;
+export const ASK_QUESTION = `Should the release keep the following verification requirements?\n\n${ANSWER_WORDS}\n\n${ANSWER_WORDS}`;
 
 export function required(name: string) {
   const value = process.env[name];
@@ -195,9 +193,8 @@ export interface ProofServices {
   stream: string;
   gap: boolean;
   owed: boolean;
-  failGateRecord: boolean;
   askWaiting: boolean;
-  mode: "normal" | "active" | "gate" | "gate-subscribe" | "subscribe" | "claim-side";
+  mode: "normal" | "active" | "ask" | "ask-subscribe" | "subscribe" | "claim-side";
   replies: (readonly Block[])[];
   /** Real scripted provider response ids are unique within the fixture and repeat across paired arms. */
   responseLife: number;
@@ -680,8 +677,6 @@ function stream(blocks: readonly Block[], id: string, inputTokens = 5, stopReaso
 function quote(word: string) {
   return `'${word.replaceAll("'", "'\\''")}'`;
 }
-const CHARTER_OPENING = JSON.stringify(charter.trimStart().split("\n")[0]).slice(1, -1);
-const RULES_OPENING = JSON.stringify(rules.trimStart().split("\n")[0]).slice(1, -1);
 
 export async function startProof(options: {
   output: string;
@@ -727,7 +722,6 @@ export async function startProof(options: {
     stream: "standin-stream",
     gap: false,
     owed: false,
-    failGateRecord: false,
     askWaiting: false,
     mode: "normal",
     topics: [],
@@ -785,26 +779,22 @@ export async function startProof(options: {
     LEGION_STALL_WAITING_MS: "600000",
     LEGION_STALL_REMINDER_MS: "600000",
     LEGION_CLAIM_FIRST_TURN_BOUND_MS: "100",
-    OMP_ASKGATE: "warn",
     LEGION_PROJECT: "resume",
-    OMP_ASKGATE_RECORD_PROJECT: "PROOF",
     ...options.env,
   };
   const initialObservation = { frames, observer };
   const scriptedBlocks = (mode: ProofServices["mode"]): readonly Block[] => {
     switch (mode) {
-      case "gate":
-      case "gate-subscribe":
+      case "ask":
+      case "ask-subscribe":
         return [
           call("bash", {
             // A quoted here-document in a double-quoted substitution: bash expands nothing in its
-            // body and strips the newline before the delimiter, so the CLI gets GATE_QUESTION's
-            // exact bytes, and AskGate reads the value as literal (`heredocSubstitution`). A
-            // single-quoted word writes each apostrophe as `'\''`, whose backslash AskGate does not
-            // read, and `--question-file -` would post the body's final newline.
-            command: `${dispatch} ask --issue PROOF-2 --question "$(cat <<'EOF'\n${GATE_QUESTION}\nEOF\n)"`,
+            // body and strips the newline before the delimiter, so the CLI gets ASK_QUESTION's
+            // exact bytes, where `--question-file -` would post the body's final newline.
+            command: `${dispatch} ask --issue PROOF-2 --question "$(cat <<'EOF'\n${ASK_QUESTION}\nEOF\n)"`,
           }),
-          ...(mode === "gate-subscribe"
+          ...(mode === "ask-subscribe"
             ? [call("envoy_subscribe", { topics: services.topics })]
             : []),
         ];
@@ -886,11 +876,6 @@ export async function startProof(options: {
               );
             return services.holdSummary ? services.holdSummary.promise.then(response) : response();
           }
-          const system = JSON.stringify(body.system ?? null);
-          if (system.includes(CHARTER_OPENING))
-            return stream([{ type: "text", text: '{"decision":"allow"}' }], responseId);
-          if (system.includes(RULES_OPENING))
-            return stream([{ type: "text", text: '{"matches":[],"reason":""}' }], responseId);
           if (isSelfCheck(request))
             return stream(
               [{ type: "text", text: services.askWaiting ? "WAITING" : "PROCEEDING" }],
@@ -1005,14 +990,6 @@ export async function startProof(options: {
             });
           return Response.json({}, { status: 201 });
         }
-        if (route.startsWith("/api/v1/projects/PROOF/artifacts/askgate-decisions-")) {
-          return Response.json({ id: "proof-gate-record" });
-        }
-        if (route === "/api/v1/artifacts/proof-gate-record/edits") {
-          return services.failGateRecord
-            ? Response.json({ code: "FORBIDDEN", error: "fixture record refusal" }, { status: 403 })
-            : Response.json({});
-        }
         if (route.startsWith("/v1/roles/") && route !== "/v1/roles/set") {
           const role = decodeURIComponent(route.slice("/v1/roles/".length));
           const claim = services.wire.findLast(
@@ -1122,9 +1099,9 @@ export async function startProof(options: {
         trace: options.trace !== false,
         gateUrl,
         answerWordsSha256: digest(ANSWER_WORDS),
-        gateQuestionSha256: digest(GATE_QUESTION),
+        askQuestionSha256: digest(ASK_QUESTION),
         answerCharacters: ANSWER_WORDS.length,
-        gateCharacters: GATE_QUESTION.length,
+        askCharacters: ASK_QUESTION.length,
         ...(image ? { imageFile, imageSha256: digest(image), imageBytes: image.byteLength } : {}),
         backend: options.storage ? "sql" : "file",
         seedTime: START,
@@ -1450,8 +1427,6 @@ export const PRODUCERS = {
   consumer: ["envoy-consumer-state"],
   notice: ["envoy-replay-notice"],
   answers: ["envoy-answers-sent"],
-  gate: ["advisor-gate"],
-  gateRecord: ["advisor-gate-record"],
   phase: ["legion-phase-stall"],
   workspace: ["legion-workspace-recreated"],
   askReminder: ["dispatch-ask-reminder"],
@@ -1753,20 +1728,6 @@ async function providerSaw(proof: Proof, from: number, text: string) {
       return false;
     })
   );
-}
-
-export function gateWitnesses(proof: Proof) {
-  const requests = proof.pane.requests.filter(
-    (request) => request.path === "/anthropic/v1/messages"
-  );
-  return {
-    charter: requests.filter((request) =>
-      JSON.stringify(request.body.system ?? null).includes(CHARTER_OPENING)
-    ),
-    rules: requests.filter((request) =>
-      JSON.stringify(request.body.system ?? null).includes(RULES_OPENING)
-    ),
-  };
 }
 
 /** The transcript and trace remain durable; discard only already-consumed in-memory wire copies. */

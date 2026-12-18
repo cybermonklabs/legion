@@ -138,6 +138,11 @@ function targetFacts(records: readonly AnswersSent[]): TargetFact[] {
   return [...facts].map(([id, ended]) => ({ id, ended }));
 }
 
+/** These requests have their own conversation, not a new row in the main live view. */
+export function isPrivateContextRequest(messages: readonly unknown[]): boolean {
+  return isSideTurn(messages) || isHandoffPrompt(messages);
+}
+
 /** A session's last decided conversion: a remote compaction's cut (`"cut"`), or a request with its
  *  key (undefined unless it ended at the branch's last message) and whether it came right after a
  *  cut. */
@@ -378,7 +383,7 @@ function isTexts(value: unknown): value is readonly string[] {
 /** Whether `data` reads as an answers message sent (`AnswersSent`): `after` a string, `blocks`
  *  strings of which there is at least one and the first is a list or the failure line
  *  (`isSessionAnswersText`), and `words`, when set, strings. */
-function isAnswersSent(data: unknown): data is AnswersSent {
+export function isAnswersSent(data: unknown): data is AnswersSent {
   if (typeof data !== "object" || data === null) return false;
   if (!("after" in data) || typeof data.after !== "string") return false;
   if (!("blocks" in data) || !isTexts(data.blocks)) return false;
@@ -1147,7 +1152,7 @@ function withAnswersContext(
 ): Promise<unknown[] | undefined> {
   if (decided.has(messages)) return Promise.resolve(undefined);
   const legacy = endsWithSessionAnswers(messages);
-  const skipped = !legacy && (isSideTurn(messages) || isHandoffPrompt(messages));
+  const skipped = !legacy && isPrivateContextRequest(messages);
   const withdrawals = skipped ? undefined : request.withdrawals?.();
   if (withdrawals instanceof Promise) {
     return withdrawals.then(() => withAnswersContext(messages, request, older));

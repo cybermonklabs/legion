@@ -34,7 +34,7 @@ export const PHASE_STALL: SessionReducer<
   version: 1,
   scope: "path",
   retains:
-    "the branch's newest readable phase-stall record, with legacy normalization and a 500-character last message",
+    "the branch's newest readable phase-stall record, with legacy normalization, a 500-character last message, its declared wait and that wait's unsent news",
   init: () => ({ record: null }),
   step(state, entry) {
     if (

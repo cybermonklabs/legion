@@ -356,10 +356,6 @@ type packedTarball struct {
 // test that is not waiting on it.
 func packRelease(name, repository, dir string) (tarball string, err error) {
 	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
-	// The script stages its copy of the package under ${TMPDIR:-/tmp} and runs Bun's build in that
-	// copy, which fails under a TMPDIR holding a '\' (Bun reads it as a path separator) or a '?'
-	// (Bun loads no module from such a path). dir holds neither.
-	pack.Env = append(os.Environ(), "TMPDIR="+dir)
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
 	// The script's one line of standard output is the tarball's path; every step's own output is
