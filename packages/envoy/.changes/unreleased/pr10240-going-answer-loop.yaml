@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The short answer of `POST /api/v1/going/requests` and `POST /api/v2/going-requests` runs on
+  `agentloop`. Its stream gains the `replace` frame, which voids what streamed of an answer the
+  server refused before the answer it accepts, and the `wait` frame, while a model call waits out a
+  429 the model service answered; and the error `SERVER_BUSY`, where the run's window ends with no
+  model call waiting on its reply, beside `ANSWER_DID_NOT_ARRIVE`, where one does. The window stays
+  30 seconds. A run makes at most four model calls, a structured request the service refused with a
+  400 among them. The fault logs name the model service's status, and no longer its own error text.

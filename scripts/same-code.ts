@@ -6,7 +6,8 @@
 // each side the line number and text of the first token that differs. Exit 0 for same, 1 for a
 // difference. A comment a tool reads is code: Go's //go:, //line, //export, //extern, // +build and
 // //nolint, cgo's preamble, TypeScript's @ts- and triple-slash directives and lint suppressions,
-// Gazelle's # keep and # gazelle:, # shellcheck, Python's coding declaration and a shebang. So is
+// Gazelle's # keep and # gazelle:, # shellcheck, Python's # noqa, # type: ignore and coding
+// declaration, and a shebang. So is
 // text that only looks like a comment inside a heredoc or a string. A port's comments commit is
 // checked with it: that commit may delete comments and nothing else.
 
@@ -243,15 +244,17 @@ interface LineState {
 }
 
 // The # comments a tool reads, by the files it reads them in: Gazelle's `# keep` (alone, or
-// `# keep: <reason>`) and `# gazelle:` directives in a BUILD or .bazel file, and ShellCheck's
-// `# shellcheck` directive in a shell script. A comment that merely starts with the word keep is
-// prose.
+// `# keep: <reason>`) and `# gazelle:` directives in a BUILD or .bazel file, ShellCheck's
+// `# shellcheck` directive in a shell script, and the linters' `# noqa` and the type checkers'
+// `# type: ignore` in a Python file. A comment that merely starts with the word keep is prose.
 const gazelleDirective = /^#\s*(?:keep\s*$|keep:\s|gazelle:)/;
 const shellcheckDirective = /^#\s*shellcheck\s/;
+const pythonDirective = /^#\s*(?:noqa\b|type:\s*ignore\b)/;
 
 function hashDirectiveOf(path: string): RegExp | null {
   if (/(?:\.bazel|(?:^|\/)BUILD)$/.test(path)) return gazelleDirective;
   if (/\.(?:sh|bash)$/.test(path)) return shellcheckDirective;
+  if (path.endsWith(".py")) return pythonDirective;
   return null;
 }
 

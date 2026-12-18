@@ -14,19 +14,16 @@
  *  - a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address - is dropped from the
  *  answer instead, whole and however many pieces of the model's text it was written in. The one
  *  link a `text` frame carries is a time, `[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`,
- *  whose target is `dispatch-time:` and an RFC 3339 time: it names no place to go, and the page
- *  draws it as its words with the full date on hover. The server passes it on whole, its words
- *  escaped, and no frame carries its `[` without its closing markup; the `item` frame is where
- *  the links of an answer to items live. A `replace` frame voids every `text` frame before it.
+ *  whose target is `dispatch-time:` and an RFC 3339 time: it names no place to go, only the time
+ *  its words stand for. The server passes it on whole, its words escaped, and no frame carries its
+ *  `[` without its closing markup; the `item` frame is where the links of an answer to items live.
+ *  A `replace` frame voids every `text` frame before it.
  *  Generated into Go as `contracts.GoingEventText`. */
 export const GOING_EVENT_TEXT = "text";
 
 /** The frame naming one thing the answer cites, so the page can link it. Its `href` is the
  *  cited item's own href, and it is the one link to an item the stream carries: the server
- *  emits the link's visible text as escaped plain text and this frame beside it. After the
- *  answer's text, the same frame names the source of each read of the run that backs the answer
- *  - a read that returned a count the answer writes, or whose rows name an issue key it writes -
- *  such as a project's progress, and the `end` frame counts it with the rest.
+ *  emits the link's visible text as escaped plain text and this frame beside it.
  *  Generated into Go as `contracts.GoingEventItem`. */
 export const GOING_EVENT_ITEM = "item";
 
@@ -43,8 +40,7 @@ export const GOING_EVENT_CHANGED = "changed";
 
 /** The frame saying the model produced no answer text at all. An answer that kept no link is
  *  not this, and neither is one the server reduced or dropped every word of: each is shown
- *  with what it came to. Such an answer whose `end` frame counts 0 `items` rests on no source,
- *  unless it draws a block, which rests on the read that filled it.
+ *  with what it came to.
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 
@@ -64,7 +60,7 @@ export const GOING_EVENT_REPLACE = "replace";
  *  moment that wait ends, as the wait begins, and `{}`, with no `until`, once the wait ended and
  *  the call is made again. It changes the meaning of no other frame: a reader says the answer
  *  waits for the model service until that time, and drops those words at a `wait` frame with no
- *  `until` and at any later `text`, `replace`, `none`, `block`, `end` or `error` frame.
+ *  `until` and at any later `text`, `replace`, `none`, `end` or `error` frame.
  *  Generated into Go as `contracts.GoingEventWait`. */
 export const GOING_EVENT_WAIT = "wait";
 
@@ -94,21 +90,13 @@ export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
  *  the run. Generated into Go as `contracts.GoingErrorAnswerWithdrawn`. */
 export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
-/** The error code of a run its author stopped: the run's context was cancelled with no cause
- *  naming another ending (`going.Stop`). Generated into Go as `contracts.GoingErrorAnswerStopped`. */
-export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
-
-/** The error code of a run that a newer question of the same person replaced. Generated into Go
- *  as `contracts.GoingErrorAnswerSuperseded`. */
-export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
-
 /** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
- *  too busy to finish its answer: its window ended while the run waited for one of the server's
- *  model-call slots or on the quota's pacer, a read the model asked for ran out of time, or the
- *  window was spent before the run's next model call; or the model's capacity could not fit a
- *  call into the time left - the quota's pacer could not, or the model service answered a 429
- *  that agentloop did not or could not wait out. The person asks again once Dispatch has
- *  capacity. Generated into Go as `contracts.GoingErrorServerBusy`. */
+ *  too busy to finish its answer: its window ended while the run waited on the quota's pacer, a
+ *  read the model asked for ran out of time, or the window was spent before the run's next model
+ *  call; or the model's capacity could not fit a call into the time left - the quota's pacer
+ *  could not, or the model service answered a 429 that agentloop did not or could not wait out.
+ *  The person asks again once Dispatch has capacity. Generated into Go as
+ *  `contracts.GoingErrorServerBusy`. */
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
 /** The name of the one tool the model is given: another search of Dispatch.
@@ -140,14 +128,10 @@ export const GOING_MODEL_CALL_MAX = 4;
  *  Generated into Go as `contracts.GoingWordsMax`. */
 export const GOING_WORDS_MAX = 2000;
 
-/** How long one run may take, measured from the POST that started it: 20 minutes, the time four
- *  model calls of a background run may take (`GOING_MODEL_CALL_MAX` calls of the five minutes
- *  `packages/envoy/going/agent` gives one model call), so no call the background agent's own
- *  bound of one call would let finish is cut. No card a person waits on meets it: its end ends
- *  the stream with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and
- *  with `GOING_ERROR_SERVER_BUSY` where none does. Generated into Go as
- *  `contracts.GoingRunWindow`. */
-export const GOING_RUN_MS = 1_200_000;
+/** How long one run may take, measured from the POST that started it; past it the stream ends
+ *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and with
+ *  `GOING_ERROR_SERVER_BUSY` where none does. Generated into Go as `contracts.GoingRunWindow`. */
+export const GOING_RUN_MS = 30_000;
 
 /** The request header a write made for a run names the run in: the run's id, the uuid its POST
  *  answered. The server holds the run to the caller's whole credential and to its window, and

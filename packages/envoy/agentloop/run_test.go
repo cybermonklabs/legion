@@ -485,6 +485,12 @@ func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
 			anthropicTexts("The deploy finished and every check passed, except the", " migration, which failed.")), `"content_block_stop"`)},
 		{"anthropic whole object", AnthropicMessages, json.RawMessage(proseSchema), upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
 			anthropicTexts(`{"prose":"The deploy `, `finished."}`)), `"content_block_stop"`)},
+		{"anthropic cut, answered as another content type", AnthropicMessages, nil, func() reply {
+			cut := upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
+				anthropicTexts("The deploy finished and every check passed.")), `"content_block_stop"`)
+			cut.headers = map[string]string{"Content-Type": "application/octet-stream"}
+			return cut
+		}()},
 		{"anthropic cut after the stop's event line", AnthropicMessages, nil, func() reply {
 			whole := anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicTexts("The deploy finished."))
 			at := bytes.Index(whole.body, []byte("event: message_stop\n"))

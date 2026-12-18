@@ -286,20 +286,17 @@ const GoingEventError = "error"
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
 // the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, its author stopped it, a newer question of its person
-// replaced it, and the run ended with no model call waiting on its reply, Dispatch too busy to
-// finish its answer: its window ended so, or the quota's pacer, or a 429 the model service
-// answered that agentloop did not or could not wait out, left the call no time. Generated from
-// GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED,
-// GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_ANSWER_STOPPED, GOING_ERROR_ANSWER_SUPERSEDED and
-// GOING_ERROR_SERVER_BUSY in packages/contracts so the code the server writes and the wording the
-// page keys on it cannot drift apart.
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// packages/contracts so the code the server writes and the wording the page keys on it cannot
+// drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
-const GoingErrorAnswerStopped = "ANSWER_STOPPED"
-const GoingErrorAnswerSuperseded = "ANSWER_SUPERSEDED"
 const GoingErrorServerBusy = "SERVER_BUSY"
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
@@ -333,14 +330,12 @@ const GoingModelCallMax = 4
 // apart.
 const GoingWordsMax = 2000
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it: the time
-// GoingModelCallMax model calls of a background run may take (going/agent's ModelCallTime each),
-// which no card a person waits on meets: its end ends a run ANSWER_DID_NOT_ARRIVE where a model
-// call waits on its reply, and SERVER_BUSY where none does: the run waits for a slot or on the
-// pacer, a read runs out of time, or the window is spent before the next model call. Generated
-// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
-// cannot drift apart.
-const GoingRunWindow = 1200000 * time.Millisecond
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
+const GoingRunWindow = 30000 * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
 // created_at: then the sweep states the run's node gone and removes its rows, and the node, its

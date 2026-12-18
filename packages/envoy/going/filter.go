@@ -36,7 +36,7 @@ const heldWordMax = 1024
 var linkifyMarks = [][]byte{[]byte("://"), []byte("www."), []byte("mailto:"), []byte("xmpp:")}
 
 // timeScheme is the scheme of a time link's target: [5 days ago](dispatch-time:2026-11-18T11:35:00Z)
-// is a time the web draws as its words, with the whole time on hover (dispatch-time.tsx).
+// is a time, which names no place to go, only the time its words stand for.
 const timeScheme = "dispatch-time:"
 
 // timeShape is an RFC 3339 time as the server writes one (time.RFC3339Nano): its bytes are

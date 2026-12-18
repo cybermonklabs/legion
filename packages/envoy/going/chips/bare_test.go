@@ -47,8 +47,18 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 		},
 		{
 			"a key in an indented block, a quoted fence and a fence in a nested list item",
-			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
-			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+		},
+		{
+			"a code span in a paragraph after a nested list item's fence",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside DEMO-21\n",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside [DEMO-21](dispatch://DEMO-21)\n",
+		},
+		{
+			"a backtick in a link's address before a later code span",
+			"See [x](/issues/a`b) then `DEMO-3` beside DEMO-21.",
+			"See [x](/issues/a`b) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
 		},
 		{
 			"a backtick in an autolink before a link and a code span",

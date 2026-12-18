@@ -444,11 +444,25 @@ const goingEventsAfter = `
 	where request_id = $1::uuid and sequence > $2
 	order by sequence`
 
+// goingRunEndingGrace is how long after its ends_at a run that stored no ending has to store its own
+// before a reader or the sweep ends it ANSWER_DID_NOT_ARRIVE: the run's deadline is judged on the
+// server's clock, which can end it SERVER_BUSY, and the reader's on the database's, so the run's own
+// ending, written in the moment its deadline passes, is the one a reader reads. It is well within
+// goingStreamGrace, so the reader that ends a run still writes that ending.
+const goingRunEndingGrace = time.Second
+
+// goingRunPastGrace is the SQL test that run r's ends_at and goingRunEndingGrace are at or before
+// the cut, a timestamptz expression.
+func goingRunPastGrace(cut string) string {
+	return fmt.Sprintf("%s >= r.ends_at + interval '%d milliseconds'", cut, goingRunEndingGrace.Milliseconds())
+}
+
 // goingRunStateOf reads one run's state, $1 the run and $2 the cut: the sequence of its terminal
-// frame, 0 while it has stored none (graphstore.RunEndingSQL), whether its ends_at is at or before
-// the cut, and whether a post the run gave its model no longer stands (goingWithdrawal), by the one
-// test of that (graphstore.RunWithdrawnSQL), which the graph read of the run's own address reads
-// too. Queued beside goingEventsAfter, for the reason it is named.
+// frame, 0 while it has stored none (graphstore.RunEndingSQL), whether its ends_at and
+// goingRunEndingGrace are at or before the cut, and whether a post the run gave its model no longer
+// stands (goingWithdrawal), by the one test of that (graphstore.RunWithdrawnSQL), which the graph
+// read of the run's own address reads too. Queued beside goingEventsAfter, for the reason it is
+// named.
 //
 // The cut is the moment the deadline is judged against, as sweepGoingRequests's is. Production
 // passes none (nil), so the database's own now(), the clock that writes ends_at, judges; a test
@@ -456,7 +470,7 @@ const goingEventsAfter = `
 // verdict, and no span of wall-clock time does.
 var goingRunStateOf = `
 	select coalesce(` + graphstore.RunEndingSQL("r.id") + `, 0),
-	       coalesce($2::timestamptz, now()) >= r.ends_at,
+	       ` + goingRunPastGrace("coalesce($2::timestamptz, now())") + `,
 	       ` + graphstore.RunWithdrawnSQL("r.id") + `
 	from going_requests r
 	where r.id = $1::uuid`
@@ -608,14 +622,14 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 }
 
 // goingOverdueRuns is the sweep's read of the runs it ends, $1 the cut (sweepGoingRequests): every
-// run whose ends_at is at or before the cut with no terminal frame stored
+// run whose ends_at and goingRunEndingGrace are at or before the cut with no terminal frame stored
 // (graphstore.RunEndingSQL), oldest deadline first. Once the sweep runs, going_requests holds
 // about an hour of runs, since the sweep removes a run's rows an hour after it was asked
 // (contracts.GoingRequestTTL, goRunsPastTheHour), so the read is of that hour.
 var goingOverdueRuns = `
 	select r.id::text
 	from going_requests r
-	where r.ends_at <= coalesce($1::timestamptz, now())
+	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
 	order by r.ends_at, r.id`
 

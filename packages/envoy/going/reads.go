@@ -154,23 +154,6 @@ var readTools = []readTool{
 	},
 }
 
-// ReadSpec is one read tool as a model is offered it: its name, what it reads, and the JSON schema
-// of its arguments.
-type ReadSpec struct {
-	Name, Description string
-	Schema            json.RawMessage
-}
-
-// ReadSpecs is each read tool, in the order a call offers them: the reads the server makes for the
-// command bar's agent too, by the same names (going_tools.go's goingReadTools).
-func ReadSpecs() []ReadSpec {
-	specs := make([]ReadSpec, len(readTools))
-	for i, tool := range readTools {
-		specs[i] = ReadSpec{Name: tool.name, Description: tool.description, Schema: tool.schema}
-	}
-	return specs
-}
-
 // readTools is every read tool request.Reads supplies, in readTools' order. Each call joins the
 // run's steps by the tool's name.
 func (r *answerRun) readTools() []agentloop.Tool {
@@ -198,10 +181,10 @@ func (r *answerRun) readTools() []agentloop.Tool {
 
 // readCall answers one call of the read tool named tool. Its budget is the run's across every read
 // tool, and agentloop runs a turn's calls one at a time, so it needs no lock of its own; the items
-// a read names join the citations, and so does each issue its rows name by its key, as an item
-// the answer may link though the read gives no item for it, such as a claim the roster names,
-// until a search or a read gives that issue's own item; and the read joins the reads the run made
-// (answerRun.made), under the lock the filter and the check read them by.
+// the read gives join the citations, and no other: an issue key the read's text names is no item
+// the answer may link, since the text may name an issue its author cannot read. The read joins
+// the reads the run made (answerRun.made), with the issue keys its rows name, which the check
+// reads, under the lock the filter and the check read them by.
 func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, call agentloop.ToolCall) (string, bool) {
 	if r.readErr != nil || ctx.Err() != nil {
 		return "This run has ended.", true
@@ -233,12 +216,6 @@ func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, ca
 	}
 	keys := issueKeysOf(encoded)
 	r.mu.Lock()
-	for key := range keys {
-		href := "/issues/" + key
-		if _, cited := r.citations[href]; !cited {
-			r.citations[href] = Hit{Kind: "issue", ID: key, Title: key, Href: href}
-		}
-	}
 	for _, item := range answer.Items {
 		r.citations[item.Href] = item
 	}

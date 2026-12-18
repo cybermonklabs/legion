@@ -284,9 +284,10 @@ type Request struct {
 	// StreamLimit is the most bytes of one model call's response the run reads, and
 	// ReplyLimit the most bytes of the reply one call builds: its prose, its reasoning and its
 	// tool calls' arguments. A call past either is cut there, and the run ends with
-	// FaultTooLarge. Zero sets no limit. As the reply streams, the run measures its prose,
-	// reasoning and tool input each as the SDK hands them on, and a Final reply's text on its
-	// own at each delta; the three together are measured once the call ends.
+	// FaultTooLarge. Zero sets no limit. As the reply streams, the run counts its prose,
+	// reasoning and tool input together as the SDK hands each piece on (drain), and a Final
+	// reply's text on its own at each delta (finalPartials); the three together are counted
+	// again once the call ends.
 	StreamLimit int64
 	ReplyLimit  int
 	// FirstToolIndex is the number of tool calls an earlier run of the same work already

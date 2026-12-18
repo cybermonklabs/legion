@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `src/going.ts` declares three more names of the short answer's stream, each written into Go:
+  `GOING_EVENT_REPLACE` (`replace`), the frame that voids every `text`, `item`, `cut`, `changed`
+  and `none` frame before it where the server refused an answer some of which had streamed, the
+  answer after it starting again from its first word; `GOING_EVENT_WAIT` (`wait`), with
+  `{"until": "<RFC 3339 UTC time>"}` while the run's model call waits out a 429 the model service
+  answered and `{}` once that wait ended, which changes the meaning of no other frame; and
+  `GOING_ERROR_SERVER_BUSY` (`SERVER_BUSY`), the error of a run that ended with no model call waiting
+  on its reply, Dispatch too busy to finish the answer. `GOING_RUN_MS` stays 30,000.

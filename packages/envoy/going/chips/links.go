@@ -20,24 +20,26 @@ func RewriteLinks(markdown string, link func(out *strings.Builder, written, word
 // rewriteMarkdown is markdown with each of its links outside code written by link, as
 // RewriteLinks writes them, and each run of its plain text written by text. Plain text is what
 // stands outside code blocks, code spans, escaped characters, pictures and links, so a writer of
-// text changes no code, no link and no address. The code blocks are those text reads
-// (text.CodeRanges): fenced and indented, in a quote or a list item too. text is given the
-// markdown the run stands in, the text between two code blocks, and the run's bounds in it, so it
-// can read what stands either side of the run, and writes what stands in its place to out. Code
-// blocks, code spans, escaped characters and pictures stay as written.
+// text changes no code, no link and no address. The code blocks and code spans are those text
+// reads (text.CodeRanges), read once over the whole of markdown, so a block in a quote or a list
+// item, and a span in a paragraph after one, read as they do in the page (codeSpans). text is
+// given the markdown the run stands in, the text between two code blocks, and the run's bounds in
+// it, so it can read what stands either side of the run, and writes what stands in its place to
+// out. Code blocks, code spans, escaped characters and pictures stay as written.
 func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) string {
 	var out strings.Builder
 	out.Grow(len(markdown))
+	ranges := dispatchtext.CodeRanges(markdown)
 	from := 0
-	for _, code := range dispatchtext.CodeRanges(markdown) {
+	for _, code := range ranges {
 		if !code.Block {
 			continue
 		}
-		rewriteInline(&out, markdown[from:code.Start], link, text)
+		rewriteInline(&out, markdown[from:code.Start], codeSpans(ranges, from, code.Start), link, text)
 		out.WriteString(markdown[code.Start:code.End])
 		from = code.End
 	}
-	rewriteInline(&out, markdown[from:], link, text)
+	rewriteInline(&out, markdown[from:], codeSpans(ranges, from, len(markdown)), link, text)
 	return out.String()
 }
 
@@ -130,14 +132,16 @@ func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
 }
 
 // rewriteInline writes markdown text that holds no code block, each link in it as link writes it
-// and each run of plain text between them as text writes it: code spans (as text reads them,
-// text.CodeRanges) and escaped characters as written, and a picture whole.
-func rewriteInline(out *strings.Builder, markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {
+// and each run of plain text between them as text writes it: code spans (spans, then codeSpanAt)
+// and escaped characters as written, and a picture whole.
+func rewriteInline(out *strings.Builder, markdown string, spans map[int]int, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {
 	// plain is where the run of plain text that the next code span, escaped character, picture or
 	// link ends starts.
 	plain := 0
-	spans := codeSpans(markdown)
 	closes := bracketCloses(markdown, spans)
+	// stale says a link's tail the scan passed held a backtick, which text.CodeRanges, reading no
+	// link, may have paired with a later one (codeSpanAt).
+	stale := false
 	// endText writes the run of plain text that ends at at with text, before what stands from at,
 	// and starts the next run at end, after it.
 	endText := func(at, end int) {
@@ -153,10 +157,7 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 			out.WriteString(markdown[at : at+2])
 			at += 2
 		case c == '`':
-			end, code := spans[at]
-			if !code {
-				end = backtickRunEnd(markdown, at)
-			}
+			end := codeSpanAt(markdown, at, spans, stale)
 			endText(at, end)
 			out.WriteString(markdown[at:end])
 			at = end
@@ -164,6 +165,7 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 			end := at + 2
 			if linkEnd, _, _, ok := inlineLink(markdown, at+1, closes); ok {
 				end = linkEnd
+				stale = stale || strings.Contains(markdown[closes[at+1]:end], "`")
 			}
 			endText(at, end)
 			out.WriteString(markdown[at:end])
@@ -175,6 +177,7 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 				continue
 			}
 			endText(at, end)
+			stale = stale || strings.Contains(markdown[closes[at]:end], "`")
 			link(out, markdown[at:end], words, href)
 			at = end
 		case c == '<':
@@ -197,16 +200,56 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 // autolink is the inside of a markdown autolink: a scheme, a colon and no space or angle bracket.
 var autolink = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*$`)
 
-// codeSpans is where each code span of markdown, as text reads it (text.CodeRanges), ends, by
-// where it starts.
-func codeSpans(markdown string) map[int]int {
+// codeSpans is where each code span among ranges, text.CodeRanges of the whole markdown, that
+// stands in the run of it from start to end ends, by where it starts, both counted from start.
+func codeSpans(ranges []dispatchtext.CodeRange, start, end int) map[int]int {
 	spans := map[int]int{}
-	for _, code := range dispatchtext.CodeRanges(markdown) {
-		if !code.Block {
-			spans[code.Start] = code.End
+	for _, code := range ranges {
+		if !code.Block && code.Start >= start && code.End <= end {
+			spans[code.Start-start] = code.End - start
 		}
 	}
 	return spans
+}
+
+// codeSpanAt is where the backtick run at start ends what it opens: the code span text reads
+// there (spans), or, where stale says a link's tail the scan passed held a backtick, which text
+// may have paired with one after it, the code span CommonMark reads from start, up to the next run
+// of as many backticks before a blank line; and the run alone, which is text, where it opens none.
+func codeSpanAt(markdown string, start int, spans map[int]int, stale bool) int {
+	run := backtickRunEnd(markdown, start)
+	if !stale {
+		if end, code := spans[start]; code {
+			return end
+		}
+		return run
+	}
+	ticks := run - start
+	for at := run; at < len(markdown); {
+		switch {
+		case markdown[at] == '\n' && blankLineAt(markdown, at+1):
+			return run
+		case markdown[at] == '`':
+			next := backtickRunEnd(markdown, at)
+			if next-at == ticks {
+				return next
+			}
+			at = next
+		default:
+			at++
+		}
+	}
+	return run
+}
+
+// blankLineAt reports whether the line that starts at at holds only spaces and tabs.
+func blankLineAt(markdown string, at int) bool {
+	for ; at < len(markdown) && markdown[at] != '\n'; at++ {
+		if markdown[at] != ' ' && markdown[at] != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // backtickRunEnd is where the run of backticks at start ends: a run that opens no code span is
@@ -220,22 +263,20 @@ func backtickRunEnd(markdown string, start int) int {
 }
 
 // bracketCloses is, for each '[' of markdown that a ']' closes, where that ']' stands: brackets
-// nest, and an escaped one, one in a code span (spans, codeSpans of markdown) or one in an
-// autolink counts for nothing, as rewriteInline reads them. It reads markdown once, so a text of
-// many '[' that nothing closes costs no more than its length.
+// nest, and an escaped one, one in a code span (codeSpanAt) or in an autolink, and one in the tail
+// of a link it closed - the address and title in its parentheses (linkTail) - count for nothing,
+// as rewriteInline reads them. It reads markdown once, so a text of many '[' that nothing closes
+// costs no more than its length.
 func bracketCloses(markdown string, spans map[int]int) map[int]int {
 	closes := map[int]int{}
 	var open []int
+	stale := false
 	for at := 0; at < len(markdown); at++ {
 		switch markdown[at] {
 		case '\\':
 			at++
 		case '`':
-			if end, code := spans[at]; code {
-				at = end - 1
-			} else {
-				at = backtickRunEnd(markdown, at) - 1
-			}
+			at = codeSpanAt(markdown, at, spans, stale) - 1
 		case '<':
 			if end := strings.IndexByte(markdown[at:], '>'); end > 0 && autolink.MatchString(markdown[at+1:at+end]) {
 				at += end
@@ -243,9 +284,14 @@ func bracketCloses(markdown string, spans map[int]int) map[int]int {
 		case '[':
 			open = append(open, at)
 		case ']':
-			if len(open) > 0 {
-				closes[open[len(open)-1]] = at
-				open = open[:len(open)-1]
+			if len(open) == 0 {
+				continue
+			}
+			closes[open[len(open)-1]] = at
+			open = open[:len(open)-1]
+			if end, _, ok := linkTail(markdown, at); ok {
+				stale = stale || strings.Contains(markdown[at:end], "`")
+				at = end - 1
 			}
 		}
 	}
@@ -253,24 +299,33 @@ func bracketCloses(markdown string, spans map[int]int) map[int]int {
 }
 
 // inlineLink reads the inline link whose words open at the '[' at open: its words to their
-// matching ']' (closes, bracketCloses of markdown), then '(', the href (in angle brackets or bare,
-// its parentheses balanced), an optional title, and ')'. It answers where the link ends, its
-// words as written and its href, and false where open starts no inline link.
+// matching ']' (closes, bracketCloses of markdown), then its tail (linkTail). It answers where the
+// link ends, its words as written and its href, and false where open starts no inline link.
 func inlineLink(markdown string, open int, closes map[int]int) (int, string, string, bool) {
 	at, closed := closes[open]
 	if !closed {
 		return 0, "", "", false
 	}
-	if at+1 >= len(markdown) || markdown[at+1] != '(' {
+	end, href, ok := linkTail(markdown, at)
+	if !ok {
 		return 0, "", "", false
 	}
-	words := markdown[open+1 : at]
+	return end, markdown[open+1 : at], href, true
+}
+
+// linkTail reads the tail of an inline link after its words' closing ']' at at: '(', the href (in
+// angle brackets or bare, its parentheses balanced), an optional title, and ')'. It answers where
+// the tail ends and the href, and false where no tail follows at.
+func linkTail(markdown string, at int) (int, string, bool) {
+	if at+1 >= len(markdown) || markdown[at+1] != '(' {
+		return 0, "", false
+	}
 	at = skipSpace(markdown, at+2)
 	var href string
 	if at < len(markdown) && markdown[at] == '<' {
 		end := strings.IndexAny(markdown[at+1:], ">\n")
 		if end < 0 || markdown[at+1+end] != '>' {
-			return 0, "", "", false
+			return 0, "", false
 		}
 		href, at = markdown[at+1:at+1+end], at+end+2
 	} else {
@@ -301,14 +356,14 @@ func inlineLink(markdown string, open int, closes map[int]int) (int, string, str
 		}
 		end := strings.IndexByte(markdown[at+1:], closing)
 		if end < 0 {
-			return 0, "", "", false
+			return 0, "", false
 		}
 		at = skipSpace(markdown, at+end+2)
 	}
 	if at >= len(markdown) || markdown[at] != ')' {
-		return 0, "", "", false
+		return 0, "", false
 	}
-	return at + 1, words, href, true
+	return at + 1, href, true
 }
 
 func skipSpace(markdown string, at int) int {

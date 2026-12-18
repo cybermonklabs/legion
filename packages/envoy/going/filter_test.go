@@ -862,7 +862,7 @@ func TestFilterOffersARendererNoAutolink(t *testing.T) {
 // all - a run that spent its calls and wrote nothing - and says nothing about what became of
 // that text. An answer the server reduced or dropped every word of is still an answer the model
 // wrote: changed says what the server did, and an end that counts 0 items says it rests on no
-// source, unless it draws a block, which rests on the read that filled it.
+// source.
 func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1186,8 +1186,8 @@ func timeWords(text string) string {
 }
 
 // TestFilterPassesOnATimeLink: the agent writes a time as a link whose words are the time as the
-// page writes it and whose target is the time scheme and an RFC 3339 time, which the web draws as
-// a <time> with the whole time on hover (dispatch-time.tsx). The filter passes such a link on as
+// page writes it and whose target is the time scheme and an RFC 3339 time, which names no place
+// to go. The filter passes such a link on as
 // the model wrote it and counts no change: its words are escaped, judged and counted as every
 // word is, wherever the text around it joins them, and its markup goes out unescaped around them.
 // A text frame never carries the [ of a time link whose closing markup it has not carried too, so

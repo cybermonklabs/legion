@@ -20,18 +20,17 @@ const (
 )
 
 // How a run ended, as its log line says it (answerSteps.log): through the filter, on a fault, on a
-// store read that failed, on a stop, or on the stream writer's failure, which Run hands back.
+// store read that failed, or on the stream writer's failure, which Run hands back.
 const (
 	endedAnswered     = "answered"
 	endedFault        = "fault"
 	endedReadFault    = "read fault"
-	endedStopped      = "stopped"
 	endedWriterFailed = "writer failed"
 )
 
 // runEnding is how a run ended, one of the endings above, with the code the reader was told where
-// that is a fault, a store read that failed or a stop. It is the one record of the ending, which
-// Run keeps (answerRun.ended, answerRun.stopped) and the run's log line says.
+// that is a fault or a store read that failed. It is the one record of the ending, which
+// Run keeps (answerRun.ended) and the run's log line says.
 type runEnding struct {
 	how, code string
 }
@@ -194,6 +193,15 @@ func (s *answerSteps) askedAgainInRun() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.askedAgain
+}
+
+// callsMade reports, under mu, the model calls the attempt that ended made (attemptEnded): those
+// that left a step and the call still out as it ended short of an answer, such as a structured
+// request the service refused with a 400, which leaves no step.
+func (s *answerSteps) callsMade() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.called
 }
 
 // attemptEnded ends, at ended, as agentloop returns, each model call of the attempt whose step

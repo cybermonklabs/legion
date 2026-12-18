@@ -261,6 +261,14 @@ const readByTheToolchain: [string, string, string, string][] = [
   ],
   ["a Python coding declaration removed", "p.py", "# -*- coding: latin-1 -*-\nx = 1\n", "x = 1\n"],
   [
+    "a Gazelle # keep: with its reason removed",
+    "BUILD.bazel",
+    'go_library(\n    deps = [\n        "//a",  # keep: the generator cannot see it\n    ],\n)\n',
+    'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  ["a Python # noqa removed", "p.py", "import os  # noqa: F401\n", "import os\n"],
+  ["a Python # type: ignore removed", "p.py", "x: int = 'a'  # type: ignore\n", "x: int = 'a'\n"],
+  [
     "a TSX {/* @ts-expect-error */} removed",
     "x.tsx",
     "export const a = (\n  <div>\n    {/* @ts-expect-error a wrong prop */}\n    <span wrong />\n  </div>\n);\n",

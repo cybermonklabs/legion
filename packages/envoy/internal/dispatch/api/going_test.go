@@ -246,12 +246,14 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 //
 // Both passes and the state reads below judge against one cut, the database's now() read once
 // the runs are recorded, so where each run sits against that cut decides the test, and no span of
-// wall-clock time does. The abandoned run and the finished one end exactly at the cut, which the
-// sweep and the deadline verdict both count as past (ends_at <= cut).
+// wall-clock time does. The abandoned run and the finished one end exactly goingRunEndingGrace
+// before the cut, which the sweep and the deadline verdict both count as past (ends_at + grace <=
+// cut).
 //
-// The live run ends one microsecond after the cut, the database's resolution, so a sweep or a
-// deadline verdict that counted a run past its window one microsecond early would end it or call
-// it past its deadline.
+// The live run ends one microsecond later, the database's resolution, so it is still inside the
+// grace its own ending has: a sweep or a deadline verdict that ended a run at its ends_at, before
+// the run could store its own ending (SERVER_BUSY among them), would end it or call it past its
+// deadline.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -267,9 +269,9 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	live := rig.record(t, "still thinking")
 
 	cut := databaseNow(t, rig.database.Pool)
-	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut)
-	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut)
-	rig.stage(t, live.ID, live.CreatedAt, cut.Add(time.Microsecond))
+	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut.Add(-goingRunEndingGrace))
+	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut.Add(-goingRunEndingGrace))
+	rig.stage(t, live.ID, live.CreatedAt, cut.Add(-goingRunEndingGrace+time.Microsecond))
 	endedFrames := rig.frames(t, ended.ID)
 
 	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {

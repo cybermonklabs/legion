@@ -120,8 +120,7 @@ func Changed(dropped int) Event {
 
 // None says the model wrote no answer. An answer that kept no link is not none, and neither is
 // one the server reduced or dropped every word of: each is shown with what it came to. Such an
-// answer whose end counts 0 items rests on no source, unless it draws a block, which rests on the
-// read that filled it.
+// answer whose end counts 0 items rests on no source.
 func None() Event {
 	return Event{Name: contracts.GoingEventNone, Data: NoneData{}}
 }
