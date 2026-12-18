@@ -6167,14 +6167,18 @@ envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>] > re
 It prints one JSON object a line, whose `record` member says what it is (`issuerecords.Write`):
 
 - `project`: a project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so that a private project's rows stay private there.
+
 - `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` and `payload` as the event log stores them.
+
+- `handoff`: one hand-off of an issue, with its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `issue_key`, `phase`, `version`, `created_at` and `author`, and its `body` as stored, where the reader finds what the stage waits for.
+
 - `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
 
-The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's runs in the order they ran.
+The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, issue by issue, then each issue's runs in the order they ran.
 `--project` names a project whose issues it reads, once a flag; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
-`--since` keeps the issues updated at or after that time, each with all its events.
+`--since` keeps the issues updated at or after that time, each with all its events, hand-offs and runs.
 It reads `DATABASE_URL`, as every other subcommand does, in one read-only transaction that sees one snapshot, and writes nothing.
-The same records print the same bytes, so a reader keyed by issue and `seq`, and by a run's `id`, stores no record twice from a second run.
+The same records print the same bytes, so a reader keyed by issue and `seq`, by a hand-off's `id` and by a run's `id` stores no record twice from a second run.
 
 It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
 It exits 0 once every line is written, with a count of each record on stderr;

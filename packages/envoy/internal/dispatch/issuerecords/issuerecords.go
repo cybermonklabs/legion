@@ -32,7 +32,7 @@ type Options struct {
 }
 
 type Counts struct {
-	Projects, Issues, Events, Steps int
+	Projects, Issues, Events, Handoffs, Steps int
 }
 
 // Project is the line of one project: its key and its visibility, public or private, which a
@@ -66,11 +66,26 @@ type Step struct {
 	model.StepRecord
 }
 
+// Handoff is the line of one hand-off of an issue: its id, which the issue's handoff.recorded event
+// names, and its body as stored, which the reader parses for what it needs, such as what a stage
+// waits for.
+type Handoff struct {
+	Record    string          `json:"record"`
+	ID        string          `json:"id"`
+	IssueKey  string          `json:"issue_key"`
+	Phase     string          `json:"phase"`
+	Version   int             `json:"version"`
+	CreatedAt time.Time       `json:"created_at"`
+	Author    json.RawMessage `json:"author"`
+	Body      string          `json:"body"`
+}
+
 // Write reads, in one read-only transaction that sees one snapshot, the projects opts names, the
-// issues of those projects, every event of each issue and every run of its Legion steps, and
-// writes one line for each to out: the projects by key, then each issue's events by seq, issue by
-// issue in key order, then each issue's runs in the order they ran. The same records give the same
-// lines, so a second run over them writes the same bytes.
+// issues of those projects, every event, every hand-off and every run of a Legion step of each
+// issue, and writes one line for each to out: the projects by key, then each issue's events by
+// seq, issue by issue in key order, then each issue's hand-offs by phase and version, then each
+// issue's runs in the order they ran. The same records give the same lines, so a second run over
+// them writes the same bytes.
 func Write(ctx context.Context, database *store.Store, opts Options, out io.Writer) (Counts, error) {
 	var counts Counts
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -128,6 +143,31 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 	}
 	if err := events.Err(); err != nil {
 		return counts, fmt.Errorf("read the issues' events: %w", err)
+	}
+
+	handoffs, err := tx.Query(ctx, `
+		select id::text, issue_key, phase, version, created_at, author, body
+		from handoffs
+		where issue_key = any($1)
+		order by issue_key, phase, version`, issues)
+	if err != nil {
+		return counts, fmt.Errorf("read the issues' hand-offs: %w", err)
+	}
+	defer handoffs.Close()
+	for handoffs.Next() {
+		line := Handoff{Record: "handoff"}
+		if err := handoffs.Scan(&line.ID, &line.IssueKey, &line.Phase, &line.Version, &line.CreatedAt,
+			&line.Author, &line.Body); err != nil {
+			return counts, fmt.Errorf("read a hand-off: %w", err)
+		}
+		line.CreatedAt = line.CreatedAt.UTC()
+		if err := encoder.Encode(line); err != nil {
+			return counts, err
+		}
+		counts.Handoffs++
+	}
+	if err := handoffs.Err(); err != nil {
+		return counts, fmt.Errorf("read the issues' hand-offs: %w", err)
 	}
 
 	runs, err := workflowstore.IssuesStepReads(ctx, tx, issues)

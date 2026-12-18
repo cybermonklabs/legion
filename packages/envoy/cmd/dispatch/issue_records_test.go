@@ -41,7 +41,7 @@ func TestIssueRecordsCommandPrintsTheNamedProjectsRecords(t *testing.T) {
 		!strings.Contains(lines[1], `"record":"event"`) || !strings.Contains(lines[1], `"issue_key":"REC-1"`) {
 		t.Errorf("issue-records --project REC printed %q, want REC's project line and REC-1's one event", out)
 	}
-	if !strings.Contains(errs, "1 projects, 1 issues, 1 events, 0 step runs") {
+	if !strings.Contains(errs, "1 projects, 1 issues, 1 events, 0 handoffs, 0 step runs") {
 		t.Errorf("issue-records --project REC wrote %q on stderr, want the count of each record", errs)
 	}
 
