@@ -58,9 +58,8 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 // A bucket write made under a context with no deadline whose answer never comes still ends: at the
 // request wait of the client that owns the handle's connection (RequestTimeout, 10 s, on a client
 // that set no WithRequestWait), with the deadline the bus gave it. The relay drops the write's
-// publish to the session's key, so the hub never answers it. The handle a client opens carries that
-// wait as its default timeout, which the row reads too, so a wait longer than the request wait
-// fails it as well as a shorter one.
+// publish to the session's key, so the hub never answers it. The row reads that wait on the
+// handle a client opens for the same bucket, and the write's own end no sooner than it.
 func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWait(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_write_never_answered"
