@@ -1993,13 +1993,21 @@ func agree(count int, one, other string) string {
 // edit makes (stampAskBlockIDs) runs before the batch starts.
 //
 // It also holds the quote finder over that tree, which flattens the tree's text once for every
-// quote the batch resolves against it (pmdoc.QuoteFinder).
+// quote the batch resolves against it (pmdoc.QuoteFinder), the footnote labels the batch's
+// operations define, which a reference in any of its operations may refer to (footnoteLabels),
+// and the field of a write made on it whose read-back waits for the batch's end
+// (deferReadBack).
 type batchTree struct {
-	node   *pmdoc.Node
-	valid  pmdoc.ValidDocument
-	err    error
-	done   bool
-	quotes *pmdoc.QuoteFinder
+	node      *pmdoc.Node
+	valid     pmdoc.ValidDocument
+	err       error
+	done      bool
+	quotes    *pmdoc.QuoteFinder
+	footnotes []string
+	// deferredReadBack is `markdown` or `with`, the field of the write the operation on this
+	// tree made whose read-back deferReadBack left to the batch's end, or "" where it left none;
+	// runBatch reads it and clears it.
+	deferredReadBack string
 	// wrote is the ids of the blocks the batch's inserts and moves wrote before this tree, nil for
 	// none: a delete of a block keeps those inside it where it stood (resolveDelete).
 	wrote map[string]struct{}
@@ -2009,9 +2017,83 @@ func newBatchTree(node *pmdoc.Node) *batchTree {
 	return &batchTree{node: node}
 }
 
+// footnoteLabels is every footnote label a reference in an operation's markdown may refer to: the
+// ones the tree defines and the ones the batch's operations define, wherever in the batch
+// (INFRA-4345 R5: a replace writing `[^1]` and an insert of its definition at the end, in one
+// batch, stored the reference escaped).
+func (t *batchTree) footnoteLabels(markdown string) []string {
+	if !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	labels := pmdoc.FootnoteLabelsOf(t.node)
+	for _, label := range t.footnotes {
+		if !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+// refuseMisreadWrite refuses out, the tree an operation on t made by writing fragment, where it
+// reads back otherwise than t's tree did (pmdoc.RefuseMisreadWrite), as a refusal of field. A
+// fragment referring to a footnote label the batch defines only in a later operation reads back
+// otherwise on out, which does not hold that definition yet, though the document stored is the
+// batch's last tree, which does: such a write's read-back is left to runBatch, which judges that
+// last tree (deferReadBack; INFRA-4345 R5: an insert of `It happens.[^1]` before the batch's
+// insert of `[^1]: ...` was refused as reading back `\[^1]`).
+func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node) error {
+	if t.deferReadBack(field, out, fragment) {
+		return nil
+	}
+	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out))
+}
+
+// deferReadBack records on t that out, which an operation on t made by writing fragment, is read
+// back once the batch has applied every operation, as a refusal of field, where fragment refers to
+// a footnote label the batch defines only in a later operation (refersAhead), and reports whether
+// it did. A reference to a definition the batch's last tree does not hold reads back as text, so
+// a write of one is read back there whether or not its own path reads the document back.
+func (t *batchTree) deferReadBack(field string, out, fragment *pmdoc.Node) bool {
+	if !refersAhead(fragment, out, t.footnotes) {
+		return false
+	}
+	t.deferredReadBack = field
+	return true
+}
+
+// refersAhead reports whether fragment holds a footnote reference to one of footnotes, the labels
+// the batch's operations define, that out, the tree the write of fragment made, defines nowhere.
+// Labels compare as the parser compares them (pmdoc.FootnoteLabelKey), which is how the fragment's
+// parse resolved the reference to the batch's label.
+func refersAhead(fragment, out *pmdoc.Node, footnotes []string) bool {
+	if len(footnotes) == 0 {
+		return false
+	}
+	var referred []string
+	pmdoc.Walk(fragment, func(node *pmdoc.Node) bool {
+		if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_reference" {
+			if label, held := footnote.Label.Get(); held {
+				referred = append(referred, pmdoc.FootnoteLabelKey(label))
+			}
+		}
+		return true
+	})
+	if len(referred) == 0 {
+		return false
+	}
+	defines := func(labels []string, key string) bool {
+		return slices.ContainsFunc(labels, func(label string) bool { return pmdoc.FootnoteLabelKey(label) == key })
+	}
+	defined := pmdoc.FootnoteLabelsOf(out)
+	return slices.ContainsFunc(referred, func(key string) bool {
+		return defines(footnotes, key) && !defines(defined, key)
+	})
+}
+
 // next is the batch tree of node, an operation's output over t, in t's batch. ids is the blocks
 // that operation wrote, where it is an insert or a move (applyBatch). t's own set is never
-// changed, since every tree of a batch keeps what was written before it.
+// changed, since every tree of a batch keeps what was written before it, and the next tree takes
+// the footnote labels the batch defines, as every tree of the batch does (footnoteLabels).
 func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 	wrote := t.wrote
 	if len(ids) > 0 {
@@ -2021,7 +2103,7 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 			wrote[id] = struct{}{}
 		}
 	}
-	return &batchTree{node: node, wrote: wrote}
+	return &batchTree{node: node, wrote: wrote, footnotes: t.footnotes}
 }
 
 // validatedBatchTree is a batch tree whose validation its caller already paid for: the fork read
@@ -2087,6 +2169,17 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 // same batch has judged already (requirePreconditionCoverage).
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
 	tree := start
+	// The footnote labels the batch's inserts and replacements define, which a reference written
+	// by any of its operations, an earlier one included, refers to (batchTree.footnoteLabels).
+	var footnotes []string
+	for _, op := range ops {
+		for _, label := range append(pmdoc.DefinedFootnoteLabels(op.Markdown), pmdoc.DefinedFootnoteLabels(op.With)...) {
+			if !slices.Contains(footnotes, label) {
+				footnotes = append(footnotes, label)
+			}
+		}
+	}
+	tree.footnotes = footnotes
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
 	if before == "" {
@@ -2111,6 +2204,9 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
+	// The first write whose read-back waits for the batch's last tree (batchTree.deferReadBack),
+	// and the field its refusal names; -1 where none does.
+	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
 		// validate and the write read one operation: the one whose text is in line feeds alone.
 		op = withLineFeeds(op)
@@ -2134,6 +2230,12 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
+		}
+		if field := tree.deferredReadBack; field != "" {
+			tree.deferredReadBack = ""
+			if deferredAt < 0 {
+				deferredAt, deferredField = index, field
+			}
 		}
 		if next.Equal(tree.node) {
 			unchanged = append(unchanged, index)
@@ -2177,6 +2279,16 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 			}
 		}
 		tree = tree.next(next, wrote)
+	}
+	// The last tree is the document stored, which holds the definitions a deferred write refers
+	// to unless a later operation took them away, so each such write is read back there, against
+	// the tree the batch started from, and refused as a misread of its own field. One read-back
+	// judges every such write: where several wait, its refusal names the first of them, its
+	// operation and its field, even where the block it says reads back otherwise is a later one's.
+	if deferredAt >= 0 {
+		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node); err != nil {
+			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
+		}
 	}
 	moveBlocks := map[string]bool{}
 	for _, op := range ops {
@@ -2559,12 +2671,15 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		// A reading stands nowhere at a document's level, so markdown landing inside a typed block
 		// is read as that block's content (pmdoc.ParseFragmentInto): a reading anchored beside a
 		// decision's reading is read where it lands. Front matter opens only the document's start,
-		// so only markdown read at the document's level reads it.
+		// so only markdown read at the document's level reads it. Either reading takes a
+		// `[^label]` the document or the batch defines as a reference to that definition
+		// (batchTree.footnoteLabels, INFRA-4345 R5).
+		footnotes := tree.footnoteLabels(op.Markdown)
 		var with *pmdoc.Node
 		if boundary.Holder != nil && pmdoc.IsTypedBlock(boundary.Holder.Type) {
-			with, err = uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, boundary.Holder.Type, budget, tree.node))
+			with, err = parseFragmentIntoInputReferring(op.Markdown, boundary.Holder.Type, footnotes, budget, tree.node)
 		} else {
-			with, err = parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget, tree.node)
+			with, err = parseFragmentInputReferring(op.Markdown, opensDocument(tree.node, at.From), footnotes, budget, tree.node)
 		}
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
@@ -2610,8 +2725,8 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if backs == nil {
 			return out, nil
 		}
-		if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
-			return nil, invalidSchemaOp("markdown", err)
+		if err := tree.refuseMisreadWrite("markdown", out, with); err != nil {
+			return nil, err
 		}
 		return out, nil
 	case "delete_row":
@@ -3013,17 +3128,20 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
 // insertInto is an insert whose into names the block its markdown closes (pmdoc.InsertInto): the
 // markdown is read as content of that block's type, not as a document of its own, so one insert
 // into a decision's or an answered ask's block writes a reading of it, which stands nowhere at a
-// document's level. The checks every insert gets run on what it leaves: a block id the markdown
-// repeats and a document that reads back otherwise here, and a reading in an ask that holds no
-// answer on the write path (refuseReadingsWithoutAnswers). backs is its run's read-backs
-// (runBatch): nil leaves the read-back to the run of the same batch that made it.
+// document's level. A `[^label]` in it refers to a definition the document or the batch holds, as
+// any insert's does (pmdoc.ParseFragmentIntoReferring, INFRA-4345 R5). The checks every insert
+// gets run on what it leaves: a block id the markdown repeats and a document that reads back
+// otherwise, here or, for a reference to a definition a later operation writes, at the batch's
+// end (batchTree.refuseMisreadWrite), and a reading in an ask that holds no answer on the write
+// path (refuseReadingsWithoutAnswers). backs is its run's read-backs (runBatch): nil leaves the
+// read-back to the run of the same batch that made it.
 func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	valid, err := tree.validated("InsertInto")
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
 	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
-		fragment, err := uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, parent, budget, tree.node))
+		fragment, err := parseFragmentIntoInputReferring(op.Markdown, parent, tree.footnoteLabels(op.Markdown), budget, tree.node)
 		return fragment, invalidMarkdownOp("markdown", err)
 	})
 	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
@@ -3040,8 +3158,8 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if backs == nil {
 		return out, nil
 	}
-	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
-		return nil, invalidSchemaOp("markdown", err)
+	if err := tree.refuseMisreadWrite("markdown", out, with); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -3379,7 +3497,7 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		}
 		return pmdoc.BlocksOver(removed)
 	}
-	with, err := inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget())
+	with, err := inlineReplacement(read.markdown, edgesOf(at, r), tree.footnoteLabels(read.markdown), pmdoc.NewWriteBudget())
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -3955,10 +4073,10 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 				return nil, err
 			}
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
-			if with, err = parseFragmentInput(read.markdown, opensDocument(tree.node, r.From), budget, tree.node); err != nil {
+			if with, err = parseFragmentInputReferring(read.markdown, opensDocument(tree.node, r.From), tree.footnoteLabels(read.markdown), budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
-		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget); err != nil {
+		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), tree.footnoteLabels(read.markdown), budget); err != nil {
 			return nil, err
 		}
 	}
@@ -4060,9 +4178,13 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		return nil, err
 	}
 	if !blocks {
+		// The one-line path judges only the shape and the readability of the blocks it changed,
+		// which a reference read back as text keeps, so a reference it writes ahead of its
+		// definition is read back at the batch's end.
+		tree.deferReadBack("with", next, with)
 		return next, nil
 	}
-	return next, refuseWrittenBlocks(tree.node, next, with)
+	return next, refuseWrittenBlocks(tree, next, with)
 }
 
 // markInlineReplacement carries onto with, the text an inline replacement writes over r, the match
@@ -4168,8 +4290,8 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
 // HTML. The elements it makes are spent from budget, the batch's.
-func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInline(markdown, budget)
+func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
@@ -4309,13 +4431,13 @@ func holdsTextRun(node *pmdoc.Node) bool {
 // A `with` that rewrites the typed block it lands in under that block's own id names one block of
 // the document still, so it passes both, as the fit and the third refusal of blockReplacement
 // leave it standing.
-func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
-	if err := pmdoc.RepeatedBlockID(before, next, fragment); err != nil {
+func refuseWrittenBlocks(tree *batchTree, next, fragment *pmdoc.Node) error {
+	if err := pmdoc.RepeatedBlockID(tree.node, next, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
 	// What is stored is the document's rendering, so a write that leaves it reading back
 	// otherwise would store another document than the one it wrote.
-	return invalidSchemaOp("with", pmdoc.RefuseMisreadWrite(before, next))
+	return tree.refuseMisreadWrite("with", next, fragment)
 }
 
 // settleBlockReplacement settles what the block path wrote over the match and carries the block
