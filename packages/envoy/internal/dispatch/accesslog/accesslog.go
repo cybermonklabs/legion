@@ -758,8 +758,9 @@ type clientFollower interface {
 
 // closedRecorder is the recorder of the request w answers where that request's client closed it,
 // as MarkClosedByClient reads it, and nil where it did not. It marks nothing, so it may be called
-// on any goroutine: it follows each layer's Unwrap to the request's recorder and reads the
-// request's own context. A writer this package did not wrap, or one that hides what it wraps,
+// on any goroutine: it follows each layer's Unwrap, and a clientFollower's ClientWriter where its
+// answer follows the client, to the request's recorder, and reads the request's own context. A
+// writer this package did not wrap, or one that hides what it wraps and names no client writer,
 // answers nil.
 func closedRecorder(w http.ResponseWriter) *recorder {
 	for {

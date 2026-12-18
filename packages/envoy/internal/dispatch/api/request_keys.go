@@ -1844,8 +1844,8 @@ func (a *keyedAnswer) writeHeader() {
 }
 
 // deliverBody puts the handler's headers, status and body on the client's answer after the
-// writer's hook, as writeHeader does, through deliverWriteAnswer, which answers a canonical value
-// (canonicalWriteValueHeader) in the representation the client asked for.
+// writer's hook, as writeHeader does, through deliverWriteAnswer, which answers the canonical value
+// with its write recipients in the representation the client asked for.
 func (a *keyedAnswer) deliverBody(body []byte) error {
 	if a.beforeHeader != nil {
 		a.beforeHeader()
