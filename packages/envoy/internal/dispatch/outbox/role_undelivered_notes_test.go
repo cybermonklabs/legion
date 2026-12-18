@@ -40,6 +40,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	people := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: r.database, Identity: identity.HeaderIdentity{People: people},
+		System:      r.database,
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {

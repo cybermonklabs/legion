@@ -23,6 +23,6 @@ func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 // process, and again at most once a fillRecordReread after a false one, so a process started before
 // the fill finished takes the resolved values within a second of the finish.
 func (s *server) issueResolvedFilled(ctx context.Context) bool {
-	return s.issueResolved.done(ctx, s.clock(), s.deps.Store.IssueResolvedFillDone,
+	return s.issueResolved.done(ctx, s.clock(), s.deps.System.IssueResolvedFillDone,
 		"dispatch: read whether the issue_resolved fill is finished; the listing walks each row's chain until a read answers")
 }

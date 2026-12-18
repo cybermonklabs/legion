@@ -104,6 +104,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
 		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
+		System:   database,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {

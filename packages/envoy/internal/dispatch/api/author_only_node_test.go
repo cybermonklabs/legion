@@ -346,7 +346,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	const alice, bob = "alice", "bob"
 	// What the rig's server resolves the credential of a request to (server.optionalActor): its
 	// store, its people and its shared token, as newRegisteredTestServer boots it.
-	resolver := directServer(Deps{Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token")})
+	resolver := directServer(Deps{Store: rig.database, System: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token")})
 	reader := func(name, login, token string) *credentialReads {
 		t.Helper()
 		reads := &credentialReads{t: t, handler: rig.handler, name: name, login: login, token: token}

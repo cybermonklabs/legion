@@ -169,7 +169,7 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	env := maps.Clone(settings)
 	env["DATABASE_URL"] = database.Pool.Config().ConnString()
 	boot := resolveWith(t, settings)
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 
 	for _, row := range []struct {
 		name, repo, path string
@@ -265,7 +265,7 @@ func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 	env := maps.Clone(settings)
 	env["DATABASE_URL"] = database.Pool.Config().ConnString()
 	boot := resolveWith(t, settings)
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 	for _, row := range []struct {
 		name     string
 		required []string

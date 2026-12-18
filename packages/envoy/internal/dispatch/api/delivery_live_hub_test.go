@@ -258,6 +258,7 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	served.eventRelay = rig.relay
 	hubDeps := deps
 	hubDeps.Store = hubStore
+	hubDeps.System = hubDeps.Store
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
@@ -2297,6 +2298,7 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	refused := newRefusedAcquires(t, database)
 	relayDeps := deps
 	relayDeps.Store = refused.store
+	relayDeps.System = relayDeps.Store
 	polls := clocktest.New(time.Now())
 	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
@@ -2421,6 +2423,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The hub and its relay read through a pool of their own, so its acquires are theirs alone.
 	deps.Store = storetest.SecondProcess(t, database)
+	deps.System = deps.Store
 	var hubDials listenerDials
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.wrap(hub.dial) })
 	// The relay starts nothing before the hub's first Subscribe.
@@ -2742,6 +2745,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		System:    rig.database,
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
 	})
 	if err != nil {
@@ -3536,6 +3540,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	deps.Store = &store.Store{Pool: storetest.Planned(t, database.Pool, storetest.SequentialScan)}
+	deps.System = deps.Store
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	seedHubSettings(t, rig.database)
 	ctx := context.Background()

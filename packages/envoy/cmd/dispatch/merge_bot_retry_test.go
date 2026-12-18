@@ -229,7 +229,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		boot.MergeBotModes = mergebot.Modes{repo: mergebot.ModeStage}
 		boot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
 		boot.MergeWindowWorkerURL = base
-		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
+		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database, System: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
 		var passAt time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 			t.Fatal(err)

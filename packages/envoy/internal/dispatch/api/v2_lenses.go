@@ -19,9 +19,10 @@ type lensKindsQuery struct{ pageQuery }
 // lensKindsRead is the catalogue page, with the same item shape as the v1 schema's lens_kinds.
 type lensKindsRead struct{ page[lensKindRead] }
 
+// listLensKindsV2 answers the lens catalogue, read on the system store as getBlockSchema reads it.
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[lensKindsQuery](r)
-	catalogue, err := refs.LensCatalogue(r.Context(), s.deps.Store.Pool, model.Actor{})
+	catalogue, err := refs.LensCatalogue(r.Context(), s.deps.System.Pool, model.Actor{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

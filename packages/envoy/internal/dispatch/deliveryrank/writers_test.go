@@ -145,6 +145,7 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: db, Docs: documents, Events: broker, Identity: identity.HeaderIdentity{People: people},
+		System:      db,
 		AgentTokens: tokens, ServerURL: "https://dispatch.example",
 	})
 	if err != nil {

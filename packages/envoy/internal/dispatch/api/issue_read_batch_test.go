@@ -801,6 +801,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
+	deps.System = deps.Store
 	served := directServer(deps)
 	ctx := context.Background()
 

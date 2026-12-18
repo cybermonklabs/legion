@@ -2513,12 +2513,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
 	// At a cut the search reads the keyword table at the cut, which the fill must have reached
-	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
-	// transactions decide whether the cut can be answered, and are no content of it. Only this
-	// version's route reads at a cut: GET /api/v2/search-results holds no history (its row's Read),
-	// so no cut reaches its handler.
+	// (decision 7). The reach is read with no cut on the context, on the system store: the fill's
+	// row and the open transactions decide whether the cut can be answered, and are no content of
+	// it. Only this version's route reads at a cut: GET /api/v2/search-results holds no history
+	// (its row's Read), so no cut reaches its handler.
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.System.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):

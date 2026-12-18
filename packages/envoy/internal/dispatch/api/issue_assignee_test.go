@@ -439,10 +439,10 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), oneStore(Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
-	}).Wait)
+	})).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {
 		t.Fatalf("list users with nobody signed in: status=%d body=%s", response.Code, response.Body.String())

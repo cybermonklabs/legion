@@ -406,6 +406,7 @@ const storeRouteRosterQuery = `
 // Retry-After a refilling listener sent), so every process reads unknown together, and reads one
 // refill as a refill, rather than each waiting out the listener on its own. Should the database
 // refuse the write, the waiting reads in this process are served own, which no other process sees.
+// It runs on the server's lifetime (fetchRouteRoster), so it writes on the system store.
 func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own routeRoster) routeRoster {
 	sessions := []byte("[]")
 	if len(own.sessions) > 0 {
@@ -416,7 +417,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		sessions = encoded
 	}
 	var stored bool
-	err := s.deps.Store.Pool.QueryRow(ctx, storeRouteRosterQuery,
+	err := s.deps.System.Pool.QueryRow(ctx, storeRouteRosterQuery,
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {

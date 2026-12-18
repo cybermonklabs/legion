@@ -549,6 +549,7 @@ func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, fu
 	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		System:      database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

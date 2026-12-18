@@ -326,6 +326,9 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
+// addRecordedWriteRecipients adds the recorded delivery attempts of event's comment or message and
+// the person an ask of it asks, read on the system store, as the outbox reads its routing: the
+// whole audience of the write, never one the caller's viewer narrowed.
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
@@ -341,7 +344,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
+		rows, err := s.deps.System.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
 			return err
 		}
@@ -375,7 +378,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
+		rows, err := s.deps.System.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
 		if err != nil {
 			return err
 		}
@@ -415,7 +418,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return nil
 	}
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := s.deps.System.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -584,6 +587,8 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.writeRecipients(ctx, []int64{eventID})
 }
 
+// addHumanWriteRecipients adds the people whose Inbox holds event's thread and the person a
+// session's direct message reaches, read on the system store as addRecordedWriteRecipients reads.
 func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
 	id, _ := payload["id"].(string)
 	if id == "" {
@@ -616,7 +621,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
-		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
+		rows, err := s.deps.System.Pool.Query(ctx, prefix+`
 			select login from user_threads
 			where thread_id = `+threadID+` and replied_at is not null
 			  and login <> $2 and dismissed_at is null
@@ -641,7 +646,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
-		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
+		rows, err := s.deps.System.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+` and root.target = 'session:' || $2
 		`, id, event.Actor.ID)

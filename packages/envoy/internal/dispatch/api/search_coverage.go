@@ -35,9 +35,10 @@ var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 //
 // The report counts the items of every project, and a count holds what a private project holds,
 // so it is answered only to a caller that may read every project now (callerViewer,
-// searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
-// before any count is read. While no project is private, a caller such as a restricted member or
-// a login with no people row is refused if it cannot see every public project.
+// searchCoverageReaderSQL, read on the system store so that no project is hidden from the test
+// itself). Any other caller is answered 404 NOT_FOUND, as a read nobody holds, before any count
+// is read. While no project is private, a caller such as a restricted member or a login with no
+// people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -48,7 +49,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+	if err := s.deps.System.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -32,7 +32,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				if boot.AgentTokens != nil {
 					t.Errorf("AgentTokens = %v, want none", boot.AgentTokens)
 				}
-				handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+				handler := routerFor(t, boot, oneStore(routes.AppContextOptions{Store: storetest.Open(t)}))
 				if response := whoamiAs(handler, "agent-token", ""); response.Code != http.StatusUnauthorized {
 					t.Errorf("GET /api/v1/whoami with agent-token, the shared token's value when it was set, answered %d %s, want 401", response.Code, response.Body.String())
 				}
@@ -54,7 +54,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// the router takes that bearer as the shared token, and looks any other up as a
 		// personal token, which the store does not hold.
 		t.Run("one value", func(t *testing.T) {
-			handler := routerFor(t, resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " table-token "}), routes.AppContextOptions{Store: storetest.Open(t)})
+			handler := routerFor(t, resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " table-token "}), oneStore(routes.AppContextOptions{Store: storetest.Open(t)}))
 			if response := whoamiAs(handler, "table-token", ""); !answersSharedToken(response) {
 				t.Errorf("DISPATCH_AGENT_TOKEN=' table-token ': GET /api/v1/whoami with table-token answered %d %s, want 200 naming the shared token (an agent with no owner)", response.Code, response.Body.String())
 			}
@@ -82,7 +82,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "Alice@Example.com")
 			response := httptest.NewRecorder()
-			routerFor(t, header, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)}).ServeHTTP(response, request)
+			routerFor(t, header, oneStore(routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})).ServeHTTP(response, request)
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"login":"alice@example.com"`) {
 				t.Errorf("DISPATCH_IDENTITY=header:X-Dispatch-User: GET /auth/whoami answered %d %s, want alice@example.com", response.Code, response.Body.String())
 			}
@@ -93,7 +93,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("iap router", func(t *testing.T) {
 			keys, signing := iapKeySet(t)
 			people := peopleStore(t)
-			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: people, Store: storetest.Open(t)})
+			handler := routerFor(t, iapBoot(t, keys, nil), oneStore(routes.AppContextOptions{People: people, Store: storetest.Open(t)}))
 			member := iapWhoami(handler, iapAssertion(t, keys, signing, testIAPAudience, "example.com"), nil)
 			if member.Code != http.StatusOK || !strings.Contains(member.Body.String(), `"login":"a.person@example.com"`) {
 				t.Errorf("DISPATCH_IDENTITY=iap: a member's assertion: GET /auth/whoami answered %d %s, want a.person@example.com", member.Code, member.Body.String())
@@ -122,7 +122,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// another backend service is refused, the same assertion for this one admitted.
 		t.Run("router", func(t *testing.T) {
 			keys, signing := iapKeySet(t)
-			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
+			handler := routerFor(t, iapBoot(t, keys, nil), oneStore(routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)}))
 			if response := iapWhoami(handler, iapAssertion(t, keys, signing, "/projects/123456789012/global/backendServices/1", "example.com"), nil); response.Code != http.StatusUnauthorized {
 				t.Errorf("an assertion for another audience: GET /auth/whoami answered %d %s, want 401", response.Code, response.Body.String())
 			}

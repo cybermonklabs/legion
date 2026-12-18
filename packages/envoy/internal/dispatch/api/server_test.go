@@ -139,6 +139,31 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
+// A Deps or a DepsInput that names a Store names its system store too: NewDeps refuses one with
+// none and register panics on one, each naming System, so no server runs its own work on a store
+// nobody chose for it. The same values with System set pass both.
+func TestAStoreComesWithItsSystemStore(t *testing.T) {
+	t.Parallel()
+	database := &store.Store{}
+	if _, err := NewDeps(DepsInput{Store: database}); err == nil || !strings.Contains(err.Error(), "DepsInput.System") {
+		t.Errorf("NewDeps with a Store and no System = %v, want it refused naming DepsInput.System", err)
+	}
+	if _, err := NewDeps(DepsInput{Store: database, System: database}); err == nil || strings.Contains(err.Error(), "System") {
+		t.Errorf("NewDeps with a Store and its System and no Docs = %v, want the Docs refusal alone", err)
+	}
+	registered := func(deps Deps) (refusal any) {
+		defer func() { refusal = recover() }()
+		register(http.NewServeMux(), t.Context(), deps)
+		return nil
+	}
+	if refusal := registered(Deps{Store: database}); refusal == nil || !strings.Contains(fmt.Sprint(refusal), "Deps.System") {
+		t.Errorf("register with a Store and no System = %v, want a panic naming Deps.System", refusal)
+	}
+	if refusal := registered(Deps{Store: database, System: database}); refusal != nil {
+		t.Errorf("register with a Store and its System panicked: %v", refusal)
+	}
+}
+
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
@@ -632,6 +657,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	deps, err := NewDeps(DepsInput{
 		Store:            database,
+		System:           database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		CIStamps:         options.ciStamps,
@@ -770,6 +796,14 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	return &server{deps: deps, lifetime: context.Background()}
+}
+
+// oneStore is deps for a test's server of one database, whose Store the test made in the
+// expression that names it: its system store is that Store, as cmd/dispatch names one store for
+// both.
+func oneStore(deps Deps) Deps {
+	deps.System = deps.Store
+	return deps
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -1225,6 +1259,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
+		System:   database,
 		Identity: headerIdentity(database),
 		Docs:     documentService,
 		Events:   broker,
@@ -2572,7 +2607,8 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		System: database,
+		Docs:   documentService, Events: broker, StreamHeartbeat: heartbeat,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

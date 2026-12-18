@@ -180,6 +180,7 @@ func newRig(t *testing.T) *rig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 database,
+		System:                database,
 		Identity:              identity.HeaderIdentity{People: people},
 		AgentTokens:           tokens,
 		ServerURL:             "https://dispatch.example",

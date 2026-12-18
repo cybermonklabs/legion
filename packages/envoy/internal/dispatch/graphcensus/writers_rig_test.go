@@ -158,6 +158,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 rig.database,
+		System:                rig.database,
 		Identity:              caller,
 		AgentTokens:           tokens,
 		ServerURL:             writersServerURL,

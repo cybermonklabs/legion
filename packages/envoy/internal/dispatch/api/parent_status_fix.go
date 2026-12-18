@@ -55,14 +55,15 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // A step that fails answers its error, and no record is written. The next boot plans again from
 // what stands, and since each step and its comment commit together, nothing is changed or
 // commented twice. A boot that stopped after its last step and before the record plans no step
-// the next time and writes only the record. A context that ends answers its error.
+// the next time and writes only the record. A context that ends answers its error. It is the
+// server's own work, so its statements go through deps' system store (systemWork).
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil
 	}
 	// The fix writes with the rule on, so a step that would break the rule is refused.
 	deps.ParentStatusRule = parentStatusRuleOn()
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	pool, err := s.readyPool()
 	if err != nil {
 		return ParentStatusRule{}, err

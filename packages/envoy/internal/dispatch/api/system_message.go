@@ -55,11 +55,12 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 }
 
 // systemMessagePosted reports whether actor already posted message, by its id, on its issue, and
-// refuses a message under that id that is not that post.
+// refuses a message under that id that is not that post. It reads on the system store: the post
+// is the server's own work, which no caller's viewer narrows.
 func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue *string
 	var kind, id string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id)
 	switch {

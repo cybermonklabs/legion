@@ -16,6 +16,7 @@ func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
 	rig := newDomainSignInRig(t)
 	options := rig.options
 	options.Store = database
+	options.System = options.Store
 	options.People = peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	options.AgentTokens = sharedAgentTokens(t, "agent-token")
 	ctx, err := BuildAppContext(withDocuments(t, options))

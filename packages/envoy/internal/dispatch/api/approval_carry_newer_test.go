@@ -93,6 +93,7 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		System:      database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

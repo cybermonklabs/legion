@@ -338,6 +338,7 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 	rig.documents = &servedDocuments{Service: documents}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		System:    database,
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, StreamHeartbeat: heartbeat, Clock: clk,
 	})
 	if err != nil {

@@ -40,7 +40,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin})
+		return routerFor(t, boot, routes.AppContextOptions{Store: database, System: database, ServerURL: devSignInOrigin})
 	}
 	serve := func(inner http.Handler) http.Handler {
 		return dispatchHandler(inner, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)

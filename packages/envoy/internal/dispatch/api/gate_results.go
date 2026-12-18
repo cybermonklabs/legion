@@ -33,9 +33,10 @@ type gateContentsToken struct {
 	expires time.Time
 }
 
-// NewGateReader reads through deps and the same conflict worker that the window uses.
+// NewGateReader reads through deps and the same conflict worker that the window uses. It reads
+// for the merge bot's loop, the server's own work, so through deps' system store (systemWork).
 func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
-	return &GateReader{s: &server{deps: deps}, worker: worker}
+	return &GateReader{s: &server{deps: deps.systemWork()}, worker: worker}
 }
 
 // ResultsAt reads issueKey's owner acceptance and before_merge checks for pull request number in

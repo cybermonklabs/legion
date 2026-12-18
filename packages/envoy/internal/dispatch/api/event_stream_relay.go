@@ -397,7 +397,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	}
 	dial := r.dial
 	if dial == nil {
-		dial = r.server.deps.Store.Pool.Listener
+		dial = r.server.deps.System.Pool.Listener
 	}
 	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
 	// fake moves the relay through a redial as it moves it through a coalescing window).
@@ -597,15 +597,15 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 // afterAt: the relay's one read of the event log's rows (readEventsAfterIDOnLog). An events
 // subscription's catch-up pages through the same rows (readEventsAfterID).
 //
-// The relay reads one page for every subscriber at once and resolves no credential, so it reads
-// as one that proves no author (refs' visibility registry).
+// The relay reads one page for every subscriber at once, on the system store, and resolves no
+// credential, so it reads as one that proves no author (refs' visibility registry).
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
 		}
 	}
-	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
+	return r.server.readEventsAfterIDOnLog(ctx, r.server.deps.System.Pool, model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
@@ -655,7 +655,7 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // It answers ok false for a check that failed, which it logs, so run reads again.
 func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
 	cursor, at := r.at(g)
-	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.Store.Pool, cursor)
+	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.System.Pool, cursor)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: the event stream relay could not check its cursor against the event log; retrying", "error", err)
@@ -709,7 +709,7 @@ func (r *eventStreamRelay) window() time.Duration {
 // commits between the subscription's start and this read, a round trip apart, counts as committed
 // before it. read runs once the log has been read, before the wait.
 func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
-	pool := s.deps.Store.Pool
+	pool := s.deps.System.Pool
 	floor, err := s.firstRelayFloor(ctx)
 	if err != nil {
 		return 0, time.Time{}, err
@@ -772,11 +772,11 @@ func (s *server) firstRelayFloor(ctx context.Context) (int64, error) {
 }
 
 // takeBootMark takes the server's boot mark (eventMarks' boot) on a goroutine of its own, so
-// register, which must not touch the Store, returns at once; a server with no Store pool takes
-// none. It is one statement that waits on no transaction; bootMark closes once it has run, and a
-// mark that fails leaves none, so the marks the readers take themselves are all there are.
+// register, which must not touch the database, returns at once; a server with no system store
+// takes none. It is one statement that waits on no transaction; bootMark closes once it has run,
+// and a mark that fails leaves none, so the marks the readers take themselves are all there are.
 func (s *server) takeBootMark() {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if s.deps.System == nil || s.deps.System.Pool == nil {
 		return
 	}
 	s.bootMark = make(chan struct{})
@@ -847,8 +847,8 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 // keeps that choice for the process's lifetime; so it is logged, once, with its cause.
 func (s *server) horizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		var db events.HorizonDB = s.deps.Store.Pool
-		switch pool, err := s.deps.Store.Pool.Horizon(); {
+		var db events.HorizonDB = s.deps.System.Pool
+		switch pool, err := s.deps.System.Pool.Horizon(); {
 		case err == nil:
 			db = pool
 		case !errors.Is(err, store.ErrPoolClosed):

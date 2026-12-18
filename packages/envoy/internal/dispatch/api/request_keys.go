@@ -694,11 +694,11 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // renewRequestKey moves claim's lease to now and reports whether the key is still claim's: a row
 // another attempt took over, or one already answered or released, is left as it is. A renewal that
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
-// failed for all of it.
+// failed for all of it. It runs on a context of its own, beside the request, so on the system store.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
 	defer cancel()
-	tag, err := s.deps.Store.Pool.Exec(ctx, `
+	tag, err := s.deps.System.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and leased_at is not null
 	`, claim.login, claim.key, claim.attempt)

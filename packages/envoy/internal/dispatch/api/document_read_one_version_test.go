@@ -130,7 +130,8 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
 		Store: database, Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documents, ServerURL: testServerURL,
+		System: database,
+		Docs:   documents, ServerURL: testServerURL,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

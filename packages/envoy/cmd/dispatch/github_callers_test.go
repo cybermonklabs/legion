@@ -216,6 +216,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	attributor := delivery.NewAttributor()
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
 		Store: database, App: app, GitHubRate: counter, Events: broker, Lifetime: t.Context(),
+		System: database,
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)

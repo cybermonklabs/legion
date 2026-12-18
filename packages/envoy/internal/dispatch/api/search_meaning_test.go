@@ -1496,6 +1496,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// request pool instead means holding all forty-eight of them at once (store.requestPoolSize),
 	// which a busy server refuses with SQLSTATE 53300.
 	deps.Store = storetest.SingleConnection(t, database)
+	deps.System = deps.Store
 	served := directServer(deps)
 	cacheTheProgressRead(t, deps.Store)
 	for _, statement := range []string{

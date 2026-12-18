@@ -60,11 +60,40 @@ var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:on
 // `from user_agent_reply_read r, messages m`, whose later names routePassTable does not reach.
 var routePassFromList = regexp.MustCompile(`(?i)\bfrom\s+((?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?(?:\s*,\s*(?:public\.)?"?[a-z_][a-z0-9_]*"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?)+)`)
 
-// routePassBuiltName is a table name a statement does not hold: from, join, update or into, then
-// whitespace, then a format verb or the constant's end (`"from %s"`, `"from "+items`), so the name
-// arrives at run time. The whitespace keeps out a sentence that ends in the word, such as an error
-// message's "... (cut from".
-var routePassBuiltName = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:%(?:\[\d+\])?[a-z]|\z)`)
+// routePassBuiltName is a place a statement takes a table name at run time: from, join, update or
+// into, then whitespace, then a format verb or the constant's end (`"from %s"`, `"from "+items`).
+// Prose has the same shape (`"... (cut from "+n`, `"read %s from %s"`), so routePassBuildsName
+// counts one only where the text before the keyword is a statement's (routePassSQLBefore).
+var routePassBuiltName = regexp.MustCompile(`(?i)\b(from|join|update|into)\s+(?:%(?:\[\d+\])?[a-z]|\z)`)
+
+// routePassSQLBefore is what makes the text before such a keyword a statement's: a cast, a
+// parameter, a qualified name, a closing parenthesis, or a word of SQL that prose does not put
+// before "from".
+var routePassSQLBefore = regexp.MustCompile(`(?i)::|\$\d|\w\.\w|\)|\b(?:select|insert|delete|returning|lateral|distinct|coalesce|join|left|right|inner|outer|cross|union|where|as|order|group|values|case|when|then)\b`)
+
+// routePassJoinAlias is a constant that holds one alias and nothing else before a join
+// (`"r join "+tables.blocks`).
+var routePassJoinAlias = regexp.MustCompile(`(?i)^\s*[a-z_][a-z0-9_]*\s+$`)
+
+// routePassRowLock is a row lock (`for update`, `for no key update`), whose update names no table.
+var routePassRowLock = regexp.MustCompile(`(?i)\bfor\s+(?:no\s+key\s+)?update\b`)
+
+// routePassBuildsName reports whether text, a string constant, takes a table name at run time: a
+// built-name place (routePassBuiltName) that starts the constant, that follows one alias before a
+// join, or that has a statement's text before it.
+func routePassBuildsName(text string) bool {
+	text = routePassRowLock.ReplaceAllStringFunc(text, func(lock string) string { return strings.Repeat(" ", len(lock)) })
+	for _, at := range routePassBuiltName.FindAllStringSubmatchIndex(text, -1) {
+		before := text[:at[0]]
+		switch {
+		case strings.TrimSpace(before) == "",
+			strings.EqualFold(text[at[2]:at[3]], "join") && routePassJoinAlias.MatchString(before),
+			routePassSQLBefore.MatchString(before):
+			return true
+		}
+	}
+	return false
+}
 
 // routePass is this package's program in SSA form, and what the walk of each handler reads off
 // it, each function's and each package-level variable's part computed once. One goroutine walks
@@ -249,6 +278,22 @@ func loadRoutePass(t *testing.T) *routePass {
 	// The expansion a cut adds has to find a shadow's own reads: the shadow of issues reads events.
 	if reads := routePassShadowReads("issues"); !slices.Contains(reads, "events") {
 		t.Fatalf("the as-of shadow of issues reads %v, which does not hold events; routePassShadowReads reads no shadow", reads)
+	}
+	// The built-name rule reads the module's own constants: statements that take a table name at
+	// run time (refs/closure.go, api/references.go, api/events.go), and prose and a row lock that
+	// do not (githubreads.Cause, delivery.go's query key, comment_delivery.go).
+	for text, builds := range map[string]bool{
+		" as visible from ": true,
+		" r left join ":     true,
+		"\n\t\tselect deleted_at is not null from ": true,
+		"select '%s'::text, id::text from %s\n":     true,
+		" … (cut from ":                             false,
+		"from":                                      false,
+		"select delivery from comment_mentions where comment_id = $1 and target = $2 for update": false,
+	} {
+		if routePassBuildsName(text) != builds {
+			t.Fatalf("routePassBuildsName(%q) answers %v, not %v", text, !builds, builds)
+		}
 	}
 	for name, routes := range routePassDispatches {
 		fn, err := pass.method(name)
@@ -535,7 +580,7 @@ func (pass *routePass) read(node *routePassNode, instructions []ssa.Instruction)
 						}
 					}
 					// A name the statement does not hold is a read the walk cannot see.
-					if routePassBuiltName.MatchString(text) {
+					if routePassBuildsName(text) {
 						node.unresolved = append(node.unresolved,
 							pass.site(instruction, "a table name built at run time in "+strconv.Quote(routePassTrim(text))))
 					}

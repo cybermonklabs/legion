@@ -104,6 +104,7 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 		config.ConnConfig.Tracer = sent
 	})
 	deps.Store = jitOn
+	deps.System = deps.Store
 	routes := http.NewServeMux()
 	served := register(routes, t.Context(), deps)
 	served.referencesBound = testReferencesClosureBound
