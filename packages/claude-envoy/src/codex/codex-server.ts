@@ -1016,12 +1016,13 @@ export async function runCodexEnvoyStandby(
  * an install of a newer version leaves it in place, and sweeps the holds every
  * `VERSION_SWEEP_MS` until `signal` aborts, one hold or sweep at a time. `stopped` settles once the
  * work in flight has ended, so a shutdown never leaves a version half moved back. Then it sweeps
- * once more, and with `sweepAfterExit`, while `holder` still runs, leaves a detached process
- * behind that sweeps once `holder` ends: a codex process of its own waits for this server to exit
- * before it exits. So the version a session ran does not stay sealed, blocking an uninstall, a
- * rollback or a removal by hand, until another session starts.
+ * once more, and while `holder` still runs leaves a detached process behind that sweeps once
+ * `holder` ends: within 60 s for a codex process of its own (`sweepAfterExit`), which waits for
+ * this server to exit before it exits, and with no limit for a shared app server, which may run on
+ * after its last thread. So the version a session ran does not stay sealed, blocking an uninstall,
+ * a rollback or a removal by hand, until another session starts. Exported for its tests.
  */
-function maintainPluginVersions(
+export function maintainPluginVersions(
   pluginRoot: string,
   stateDirectory: string,
   holder: { readonly pid: number; readonly started: string } | undefined,

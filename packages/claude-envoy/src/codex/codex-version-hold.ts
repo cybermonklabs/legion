@@ -476,6 +476,7 @@ async function letGo(root: string, group: readonly HoldFile[]): Promise<void> {
     if (!(await removeTree(moved))) continue
     await removeSpentBackup(moved, root)
   }
+  await removeReleaseLeftovers(root, group)
   if (
     (await safeInstallPath(root)) &&
     (await matchesHeldDirectory(root, group)) &&
@@ -491,11 +492,16 @@ async function letGo(root: string, group: readonly HoldFile[]): Promise<void> {
   for (const entry of group) await removeHold(entry)
 }
 
+/** Where a release moves the version at `root` before it removes it (`removeHeldVersion`): a
+ *  private entry in the marketplace's directory, on the same filesystem. */
+const RELEASE_ASIDE = ".codex-envoy-release-"
+
 /** Removes the version at `root` only while it is still the directory `group` holds: it is moved
  *  to a private entry first and checked there, so a copy Codex renames into place meanwhile (a
- *  rollback install does not take the hold lock) is never the one removed. */
+ *  rollback install does not take the hold lock) is never the one removed. A release killed after
+ *  the move leaves that entry; the next release of `group` removes it (`removeReleaseLeftovers`). */
 async function removeHeldVersion(root: string, group: readonly HoldFile[]): Promise<void> {
-  const aside = join(dirname(dirname(root)), `.codex-envoy-release-${randomUUID()}`)
+  const aside = join(dirname(dirname(root)), `${RELEASE_ASIDE}${randomUUID()}`)
   try {
     await rename(root, aside)
   } catch (error) {
@@ -504,6 +510,21 @@ async function removeHeldVersion(root: string, group: readonly HoldFile[]): Prom
   }
   if (await matchesHeldDirectory(aside, group, true)) await removeTree(aside)
   else await rename(aside, root)
+}
+
+/** Removes each entry a killed release of the version at `root` left in the marketplace's
+ *  directory: one that is the directory `group` held, by device, inode and birth time. */
+async function removeReleaseLeftovers(root: string, group: readonly HoldFile[]): Promise<void> {
+  const marketplace = dirname(dirname(root))
+  const entries = await readdir(marketplace, { withFileTypes: true }).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(RELEASE_ASIDE)) continue
+    const left = join(marketplace, entry.name)
+    if (await matchesHeldDirectory(left, group, true)) await removeTree(left)
+  }
 }
 
 /**

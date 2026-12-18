@@ -27,6 +27,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
+import { maintainPluginVersions } from "../src/codex/codex-server"
 import { codexProcessId } from "../src/codex/codex-session-record"
 import {
   type CodexProcess,
@@ -1030,6 +1031,107 @@ describe("a plugin version a Codex session holds", () => {
     await sweeping
     expect(existsSync(old)).toBe(false)
     expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  // Codex's rollback install renames a fresh copy into place without the hold lock: when that
+  // lands between the sweep's check and its rename, the folder the release moved aside is the
+  // fresh copy, which goes back.
+  test("moves a fresh copy back when it lands at the version's path just as the release moves it aside", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    await holder.end()
+    const realRename = fsPromises.rename
+    const renames = spyOn(fsPromises, "rename").mockImplementation((async (from, to) => {
+      if (String(from) === root && String(to).includes(".codex-envoy-release-")) {
+        fs.chmodSync(root, 0o755)
+        renameSync(root, join(scratch("codex-took"), "1.0.0"))
+        install(home, "1.0.0")
+        writeFileSync(join(root, "fresh"), "the copy Codex put back\n")
+      }
+      return realRename(from, to)
+    }) as typeof fsPromises.rename)
+    try {
+      await sweepCodexPluginVersions(pluginData)
+    } finally {
+      renames.mockRestore()
+    }
+    expect(readFileSync(join(root, "fresh"), "utf8")).toBe("the copy Codex put back\n")
+    expect(
+      readdirSync(dirname(plugin(home))).filter((name) => name.startsWith(".codex-envoy-release-")),
+    ).toEqual([])
+  })
+
+  test("removes a writable release folder a killed release left, and only the held one", async () => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    install(home, "2.0.0")
+    const holder = liveHolder()
+    await holdCodexPluginVersion(root, pluginData, holder, ignore)
+    await holder.end()
+    // The state a release killed between its rename and its removal leaves.
+    const marketplace = dirname(plugin(home))
+    chmodSync(root, 0o755)
+    const left = join(marketplace, ".codex-envoy-release-killed")
+    renameSync(root, left)
+    const other = join(marketplace, ".codex-envoy-release-other")
+    mkdirSync(join(other, "dist"), { recursive: true })
+    await sweepCodexPluginVersions(pluginData)
+    expect(existsSync(left)).toBe(false)
+    expect(existsSync(join(other, "dist"))).toBe(true)
+    expect(holdFiles(pluginData)).toEqual([])
+  })
+
+  // A stopping server leaves a sweep behind for its codex process: one with a 60 s limit for a
+  // codex process of its own, and one with no limit for a shared app server, which may run on
+  // after its last thread. The plugin's bundle here only records how it was started.
+  test.each([
+    ["a codex process of its own", true, "60000"],
+    ["a shared app server", false, "none"],
+  ])("a stopping server leaves a sweep behind for %s", async (_kind, sweepAfterExit, limit) => {
+    const home = scratch("home")
+    const pluginData = scratch("data")
+    const root = install(home, "1.0.0")
+    writeFileSync(
+      join(root, "dist", "envoy-channel.js"),
+      'require("node:fs").writeFileSync(process.argv[5] + "/spawned.json", JSON.stringify({ argv: process.argv.slice(2), env: Object.keys(process.env) }))\n',
+    )
+    const holder = liveHolder()
+    const stopping = new AbortController()
+    process.env["ENVOY_TEST_HELD_SECRET"] = "not for the sweep"
+    try {
+      const versions = maintainPluginVersions(
+        root,
+        pluginData,
+        holder,
+        ignore,
+        stopping.signal,
+        sweepAfterExit,
+      )
+      await until(
+        "the hold the server takes at its start",
+        () => writableDirectories(root).length === 0,
+      )
+      stopping.abort()
+      await versions.stopped()
+    } finally {
+      delete process.env["ENVOY_TEST_HELD_SECRET"]
+    }
+    const spawned = join(pluginData, "spawned.json")
+    await until("the sweep the server left behind", () => existsSync(spawned))
+    const started = JSON.parse(readFileSync(spawned, "utf8"))
+    expect(started.argv).toEqual([
+      "--codex-version-sweep",
+      String(holder.pid),
+      holder.started,
+      pluginData,
+      limit,
+    ])
+    expect(started.env).not.toContain("ENVOY_TEST_HELD_SECRET")
   })
 
   // A shared app server's MCP children and its standby each leave a waiter behind as they stop:

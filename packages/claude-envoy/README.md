@@ -493,9 +493,9 @@ and does not register.
   removes the version where Codex runs a newer one. When an MCP server or the standby of a shared
   app server stops while its codex process still runs, it leaves one detached sweep behind for
   that process (`--codex-version-sweep`, one per process, with no environment but `PATH` and
-  `HOME`), which sweeps as soon as the process exits: within 60 s for a codex process of its own,
-  and with no time limit for an app server, which may run for days. Every server also sweeps every
-  15 s.
+  `HOME`), which sweeps once the process exits: it looks every 100 ms, for at most 60 s, for a
+  codex process of its own, and every second, with no time limit, for an app server, which may run
+  for days. Every server also sweeps every 15 s.
   Because the held version stays byte for byte the same, the hook-approval hash Codex checks before
   each hook still matches it. One refusal remains that is Codex's own: in a shared app server
   (`codex app-server`, which a plain `codex` uses from 0.170.0), a thread that is still loaded runs
@@ -510,6 +510,10 @@ and does not register.
   it back: each MCP server, and the standby that keeps a shared app server's threads after its MCP
   child stopped, sweeps every 15 s, so a hook can fail for up to about 15 s after such an install.
   Only a change in Codex, keeping a version in use in place, could close that gap.
+  A sweep that runs inside Codex's install, after Codex moved the plugin's directory aside and
+  before it put the new one in place (a few milliseconds), leaves the rest of that backup alone,
+  but still removes a version in it that no session holds any more. Should that install then fail,
+  Codex's rollback brings the plugin back without that version.
   Holds and sweeps share a cross-process lock; cleanup checks each directory's device, inode and
   birth time, and skips linked cache entries and mounted filesystems.
   A hook waits at most 3 s to acquire the hold lock, and shutdown waits for work that has already
@@ -522,7 +526,8 @@ and does not register.
   holds the version then removes the held copy, which no session can run any more. Every release
   refuses an install of an older version (a rollback) with `failed to activate updated plugin cache
   version ... while <held version> remains active`. When a session ends, the detached sweep lets
-  the version go within about half a second of the codex process exiting; until then, or for a
+  the version go within about half a second of a codex process of its own exiting, and about a
+  second after a shared app server stops; until then, or for a
   session whose server was killed, `chmod -R u+w` on the version's directory lets Codex or a person
   go on at once, and so do scripts that remove a Codex home (`chmod -R u+w` before `rm -rf`). A
   second install of the older version goes through, and the sweep moves the held newer version
