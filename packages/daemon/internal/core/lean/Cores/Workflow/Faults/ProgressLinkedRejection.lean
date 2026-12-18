@@ -1,4 +1,4 @@
-import Cores.Workflow.Progress
+import Cores.Workflow.ProgressFact
 
 /-!
 # ProgressLinkedRejection: row 8's linked half, s2's rule as a plant of the whole step, refuted by its facts
@@ -31,6 +31,9 @@ each closed by `Settle` and `AgentAvailable`.
 - `refutes : ¬ FactKeepsProgress stepWith`: from the state the first fact leaves (`planted1`, which keeps `Inv` and
   where `c` waits for attestation with its read due, M4), the read's answer leaves `c` open with no next move
   (`stuck`). `run_refutes : ¬ RunKeepsProgress stepWith`: the same over the run of both facts from `b1`.
+- `planted2_stale`, `planted2_not_excluded`: the registered guarantee, the close's exclusions carried
+  (`FactKeepsProgressExcluded`, `ProgressFact.lean`), does not catch this plant: the planted result falls into the
+  exclusion `OwnAttestationStale`, since `c`'s evidence holds the fail of `a` the planted rule writes.
 - `control`: the copy's step on the reviewer's report writes no fail of `a`, tells the reviewer the failure is main's,
   and leaves `c` at its reviewing step with its report taken, asking no read (`copied1_unread`, so the read's answer is
   no write it allows); after that fact and after the next (its close alone) the round's notice is `c`'s next move (M7).
@@ -439,6 +442,16 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
   intro h
   exact hn ((h (fun _ => True) s acts at_ mid hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
 
+/-! ## The close's exclusions (`Close.Excluded`, `ProgressClose.lean`), read on a concrete state -/
+
+instance (s : State) (t : Task) : Decidable (Close.OpenAttesting s t) := by unfold Close.OpenAttesting; infer_instance
+instance (s : State) (t : Task) : Decidable (Close.InputsHeaded s t) := by unfold Close.InputsHeaded; infer_instance
+
+/-- `OwnAttestationStale` quantifies over any task, but reads only a task of the state (`OpenAttesting` names one). -/
+instance (s : State) : Decidable (Close.OwnAttestationStale s) :=
+  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ attesterCovered s t = false ∧ Close.InputsHeaded s t)
+    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
+
 /-! ## The state of row8-check.md's case (b1) -/
 
 def implStep : LineStep :=
@@ -595,6 +608,15 @@ theorem run_refutes : ¬ RunKeepsProgress stepWith := by
     ⟨acts1_plant, acts2_plant, trivial⟩ 2
     (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
 
+/-- **Row 8's plant is not caught by the registered guarantee** (`FactKeepsProgressExcluded`, `ProgressFact.lean`): the
+planted result falls into the close's exclusion `OwnAttestationStale` (`ProgressClose.lean`). `c` waits for its
+attestation, and its own evidence holds the fail of `a` the planted rule wrote, so its attestation does not cover `a`
+(`attesterCovered` needs a pass), while `a` passed at a recorded head (`InputsHeaded`). Every stall of the plant carries
+that fail, which is the rule, so each is a configuration the guarantee leaves out. -/
+theorem planted2_stale : Close.OwnAttestationStale planted2 := by decide +kernel
+
+theorem planted2_not_excluded : ¬ Close.Excluded planted2 := fun h => h.ownAttestationStale planted2_stale
+
 /-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix` 5b3f7bdd) meets the first fact's contract;
 on the reviewer's report it writes no fail of `a` and tells the reviewer that the failure is main's (`tellRejection`,
 a role message); `c` stays at its reviewing step, its run open and its report taken, so after the first fact and after
@@ -617,6 +639,10 @@ theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t 
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.ProgressLinkedRejection.run_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_refutes
+/--
+info: 'Workflow.Faults.ProgressLinkedRejection.planted2_stale' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms planted2_stale
 /-- info: 'Workflow.Faults.ProgressLinkedRejection.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
