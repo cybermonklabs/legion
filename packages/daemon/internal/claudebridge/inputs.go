@@ -16,8 +16,8 @@ package claudebridge
 // The bridge queues a report in the step of its loop that writes the input, ahead of the input,
 // and nothing holds it back but the client's own reading. The report and the input go out on
 // writers of their own, though, so a report can reach its client after Claude Code has written
-// the row. A watch that falls inboxPending reports behind is closed, and one opened again is sent
-// the backlog first.
+// the row. A watch whose queue (inputWatchQueue: its acceptance, the backlog and inboxPending
+// reports) is full when a report comes is closed, and one opened again is sent the backlog first.
 //
 // Only this build and later ones report inputs. An older bridge answers the inputs line with ok
 // false and an error, as it answers any line it does not read. A client that never sends it, as
