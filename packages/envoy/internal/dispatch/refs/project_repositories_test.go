@@ -101,7 +101,7 @@ func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testi
 	if err != nil {
 		t.Fatalf("read WID's repositories: %v", err)
 	}
-	want := []string{"acme/attributed", "acme/fork", "acme/widgets"}
+	want := []string{"acme/attributed", "acme/fork"}
 	if !slices.Equal(got, want) {
 		t.Errorf("WID's repositories are %q, want %q: a parent's pull request read through a fork names no repository of the project", got, want)
 	}

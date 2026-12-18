@@ -256,4 +256,10 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	if got := marks(settledPullRequestOwed, forkRepo, 71); got != 0 {
 		t.Errorf("the settlement of the fork's #71 marked %s %d times, want none: no row holds it", issue, got)
 	}
+	if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
+		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
+	}
+	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false); got != 0 {
+		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+	}
 }

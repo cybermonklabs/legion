@@ -1746,6 +1746,7 @@ go_test(
         "results_observed_tree_test.go",
         "results_other_repository_test.go",
         "results_owner_lock_test.go",
+        "results_parent_pull_request_test.go",
         "results_pass_and_fail_heads_test.go",
         "results_pass_and_fail_test.go",
         "results_prefetch_test.go",
