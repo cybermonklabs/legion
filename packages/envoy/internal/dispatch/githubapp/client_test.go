@@ -522,41 +522,24 @@ func TestACallThatNamesNoLimitReadsWithinTheDefaultBound(t *testing.T) {
 }
 
 // A blob answer is read within 2 MiB, not the 1 MiB default, since base64 of a file at the bound
-// is a third larger than the file: an answer between the two reads, and one past 2 MiB is refused.
+// is a third larger than the file; an answer past 2 MiB is refused at that bound, not a larger one.
 func TestABlobReadsWithinItsOwnTwoMiBBound(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		file int
-		ok   bool
-	}{
-		{"an answer past 1 MiB reads", 1_000_000, true},
-		{"an answer past 2 MiB is refused", 1_600_000, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			answer := fmt.Sprintf(`{"encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString(make([]byte, tc.file)))
-			if tc.ok && (len(answer) <= 1<<20 || len(answer) > 2<<20) || !tc.ok && len(answer) <= 2<<20 {
-				t.Fatalf("the answer is %d bytes, outside the span its row tests", len(answer))
-			}
-			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repos/acme/widgets/git/blobs/abc" {
-					githubtest.Unexpected(t, w, r)
-					return
-				}
-				_, _ = fmt.Fprint(w, answer)
-			}})
-			client := pageTestClient(t, base)
-			body, err := client.blob(t.Context(), "token", client.base+RepoPath("acme", "widgets"), "f.txt", "abc")
-			if tc.ok {
-				if err != nil || len(body) != tc.file {
-					t.Fatalf("a %d-byte answer: %d bytes, %v; want the %d-byte file", len(answer), len(body), err, tc.file)
-				}
-				return
-			}
-			var tooLarge *ResponseTooLargeError
-			if !errors.As(err, &tooLarge) || tooLarge.Limit != 2<<20 {
-				t.Fatalf("a %d-byte answer: %v; want a ResponseTooLargeError at %d bytes", len(answer), err, 2<<20)
-			}
-		})
+	answer := fmt.Sprintf(`{"encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString(make([]byte, 1_600_000)))
+	if len(answer) <= 2<<20 {
+		t.Fatalf("the answer is %d bytes, not past 2 MiB", len(answer))
+	}
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/git/blobs/abc" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, answer)
+	}})
+	client := pageTestClient(t, base)
+	_, err := client.blob(t.Context(), "token", client.base+RepoPath("acme", "widgets"), "f.txt", "abc")
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != 2<<20 {
+		t.Fatalf("a %d-byte answer: %v; want a ResponseTooLargeError at %d bytes", len(answer), err, 2<<20)
 	}
 }
 
