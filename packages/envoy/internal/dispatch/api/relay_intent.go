@@ -78,10 +78,24 @@ func (s *server) relayIntent(
 	fence func(context.Context, pgx.Tx) error,
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
+	var outcome model.IntentOutcome
+	var err error
 	if intent.PostKind == model.IntentPostComment {
-		return s.relayCommentIntent(ctx, intent, fence)
+		outcome, err = s.relayCommentIntent(ctx, intent, fence)
+	} else {
+		outcome, err = s.relayMessageIntent(ctx, intent, fence)
 	}
-	return s.relayMessageIntent(ctx, intent, fence)
+	// CONTROL (never merged): a try that did not settle gives the attempt's claim back, as the
+	// base's sender stood down; the claim checks of the exit-cutoff tests and row (8c) must fail.
+	if err != nil || outcome.Retry {
+		_, _ = s.deps.Store.Pool.Exec(context.Background(),
+			`update comment_deliveries set claimed_at = null where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'`,
+			intent.PostID, intent.Target, intent.Attempt)
+		_, _ = s.deps.Store.Pool.Exec(context.Background(),
+			`update message_deliveries set claimed_at = null where message_id = $1 and attempt = $2 and state = 'pending'`,
+			intent.PostID, intent.Attempt)
+	}
+	return outcome, err
 }
 
 // relayAttemptState is what a relay's pre-send inspection of the post and its attempt row found.
