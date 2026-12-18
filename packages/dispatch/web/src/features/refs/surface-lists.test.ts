@@ -2200,8 +2200,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/agent-view/parts/code-diff.tsx`,
     holds:
-      "a line of an edit's diff, which the session's publisher read from its runtime's record of the edit; Dispatch stores none of it",
-    written: "line.text",
+      "a run of one line of an edit's diff, which the session's publisher read from its runtime's record of the edit; Dispatch stores none of it",
+    written: "text",
   },
   {
     file: `${FEATURES}/agent-view/parts/terminal-block.tsx`,

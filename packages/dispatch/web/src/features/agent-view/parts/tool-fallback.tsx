@@ -35,11 +35,7 @@
  * SOFTWARE.
  */
 
-import type {
-  AgentStreamSubagent,
-  AgentStreamToolKind,
-  AgentStreamToolStatus,
-} from "@legion/contracts";
+import type { AgentStreamToolKind, AgentStreamToolStatus } from "@legion/contracts";
 import { type ReactNode, useId, useState } from "react";
 
 import { ChevronIcon, DisclosureToggle } from "../../../components/DisclosureToggle";
@@ -58,7 +54,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { AgentToolArtifact } from "../conversation";
-import { SUBAGENT_STATE_WORDS } from "../plan-subagents";
+import { childStates } from "../plan-subagents";
 import { formatDuration } from "./duration";
 import { AgentImages } from "./image";
 import { KindIcon } from "./kind-icon";
@@ -105,20 +101,6 @@ function ToolFallbackRoot({
       {children}
     </div>
   );
-}
-
-/** The order a call's subagents' states are counted in: those still at work first. */
-const CHILD_STATE_ORDER = ["running", "pending", "failed", "incomplete", "completed"] as const;
-
-/** How the subagents a call started stand, in words: one child's state, or how many stand in
- *  each state. The call's own status says only that it handed the work on. */
-function childStates(subagents: readonly AgentStreamSubagent[]): string {
-  const [only] = subagents;
-  if (subagents.length === 1 && only !== undefined) return SUBAGENT_STATE_WORDS[only.state];
-  return CHILD_STATE_ORDER.flatMap((state) => {
-    const count = subagents.filter((subagent) => subagent.state === state).length;
-    return count === 0 ? [] : [`${count} ${SUBAGENT_STATE_WORDS[state]}`];
-  }).join(" · ");
 }
 
 /** The call's header and its fold: the kind's glyph, what the call is, its one-line title, its

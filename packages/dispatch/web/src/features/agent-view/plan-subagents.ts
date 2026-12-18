@@ -16,6 +16,20 @@ export const SUBAGENT_STATE_WORDS: Readonly<Record<AgentStreamSubagentState, str
   running: "running",
 };
 
+/** The order a call's subagents' states are counted in: those still at work first. */
+const CHILD_STATE_ORDER = ["running", "pending", "failed", "incomplete", "completed"] as const;
+
+/** How the subagents a call started stand, in words: one child's state, or how many stand in
+ *  each state. The call's own status says only that it handed the work on. */
+export function childStates(subagents: readonly AgentStreamSubagent[]): string {
+  const [only] = subagents;
+  if (subagents.length === 1 && only !== undefined) return SUBAGENT_STATE_WORDS[only.state];
+  return CHILD_STATE_ORDER.flatMap((state) => {
+    const count = subagents.filter((subagent) => subagent.state === state).length;
+    return count === 0 ? [] : [`${count} ${SUBAGENT_STATE_WORDS[state]}`];
+  }).join(" · ");
+}
+
 /** Whether `plan` stays pinned above the composer: while an entry is pending, in progress or
  *  blocked. Once every entry is completed or abandoned, or the list is empty, it stays only as
  *  the card in its turn. */

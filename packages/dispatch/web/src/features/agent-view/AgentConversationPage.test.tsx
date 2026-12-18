@@ -2393,6 +2393,47 @@ test("a person's message embedding a picture shows once, with or without the mar
   expect(within(thread).queryAllByText("[image]")).toHaveLength(0);
 });
 
+// The session's own copy of a picture it was sent (the frame's `images`) is what a live row draws,
+// so the stored message's row draws it too, beside the stored body's words, and not Dispatch's
+// copy the body embeds: the row reads the same live and after a reload.
+test("a stored message whose row carries the session's copy of its picture draws that copy and the body's words", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
+  const turn = pictureTurn(1, at, "m1", "What colour is this picture? ");
+  // The picture's bytes stay unread: the row is drawn whether or not they come.
+  spies.push(
+    spyOn(api, "getAgentStreamHistory").mockReturnValue(new Promise<never>(() => undefined))
+  );
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", `What colour is this picture? ![blue](${picture})`), replies: [] },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      {
+        ...turn,
+        message: {
+          ...turn.message,
+          images: [{ bytes: 206, cursor: "image:u1:0", mimeType: "image/png" }],
+        },
+      },
+    ],
+  });
+
+  const thread = await screen.findByTestId("agent-thread");
+  const row = await waitFor(() => {
+    const rows = within(thread).getAllByTestId("agent-message-user");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.querySelector('[data-testid="agent-image"]')).not.toBeNull();
+    return rows[0];
+  });
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(row?.textContent).toContain("What colour is this picture?");
+  expect(row?.textContent).not.toContain("[image]");
+  expect(row?.querySelector("[data-dispatch-picture]")).toBeNull();
+});
+
 // Send is the terminal's Enter: the default wherever the session takes a steer. A session that
 // advertises Aside and no Send would refuse one, so Aside is its default.
 test("the live view sends as Send by default where the session takes it, and as Aside where it does not", async () => {
