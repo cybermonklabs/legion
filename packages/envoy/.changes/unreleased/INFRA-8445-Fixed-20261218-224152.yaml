@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The session reaper measures a pass's 5 s stored-message read budget, and cancels each
+  stored-message read at that pass-wide deadline, on one clock apart from the registry's record-age
+  clock. In production that clock is the real clock, so a pass reads as before; a test holds it, so
+  a slow server answer no longer spends the budget the test's counts depend on. The session
+  package's tests hold the clocks they judge record ages and expiry by and wait for facts, not fixed
+  spans: a known-session store's denied open is read by the one bucket lookup it sent, not by how
+  long it took; a registry opened over records already stored waits for a completed read before the
+  test reads them; the reaper tests' bucket reads wait on the registry's request wait and their
+  deletes and stream reads on the bus client's request wait; and the leader-refresh test's bucket
+  reads wait on the registry's request wait and its leader reads on the client's leader-read guard.
+  Each of those waits is set to the time left to the test's shared give-up, not its 10 s default.
+time: 2026-12-18T22:41:52Z
+custom:
+    Issue: INFRA-8445
