@@ -96,8 +96,13 @@ type Layout struct {
 	measuredBlocks bool
 	// bareEmptyCode says the render wrote empty code blocks with their fences alone
 	// (emptyCodeWrittenBare), as a block written alone at its place writes them too
-	// (readsItsBytes). A splice keeps it.
+	// (readsItsBytes), and as the carry writes its changed blocks (Layout.CarryStream). A splice
+	// keeps it.
 	bareEmptyCode bool
+	// carryWholeCause names why no carry is composed from this layout's records (Layout.CarryStream):
+	// the render wrote an empty code block with a line between its fences, or its spans ran past
+	// the budget. A layout it is set on is not incremental, so no splice answers one.
+	carryWholeCause string
 }
 
 // blockCharge is the empty cells one top-level block's tables' spans added to their rows
@@ -128,6 +133,8 @@ const (
 	// the block as written or changes how that block reads (the narrowed rule, pairDeclines), so
 	// no block of the document it stands in reads as its own bytes alone.
 	blockVerbatimText
+	// blockBrowserDrops is a top-level container hidden by an unclosed front-matter opener.
+	blockBrowserDrops
 )
 
 // blockMarkerClass is the flags otherListMarkers reads of a block: whether it is an empty
@@ -168,15 +175,26 @@ func onlyAnEmptyParagraphLayout() *Layout {
 }
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
-	flags := markerClass(written)
-	if otherMarker {
-		flags |= blockOtherListMarker
-	}
 	end := r.b.Len()
 	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
 		l.incremental = false
 	}
-	l.appendRendered(flags, end, spans-r.spanBudget)
+	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
+}
+
+// renderedFlags is what a top-level block, written as written, flags of its own shape wherever a
+// render writes it (Layout.record, splicer.render): its marker class, whether a front-matter
+// opener the browser leaves unclosed hides it (blockBrowserDrops), and whether it was written with
+// its kind's other list marker (other).
+func renderedFlags(written *Node, other bool) blockFlags {
+	flags := markerClass(written)
+	if carryBrowserDrops(written) {
+		flags |= blockBrowserDrops
+	}
+	if other {
+		flags |= blockOtherListMarker
+	}
+	return flags
 }
 
 // appendRendered records one top-level block a renderer has just written, the whole render's
@@ -221,6 +239,12 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
 	l.bareEmptyCode = r.bareEmptyCode
+	if blankEmptyCode {
+		l.carryWholeCause = causeBlankEmptyCode
+	}
+	if r.spansCutShort {
+		l.carryWholeCause = causeSpansPastTheBudget
+	}
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	for index, block := range written.Children {
