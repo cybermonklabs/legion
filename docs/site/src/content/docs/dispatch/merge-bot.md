@@ -65,12 +65,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
-keeps any `merge-bot` success it posted. The two reads that show what is in flight take
+keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
+stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
+success of the bot's stands and did not merge, and then writes the journal's `drained` row, only in
+a step whose read of each such head shows no success standing. A repository is drained when the
+latest entry of its journal is `drained`. The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
 the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mode. Nothing is in
-flight when no staging has a null `ended_at` and every journal entry has a `confirmed_at` or a
-`revoked_at`.
+flight when no staging has a null `ended_at` and the journal's latest entry is `drained`.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -402,8 +405,8 @@ each unit not merged yet it:
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
-4. Journals the merge of each of the unit's heads, with the commit it read, and then posts the
-   `merge-bot` check as success on each of those heads.
+4. Journals the unit, one row with each of its layers and the commit it read, then posts the
+   `merge-bot` check as success on each of the unit's heads, and records the post on the row.
 5. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash` and `sha` pinned to the tested head. A GitHub stack's unit merges
    through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash and
@@ -424,16 +427,17 @@ has one parent: for the first layer, the commit the bot journalled before its po
 posted none, the commit where the group's last merge left the branch), and for each later layer,
 the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
-request that is merged already, and the bot then applies the same rule. The journal confirms each
-such merge with its commit, and the landing goes on from it. Any other merge of a member, at
-another head, on another parent or of only some layers of a unit, stops the landing.
+request that is merged already, and the bot then applies the same rule. The journal confirms the
+unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it. Any
+other merge of a member, at another head, on another parent or of only some layers of a unit,
+stops the landing.
 
 ### Stops and the `merge-bot` failure
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
 of a merge (a 4xx answer other than 429) and a stack merge GitHub failed each stop the landing.
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
-`merge-bot` back to failure on each head where it posted success and that has no confirmed merge,
+`merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure told
@@ -443,17 +447,24 @@ A failed post, and a merge whose outcome is unknown (a rate limit, a 5xx status 
 stop only that step: `merge-bot` goes back to failure on the unit's heads, and the next step reads
 the pull requests and counts a merge GitHub applied as the bot's own. Each landing step first sets
 `merge-bot` back to failure on every head of its journal whose success no running stack merge
-holds and whose pull request did not merge. Each staging step in stage, drain and land mode also
-sets `merge-bot` back to failure on the head of every journal entry of another staging that has
-neither a confirmed merge nor a revoke: a process that stopped between a post and its merge, or a
-landing that ended, leaves such a success behind.
+holds and whose pull request did not merge. Each staging step in drain and land mode also sets
+`merge-bot` back to failure on each head that did not merge of every journal row of another
+staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
+its merge, or a landing that ended, leaves such a success behind.
+
+At each start of the process, before its first merge, the bot waits while a stack merge of the
+landing in flight still runs, then reads the `merge-bot` check of its App at every head its journal
+names with no recorded merge, closed pull requests and earlier heads included, and at the current
+head of each open pull request, and posts failure on each success there that did not merge. A check
+run it cannot read leaves that sweep undone, and the bot merges nothing until a later step reads
+them all.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
 head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)
 counts it as the bot's own or stops the landing.
 
 The journal is written by
-[IntendMerge, ConfirmMerge, RefuseMerge and RevokeMerge](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/merges.go),
+[IntendMerge, PostedSuccess, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
 and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
 
 ## Stored records and reports
@@ -469,11 +480,13 @@ prunes that repository's reads older than **30 days** when recording a new read.
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
-`merge_bot_merges` is the merge journal: one row for each merge of a tested head, written before
-the bot posts `merge-bot` success on it, with the default branch's commit read before the post,
-the commit the merge made, the stack merge request and its top layer, GitHub's refusal, and when
-the merge was confirmed or `merge-bot` went back to failure. Migrations document their own tables
-and columns in SQL headers.
+`merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
+GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
+staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the
+default branch's commit read before the post (`main_before`), its layers bottom first with each
+tested head and squash commit, GitHub's refusal, the stack merge request, and when the row was
+written, its success posted and its merge confirmed. Migrations document their own tables and
+columns in SQL headers.
 The loop reads the staging it just advanced by repository and staging id, not by sorting
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
@@ -496,14 +509,13 @@ from the operation descriptions and response schemas:
   including later phase updates. The bot creates no tree check; the route returns an empty list
   when that day has none. Bound members contain only public pull-request identities, not private
   issue rank fields.
-- `GET /api/v2/merge-bot/journal` reads the merge journal: each merge journalled, confirmed or
-  revoked on that day, oldest journalled first. An entry names its `staging`, its pull request's
-  `number` and tested `head`, the `commit` the merge made (empty until confirmed), `stack_top`,
-  the top layer of the stack merge it rode in (0 for a pull request merged alone), `failure`
-  (GitHub's refusal of the merge, or its failure of a stack merge), `at` (when the bot journalled
-  the merge, before its post), `confirmed_at`, and `revoked_at` (when `merge-bot` went back to
-  failure on a head that did not merge). A Dispatch without merge bot records answers 404
-  `FEATURE_OFF`.
+- `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted or confirmed on
+  that day, oldest written first. An entry names its `staging` (empty for a `drained` row), its
+  `action`, `main_before` (the commit the bot read before its post), `layers` (each layer bottom
+  first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
+  `refused_reason` (GitHub's refusal of the merge, or its failure of a stack merge), `intended_at`
+  (when the bot wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without
+  merge bot records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
