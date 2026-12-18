@@ -1615,6 +1615,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					requireKeyed(t, name+", its bm25 read", "with values", read, true)
 					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
 					requireCountReadsTheGINIndex(t, name, countPlan(t, ctx, fixture.database, parameters, searchPlanSettings...))
+					requireCountReadsTheGINIndex(t, name+", generic plan",
+						countGenericPlan(t, ctx, connection, fmt.Sprintf("growing_count_%d_%d", set, number), parameters))
 				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				var plans []searchStatementPlan

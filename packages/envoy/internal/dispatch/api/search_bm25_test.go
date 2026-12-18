@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -1103,6 +1104,24 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+// countGenericPlan is the generic plan of the capped count of parameters (countPlan's statement),
+// prepared under name on connection and read under searchPlanSettings: the plan the count, which
+// pgx prepares, settles on from its sixth run on a connection where the transaction leaves
+// plan_cache_mode to the server, as a keyword search's does (searchKeywordScan).
+func countGenericPlan(t *testing.T, ctx context.Context, connection *pgxpool.Conn, name string, parameters searchParameters) json.RawMessage {
+	t.Helper()
+	_, count := parameters.statements().bm25For(parameters)
+	if count == "" {
+		t.Fatalf("a search of %+v has no count statement to explain", parameters)
+	}
+	engine, err := readSearchEngine(ctx, connection, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
+	}
+	types, literals := statementLiterals(t, connection, count, searchBM25CountArguments(parameters, engine))
+	return explaintest.GenericPlan(t, ctx, connection, name, count, types, literals, searchPlanSettings...)
 }
 
 // requirePresentSearchReads holds a search of the present for parameters to its reads of
