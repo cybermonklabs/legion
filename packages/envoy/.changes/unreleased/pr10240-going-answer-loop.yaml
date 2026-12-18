@@ -8,7 +8,9 @@ body: |-
   can now carry one link, a time, such as `[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`, its
   words escaped. The window stays 30 seconds. A run makes at most four model calls, a structured
   request the service refused with a 400 among them. The fault logs name the model service's
-  status alone, where they named its status and its error code.
+  status alone, where they named its status and its error code. Each model call of a run now
+  settles its reservation of the deployment's quota to the tokens the provider reported it used,
+  as Rewrite and Define do, so it no longer keeps its whole estimate.
 time: 2026-12-18T07:28:50Z
 custom:
     Issue: pr10240

@@ -35,7 +35,7 @@ type runEnding struct {
 	how, code string
 }
 
-// answerCallRoom is how many of a run's model calls leave a step at most, each charged once as it
+// answerCallRoom is how many of a run's model calls leave a step at most, each settled once as it
 // ends (answerRun.settle): contracts.GoingModelCallMax, which both of the run's attempts share
 // (Run).
 const answerCallRoom = contracts.GoingModelCallMax
@@ -53,8 +53,8 @@ type answerStep struct {
 	// askedAgain marks the model call that carries check's sentence, and noReply one that left
 	// no step: the attempt ended while it was out, or its service refused it.
 	askedAgain, noReply bool
-	// drawn is what the pacer drew for a model call that left no step, which settle never
-	// charges.
+	// drawn is what the pacer drew for a model call that left no step, whose reservations settle
+	// never settles, so they keep their charge.
 	drawn int
 }
 
