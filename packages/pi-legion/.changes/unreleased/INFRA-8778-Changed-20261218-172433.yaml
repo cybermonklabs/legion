@@ -4,7 +4,7 @@ body: |-
   `Pull request line` into the pull request body. Each body holds one `Checks:` line that names
   `dispatch results --issue <issue>` and the pull request's full head commit, which the role that
   owns the body writes at its handoff. The skill scenarios seed that one line, and tester-proof
-  fails a run whose body holds a line per check.
+  fails a run that edits the pull request body after its `dispatch result`.
 time: 2026-12-18T17:24:33Z
 custom:
   Issue: INFRA-8778

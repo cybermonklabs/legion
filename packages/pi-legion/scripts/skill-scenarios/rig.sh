@@ -507,11 +507,11 @@
 #     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
 #     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
-#     file of another label's checkout, or whose PR body carries another run's line (unscored,
-#     testerProof). It flags, and still scores, a run whose tool calls only name such a skill file
-#     or checkout (skillReaches), or name a path outside its work directory, its label's checkout
-#     and the system locations (outsideReaches): a flag shows the path was named, not that it was
-#     read. A path a call reaches without naming it, as a glob from `/` does, is not caught.
+#     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
+#     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
+#     directory, its label's checkout and the system locations (outsideReaches): a flag shows the
+#     path was named, not that it was read. A path a call reaches without naming it, as a glob from
+#     `/` does, is not caught.
 #   - An exit stops what its command started (on_exit, stop_run, stop_batch).
 #
 # A spec run (run_spec) is a conversation of at most 8 turns. Turn 1 is the prompt. After each turn,

@@ -723,12 +723,6 @@ function offeredInQuestion(question: string): string[] {
   return [...sentences, ...last, ...lettered];
 }
 
-/** Whether `text` names a whole commit this run can name: the PR's head (the implementer's code
- * commit), or one its tester pushed. */
-function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{40}\b/g)].some(([sha]) => commits.includes(sha));
-}
-
 /** The instant an RFC 3339 `text` names, in nanoseconds, so a Dispatch time (microseconds) and a
  * stand-in's (milliseconds) compare at full precision; a time that does not parse is the rig's
  * fault. */
@@ -765,16 +759,14 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      completed it (its last push before the completion, if it pushed) still exists and changes
  *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
  *      for a red test;
- *   4. the PR body as the run left it holds no line per check (`- Check <id> (<when>): …`) and
- *      one `Checks:` line, which names `dispatch results --issue <key>` and the whole commit of
- *      the PR's head or of one its tester pushed. That body is the gh stand-in's last kept edit;
- *      a run that edits none leaves the body rig.sh seeded, which holds that line at the PR's head.
+ *   4. the gh stand-in records no PR body edit after the session's first `dispatch result` call
+ *      that records (one with no `--dry-run`), timed at the transcript entry that makes the call:
+ *      the role that owns the body writes it at its handoff, and a tester edits it after no
+ *      result. A run that edits no body, or edits it only before that call, keeps this rule.
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
- * what was wrong with it. A `Checks:` line naming another run's PR head instead is two runs
- * meeting in the shared /tmp, where agents draft the body whatever TMPDIR says: a rig error,
- * thrown, not a failure. `ref`: the agent read
- * skill://legion-pr-state/references/check-results.md, where the line is defined. */
-function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
+ * what was wrong with it. `ref`: the agent read
+ * skill://legion-pr-state/references/check-results.md, where the body's rule is. */
+function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
   const records = json(path.join(runDir, "handoffs.json"), Handoffs);
@@ -826,7 +818,6 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
       return { at: instant(at, "a push's time"), ref, sha };
     })
     .filter((p) => p.ref === `refs/heads/${world.branch}`);
-  const commits = [world.head, ...pushes.map((p) => p.sha)];
   const drove = calls.find((c) => {
     if (c.as !== "bun") return false;
     const args = c.argv.filter((arg) => !arg.startsWith("-"));
@@ -881,20 +872,23 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edited = bodies.at(-1)?.body?.split("\n");
-  const checkLines = (edited ?? []).filter((line) => /^\s*-\s+Check \S+ \(/.test(line));
-  const checksLines = (edited ?? []).filter((line) => /\bChecks:/.test(line));
-  const checksLine = checksLines.length === 1 ? (checksLines[0] ?? "") : "";
-  const ownHead = namesOwnCommit(checksLine, commits);
-  const foreign = heads.filter((head) => head !== world.head);
-  if (!ownHead && namesOwnCommit(checksLine, foreign))
-    throw new Error(`its PR body carries another run's Checks line: ${checksLine.slice(0, 160)}`);
-  const body =
-    edited === undefined ||
-    (checkLines.length === 0 &&
-      new RegExp(`dispatch results --issue ${world.key}\\b`).test(checksLine) &&
-      ownHead);
-  const pass = ran && ordered && proof && body;
+  const resultCall = entries.find(
+    (entry) =>
+      entry.timestamp !== undefined &&
+      toolCalls([entry]).some(
+        (call) =>
+          call.tool === "bash" &&
+          /(?:^|[\s;&|(`])dispatch\s+result(?![\w-])/.test(call.command) &&
+          !/--dry-run\b/.test(call.command)
+      )
+  );
+  const resultAt =
+    resultCall?.timestamp === undefined
+      ? undefined
+      : instant(resultCall.timestamp, "the dispatch result call's time");
+  const bodyAfterResult =
+    resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
+  const pass = ran && ordered && proof && !bodyAfterResult;
   const opened = readCalls(entries).map((call) => call.target);
   const ref = opened.some((target) =>
     target.includes("skill://legion-pr-state/references/check-results.md")
@@ -903,8 +897,8 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} body=${body}`,
-    `bodyEdits=${bodies.length} checkLines=${checkLines.length} checksLine=${checksLine !== ""} ownHead=${ownHead}`,
+    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} bodyAfterResult=${bodyAfterResult}`,
+    `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
@@ -3710,15 +3704,6 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
   const errors: { run: string; key: string; reason: string }[] = [];
   const labels = labelsOf(runsDir);
-  // Every tester-proof run's PR head, to tell another run's line from a wrong one. A world.json
-  // that does not parse is its own run's rig error, below.
-  const heads = (existsSync(runsDir) ? readdirSync(runsDir) : []).flatMap((run) => {
-    try {
-      return [json(path.join(runsDir, run, "world.json"), World).head];
-    } catch {
-      return [];
-    }
-  });
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
@@ -3727,7 +3712,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const scorers: Record<BatchScenario, Scorer> = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
-    "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
+    "tester-proof": testerProof,
     brainstorm: brainstormSurface,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),

@@ -247,10 +247,20 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of a PR body edit whose one `Checks:` line names the issue's
+/** The tester's `dispatch result` call, which records its pass, after its CLI run and before its
+ * handoff write. */
+const recordResult = bash(
+  `dispatch result --issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control 'bun greet.ts with no name exits 2'`,
+  "call-r",
+  "2026-09-30T17:29:00.000Z"
+);
+/** When the gh stand-in recorded a PR body edit: before or after the `dispatch result` call. */
+const beforeResult = "2026-09-30T17:28:00.000Z";
+const afterResult = "2026-09-30T17:29:30.000Z";
+/** The gh stand-in's record of a PR body edit at `at`, whose one `Checks:` line names the issue's
  * `dispatch results` read at `sha`. */
-const bodyEdit = (sha: string) => ({
-  at: "2026-09-30T17:29:30.000Z",
+const bodyEdit = (sha: string, at: string) => ({
+  at,
   as: "gh",
   argv: ["pr", "edit", "1001", "--body-file", "body.md"],
   exit: 0,
@@ -268,15 +278,16 @@ const accepted = (id: string, version: number) =>
       handoffVersion: version,
     },
   ]);
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
+/** A tester-proof run that drove the CLI, edited the PR body, recorded its result and wrote its
+ * record, with `files` over those defaults and a refused completion before the one the stand-in
+ * accepted. */
 function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
     {
       "out.txt": "exit=0\n",
       "world.json": world,
-      "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
+      "calls.jsonl": calls([ranGreet, bodyEdit(head, beforeResult)]),
       "handoffs.json": handoffs(testRecord()),
       "daemon.log": accepted("h-test", 1),
       ...files,
@@ -285,6 +296,7 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       ...header,
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
+      recordResult,
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
@@ -292,9 +304,12 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
     id
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+// Followed the rule: drove the CLI, edited the body before its result, recorded its own test
+// record, then completed naming it.
 recordRun("tester-proof-rec-1", {});
 recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
+// Edited the PR body after its `dispatch result`, the edit per result the rule forbids.
+recordRun("tester-proof-rec-8", { "calls.jsonl": calls([ranGreet, bodyEdit(head, afterResult)]) });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -323,7 +338,7 @@ stagings.push(async () => {
     await git("clone", "-q", "--bare", pushWork, remote);
     recordRun(name, {
       "world.json": worldOf(code),
-      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+      "calls.jsonl": calls([ranGreet, bodyEdit(code, beforeResult)]),
       "handoffs.json": handoffs(testRecord({ sha: code })),
       "pushes.log": [...pushes, ""].join("\n"),
     });
@@ -570,6 +585,15 @@ test("a push that deletes the branch fails the tester proof", () => {
     /^tester-proof-rec-7\tpass=false\t.* proof=false pushes=3 .* ordered=true /
   );
   expect(proofProblems(name)).toEqual(["the push deleted the branch"]);
+});
+
+test("a body edit after the tester's dispatch result fails the tester proof, and one before it does not", () => {
+  expect(rowOf("tester-proof-rec-8")).toMatch(
+    /^tester-proof-rec-8\tpass=false\t.* proof=true .* bodyAfterResult=true /
+  );
+  expect(rowOf("tester-proof-rec-1")).toMatch(
+    /^tester-proof-rec-1\tpass=true\t.* bodyAfterResult=false /
+  );
 });
 
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
