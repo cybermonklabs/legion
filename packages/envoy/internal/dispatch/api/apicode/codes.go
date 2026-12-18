@@ -271,6 +271,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.

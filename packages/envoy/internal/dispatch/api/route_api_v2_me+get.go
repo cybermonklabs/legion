@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead(asOfCallerRow),
+		Read:         declaredRead(asOfCallerRow),
+		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +
@@ -42,7 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"scope that proves it for its step records, its plans and its role-holder publications. A project " +
 			"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
 			"marks, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
-			"one project it names. sign_in_required " +
+			"one project it names. A deploy token answers [\"deploys\"]. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +

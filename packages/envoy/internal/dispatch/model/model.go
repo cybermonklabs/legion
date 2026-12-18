@@ -171,12 +171,13 @@ type Credential struct {
 	// project or neither; `person`, a token held to no one project, a person's own or a
 	// machine's nobody signed in on; `none`, the read entry's token's; `public`, a job's token
 	// that names no one project, which writes wherever a token naming no project may, since no
-	// write check reads its list (Projects) at this release; or `results`, a results token's,
-	// which carries ResultsOnly and CI. A token narrowed to reading carries the word it narrows,
-	// with ReadOnly beside it. Empty for every other credential. A broker-issued token that names
-	// a service and no person writes only under `named` or `public` — a job's two shapes, and
-	// under `named` an account entry's naming no person, whose writes are recorded under its
-	// account — and is refused every write under any other (writeNeedsASignedInPerson).
+	// write check reads its list (Projects) at this release; `results`, a results token's,
+	// which carries ResultsOnly and CI; or `deploys`, a deploys token's, which carries
+	// DeploysOnly. A token narrowed to reading carries the word it narrows, with ReadOnly beside
+	// it. Empty for every other credential. A broker-issued token that names a service and no
+	// person writes only under `named`, `public` or `deploys` — a job's two shapes, under `named`
+	// an account entry's naming no person, whose writes are recorded under its account, and a
+	// deploy entry's — and is refused every write under any other (writeNeedsASignedInPerson).
 	ProjectScope string
 	// Principal is who a broker-issued token acts for, in the form that names its kind and scope
 	// (ciphertoken.Caller.Principal): the one the Envoy listener records a registration on that
@@ -209,6 +210,12 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// DeploysOnly is a broker-issued token that records deploys and writes nothing else
+	// (ciphertoken.ScopeDeploys): one the secrets broker minted from a deploy entry for a job of
+	// the entry's workflow in one of its GitHub environments, naming the workflow as its service
+	// and no person or project. The wire scope is deploys. Dispatch holds it to the routes that
+	// declare DeploysScope and refuses other routes with DEPLOYS_ONLY_TOKEN before the handler.
+	DeploysOnly bool
 	// ServiceAccount is a Kubernetes projected service-account token verified by
 	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
 	// other credential, the deployment's shared agent token included.

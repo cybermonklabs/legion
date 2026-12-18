@@ -3,6 +3,8 @@ package github
 import (
 	"fmt"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -19,6 +21,11 @@ func validRepository(repository string) bool {
 	owner, name, ok := githubname.SplitEntry(repository)
 	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
 }
+
+// deployEnvironmentPattern is a GitHub environment a deploy entry lists: letters, digits, '.',
+// '_' and '-', with no space, comma or "=", which the setting's form separates its fields and its
+// environments by.
+var deployEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // workflowKey is the triple a workflow run is looked up by: every field of an entry is required,
 // so the key is the whole identity and no partial match exists.
@@ -81,7 +88,9 @@ func Principal(repository, workflow, ref string) string {
 //
 // A job entry's runs are answered with a token that names the workflow as its service,
 // <repository>/<path>@<ref>, which is its principal without the kind, and no person, with the
-// entry's scope and whole list whatever the request names (exchange.Claims.Grant).
+// entry's scope and whole list whatever the request names (exchange.Claims.Grant). A deploy
+// entry's workflow is looked up first, by the same identity, and its runs are answered by the
+// GitHub environment their job names, its `environment` claim (deployRun).
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	repository, err := exchange.ClaimString(token, "repository")
 	if err != nil {
@@ -104,6 +113,9 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
+	if entry, listed := p.deploys[key]; listed {
+		return deployRun(token, key, entry, workflowRef, jobRef, session, projects)
+	}
 	entry, listed := p.workflows[key]
 	if !listed {
 		return p.resultRun(token, repository, workflow, workflowRef, jobRef, ref, session, projects)
@@ -120,6 +132,35 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, err
 	}
 	return claims, nil
+}
+
+// deployRun answers a run of a deploy entry's workflow, key, whose job is written in jobRef and
+// which entered through workflowRef: a job written in another workflow file is refused, and so is
+// one whose token's environment claim is absent, no string, or none of the entry's environments,
+// compared exactly. The token names the workflow as its service, no person and no project, and
+// writes under the entry's session; a request naming another session, or any project, is
+// refused.
+func deployRun(token map[string]any, key workflowKey, entry DeployEntry, workflowRef, jobRef, session string, projects []string) (exchange.Claims, error) {
+	if jobRef != workflowRef {
+		return exchange.Claims{}, fmt.Errorf("%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", exchange.ErrNoEntry, key.repository, workflowRef, jobRef)
+	}
+	environment, _ := token["environment"].(string)
+	if environment == "" {
+		return exchange.Claims{}, fmt.Errorf("%w: a job of %s names no GitHub environment, and its deploy entry takes a job of the environments %s alone",
+			exchange.ErrNoEntry, key.address(), strings.Join(entry.Environments, ", "))
+	}
+	if !slices.Contains(entry.Environments, environment) {
+		return exchange.Claims{}, fmt.Errorf("%w: a job of %s in the GitHub environment %s is none of its deploy entry's, which takes a job of the environments %s alone",
+			exchange.ErrNoEntry, key.address(), environment, strings.Join(entry.Environments, ", "))
+	}
+	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	if _, err := exchange.EntryProjects(key.address(), "", projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{Session: name, Service: key.address(), Scope: exchange.ProjectScopeDeploys, Principal: key.principal()}, nil
 }
 
 // resultRun answers a run on ref of repository whose job is written in jobRef, its

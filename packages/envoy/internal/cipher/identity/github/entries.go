@@ -27,6 +27,36 @@ type WorkflowEntry struct {
 	Session string
 }
 
+// DeployEntry lists one GitHub workflow of one repository on one ref whose jobs in the listed
+// GitHub environments may record deploys and nothing else (BROKER_EXCHANGE_DEPLOY_WORKFLOWS).
+// Every field is required. A run is the entry's only where its repository, workflow path and ref
+// are the entry's, its job is written in that workflow (job_workflow_ref equals workflow_ref), and
+// its token's environment claim, the GitHub environment its job names, is one of Environments,
+// compared exactly. The token a run is minted names the workflow, <Repository>/<Workflow>@<Ref>,
+// as its service, no person and no project, holds the OAuth scope oauthwire.ScopeDeploys and the
+// project scope exchange.ProjectScopeDeploys, and writes under Session. Dispatch serves it on the
+// routes its deploys list names and on its caller-introspection routes, and on no other route.
+//
+// It is a list of its own for the reason ResultEntry is one: a broker of a build that predates
+// it reads none of its entries and mints such a run nothing, where an environment added to a
+// BROKER_EXCHANGE_JOB_WORKFLOWS entry would be read by such a build as a token that writes every
+// public project. A workflow is listed one way, never two (New).
+type DeployEntry struct {
+	// Repository is <owner>/<name>, the repository the run belongs to.
+	Repository string
+	// Workflow is the workflow file's path inside the repository, compared exactly.
+	Workflow string
+	// Ref is the git ref the run is on, compared exactly.
+	Ref string
+	// Environments are the GitHub environments whose jobs get the token, each a name of letters,
+	// digits, '.', '_' and '-' (deployEnvironmentPattern), each once. GitHub's token names no job,
+	// so the environment is the narrowest part of a run an entry can name.
+	Environments []string
+	// Session is the session every token minted for this workflow carries, so each record names
+	// one writer.
+	Session string
+}
+
 // ResultEntry lists one GitHub workflow of one repository, at one ref, whose jobs, in runs
 // on each ref RefPattern matches, may write results and nothing else: the results of their
 // project's spec checks (POST /api/v1/projects/{key}/results), and the result of a check of an

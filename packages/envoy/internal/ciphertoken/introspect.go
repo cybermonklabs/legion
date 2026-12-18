@@ -66,6 +66,11 @@ const (
 	// and no person, it reaches every public project, and Projects is the 0 to
 	// oauthwire.MaxProjects private projects its entry lists (shapeOf).
 	ProjectScopePublic = oauthwire.ProjectScopePublic
+	// ProjectScopeDeploys means the token records deploys and writes nothing else: a deploys
+	// token, which names a deploy entry's workflow as its service, no person and no project, holds
+	// ScopeDeploys and nothing else beside it (shapeOf), and which a verifier accepts only under
+	// Options.ServesDeploys.
+	ProjectScopeDeploys = oauthwire.ProjectScopeDeploys
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
@@ -82,6 +87,11 @@ const ScopeRead = oauthwire.ScopeRead
 // ScopeRead is. Beside ProjectScopeResults it is a results token, and beside any other project
 // scope it is no session's credential (ErrNotASession).
 const ScopeResults = oauthwire.ScopeResults
+
+// ScopeDeploys is the one OAuth scope a deploys token holds, carried here for the reason
+// ScopeRead is. Beside ProjectScopeDeploys it is a deploys token, and beside any other project
+// scope it is no session's credential (ErrNotASession).
+const ScopeDeploys = oauthwire.ScopeDeploys
 
 // CIRun is the GitHub Actions run a results token was minted for, as the broker answers it
 // (Introspection.CI), carried here for the reason the project scopes are.
@@ -164,15 +174,16 @@ func cutOf(answer Introspection) (time.Time, error) {
 // needs the scope itself and not only the list, and a narrowed token's projects mean what its
 // base word's do; a results answer names its one project. The service is carried as the broker
 // answered it, which is set exactly where the person is not (sessionCaller refuses an answer
-// naming neither). ReadOnly, ResultsOnly and ApproveOnly are shapeOf's verdict on the answer,
-// which sessionCaller reached and hands over as shape, beside run, the Run shapeOf read a results
-// answer's run to, which is the Caller's own, so a reader of the Caller shares nothing with the
-// answer the cache keeps for the next request; cut is the answer's cut, which sessionCaller read
-// (cutOf). callerOf runs only on an answer sessionCaller accepted, and sessionCaller lets a
-// read-only, a results or an approve-only answer through only with its switch set, which only a
-// verifier that serves one sets, so a Caller marked any of those ways is one such a verifier
-// accepted. A held answer is still live and is kept in the cache for AffirmativeCacheTTL; the
-// Envoy listener refuses a held Caller after its own checks, while Dispatch does not read Held yet.
+// naming neither). ReadOnly, ResultsOnly, ApproveOnly and DeploysOnly are shapeOf's verdict on the
+// answer, which sessionCaller reached and hands over as shape, beside run, the Run shapeOf read a
+// results answer's run to, which is the Caller's own, so a reader of the Caller shares nothing with
+// the answer the cache keeps for the next request; cut is the answer's cut, which sessionCaller
+// read (cutOf). callerOf runs only on an answer sessionCaller accepted, and sessionCaller lets a
+// read-only, a results, an approve-only or a deploys answer through only with its switch set,
+// which only a verifier that serves one sets, so a Caller marked any of those ways is one such a
+// verifier accepted. A held answer is still live and is kept in the cache for
+// AffirmativeCacheTTL; the Envoy listener refuses a held Caller after its own checks, while
+// Dispatch does not read Held yet.
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
 // yet. Consented is non-nil only for a consented token, carrying its reader-supported scopes,
@@ -194,6 +205,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		ReadOnly:     shape == shapeReadOnly,
 		ResultsOnly:  shape == shapeResults,
 		ApproveOnly:  shape == shapeApproveOnly,
+		DeploysOnly:  shape == shapeDeploys,
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,

@@ -19,15 +19,16 @@ An issued token carries these claims and no others:
 - `machine` — the machine a person signed in on acted through, the Google account its actor token named.
   Every other kind of subject token carries none.
 
-- `project_scope` — `named`, `person`, `none`, `public`, `results` or `consented`, which says what `projects` means, or, for a token whose trade asked for the scope `read`, the narrowed word of `named`, `person` or `none`: `read-named`, `read-person` or `read-none`, whose `projects` mean what the word without `read-` means.
+- `project_scope` — `named`, `person`, `none`, `public`, `results`, `deploys` or `consented`, which says what `projects` means, or, for a token whose trade asked for the scope `read`, the narrowed word of `named`, `person` or `none`: `read-named`, `read-person` or `read-none`, whose `projects` mean what the word without `read-` means.
   Only a read entry's token carries `none`, and that token writes nothing.
   A token carrying a narrowed word writes nothing either.
   Only a job's token carries `public`: it reaches every public project, which no list names, and the private projects `projects` lists.
   Only a result entry's token carries `results`, and that token writes only the results of its project's spec checks.
+  Only a deploy entry's token carries `deploys`, and that token records deploys and writes nothing else.
   Only a token traded from a Dispatch sign-in, a device login its person approved for Dispatch with the scopes they ticked, carries `consented`: its `projects` mean what a `person` token's do, it holds the scopes its person approved and no others, and no trade narrows it to `read`.
 
 - `projects` — the token's list of projects: for a `named` token, the one project key its operator's entry names, or none for a `BROKER_EXCHANGE_ACCOUNTS` entry that names none (`<account>==<person>`, the shared public-session account's, and `<account>==`, an entry naming no person either); for a `person` or `consented` token, the keys its trade asked for in the `projects` form parameter, each one Dispatch said the token's person may see; for a job's token, its job entry's whole list, whatever its trade named: the one project of a `named` token, or the 0 to 16 private projects of a `public` one; for a `results` token, the one project key its result entry names, whose results alone it may write.
-  A `person` or `consented` token whose trade named none, a machine's token that names a service and no person, and a read entry's `none` token carry none.
+  A `person` or `consented` token whose trade named none, a machine's token that names a service and no person, a read entry's `none` token and a deploy entry's `deploys` token carry none.
 
 - `project` — for a `named` token naming one project, that project again, under the name a broker before the list stored it by.
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.
@@ -35,6 +36,7 @@ An issued token carries these claims and no others:
 
 - `scope` — the OAuth scope the token holds, RFC 7662's `scope` member: `read` for a read entry's token and for a token whose trade asked for `read`, `read person` for such a token that carries `read-person` and names a person, `results` for a result entry's token, which holds no other scope, `legion-status` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>`, a Legion daemon's own entry, whose trade did not ask for `read`, `issue-create` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry that `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, a project controller's own entry naming one project and a person and fixing no session, whose trade did not ask for `read`, and for a `consented` token the scopes its person approved, sorted: `person`, `p0`, both or neither.
   Dispatch reads `legion-status` as the proof of a Legion daemon's own token for its step records, its plans, its role-holder publications and its project's one outage issue (`POST /api/v2/projects/{key}/legion-outages`), and `issue-create` for issue creation (`DISPATCH_ISSUE_CREATE_SCOPE`).
+  A deploy entry's token holds `deploys`, and no other scope.
   Every other token carries none, whatever session it carries.
 
 - `ci` — the GitHub Actions run a result entry's token was minted for: its `repository`, `workflow_ref`, `ref`, `sha`, `event_name`, `run_id`, `run_attempt`, `runner_environment` and `check_run_id`, as the run's own GitHub token names them (`CIRun`, `packages/envoy/internal/cipher/oauthwire`).
@@ -76,7 +78,8 @@ The broker reads the session the entry fixes, case included, and never a session
 The entry decides the scope of a trade that asks for none, and a request that names `legion-status` is refused `invalid_scope`, under every entry.
 A result entry decides its scope whatever the request asks:
 its run's trade that asks for `read`, and a request under any entry that names the scope `results`, are refused `invalid_scope`.
-A trade under any entry but a result entry, and every other trade, may ask for `read` (`scope=read`, alone or beside `machine`):
+A deploy entry decides its scope the same way: its run's trade that asks for `read`, and a request under any entry that names the scope `deploys`, are refused `invalid_scope`.
+A trade under any entry but a result entry or a deploy entry, and every other trade, may ask for `read` (`scope=read`, alone or beside `machine`):
 its token keeps the session, person, service, machine and projects the same trade would have carried, carries the narrowed word of its project scope and holds `read`, with `person` beside it for a `read-person` token that names a person, and nothing that writes.
 A Legion daemon's trade that asks for `read` holds no `legion-status`.
 Such a trade may also name a cut (`as_of`, an RFC 3339 time with at most six fractional digits, no later than the trade);
@@ -125,6 +128,12 @@ No refusal quotes the URL's user, path, query or fragment.
 The person is the entry's configuration and ran no test, so Dispatch writes that person on no result and in no answer: a result names its run as the recorder.
 The run's token must carry every claim of the run, the `check_run_id` of its job among them, and a run whose ref two patterns match is refused.
 The broker refuses to start on a workflow that both settings list, because one workflow mints one kind of token.
+A deploy entry (`BROKER_EXCHANGE_DEPLOY_WORKFLOWS`, `<repository>=<workflow path>=<ref>=<environment>[,<environment>…]=<session>`, every field required) lists a workflow by its repository, its path and its ref, as `BROKER_EXCHANGE_WORKFLOWS` does, and the GitHub environments whose jobs may record deploys.
+A run is the entry's only where its job is written in the workflow the run entered through (`job_workflow_ref` equals `workflow_ref`) and its token's `environment` claim, the GitHub environment the job names, is one of the entry's, compared exactly; a job in any other environment, or in none, is refused `invalid_request` naming it.
+GitHub's token names no job, so the environment is the narrowest part of a run an entry can name.
+The token names the workflow, `<repository>/<workflow path>@<ref>`, as its service, no person and no project, writes under the entry's session, holds the project scope `deploys` and the scope `deploys`, and is never narrowed: a trade that asks for `read`, and any trade that names `deploys`, is refused `invalid_scope`.
+The broker refuses to start on a blank environment, one outside letters, digits, `.`, `_` and `-`, an entry with no session, and a workflow that another workflow setting lists too.
+A broker of a build that predates the setting ignores it, so it mints those runs no token.
 A machine's Google identity token needs an entry for the account its `email` claim names (`BROKER_VM_SERVICES`, the google provider's `machine`), which gives the service, may pin the Compute Engine project and instance names the machine may carry (`BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`), and may give a person and a project as a pod's entry does (`BROKER_VM_EXCHANGE_ACCOUNTS`);
 an entry that gives neither mints a token that names its service and no person at all.
 A request under an entry that names a person may name that entry's project or nothing, and is refused when it names any other;
@@ -197,7 +206,7 @@ The word `nats` among an entry's accounts names the broker's own NATS auth servi
 A token records its binding when it is minted, so a change reaches the tokens minted after it, and an earlier broker build neither records nor checks one.
 
 A broker that sets none of `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_GOOGLE_OIDC_AUDIENCE` accepts no pod's token, no workflow run's token and no machine's identity token, and says so at boot with the log line `token exchange state=unconfigured`.
-With any one of them set it logs `token exchange state=on`, naming which issuers it accepts and how many entries it holds, read entries (`read_accounts`), result entries (`result_workflows`), machine entries (`machines`) and job entries (`job_accounts`, `job_workflows`, and `job_machines`, which `machines` counts too) included (`packages/envoy/cmd/cipherd/main.go`).
+With any one of them set it logs `token exchange state=on`, naming which issuers it accepts and how many entries it holds, read entries (`read_accounts`), result entries (`result_workflows`), deploy entries (`deploy_workflows`), machine entries (`machines`) and job entries (`job_accounts`, `job_workflows`, and `job_machines`, which `machines` counts too) included (`packages/envoy/cmd/cipherd/main.go`).
 A machine login's access token is exchanged in both cases, because its subject type is always registered (`ExchangeConfig.tokenTypes`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 For the settings themselves, read the broker's generated configuration reference, which `docs/site/generators/broker-reference.sh` writes from the doc comments in `packages/envoy/internal/cipher/config/config.go`, and the walk-through in `docs/site/src/content/docs/broker/guides/run-locally.md`, its sections "Exchange a pod's token" and "Exchange a job's token".
 
@@ -211,7 +220,7 @@ The one exception is a private project that the token does not name.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
 Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
-Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
+Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named`, `public` or `deploys`: a job's token and a deploy entry's token write under their session, for their service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
 The read class is each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too.
 Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
@@ -223,4 +232,7 @@ The Envoy listener answers every read-only token `401`, because a verifier accep
 Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently only `POST /api/v1/projects/{key}/results`.
 Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
+Dispatch serves a deploy entry's token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+Other routes and `GET /ws/live` refuse it with `403 DEPLOYS_ONLY_TOKEN`.
+The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.

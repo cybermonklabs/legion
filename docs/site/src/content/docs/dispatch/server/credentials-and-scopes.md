@@ -63,7 +63,7 @@ Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may als
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
 A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [deploy tokens](#deploy-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -267,6 +267,16 @@ It may also call the [caller-introspection routes](#caller-introspection).
 Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
+
+## Deploy tokens
+
+The broker issues a deploy token from `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for a direct GitHub Actions job in one of the workflow's listed environments.
+The token names the workflow as its service and uses the entry's fixed session, with no person or project.
+Its OAuth scope and project scope are both `deploys`.
+Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+The deploy record names the session and service from the token, and the identity reads return those same values.
+Other mounted routes and `GET /ws/live` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+A verifier without `ServesDeploys`, including the Envoy listener, refuses the token.
 
 ## Approve-only tokens
 

@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The secrets broker reads `BROKER_EXCHANGE_DEPLOY_WORKFLOWS`, whitespace-separated
+  `<repository>=<workflow path>=<ref>=<environment>[,<environment>…]=<session>` entries, every
+  field required. A job of the entry's workflow on its ref, written in that workflow, whose GitHub
+  token names one of the entry's GitHub environments (its `environment` claim, compared exactly)
+  trades for a token that records deploys and nothing else: it names the workflow as its service,
+  no person and no project, writes under the entry's session, and holds the project scope
+  `deploys` and the OAuth scope `deploys`. A job in another environment, or in none, is refused
+  `invalid_request` naming the environment; a trade that asks for the scope `read`, and any trade
+  that names `deploys`, is refused `invalid_scope`. The broker refuses to start on a blank
+  environment, one outside letters, digits, `.`, `_` and `-`, an entry with no session, and a
+  workflow another workflow setting lists too. A broker of an older build ignores the setting and
+  mints those runs no token. The boot line `token exchange state=on` counts the entries as
+  `deploy_workflows`.
+
+  Dispatch serves a deploys token on `POST /api/v1/deploys`, `POST /api/v2/deploys` and the
+  caller-introspection routes, and answers every other route and `GET /ws/live` 403
+  `DEPLOYS_ONLY_TOKEN` before the route does anything. The Envoy listener and the NATS auth
+  service refuse the token. A Dispatch of an older build answers it 401, so move Dispatch to this
+  release before a broker lists a deploy entry.
+time: 2026-12-18T00:32:53Z
+custom:
+    Issue: deploy-entries

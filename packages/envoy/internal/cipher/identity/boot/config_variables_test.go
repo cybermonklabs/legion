@@ -353,6 +353,20 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
+			variable: "BROKER_EXCHANGE_DEPLOY_WORKFLOWS",
+			good: withGitHubIssuer(map[string]string{
+				"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varWorkflow + "=" + varRef + "=legion=example-deploys",
+			}),
+			read: func(t *testing.T, cfg config.Config) {
+				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
+				if len(runs.Deploys) != 1 || runs.Deploys[0].Session != "example-deploys" || len(runs.Deploys[0].Environments) != 1 || runs.Deploys[0].Environments[0] != "legion" {
+					t.Errorf("the github provider's deploy entries = %+v, want the one entry of %s in legion", runs.Deploys, varRepository)
+				}
+			},
+			bad:     map[string]string{"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varWorkflow + "=" + varRef + "=legion=example-deploys"},
+			refusal: "BROKER_EXCHANGE_DEPLOY_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
+		},
+		{
 			variable: "BROKER_GOOGLE_OIDC_ISSUER",
 			good:     withFleet(map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": varGoogleIssuer}),
 			read: func(t *testing.T, cfg config.Config) {
@@ -487,8 +501,8 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 }
 
 // TestTheExchangeBootLineCountsEveryKindOfWorkflow: the one "token exchange" line an operator
-// watches at boot counts the workflow entries, the job entries and the result entries apart, as
-// this broker has always counted them. A deployment watching result_workflows to see its result
+// watches at boot counts the workflow entries, the job entries, the result entries and the deploy
+// entries apart. A deployment watching result_workflows to see its result
 // entries read would lose the field silently on upgrade, with the entries themselves still
 // working, so the count is read off the line and not only its presence.
 func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
@@ -500,6 +514,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_WORKFLOWS":        varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson,
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
+		"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=.github/workflows/deploy.yaml=" + varRef + "=legion=example-deploys",
 	})
 	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
 		return oidc.NewKeysAt(varGitHubIssuer), nil
@@ -516,7 +531,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 	if line == nil {
 		t.Fatalf("the boot wrote no token exchange line; it wrote %q", logged)
 	}
-	for field, want := range map[string]float64{"workflows": 1, "job_workflows": 1, "result_workflows": 1} {
+	for field, want := range map[string]float64{"workflows": 1, "job_workflows": 1, "result_workflows": 1, "deploy_workflows": 1} {
 		got, held := line[field]
 		if !held {
 			t.Errorf("the token exchange line holds no %s field: %v", field, line)

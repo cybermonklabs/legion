@@ -1311,7 +1311,9 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // narrowed trade and for exchange.ProjectScopeNone, the read entry's decision;
 // oauthwire.ScopePerson beside read for a narrowed person-scoped token that names its person, the
 // one kind of token that acts for that person; oauthwire.ScopeResults for
-// exchange.ProjectScopeResults, the result entry's decision; oauthwire.ScopeLegionStatus for a
+// exchange.ProjectScopeResults, the result entry's decision; oauthwire.ScopeDeploys for
+// exchange.ProjectScopeDeploys, the deploy entry's decision, which names no project and which no
+// trade narrows; oauthwire.ScopeLegionStatus for a
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
 // daemon's own entry (kubernetes's isLegionDaemon); and oauthwire.ScopeIssueCreate for a named
 // single-project person-backed token that is not narrowed and whose claims.IssueCreate is set,
@@ -1411,6 +1413,15 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:
 		word = oauthwire.ProjectScopePublic
+	case exchange.ProjectScopeDeploys:
+		if read {
+			return oauth2.ErrInvalidScope.WithHintf("A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeDeploys, oauthwire.ScopeRead)
+		}
+		if len(claims.Projects) > 0 {
+			return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %s with the projects %s for %s, and a deploy token names no project", claims.Scope, oauthwire.JoinProjects(claims.Projects), claims.Principal)
+		}
+		word = oauthwire.ProjectScopeDeploys
+		request.GrantScope(oauthwire.ScopeDeploys)
 	default:
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) for %s, which this broker writes no word for", int(claims.Scope), claims.Scope, claims.Principal)
 	}

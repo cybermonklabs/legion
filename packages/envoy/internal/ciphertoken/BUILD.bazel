@@ -46,6 +46,7 @@ go_test(
         "connection_test.go",
         "connection_ts_test.go",
         "delegation_test.go",
+        "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",

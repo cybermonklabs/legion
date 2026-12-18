@@ -32,6 +32,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
 		Scope: scopeDeployment,
+		// A deploys token records a deploy here and on /api/v1's route, and calls no other route
+		// but the caller-introspection routes (refuseLimitedToken).
+		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},

@@ -70,6 +70,14 @@ const (
 	// entry's trade that asks for ScopeRead is refused invalid_scope, since no result entry's
 	// token is narrowed.
 	ScopeResults = "results"
+	// ScopeDeploys is the one OAuth scope a token minted from a deploy entry
+	// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS) holds, beside the project scope ProjectScopeDeploys: a
+	// token that records deploys, and nothing else, on the routes a resource server lists for it.
+	// The entry decides it, never the request: the exchange client is not registered for it, so
+	// the library refuses a request that names it invalid_scope under every entry, and a deploy
+	// entry's trade that asks for ScopeRead is refused invalid_scope, since no deploy entry's
+	// token is narrowed.
+	ScopeDeploys = "deploys"
 	// ScopeP0 is Dispatch's scope that lets a credential make work P0: set P0, or move, clear or
 	// file work under a P0 issue. Of the broker's tokens only a ProjectScopeConsented token holds
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
@@ -344,6 +352,13 @@ const (
 	// know the word, and one of this build accepts it only beside a service, no person, no OAuth
 	// scope and no cut (ciphertoken).
 	ProjectScopePublic = "public"
+	// ProjectScopeDeploys is a token that may record deploys and nothing else: the token a deploy
+	// entry mints (BROKER_EXCHANGE_DEPLOY_WORKFLOWS), which names the entry's workflow as its
+	// service, no person and no project, and holds the scope ScopeDeploys beside it. No trade
+	// narrows it to reading. A resource server of a build that predates it refuses it, since it
+	// does not know the word, and one of this build accepts it only where it asks to
+	// (ciphertoken).
+	ProjectScopeDeploys = "deploys"
 	// ProjectScopeReadNamed is a ProjectScopeNamed token narrowed to reading: its trade asked for
 	// ScopeRead, and it names the person and the projects the same trade would have named without
 	// it. It holds the OAuth scope ScopeRead alone. A resource server of a build that predates the

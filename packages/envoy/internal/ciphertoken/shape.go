@@ -14,21 +14,21 @@ const (
 	// shapeNotASession is an answer no verifier reads as a session's token, whatever its
 	// switches: a project scope that is absent or a word this package does not know; the project
 	// scope none in any shape but shapeReadOnly's or beside a cut; the project scope results in
-	// any shape but shapeResults'; the project scope public beside a person, without a service
-	// or beside any OAuth scope or a cut; the project scope named beside no person and any OAuth
-	// scope; the scope read or results or a cut beside the project scope named or person; a
-	// narrowed project scope in any shape but shapeReadOnly's; the scope approve in any shape but
-	// shapeApproveOnly's or the ordinary person approve shape; or a run beside any token but a
-	// results token.
+	// any shape but shapeResults'; the project scope deploys in any shape but shapeDeploys'; the
+	// project scope public beside a person, without a service or beside any OAuth scope or a cut;
+	// the project scope named beside no person and any OAuth scope; the scope read, results or
+	// deploys or a cut beside the project scope named or person; a narrowed project scope in any
+	// shape but shapeReadOnly's; the scope approve in any shape but shapeApproveOnly's or the
+	// ordinary person approve shape; or a run beside any token but a results token.
 	// It also is the consented scope in any shape but consentedToken's.
 	shapeNotASession tokenShape = iota
-	// shapeOrdinary is the project scope named beside a person with no scope read, results or
-	// approve and no cut or run; named beside no person with no OAuth scope, no cut and no run;
-	// the project scope person with no scope read, results or approve and no cut or run; or the
-	// project scope public beside a service, no person, no OAuth scope, no cut and no run: every
-	// token the broker minted before read entries existed, every job's token, and every token it
-	// mints from any other entry than a read or result entry, for a trade that does not ask for
-	// read.
+	// shapeOrdinary is the project scope named beside a person with no scope read, results,
+	// deploys or approve and no cut or run; named beside no person with no OAuth scope, no cut and
+	// no run; the project scope person with no scope read, results, deploys or approve and no cut
+	// or run; or the project scope public beside a service, no person, no OAuth scope, no cut and
+	// no run: every token the broker minted before read entries existed, every job's token, and
+	// every token it mints from any other entry than a read, result or deploy entry, for a trade
+	// that does not ask for read.
 	// It also includes the consented scope as consentedToken takes it and the exact scope set
 	// {person, approve} under project scope person, with a person and no service, cut or run.
 	shapeOrdinary
@@ -51,6 +51,10 @@ const (
 	// person approve shape, a verifier accepts this token only under Options.ServesApproveOnly.
 	shapeApproveOnly
 	shapeDelegated
+	// shapeDeploys is the token a deploy entry mints (BROKER_EXCHANGE_DEPLOY_WORKFLOWS): the
+	// project scope deploys, the scope exactly the one word deploys, a service, and no person,
+	// projects, cut or run. A verifier accepts it only under Options.ServesDeploys.
+	shapeDeploys
 )
 
 // shapeOf is the one rule that says what a read-only token, a results token, an approve-only
@@ -85,11 +89,12 @@ const (
 // A delegated token uses its distinct project scope even with an empty OAuth scope. It is
 // checked before every ordinary shape so an incomplete delegation cannot lose its narrowing.
 //
-// A token that names no person and is no read-only token — a job's, or an account entry's naming
-// no person — holds no OAuth scope at all, since the broker grants neither one, and no cut, since
-// the exchange narrows neither. A job's public shape is ProjectScopePublic beside a service, no
-// person and no scope word; public beside a person, which no entry that names a person mints,
-// with no service, or beside any scope word is no session's token. The named shape of both is
+// A token that names no person and is neither a read-only token nor a deploys token — a job's, or
+// an account entry's naming no person — holds no OAuth scope at all, since the broker grants
+// neither one, and no cut, since the exchange narrows neither. A deploys token names no person and
+// holds the one scope deploys (shapeDeploys). A job's public shape is ProjectScopePublic beside a
+// service, no person and no scope word; public beside a person, which no entry that names a person
+// mints, with no service, or beside any scope word is no session's token. The named shape of both is
 // ProjectScopeNamed beside no person and no scope word; named beside no person and any scope
 // word, person and approve included, is no session's token, while named beside a person keeps
 // the scope its entry grants.
@@ -119,8 +124,9 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 		return shape, nil
 	}
 	// reads and persons count the two words a narrowed token's scope is made of, results the one
-	// word a results token's scope is, and other is any word besides them.
-	reads, persons, results, other := 0, 0, 0, false
+	// word a results token's scope is, deploys the one word a deploys token's scope is, and other
+	// is any word besides them.
+	reads, persons, results, deploys, other := 0, 0, 0, 0, false
 	for word := range strings.FieldsSeq(answer.Scope) {
 		switch word {
 		case ScopeRead:
@@ -129,26 +135,32 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 			persons++
 		case ScopeResults:
 			results++
+		case ScopeDeploys:
+			deploys++
 		default:
 			other = true
 		}
 	}
 	read := reads > 0
-	// scoped is whether the answer holds any OAuth scope at all.
-	scoped := read || persons > 0 || results > 0 || other
-	readAlone := reads == 1 && persons == 0 && results == 0 && !other
-	readPerson := reads == 1 && persons == 1 && results == 0 && !other
-	resultsAlone := results == 1 && reads == 0 && persons == 0 && !other
+	// scoped is whether the answer holds any OAuth scope at all, and limited whether it holds a
+	// word that holds a token to one route list, results or deploys, which goes beside that list's
+	// own project scope alone.
+	scoped := read || persons > 0 || results > 0 || deploys > 0 || other
+	limited := results > 0 || deploys > 0
+	readAlone := reads == 1 && persons == 0 && results == 0 && deploys == 0 && !other
+	readPerson := reads == 1 && persons == 1 && results == 0 && deploys == 0 && !other
+	resultsAlone := results == 1 && reads == 0 && persons == 0 && deploys == 0 && !other
+	deploysAlone := deploys == 1 && reads == 0 && persons == 0 && results == 0 && !other
 	switch answer.ProjectScope {
 	case ProjectScopeNamed:
 		// A named token that names no person is a job's or an account entry's naming no person,
 		// and the broker grants neither one an OAuth scope.
-		if read || results > 0 || answer.AsOf != "" || (answer.Person == "" && scoped) {
+		if read || limited || answer.AsOf != "" || (answer.Person == "" && scoped) {
 			return shapeNotASession, nil
 		}
 		return shapeOrdinary, nil
 	case ProjectScopePerson:
-		if read || results > 0 || answer.AsOf != "" {
+		if read || limited || answer.AsOf != "" {
 			return shapeNotASession, nil
 		}
 		return shapeOrdinary, nil
@@ -185,6 +197,11 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 			if run, err := oauthwire.ParseCIRun(*answer.CI); err == nil {
 				return shapeResults, &run
 			}
+		}
+	case ProjectScopeDeploys:
+		if deploysAlone && answer.AsOf == "" && answer.Person == "" && answer.Service != "" && len(answer.Projects) == 0 &&
+			answer.Subject == "" && answer.Act == nil {
+			return shapeDeploys, nil
 		}
 	}
 	return shapeNotASession, nil

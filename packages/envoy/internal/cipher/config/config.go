@@ -1010,7 +1010,8 @@ type Config struct {
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
 	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE (the google provider);
 	// BROKER_EXCHANGE_GITHUB_ISSUER, BROKER_EXCHANGE_GITHUB_AUDIENCE, BROKER_EXCHANGE_WORKFLOWS,
-	// BROKER_EXCHANGE_JOB_WORKFLOWS and BROKER_EXCHANGE_RESULT_WORKFLOWS (the github provider);
+	// BROKER_EXCHANGE_JOB_WORKFLOWS, BROKER_EXCHANGE_RESULT_WORKFLOWS and
+	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS (the github provider);
 	// and the two NATS audiences, BROKER_NATS_K8S_AUDIENCE and BROKER_NATS_GOOGLE_AUDIENCE, each
 	// its own provider's. Each variable is documented on the Config field of the package that
 	// reads it, which cipher-refgen reads as it reads this struct's. Load keeps only the checks

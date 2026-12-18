@@ -344,6 +344,9 @@ type routeDecl struct {
 	// document and the reference generated from it do not carry it.
 	ResultsScope bool
 
+	// DeploysScope admits a deploy token to a deploy record or to its own identity read.
+	DeploysScope bool
+
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool

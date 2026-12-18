@@ -269,6 +269,9 @@ type Caller struct {
 	Delegated bool
 	// ActingSession is the checked daemon session, distinct from the subject in Session.
 	ActingSession string
+	// DeploysOnly is true exactly when the verifier accepted a deploys token (shapeDeploys,
+	// Options.ServesDeploys). Dispatch limits it to deploy records and own-identity reads.
+	DeploysOnly bool
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.
 	Approve bool
@@ -353,6 +356,9 @@ type Options struct {
 	ServesApproveOnly bool
 	// ServesDelegation requires the service to restrict delegated writes and retain both identities.
 	ServesDelegation bool
+	// ServesDeploys admits a deploys token (Caller.DeploysOnly). Only a service whose route list
+	// names the routes that record a deploy may set it.
+	ServesDeploys bool
 }
 
 // Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
@@ -378,6 +384,7 @@ type Verifier struct {
 	servesResults     bool
 	servesApproveOnly bool
 	servesDelegation  bool
+	servesDeploys     bool
 }
 
 // proofOrigin is one origin of Options.Origins as the verifier keeps it.
@@ -462,6 +469,7 @@ func New(options Options) (*Verifier, error) {
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
+		servesDeploys:     options.ServesDeploys,
 	}, nil
 }
 
@@ -564,7 +572,7 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
@@ -574,12 +582,12 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 // SessionCaller keeps every limited-token switch off because the NATS auth service has no
 // route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false, false)
+	return sessionCaller(answer, false, false, false, false, false)
 }
 
 // sessionCaller applies each opt-in before producing a Caller, so every verifier entry point
 // and the NATS auth service use the same fail-closed interpretation.
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -628,6 +636,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
+		(shape == shapeDeploys && !servesDeploys) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||

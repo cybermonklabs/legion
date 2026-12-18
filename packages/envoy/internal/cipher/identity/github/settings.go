@@ -23,11 +23,13 @@ var (
 	_ identity.ResultWorkflowsConfig = Config{}
 )
 
-// LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
-// BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE (each needing the other),
-// then BROKER_EXCHANGE_WORKFLOWS and BROKER_EXCHANGE_JOB_WORKFLOWS. The job entries join
-// Workflows after BROKER_EXCHANGE_WORKFLOWS' own, so New numbers a job entry after every other
-// workflow entry. Every refusal is the one config.Load answered, word for word.
+// LoadConfig reads this provider's own variables from getenv: BROKER_EXCHANGE_GITHUB_ISSUER and
+// BROKER_EXCHANGE_GITHUB_AUDIENCE (each needing the other), then BROKER_EXCHANGE_WORKFLOWS,
+// BROKER_EXCHANGE_JOB_WORKFLOWS, BROKER_EXCHANGE_RESULT_WORKFLOWS and
+// BROKER_EXCHANGE_DEPLOY_WORKFLOWS, in that order. The job entries join Workflows after
+// BROKER_EXCHANGE_WORKFLOWS' own, so New numbers a job entry after every other workflow entry. It
+// refuses each malformed entry naming its setting, and a workflow two of the workflow settings
+// list naming both.
 func LoadConfig(getenv func(string) string) (Config, error) {
 	issuer, audience, err := oidc.ConfigFromEnv(getenv, "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE")
 	if err != nil {
@@ -79,6 +81,42 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if len(c.Results) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	if c.Deploys, err = parseDeployWorkflows("BROKER_EXCHANGE_DEPLOY_WORKFLOWS", getenv("BROKER_EXCHANGE_DEPLOY_WORKFLOWS")); err != nil {
+		return Config{}, err
+	}
+	if len(c.Deploys) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_DEPLOY_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	ordinaryListed := make(map[resultKey]bool, len(c.Workflows))
+	for _, entry := range c.Workflows[:len(c.Workflows)-len(jobs)] {
+		ordinaryListed[resultKey{entry.Repository, entry.Workflow}] = true
+	}
+	jobListed := make(map[resultKey]bool, len(jobs))
+	for _, entry := range jobs {
+		jobListed[resultKey{entry.Repository, entry.Workflow}] = true
+	}
+	for _, entry := range c.Deploys {
+		key := resultKey{entry.Repository, entry.Workflow}
+		name := entry.Repository + "=" + entry.Workflow + "=" + entry.Ref
+		switch {
+		case jobListed[key]:
+			return Config{}, fmt.Errorf("BROKER_EXCHANGE_DEPLOY_WORKFLOWS and BROKER_EXCHANGE_JOB_WORKFLOWS both name the workflow %s; list a deploy workflow in only one setting", name)
+		case ordinaryListed[key]:
+			return Config{}, fmt.Errorf("BROKER_EXCHANGE_DEPLOY_WORKFLOWS and BROKER_EXCHANGE_WORKFLOWS both name the workflow %s; list a deploy workflow in only one setting", name)
+		}
+	}
+	// A result entry takes every ref of its repository and workflow, so a deploy entry of the same
+	// repository and workflow at any ref is refused. New refuses it too, but only this refusal can
+	// name both settings.
+	resultListed := make(map[string]bool, len(c.Results))
+	for _, entry := range c.Results {
+		resultListed[entry.Repository+"="+entry.Workflow] = true
+	}
+	for _, entry := range c.Deploys {
+		if name := entry.Repository + "=" + entry.Workflow; resultListed[name] {
+			return Config{}, fmt.Errorf("BROKER_EXCHANGE_DEPLOY_WORKFLOWS and BROKER_EXCHANGE_RESULT_WORKFLOWS both name the workflow %s; one workflow run has one answer, a token that records deploys or one that writes its results, so name it in one of them", name)
+		}
 	}
 	return c, nil
 }
@@ -155,6 +193,40 @@ func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
 		key := workflowName(entry)
 		if seen[key] {
 			return nil, fmt.Errorf("%s names the workflow %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
+		}
+		seen[key] = true
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// deployWorkflowsForm is the form of each entry BROKER_EXCHANGE_DEPLOY_WORKFLOWS lists.
+const deployWorkflowsForm = "<repository>=<workflow path>=<ref>=<environment>[,<environment>…]=<session>"
+
+// parseDeployWorkflows reads setting's whitespace-separated deployWorkflowsForm entries, the
+// deploy entries BROKER_EXCHANGE_DEPLOY_WORKFLOWS lists, in order. It refuses, naming the setting
+// and the entry: one not of that form, with a blank repository, workflow, ref or session, or with
+// a blank environment; each entry checkDeployEntry refuses, the check New makes too; and a
+// repository and workflow listed twice, even at different refs.
+func parseDeployWorkflows(setting, value string) ([]DeployEntry, error) {
+	var entries []DeployEntry
+	seen := map[resultKey]bool{}
+	for _, text := range strings.Fields(value) {
+		fields := strings.SplitN(text, "=", 5)
+		if len(fields) != 5 || fields[0] == "" || fields[1] == "" || fields[2] == "" || fields[3] == "" || fields[4] == "" {
+			return nil, fmt.Errorf("%s must be %s entries, the session everything after the fourth =, got %q", setting, deployWorkflowsForm, text)
+		}
+		environments := strings.Split(fields[3], ",")
+		if slices.Contains(environments, "") {
+			return nil, fmt.Errorf("%s names a blank environment, got %q; each entry is %s", setting, text, deployWorkflowsForm)
+		}
+		entry := DeployEntry{Repository: fields[0], Workflow: fields[1], Ref: fields[2], Environments: environments, Session: fields[4]}
+		if err := checkDeployEntry(entry); err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		key := resultKey{entry.Repository, entry.Workflow}
+		if seen[key] {
+			return nil, fmt.Errorf("%s names the workflow %s=%s=%s twice, got %q again; list a deploy workflow once", setting, entry.Repository, entry.Workflow, entry.Ref, text)
 		}
 		seen[key] = true
 		entries = append(entries, entry)
@@ -302,7 +374,7 @@ func (c Config) ExchangeFields() []any {
 		}
 	}
 	return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
-		"result_workflows", len(c.Results)}
+		"result_workflows", len(c.Results), "deploy_workflows", len(c.Deploys)}
 }
 
 // ResultWorkflows reports whether any entry lists a run that writes only the results of its

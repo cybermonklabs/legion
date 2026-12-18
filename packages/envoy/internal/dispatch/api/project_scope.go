@@ -721,10 +721,11 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 // writingServiceScopes holds the project scopes under which a broker-issued token that names a
 // service and no person writes as that service: `named`, which a job's token naming its one
 // project and an exchange account entry's naming no person and no project (whose service is that
-// account) carry, and `public`, a job's. Dispatch refuses every other such token every write with
-// SIGN_IN_REQUIRED, a project scope the broker answers later among them, until this list names
-// it.
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+// account) carry, `public`, a job's, and `deploys`, a deploy entry's, which the limited-token gate
+// holds to its deploys list (refuseLimitedToken). Dispatch refuses every other such token every
+// write with SIGN_IN_REQUIRED, a project scope the broker answers later among them, until this
+// list names it.
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 // writesAsItsService answers whether a broker-issued credential carries one of the project
 // scopes under which a token naming a service and no person writes as that service,

@@ -166,6 +166,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_EXCHANGE_WORKFLOWS":             givesNone("a GitHub workflow"),
 	"BROKER_EXCHANGE_JOB_WORKFLOWS":         givesNone("a GitHub workflow"),
 	"BROKER_EXCHANGE_RESULT_WORKFLOWS":      givesNone("a GitHub workflow's results scope, not a Kubernetes account"),
+	"BROKER_EXCHANGE_DEPLOY_WORKFLOWS":      givesNone("a GitHub workflow's deploys scope, not a Kubernetes account"),
 	"BROKER_PRIVATE_PROJECTS":               givesNone("project keys"),
 	"BROKER_ENVOY_ACCOUNT_TOKEN_FILE":       givesNone("a file path"),
 

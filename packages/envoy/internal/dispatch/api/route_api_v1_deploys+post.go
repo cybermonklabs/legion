@@ -51,6 +51,9 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).createDeploy,
 	Successor:  successorIs(http.MethodPost, "/deploys"),
 	WriteClass: scopeDeployment,
+	// A deploys token records a deploy here and on the /api/v2 successor, and calls no other
+	// route but the caller-introspection routes (refuseLimitedToken).
+	DeploysScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: deployResponse{}}},

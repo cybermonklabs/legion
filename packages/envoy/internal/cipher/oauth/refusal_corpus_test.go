@@ -92,6 +92,10 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	// A result entry's and a deploy entry's read trade, refused since each entry's token holds its
+	// one scope and no trade narrows it (writeProjectScope).
+	{oauth2.ErrInvalidScope, "A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeResults, oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeDeploys, oauthwire.ScopeRead}, "exchange.go"},
 	// A read token refused a key a live launcher credential is bound to, as the store refuses it
 	// (oauthstore.Store.CreateAccessTokenSession): a trade that asked for read, and the read
 	// entry's trade that asked for no scope.
@@ -141,6 +145,10 @@ var policyRefusals = []policyRefusal{
 	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
+	// A job of a deploy entry's workflow that names no GitHub environment, or one the entry does
+	// not list (the github provider's deployRun).
+	{"%w: a job of %s names no GitHub environment, and its deploy entry takes a job of the environments %s alone", []any{exchange.ErrNoEntry, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "legion, staging"}, githubSource},
+	{"%w: a job of %s in the GitHub environment %s is none of its deploy entry's, which takes a job of the environments %s alone", []any{exchange.ErrNoEntry, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "unlisted-environment", "legion, staging"}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
 	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},

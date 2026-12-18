@@ -49,6 +49,7 @@ go_test(
         "broker_refused_test.go",
         "claims_doc_test.go",
         "decide_carry_test.go",
+        "deploy_entry_exchange_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "exchange_test.go",

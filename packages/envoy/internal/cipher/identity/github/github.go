@@ -3,7 +3,9 @@
 package github
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,6 +88,30 @@ type Config struct {
 	// entry's. That its proxy block is of kind dpop is the profiles parser's rule
 	// (policy.ParseProfiles). Unset, no run is granted a placeholder.
 	Results []ResultEntry
+	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: the GitHub workflows whose jobs in the listed GitHub
+	// environments exchange their token for one that records deploys and nothing else,
+	// whitespace-separated <repository>=<workflow path>=<ref>=<environment>[,<environment>…]=<session>
+	// entries, such as
+	// example-org/example-repo=.github/workflows/deploy.yaml=refs/heads/main=production=example-deploys.
+	// The repository, the workflow and the ref are compared exactly, as BROKER_EXCHANGE_WORKFLOWS
+	// compares them, a job written in another workflow file is refused, and so is a job whose
+	// token's environment claim, the GitHub environment the job names, is none of the entry's,
+	// compared exactly, or that names no environment. An environment is a name of letters, digits,
+	// '.', '_' and '-'. The session is required and is everything after the fourth "=", so it
+	// alone may carry one. The token minted for a run names the workflow,
+	// <repository>/<workflow path>@<ref>, as its service, no person and no project, holds the OAuth
+	// scope deploys and the project scope deploys, and writes under the entry's session. Dispatch
+	// serves it on the routes its deploys list names, POST /api/v1/deploys and its /api/v2
+	// successor, and on its caller-introspection routes; every other service that reads the
+	// broker's tokens, the Envoy listener among them, refuses it. Refused at start, naming the
+	// setting and the entry: an entry not of that form or with a blank field or environment, a
+	// workflow listed twice, and a workflow BROKER_EXCHANGE_WORKFLOWS,
+	// BROKER_EXCHANGE_JOB_WORKFLOWS or BROKER_EXCHANGE_RESULT_WORKFLOWS lists too, since one
+	// workflow run has one answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
+	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. A broker of a build older than
+	// this setting does not read it, so it mints those runs no token at all. Unset, no run
+	// exchanges for a deploy token.
+	Deploys []DeployEntry
 	// ProfilesFile is BROKER_PROFILES_FILE, which the broker's own settings name and Check
 	// reads (WithShared).
 	ProfilesFile string
@@ -95,6 +121,8 @@ type Config struct {
 type Provider struct {
 	config    Config
 	workflows map[workflowKey]WorkflowEntry
+	// deploys is the deploy entries by their workflow (Config.Deploys).
+	deploys map[workflowKey]DeployEntry
 	// results is the result entries by the job they take (resultJob), a run's job_workflow_ref,
 	// and resultRefs the ref each workflow they list is taken at, which the refusal of a job
 	// written in a copy at any other ref names (noResultEntry).
@@ -123,6 +151,7 @@ func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:     c,
 		workflows:  make(map[workflowKey]WorkflowEntry, len(c.Workflows)),
+		deploys:    make(map[workflowKey]DeployEntry, len(c.Deploys)),
 		results:    make(map[string][]ResultEntry, len(c.Results)),
 		resultRefs: make(map[resultKey]string, len(c.Results)),
 	}
@@ -205,7 +234,81 @@ func New(c Config) (*Provider, error) {
 		}
 		p.results[job] = append(listed, entry)
 	}
+	if err := p.addDeploys(c.Deploys, spelledBy, exactly, takenBy); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// checkDeployEntry refuses a deploy entry the broker cannot serve: a repository that is not
+// <owner>/<name>, no path, no ref, no environment, an environment that is not of
+// deployEnvironmentPattern (a blank one among them) or is listed twice, and no session or one a
+// request could not name back. LoadConfig and New both call it, so the setting's load and the
+// provider's construction refuse the same entries with the same words.
+func checkDeployEntry(entry DeployEntry) error {
+	if !validRepository(entry.Repository) {
+		return errors.New("a repository is <owner>/<name>")
+	}
+	if strings.TrimSpace(entry.Workflow) == "" {
+		return errors.New("the workflow's path is required, since an entry with no path matches no run")
+	}
+	if strings.TrimSpace(entry.Ref) == "" {
+		return errors.New("the ref is required, since an entry with no ref matches no run")
+	}
+	if len(entry.Environments) == 0 {
+		return errors.New("an environment is required, since an entry with no environment matches no job")
+	}
+	seen := make(map[string]bool, len(entry.Environments))
+	for _, environment := range entry.Environments {
+		if !deployEnvironmentPattern.MatchString(environment) {
+			return fmt.Errorf("the environment %q is not a name of letters, digits, '.', '_' and '-'", environment)
+		}
+		if seen[environment] {
+			return fmt.Errorf("the environment %s is listed twice", environment)
+		}
+		seen[environment] = true
+	}
+	if entry.Session == "" {
+		return errors.New("the session is required, so that each deploy record names one writer")
+	}
+	if !exchange.ValidSession(entry.Session) {
+		return errors.New(exchange.SessionRule)
+	}
+	return nil
+}
+
+// addDeploys validates the deploy entries (checkDeployEntry) and adds each to p, after every
+// other workflow entry. It refuses, naming the entry, each entry checkDeployEntry refuses, and a
+// workflow another entry lists, naming that entry: spelledBy holds the principal of each ordinary
+// and job entry, exactly the first of them of each repository and path, and takenBy the first
+// result entry of each.
+func (p *Provider) addDeploys(entries []DeployEntry, spelledBy map[string]string, exactly, takenBy map[resultKey]string) error {
+	for i, entry := range entries {
+		where := fmt.Sprintf("deploy entry %d, %q", i+1, entry.Repository+"/"+entry.Workflow+"@"+entry.Ref)
+		if err := checkDeployEntry(entry); err != nil {
+			return fmt.Errorf("exchange: %s: %w", where, err)
+		}
+		key := workflowKey{entry.Repository, entry.Workflow, entry.Ref}
+		principal := key.principal()
+		if other, spelled := spelledBy[principal]; spelled {
+			return fmt.Errorf("exchange: %s: %s lists the same workflow, and one workflow mints one kind of token", where, other)
+		}
+		pair := resultKey{entry.Repository, entry.Workflow}
+		if other, listed := takenBy[pair]; listed {
+			return fmt.Errorf("exchange: %s: %s lists the same workflow, and one workflow mints one kind of token", where, other)
+		}
+		if other, listed := exactly[pair]; listed {
+			return fmt.Errorf("exchange: %s: %s lists the same workflow, and one workflow mints one kind of token", where, other)
+		}
+		spelledBy[principal] = where
+		exactly[pair] = where
+		p.deploys[key] = DeployEntry{
+			Repository: entry.Repository, Workflow: entry.Workflow, Ref: entry.Ref,
+			Environments: slices.Clone(entry.Environments), Session: entry.Session,
+		}
+		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Session: entry.Session})
+	}
+	return nil
 }
 
 // Kind is Kind.

@@ -1221,6 +1221,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
@@ -2222,16 +2223,19 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 
 // refuseLimitedToken is the one place a limited credential is held to what it may call: a
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
-// (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
+// (model.Credential.ResultsOnly) to the routes that state ResultsScope, a deploys-only one
+// (model.Credential.DeploysOnly) to the routes that state DeploysScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
 // routes are the exception (routeRow.CallerIntrospection). register wraps every route
-// of the table in it, both versions' alike, with the mounted route, which carries all three: its
+// of the table in it, both versions' alike, with the mounted route, which carries all four: its
 // read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
-// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
-// /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
-// every credential that can be limited:
+// which no /api/v2 row states), whether a deploys token may (routeRow.DeploysScope) and whether
+// an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps); and GET
+// /ws/live with the zero route, which the gate names GET /ws/live (liveSocketRoute) and which
+// classes nothing as a read and states none of them. A deploys-only credential is answered 403
+// DEPLOYS_ONLY_TOKEN, with the message deploysOnlyRefusal builds, on every route that does not
+// state DeploysScope. It reads every credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2285,11 +2289,15 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	// The reads of several records (asOfMemberReads) leave each single read to answer that token.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
-	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	delegationAdmitted := delegationAdmits(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
+		if !deploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		if introspection {
 			next(w, r)
 			return
@@ -2347,6 +2355,28 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
+}
+
+// deploysOnlyRequest reports whether decideBrokerToken resolved r's caller to a deploys
+// credential (model.Credential.DeploysOnly), read as resultsOnlyRequest reads a results one. The
+// limited-token gate admits such a caller only on routes that state DeploysScope.
+func deploysOnlyRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.DeploysOnly
+}
+
+// deploysOnlyRefusal is the message of every 403 DEPLOYS_ONLY_TOKEN refuseLimitedToken answers:
+// the routes that state DeploysScope, in words, in the order routes() mounts them (by pattern and
+// then method). It is built once from the routes the server mounts.
+func deploysOnlyRefusal(routes []apiRoute) string {
+	var listed []string
+	for _, route := range routes {
+		if route.DeploysScope {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
+	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
+		strings.Join(listed, ", ") + ")"
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:

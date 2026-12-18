@@ -478,7 +478,7 @@ type routeRow struct {
 	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
-	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
+	// CallerIntrospection marks a route that bypasses the results, approve, read and cut limits:
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	// and a cut token past it, and the document names none of their refusals
 	// (openAPIOperationCodes). It changes neither the route's Auth nor its resource Kind, and only
@@ -490,6 +490,8 @@ type routeRow struct {
 	// that file's declaration instead (routeDecl.DelegationRead), so both versions admit alike
 	// (applyDelegationPolicy).
 	DelegationRead bool
+	// DeploysScope admits a deploy token to a deploy record or to its own identity read.
+	DeploysScope bool
 
 	// CLI lists the commands that call this operation, with the inputs that select and fill
 	// each command. Only /api/v2 publishes these bindings.
@@ -637,7 +639,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

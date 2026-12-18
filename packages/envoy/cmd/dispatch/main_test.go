@@ -814,7 +814,8 @@ func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *t
 // accepted, and one for an origin neither setting names is refused. A served address is accepted
 // too, under any Host, and a former address (DISPATCH_FORMER_ORIGINS) is refused as an origin no
 // setting names is (c-l-served 4). Unset, DISPATCH_SERVER_URL's origin is the only one. An entry
-// with a path, and one with another scheme, each refuse the start naming it.
+// with a path, and one with another scheme, each refuse the start naming it. The verifier main
+// builds also serves a deploys token, marking its caller deploys-only.
 func TestDispatchReadsItsProofOrigins(t *testing.T) {
 	t.Parallel()
 	const (
@@ -880,6 +881,18 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+		// The verifier main builds serves a deploys token (ciphertoken.Options.ServesDeploys), which
+		// Dispatch then holds to its deploys list; without the switch the token is no session's.
+		const deploys = "a-deploys-token-the-broker-issued"
+		broker.Says(deploys, ciphertoken.Introspection{
+			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		})
+		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
+		if err != nil || !decided.DeploysOnly {
+			t.Errorf("the verifier main builds answered a deploys token %+v, %v; want a caller marked deploys-only", decided, err)
 		}
 	})
 

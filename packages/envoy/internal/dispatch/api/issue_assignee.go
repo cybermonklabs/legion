@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -329,6 +330,8 @@ func whoamiScopes(credential *model.Credential) []string {
 	switch {
 	case credential == nil:
 		return []string{}
+	case credential.DeploysOnly:
+		return []string{ciphertoken.ScopeDeploys}
 	case credential.ReadOnly:
 		return append(slices.Clip(credential.Scopes), model.ScopeRead)
 	case len(credential.Scopes) == 0:
