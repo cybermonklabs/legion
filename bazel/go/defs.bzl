@@ -60,7 +60,8 @@ there and passes on to the inner; data and target_compatible_with go on both. Th
 args too, inert as only its public test runs it, so a reader of a go_test's args
 (.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
 keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper's args name the inner, which that reader reads).
+of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
+and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no

@@ -219,7 +219,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline, deadline_test puts the complete run, tool setup and checks included, under
     deadline.sh without creating another selectable test. services, among kwargs, go to
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
-    startup and cleanup.
+    startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
+    inherited variable the client's value over env when the client sets it, so a tool variable a
+    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
@@ -234,6 +237,8 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    if "env_inherit" in kwargs:
+        kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
     if images:
         test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
