@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
 # that writes the record, and bun_test_reports.py, the reader of a run's artifacts: the wrapper's
-# bun-test-reports-* and the bazel-bep-* of .github/actions/bazel-test's legs.
+# bun-test-reports-* and the bazel-bep-* of Bazel legs, a current leg's (.github/scripts/ci-leg.sh,
+# .github/scripts/leg-evidence.sh) and the older layout's.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
@@ -1345,11 +1346,12 @@ mkdir -p "$work/s-partial/bun-test-reports-999.partial"
 read_store "$work/s-partial"
 check "a download's .partial directory left in the store is no artifact" "$(is "$status:$(unknowns)" 0:0)"
 
-# A Bazel leg's artifact, as .github/actions/bazel-test uploads it: bep.json, targets.txt and the
-# testlogs directory of each target. Each bun_test target's test.xml is the real bun's JUnit report
-# of scratch test files, written from the directory bazel/bun/runner.sh runs bun in (the package,
-# or a BUILD call's `directory`), as the runner has bun write Bazel's XML_OUTPUT_FILE. The job list,
-# the build events (in Bazel 8.9.0's shape) and the BUILD files under --root are stand-ins.
+# A Bazel leg's artifact in the older layout, which earlier runs uploaded: bep.json, targets.txt and
+# the testlogs directory of each target at its root. Each bun_test target's test.xml is the real
+# bun's JUnit report of scratch test files, written from the directory bazel/bun/runner.sh runs bun
+# in (the package, or a BUILD call's `directory`), as the runner has bun write Bazel's
+# XML_OUTPUT_FILE. The job list, the build events (in Bazel 8.9.0's shape) and the BUILD files under
+# --root are stand-ins.
 package bz a.test.ts "$imports
 describe(\"outer\", () => {
   describe(\"inner\", () => {
@@ -1492,6 +1494,34 @@ check "a test's seconds are the time bun wrote for it" \
 import json, sys, xml.etree.ElementTree as ET
 time = [float(c.get("time")) for c in ET.parse(sys.argv[1]).iter("testcase") if c.get("name") == "b passes"]
 print("true" if [json.loads(l)["seconds"] for l in sys.stdin if "\"b passes\"" in l] == time else "false")' "$work/s-bazel/$bz_xml" <<<"$out")"
+
+# run_store <dir> <run> <label>=<status>...: bazel_store's store, with job 301 named bz (1) and its
+# leg's artifact laid out as .github/scripts/ci-leg.sh uploads a current leg's: bazel-bep-bz-1, whose
+# run directory <run> holds the run's bep.json and testlogs/, and the run's Go ledger
+# go-test-events/bazel/bz-1/ its targets.txt and a copy of its bep.json, which is no run of its own.
+run_store() {
+  local dir=$1 run="$1/bazel-bep-bz-1/$2"
+  shift 2
+  bazel_store "$dir" "$@"
+  mkdir -p "$run/go-test-events/bazel/bz-1"
+  mv "$dir/bazel-bep-bz-bz-1/bep.json" "$dir/bazel-bep-bz-bz-1/testlogs" "$run/"
+  mv "$dir/bazel-bep-bz-bz-1/targets.txt" "$run/go-test-events/bazel/bz-1/"
+  cp "$run/bep.json" "$run/go-test-events/bazel/bz-1/"
+  rmdir "$dir/bazel-bep-bz-bz-1"
+  sed -i 's|"name": "bz / bz"|"name": "bz (1)"|' "$dir/jobs.json"
+}
+for bazel_run in ordinary fresh; do
+  echo "case: a current leg's $bazel_run/ run reads whole, its rows job 301's, each report the artifact, the run and the target"
+  run_store "$work/s-bazel-$bazel_run" "$bazel_run" \
+    //packages/bz:bun_test=FAILED //packages/bz:typecheck=PASSED //scripts/bz:bun_test=PASSED
+  read_bazel "$work/s-bazel-$bazel_run" --require-file packages/bz/src/a.test.ts \
+    --require-file packages/bz/src/b.test.ts --require-file scripts/bz/c.test.ts
+  check "$bazel_run/: exits 0 with no unknown line, each required file holding entries" "$(is "$status:$(unknowns)" 0:0)"
+  check "$bazel_run/: six rows, each of job 301, bz (1), its report bazel-bep-bz-1/$bazel_run and the target" \
+    "$(is "$(grep -c "^{\"job_id\": 301, \"job\": \"bz (1)\", \"attempt\": 1, \"report\": \"bazel-bep-bz-1/$bazel_run //" <<<"$out" || true):$(grep -c '"status"' <<<"$out" || true)" 6:6)"
+  check "$bazel_run/: each test once, as the ledger's copy of the build events is no second run" \
+    "$(is "$(row 'c passes'):$(grep '"status"' <<<"$out" | sort | uniq -d | wc -l)" "{\"attempt\": 1, \"file\": \"scripts/bz/c.test.ts\", \"job_id\": 301, \"line\": 2, \"report\": \"bazel-bep-bz-1/$bazel_run //scripts/bz:bun_test\", \"status\": \"pass\"}:0")"
+done
 
 echo "case: negative control: the expected target's test.xml removed is UNKNOWN and fails, not an empty read"
 bazel_store "$work/s-bazel-no-xml" //packages/bz:bun_test=FAILED

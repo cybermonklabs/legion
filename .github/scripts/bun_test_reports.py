@@ -5,9 +5,12 @@ A run's bun tests leave one of two records, and this reads both back. Every bun 
 ci.yaml's run leaves the record .github/scripts/bun_test_record.py describes, and each job uploads
 its records as the artifact `bun-test-reports-<the job's check run id>` in its step "Keep the bun
 test reports". A Bazel bun_test target (bazel/bun/defs.bzl) has bun write its JUnit report as
-Bazel's test.xml, and .github/actions/bazel-test uploads each leg it runs as the artifact
-`bazel-bep-<job>-<unit>-<leg>`: the Build Event Protocol file bep.json and each target's testlogs
-directory.
+Bazel's test.xml. Each leg of ci.yaml's test jobs uploads the artifact `bazel-bep-<job>-<leg>`
+(.github/scripts/ci-leg.sh, .github/scripts/leg-evidence.sh), with a directory for each Bazel run:
+ordinary/ for its ordinary run and, on a run that owes the daily pair, fresh/ for its run from
+nothing, each holding the run's Build Event Protocol file bep.json and each target's testlogs
+directory. Earlier runs uploaded each leg as `bazel-bep-<job>-<unit>-<leg>`, with bep.json,
+targets.txt and testlogs/ at its root.
 
   bun_test_reports.py <run id> [--store DIR] [--root DIR] [--require-file PATH]...
   bun_test_reports.py --store DIR --offline [--root DIR] [--require-file PATH]...
@@ -31,33 +34,43 @@ its code.
 A wrapper's record is read job by job: `report` is the report's path in the artifact, and the
 directory bun ran in is the report's directory.
 
-A Bazel leg is read from its bep.json. Each testResult event of a bun_test target names the
-target's test.xml among its testActionOutput, and the action keeps that file in the artifact at
-testlogs/<its path after the first `/testlogs/`>; bun_test_record.read_report reads it. A bun_test
-target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's targets,
-but for one its package's BUILD.bazel under --root gives that name, as a literal string, to a call
-of another function and to no bun_test call, a target the reader leaves out as it leaves out any
-other (.github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test): the BEP's kind
-of every target of the Bun macros, and of a job's steps target, is `sh_test rule`, and the
-runner's --junit, which marks a bun_test, is an argument no build event holds. The directory
+A Bazel leg is read run by run. Its artifact's root is a run where it holds a bep.json or a
+targets.txt there, as the older layout does, or holds no run directory; each of ordinary/ and
+fresh/ that it holds is a run too. A run is read from its bep.json (<run>/bep.json in a run
+directory, never the copy of it under go-test-events/) and from its targets file, the labels it
+requests: targets.txt at the root, and <run>/go-test-events/bazel/<the artifact's name after
+bazel-bep->/targets.txt in a run directory. Each testResult event of a bun_test target names the
+target's test.xml among its testActionOutput, and the run keeps that file at testlogs/<its path
+after the first `/testlogs/`> beside its bep.json; bun_test_record.read_report reads it. A
+bun_test target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's
+targets, but for one its package's BUILD.bazel under --root gives that name, as a literal string,
+to a call of another function and to no bun_test call, a target the reader leaves out as it leaves
+out any other (.github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test): the
+BEP's kind of every target of the Bun macros, and of a job's steps target, is `sh_test rule`, and
+the runner's --junit, which marks a bun_test, is an argument no build event holds. The directory
 bun ran in is the `directory` of the target's bun_test call in its package's BUILD.bazel under
 --root (this checkout by default), else the package, as defs.bzl passes it to the runner: read a
 run from a checkout whose BUILD files hold the run's bun_test calls. `report` names the artifact
-and the target (`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`, then its run,
-shard and attempt where Bazel ran the target more than once). The artifact names no check run: the
-job it names is the longest caller (a called workflow's job is named `<caller> / <job>`) of a job
-of the run that its name begins with (bazel-bep-test-fixtures-test-fixtures-1 names test-fixtures,
-not test), and its job is the job of that caller whose start and end hold the start of the leg's
-Bazel command. Where more than one job does (a called workflow's jobs or a matrix's legs that ran
-at once), the job list cannot say which ran the leg, which the artifact's name already names, so
-its tests are printed with a null job_id, `job` the caller those jobs share and `attempt` the one
-they share (else null), and the record is not unknown for it. A later
-attempt that re-runs a leg replaces its artifact (the action uploads with overwrite), so a leg's
+and the target (`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`), with the run's
+directory for a run directory (`bazel-bep-test-x86_64-3/ordinary //packages/pi-legion:bun_test`),
+then its run, shard and attempt where Bazel ran the target more than once. The artifact names no
+check run: the job it names is the longest caller (a called workflow's job is named
+`<caller> / <job>`) of a job of the run that its name begins with
+(bazel-bep-test-fixtures-test-fixtures-1 names test-fixtures, not test), and its job is the job of
+that caller whose start and end hold the start of the run's Bazel command. A run at the root is
+matched by the older name, which ends with a unit and a leg; a run directory by
+`bazel-bep-<job>-<leg>` too (bazel-bep-test-x86_64-3 names test-x86_64). Where more than one job
+does (a called workflow's jobs or a matrix's legs that ran at once), the job list cannot say which
+ran the leg, which the artifact's name already names, so its tests are printed with a null job_id,
+`job` the caller those jobs share and `attempt` the one they share (else null), and the record is
+not unknown for it. A later
+attempt that re-runs a leg replaces its artifact (the leg uploads with overwrite), so a leg's
 tests are read from the last attempt that ran it.
 A result Bazel reused rather than ran (its testResult event's `cachedLocally`, or its
 `executionInfo.cachedRemotely`) describes an earlier run, not a test the job ran: each row read
-from it ends with `"execution": "reused-local"` or `"reused-remote"`, as ci_unit_results.execution
-names it. The rows of a result Bazel ran, and of a wrapper's record, have no `execution`.
+from it ends with `"execution": "reused-local"` or `"reused-remote"`, as a leg's
+test-results.jsonl names it (.github/scripts/leg-evidence.sh). The rows of a result Bazel ran, and
+of a wrapper's record, have no `execution`.
 
 --require-file PATH (repeatable) names a test file, from the repository's root, whose tests the
 caller needs: a run whose records hold no entry of it is UNKNOWN, since printing no test of a file
@@ -72,7 +85,7 @@ These are every such line:
     - for a Bazel bun_test target: its result names no test.xml, or one the artifact does not
       hold, or its test.xml breaks clause 2 (`clause 2: …`); one line for each failed entry of
       clause 4; Bazel's status for it is neither PASSED nor FLAKY and its report shows no failure
-      that explains it; a `bazel test` holds no result for it, though the leg's targets.txt or
+      that explains it; a `bazel test` holds no result for it, though its run's targets file or
       bep.json names it; its label's package is neither the root nor a canonical relative POSIX
       package, which the reader checks before it looks for any BUILD file; or its BUILD file under
       --root does not say which directory bun ran it in.
@@ -109,15 +122,18 @@ These are every such line:
       not write);
     - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
       or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
-      offline store or cannot be looked up there; holds no bep.json, but for a leg that took no
-      target (its targets.txt is empty), or one that does not parse or has no started event; holds
-      no bep.json this reader can look up (a directory it may not search); holds a targets.txt that
+      offline store or cannot be looked up there; holds no bep.json this reader can look up at its
+      root (a directory it may not search); or, for a run it holds (its root, ordinary/ or fresh/,
+      each line naming the run's files from the artifact's root): holds no bep.json, but for a run
+      that took no target (its targets file is empty), or one that does not parse or has no
+      started event; holds no run directory, or no bep.json in one, that this reader can look up (a
+      link whose target it may not reach, a directory it may not search); holds a targets file that
       cannot be read; or holds a bep.json with no buildFinished event (Bazel was stopped before its
-      build ended) and no targets.txt it can read, which would name the targets Bazel had not
+      build ended) and no targets file it can read, which would name the targets Bazel had not
       reached;
     - a bazel-bep-* artifact's tests match no job of the run, or the run's job list holds no job's
       start to match them by (a store an older reader kept): they are printed with a null job_id,
-      job and attempt;
+      job and attempt, and a run directory's line names its bep.json;
     - a required file has no entry in any record (a row of a reused Bazel result is none).
 
 A job with no step of that name runs no bun test under the wrapper (rule 10 of
@@ -151,10 +167,11 @@ Once the inventory cannot be published, the read writes nothing more to the stor
 --offline reads DIR alone. Its tests are in bun_test_reports.test.sh.
 
 Each compressed artifact is bounded to 64 MiB and 10,000 zip members. A wrapper artifact's entire
-unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only bep.json,
-targets.txt, the reports of the results of targets named as defs.bzl names a bun_test target, and
-their .t pattern sidecars if present: unrelated logs and outputs are not unpacked. The name alone
-chooses those reports, not a BUILD file under --root, so a store reads the same under any root.
+unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only each run's bep.json
+and targets file, the reports of the results of targets named as defs.bzl names a bun_test target,
+and their .t pattern sidecars if present: unrelated logs and outputs, and the copy of a run's
+build events under go-test-events/, are not unpacked. The name alone chooses those reports, not a
+BUILD file under --root, so a store reads the same under any root.
 """
 import argparse
 import ast
@@ -190,11 +207,21 @@ PARTIAL = ".partial"
 MISSING = "is missing (the run lists no such artifact)"
 EXPIRED = "is expired"
 PENDING = "has not been unpacked"
-# .github/actions/bazel-test's artifact of one leg, the Build Event Protocol file it holds, and the
-# leg's list of targets, empty for a leg that took none (which then runs nothing and writes no BEP).
+# The name of a Bazel leg's artifact begins so; the Build Event Protocol file of each Bazel run it
+# holds, and the run's list of targets, empty for a run that took none (which then runs nothing and
+# writes no BEP).
 BAZEL_PREFIX = "bazel-bep-"
 BEP = "bep.json"
 TARGETS = "targets.txt"
+# The directories of a current leg's Bazel runs (.github/scripts/ci-leg.sh): ordinary/ for its
+# ordinary run, and fresh/ for its run from nothing on a run that owes the daily pair. The older
+# layout holds its one run at the artifact's root.
+BAZEL_RUNS = ("ordinary", "fresh")
+# What follows the caller of a leg's job in its artifact's name after BAZEL_PREFIX: the older
+# layout's `-<unit>-<leg>` for a run at the artifact's root; for a run directory, also a current
+# leg's `-<leg>`.
+ROOT_LEG = r"-.+-[0-9]+"
+RUN_LEG = r"(-.+)?-[0-9]+"
 # A label of the main repository, and the names bazel/bun/defs.bzl gives a bun_test target.
 LABEL = re.compile(r"@{0,2}//([^:]*):(.+)")
 BUN_TARGET = re.compile(r"bun_test(_.+)?")
@@ -400,12 +427,13 @@ def replace(repo: str, artifact: dict, where: Path):
 def download(repo: str, artifact: dict, into: Path):
     """Unpacks the files this reader needs, or gives the reason it could not. The compressed
     download and the sum of extracted file sizes are each bounded to ARTIFACT_LIMIT. A Bazel leg
-    needs only BEP, TARGETS, and the reports and pattern sidecars of the results of the targets
-    bun_target names: the label alone chooses them, never a BUILD file under --root, so the store
-    reads the same under any root. Wrapper artifacts keep the whole archive's bound. Every zip is
-    held to MEMBER_LIMIT before any extraction. It unpacks into the artifact's .partial directory,
-    which it makes anew: one already there, made after replace() cleared it, is refused, never
-    unpacked over."""
+    needs only the bep.json and targets file of the run at its root and of each run directory
+    (run_members), and the reports and pattern sidecars of the results of the targets bun_target
+    names in each bep.json, kept beside it: the label alone chooses them, never a BUILD file under
+    --root, so the store reads the same under any root. Wrapper artifacts keep the whole archive's
+    bound. Every zip is held to MEMBER_LIMIT before any extraction. It unpacks into the artifact's
+    .partial directory, which it makes anew: one already there, made after replace() cleared it, is
+    refused, never unpacked over."""
     bound = f"the bound of {ARTIFACT_LIMIT:,} bytes"
     listed = artifact.get("size_in_bytes")
     if not isinstance(listed, int):
@@ -439,7 +467,9 @@ def download(repo: str, artifact: dict, into: Path):
                 return f"is not unpacked: it holds {len(members):,} members, above the bound of {MEMBER_LIMIT:,}"
             bazel = into.name.startswith(BAZEL_PREFIX)
             if bazel:
-                needed = [member for member in members if member.filename in (BEP, TARGETS)]
+                parts = [run_members(into.name, bazel_run) for bazel_run in (None, *BAZEL_RUNS)]
+                metadata = {member for part in parts for member in part}
+                needed = [member for member in members if member.filename in metadata]
             else:
                 needed = members
             unpacked = sum(member.file_size for member in needed)
@@ -447,21 +477,25 @@ def download(repo: str, artifact: dict, into: Path):
                 return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
             partial.mkdir()
             zipped.extractall(partial, needed)
-            found, error = held(partial / BEP) if bazel else (False, None)
-            if error is not None:
-                return f"could not be unpacked: {error}"
-            if found:
-                leg, why = read_bep(partial / BEP, bun_target)
-                if not why:
-                    reports = {selected.relative_to(partial).as_posix()
-                               for _, _, _, outputs, _ in leg["results"]
-                               if (path := kept(partial, outputs.get("test.xml"))) is not None
-                               for selected in (path, beside(path, PATTERN))}
-                    needed = [member for member in members if member.filename in reports]
-                    unpacked += sum(member.file_size for member in needed)
-                    if unpacked > ARTIFACT_LIMIT:
-                        return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
-                    zipped.extractall(partial, needed)
+            if bazel:
+                reports = set()
+                for bep, _ in parts:
+                    found, error = held(partial / bep)
+                    if error is not None:
+                        return f"could not be unpacked: {error}"
+                    if not found:
+                        continue
+                    leg, why = read_bep(partial, bep, bun_target)
+                    if not why:
+                        reports.update(selected.relative_to(partial).as_posix()
+                                       for _, _, _, outputs, _ in leg["results"]
+                                       if (path := kept((partial / bep).parent, outputs.get("test.xml"))) is not None
+                                       for selected in (path, beside(path, PATTERN)))
+                needed = [member for member in members if member.filename in reports]
+                unpacked += sum(member.file_size for member in needed)
+                if unpacked > ARTIFACT_LIMIT:
+                    return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
+                zipped.extractall(partial, needed)
         partial.rename(into)
     except (zipfile.BadZipFile, OSError) as error:
         return f"could not be unpacked: {error}"
@@ -483,8 +517,8 @@ def is_bun_target(root: Path, label) -> bool:
 
 def execution(result: dict) -> str:
     """How Bazel came by a testResult event's result: reused-local (cachedLocally), reused-remote
-    (executionInfo.cachedRemotely) or executed, as ci_unit_results.execution reads it, which this
-    does not import: its import puts bazel/ on sys.path."""
+    (executionInfo.cachedRemotely) or executed, as .github/scripts/leg-evidence.sh names it in a
+    leg's test-results.jsonl."""
     if result.get("cachedLocally") is True:
         return "reused-local"
     if result.get("executionInfo", {}).get("cachedRemotely") is True:
@@ -492,18 +526,19 @@ def execution(result: dict) -> str:
     return "executed"
 
 
-def read_bep(path: Path, bun):
-    """What a leg's bep.json, one build event a line, says of its bun_test targets, each a label
-    `bun` takes: the command, the start of the Bazel command in epoch seconds (None where its
-    started event gives none), whether a buildFinished event ended it, the bun_test labels its
-    patterns expanded to or Bazel configured, and each bun_test testResult event as (label, (run,
-    shard, attempt), status, {output name: URI}, execution()). The reason it cannot be read instead."""
+def read_bep(where: Path, member: str, bun):
+    """What a run's bep.json, the artifact's `member` unpacked under `where`, one build event a line,
+    says of its bun_test targets, each a label `bun` takes: the command, the start of the Bazel
+    command in epoch seconds (None where its started event gives none), whether a buildFinished
+    event ended it, the bun_test labels its patterns expanded to or Bazel configured, and each
+    bun_test testResult event as (label, (run, shard, attempt), status, {output name: URI},
+    execution()). The reason it cannot be read instead, which names `member`."""
     try:
         # One event a line, so split at "\n" alone: str.splitlines also splits at U+0085, U+2028 and
         # U+2029, which a JSON string (a progress event's stderr) may hold raw.
-        lines = path.read_text().split("\n")
+        lines = (where / member).read_text().split("\n")
     except (OSError, UnicodeDecodeError) as error:
-        return None, f"holds a {BEP} that cannot be read: {error}"
+        return None, f"holds a {member} that cannot be read: {error}"
     leg = {"command": None, "start": None, "finished": False, "bun": set(), "results": []}
     for number, line in enumerate(lines, 1):
         if not line.strip():
@@ -538,16 +573,27 @@ def read_bep(path: Path, bun):
                 leg["results"].append((label, tuple(ident["testResult"].get(k, 1) for k in ("run", "shard", "attempt")),
                                        result.get("status", "NO_STATUS"), outputs, execution(result)))
         except (ValueError, OverflowError, RecursionError, KeyError, TypeError, AttributeError) as error:
-            return None, f"holds a {BEP} that does not parse at line {number}: {type(error).__name__}: {error}"
+            return None, f"holds a {member} that does not parse at line {number}: {type(error).__name__}: {error}"
     return leg, None
 
 
-def leg_targets(where: Path):
-    """The labels of the leg's targets.txt, which .github/actions/bazel-test runs and uploads (an
-    empty one for a leg that took no target, which then runs nothing), or None where the artifact
-    holds none it can read; and the error a read of one it holds raised (a NO_FILE error is none)."""
+def run_members(name: str, bazel_run):
+    """The paths, from the root of the artifact `name`, of a Bazel run's bep.json and of its targets
+    file: bep.json and targets.txt for the older layout's run at the root (bazel_run None); for a run
+    directory, its bep.json and the targets.txt that .github/scripts/leg-evidence.sh writes into the
+    run's Go ledger before Bazel starts. The copy of the build events that leg-evidence.sh keeps
+    beside that targets.txt is no run of its own, and is never read."""
+    if bazel_run is None:
+        return BEP, TARGETS
+    return f"{bazel_run}/{BEP}", f"{bazel_run}/go-test-events/bazel/{name.removeprefix(BAZEL_PREFIX)}/{TARGETS}"
+
+
+def leg_targets(path: Path):
+    """The labels of a run's targets file (run_members), the labels the run requests (an empty one
+    for a run that took no target, which then runs nothing), or None where the artifact holds none
+    it can read; and the error a read of one it holds raised (a NO_FILE error is none)."""
     try:
-        return (where / TARGETS).read_text().split(), None
+        return path.read_text().split(), None
     except OSError as error:
         return None, (None if error.errno in NO_FILE else error)
     except UnicodeDecodeError as error:
@@ -555,9 +601,10 @@ def leg_targets(where: Path):
 
 
 def kept(where: Path, uri):
-    """The copy in the artifact of a file Bazel wrote under testlogs/: .github/actions/bazel-test
-    copies each target's testlogs directory to testlogs/<its path after the first /testlogs/ of its
-    file:// URI>. None for a URI of no such path."""
+    """The copy in the artifact of a file Bazel wrote under testlogs/: a leg keeps each target's
+    testlogs directory at testlogs/<its path after the first /testlogs/ of its file:// URI> under
+    `where`, the directory of its run's bep.json (.github/scripts/leg-evidence.sh; the older layout
+    at the artifact's root). None for a URI of no such path."""
     if not isinstance(uri, str) or not uri.startswith("file://"):
         return None
     _, found, rest = uri.partition("/testlogs/")
@@ -668,19 +715,20 @@ def start_date(start):
         return None
 
 
-def leg_jobs(name: str, start, jobs: list) -> list:
-    """The jobs of the run that can have run the leg the artifact `name` names: each whose caller
-    (caller()) is the job the artifact names (`bazel-bep-<job>-<unit>-<leg>`), the longest caller
-    that fits where more than one does (test and test-fixtures both fit
-    bazel-bep-test-fixtures-test-fixtures-1, which names test-fixtures), and whose start and end,
-    which GitHub gives in whole seconds, hold the start of the leg's Bazel command. A start outside
-    the years 1 to 9999 (start_date gives no date for it) matches no job, though a job of a run in
-    progress, which has no end yet, would hold it."""
+def leg_jobs(name: str, start, jobs: list, form: str) -> list:
+    """The jobs of the run that can have run a Bazel run of the leg the artifact `name` names: each
+    whose caller (caller()) is the job the artifact names, followed in its name by `form` (ROOT_LEG
+    for a run at the artifact's root, `bazel-bep-<job>-<unit>-<leg>`; RUN_LEG for a run directory,
+    which `bazel-bep-<job>-<leg>` fits too), the longest caller that fits where more than one does
+    (test and test-fixtures both fit bazel-bep-test-fixtures-test-fixtures-1, which names
+    test-fixtures), and whose start and end, which GitHub gives in whole seconds, hold `start`, the
+    start of the run's Bazel command. A start outside the years 1 to 9999 (start_date gives no date
+    for it) matches no job, though a job of a run in progress, which has no end yet, would hold it."""
     if start_date(start) is None:
         return []
     leg = name.removeprefix(BAZEL_PREFIX)
     fits = [job for job in jobs if job["conclusion"] != "skipped" and job.get("started_at") is not None
-            and re.fullmatch(re.escape(caller(job)) + r"-.+-[0-9]+", leg)]
+            and re.fullmatch(re.escape(caller(job)) + form, leg)]
     # Of two callers that fit, one begins the other, and the artifact names the longer.
     longest = max((len(caller(job)) for job in fits), default=0)
     found = []
@@ -693,117 +741,152 @@ def leg_jobs(name: str, start, jobs: list) -> list:
 
 
 def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
-    """Each line of the bazel-bep artifact `name`, unpacked at `where`: a row for each test of its
-    bun_test targets, and each unknown line."""
+    """Each line of the bazel-bep artifact `name`, unpacked at `where`: for each Bazel run it holds, a
+    row for each test of its bun_test targets, and each unknown line. The artifact's root is such a
+    run where it holds a bep.json or targets.txt, as the older layout does, or holds no run
+    directory; each of BAZEL_RUNS is one where the artifact holds that directory. Each line of a run
+    directory names the run's own files from the artifact's root, and its report
+    `<artifact>/<run> <label>`."""
     def leg_unknown(why: str) -> dict:
         return {"run": run, "unknown": f"the artifact {name} {why}"}
 
+    def unsearchable(member: str, error: OSError) -> dict:
+        return leg_unknown(f"holds no {member} this reader can look up ({error}), so the bun_test targets its leg "
+                           "ran are unknown")
+
     bun = functools.partial(is_bun_target, root)
+
+    def run_lines(bazel_run, found: bool, listed, unread):
+        # The run at the artifact's root (bazel_run None) or in its directory bazel_run, whose bep.json
+        # the artifact holds or not (`found`), and whose targets file leg_targets read.
+        bep, targets = run_members(name, bazel_run)
+        prefix = name if bazel_run is None else f"{name}/{bazel_run}"
+        if unread is not None:
+            yield leg_unknown(f"holds a {targets} that cannot be read ({unread}), so a bun_test target only it names "
+                              "is unknown")
+        if not found:
+            if listed != []:
+                took_none = f"a leg that took no target uploads an empty {TARGETS} alone" if bazel_run is None \
+                    else f"a run that took no target has an empty {targets}"
+                yield leg_unknown(f"holds no {bep}, so the bun_test targets its leg ran are unknown ({took_none})")
+            return
+        leg, why = read_bep(where, bep, bun)
+        if why:
+            yield leg_unknown(f"{why}, so the bun_test targets its leg ran are unknown")
+            return
+        if leg["command"] is None:
+            yield leg_unknown(f"holds a {bep} with no started event, which Bazel writes first, so the bun_test "
+                              "targets its leg ran are unknown")
+            return
+        if not leg["finished"] and listed is None:
+            yield leg_unknown(f"holds a {bep} with no buildFinished event and no {targets} it can read: Bazel was "
+                              "stopped before its build ended, so a bun_test target it had not reached is unknown")
+        # A bun_test target the run took is in its targets file, or in its build events.
+        expected = leg["bun"] | {label for label in listed or () if bun(label)}
+        tested = leg["command"] == "test"
+        if not leg["results"] and not (tested and expected):
+            return
+        matched = leg_jobs(name, leg["start"], jobs, ROOT_LEG if bazel_run is None else RUN_LEG)
+        if len(matched) == 1:
+            head = job_head(matched[0])
+        elif matched:
+            # More than one job of the caller the artifact names ran then (a called workflow's jobs,
+            # a matrix's legs): the job list does not say which ran the leg, which the artifact's name
+            # already names, and the record is whole, so its tests are printed with no check run and
+            # the caller they share.
+            attempts = {job["attempt"] for job in matched}
+            head = {"job_id": None, "job": caller(matched[0]),
+                    "attempt": attempts.pop() if len(attempts) == 1 else None}
+        else:
+            head = {"job_id": None, "job": None, "attempt": None}
+            # The artifact can hold two runs, so a run directory's line names its bep.json.
+            held_in = "" if bazel_run is None else f" in {bep}"
+            if not any(job.get("started_at") is not None for job in jobs):
+                # load_jobs accepts a job list with no job's start and end (a store an older reader
+                # kept), which says nothing of when a job ran.
+                yield leg_unknown(f"holds a bun_test target{held_in}, and the run's job list holds no job's start, "
+                                  "so the job that ran its leg is unknown and its tests are printed with no job")
+            else:
+                date = start_date(leg["start"])
+                if date is not None:
+                    when = date.isoformat(timespec="milliseconds")
+                elif leg["start"] is None:
+                    when = f"its {bep} gives no start"
+                else:
+                    when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
+                yield leg_unknown(f"holds a bun_test target{held_in}, and no job of the run whose name begins with "
+                                  f"the job it names ran when its Bazel command started ({when}), so its tests are "
+                                  "printed with no job")
+        base = (where / bep).parent
+        resulted = set()
+        for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:
+            resulted.add(label)
+            report = f"{prefix} {label}" + ("" if (ran, shard, attempt) == (1, 1, 1) else
+                                            f" (run {ran}, shard {shard}, attempt {attempt})")
+            of = {**head, "report": report}
+            package, target = bun_target(label)
+            directory, why = bun_directory(root, package, target)
+            if why:
+                yield {**of, "unknown": why}
+                continue
+            if "test.xml" not in outputs:
+                yield {**of, "unknown": "clause 2: it has no report: its Bazel result names no test.xml"}
+                continue
+            path = kept(base, outputs["test.xml"])
+            if path is None:
+                yield {**of, "unknown": f"clause 2: it has no report: its Bazel result names its test.xml at "
+                                        f"{outputs['test.xml']!r}, no testlogs path the artifact keeps"}
+                continue
+            found, error = held(path)
+            if error is not None:
+                yield {**of, "unknown": f"clause 2: it has no report: the artifact's "
+                                        f"{path.relative_to(where).as_posix()}, its test.xml, cannot be looked up: "
+                                        f"{error}"}
+                continue
+            if not found:
+                yield {**of, "unknown": f"clause 2: it has no report: the artifact holds no "
+                                        f"{path.relative_to(where).as_posix()}, its test.xml"}
+                continue
+            rows, failed, why = read_report(path, directory)
+            if why:
+                yield {**of, "unknown": f"clause 2: {why}"}
+                continue
+            # A reused result's report is of an earlier run, no test this job ran, and its rows say so.
+            reused = {} if provenance == "executed" else {"execution": provenance}
+            for row in rows:
+                yield {**of, **row, **reused}
+            for failure in failed:
+                yield {**of, "unknown": f"clause 4: {failure}"}
+            if status not in PASSING and not failed and not any(row["status"] == "fail" for row in rows):
+                yield {**of, "unknown": f"Bazel's status for it is {status}, and its report shows no failure that "
+                                        "explains it (a file that did not load, an error outside any test, a timeout)"}
+        if tested:
+            for label in sorted(expected - resulted):
+                yield {**head, "report": f"{prefix} {label}", "unknown": f"the {bep} of its bazel test holds no result "
+                                                                         "for it: Bazel did not run it (it did not "
+                                                                         "build, or the run was cut short)"}
 
     found, error = held(where / BEP)
     if error is not None:
-        yield leg_unknown(f"holds no {BEP} this reader can look up ({error}), so the bun_test targets its leg ran are "
-                          "unknown")
+        # This lookup fails where the artifact's directory may not be searched, which hides its run
+        # directories too.
+        yield unsearchable(BEP, error)
         return
-    listed, unread = leg_targets(where)
-    if unread is not None:
-        yield leg_unknown(f"holds a {TARGETS} that cannot be read ({unread}), so a bun_test target only it names is "
-                          "unknown")
-    if not found:
-        if listed != []:
-            yield leg_unknown(f"holds no {BEP}, so the bun_test targets its leg ran are unknown (a leg that took "
-                              f"no target uploads an empty {TARGETS} alone)")
-        return
-    leg, why = read_bep(where / BEP, bun)
-    if why:
-        yield leg_unknown(f"{why}, so the bun_test targets its leg ran are unknown")
-        return
-    if leg["command"] is None:
-        yield leg_unknown(f"holds a {BEP} with no started event, which Bazel writes first, so the bun_test targets its "
-                          "leg ran are unknown")
-        return
-    if not leg["finished"] and listed is None:
-        yield leg_unknown(f"holds a {BEP} with no buildFinished event and no {TARGETS} it can read: Bazel was stopped "
-                          "before its build ended, so a bun_test target it had not reached is unknown")
-    # A bun_test target the leg took is in its targets.txt, or in its build events.
-    expected = leg["bun"] | {label for label in listed or () if bun(label)}
-    tested = leg["command"] == "test"
-    if not leg["results"] and not (tested and expected):
-        return
-    matched = leg_jobs(name, leg["start"], jobs)
-    if len(matched) == 1:
-        head = job_head(matched[0])
-    elif matched:
-        # More than one job of the caller the artifact names ran then (a called workflow's jobs, a
-        # matrix's legs): the job list does not say which ran the leg, which the artifact's name
-        # already names, and the record is whole, so its tests are printed with no check run and
-        # the caller they share.
-        attempts = {job["attempt"] for job in matched}
-        head = {"job_id": None, "job": caller(matched[0]), "attempt": attempts.pop() if len(attempts) == 1 else None}
-    else:
-        head = {"job_id": None, "job": None, "attempt": None}
-        if not any(job.get("started_at") is not None for job in jobs):
-            # load_jobs accepts a job list with no job's start and end (a store an older reader kept),
-            # which says nothing of when a job ran.
-            yield leg_unknown("holds a bun_test target, and the run's job list holds no job's start, so the job that "
-                              "ran its leg is unknown and its tests are printed with no job")
-        else:
-            date = start_date(leg["start"])
-            if date is not None:
-                when = date.isoformat(timespec="milliseconds")
-            elif leg["start"] is None:
-                when = "its bep.json gives no start"
-            else:
-                when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
-            yield leg_unknown(f"holds a bun_test target, and no job of the run whose name begins with the job it "
-                              f"names ran when its Bazel command started ({when}), so its tests are printed with no "
-                              "job")
-    resulted = set()
-    for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:
-        resulted.add(label)
-        report = f"{name} {label}" + ("" if (ran, shard, attempt) == (1, 1, 1) else
-                                      f" (run {ran}, shard {shard}, attempt {attempt})")
-        of = {**head, "report": report}
-        package, target = bun_target(label)
-        directory, why = bun_directory(root, package, target)
-        if why:
-            yield {**of, "unknown": why}
-            continue
-        if "test.xml" not in outputs:
-            yield {**of, "unknown": "clause 2: it has no report: its Bazel result names no test.xml"}
-            continue
-        path = kept(where, outputs["test.xml"])
-        if path is None:
-            yield {**of, "unknown": f"clause 2: it has no report: its Bazel result names its test.xml at "
-                                    f"{outputs['test.xml']!r}, no testlogs path the artifact keeps"}
-            continue
-        found, error = held(path)
+    listed, unread = leg_targets(where / TARGETS)
+    runs = [(bazel_run, *held(where / bazel_run, stat.S_ISDIR)) for bazel_run in BAZEL_RUNS]
+    if found or listed is not None or unread is not None \
+            or not any(is_run or refused is not None for _, is_run, refused in runs):
+        yield from run_lines(None, found, listed, unread)
+    for bazel_run, is_run, error in runs:
         if error is not None:
-            yield {**of, "unknown": f"clause 2: it has no report: the artifact's "
-                                    f"{path.relative_to(where).as_posix()}, its test.xml, cannot be looked up: {error}"}
-            continue
-        if not found:
-            yield {**of, "unknown": f"clause 2: it has no report: the artifact holds no "
-                                    f"{path.relative_to(where).as_posix()}, its test.xml"}
-            continue
-        rows, failed, why = read_report(path, directory)
-        if why:
-            yield {**of, "unknown": f"clause 2: {why}"}
-            continue
-        # A reused result's report is of an earlier run, no test this job ran, and its rows say so.
-        reused = {} if provenance == "executed" else {"execution": provenance}
-        for row in rows:
-            yield {**of, **row, **reused}
-        for failure in failed:
-            yield {**of, "unknown": f"clause 4: {failure}"}
-        if status not in PASSING and not failed and not any(row["status"] == "fail" for row in rows):
-            yield {**of, "unknown": f"Bazel's status for it is {status}, and its report shows no failure that "
-                                    "explains it (a file that did not load, an error outside any test, a timeout)"}
-    if tested:
-        for label in sorted(expected - resulted):
-            yield {**head, "report": f"{name} {label}", "unknown": f"the {BEP} of its bazel test holds no result for "
-                                                                   "it: Bazel did not run it (it did not build, or the "
-                                                                   "run was cut short)"}
+            yield unsearchable(f"{bazel_run}/", error)
+        elif is_run:
+            bep, targets = run_members(name, bazel_run)
+            found, error = held(where / bep)
+            if error is not None:
+                yield unsearchable(bep, error)
+                continue
+            yield from run_lines(bazel_run, found, *leg_targets(where / targets))
 
 
 def main() -> int:
