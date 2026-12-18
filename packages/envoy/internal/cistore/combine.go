@@ -230,6 +230,12 @@ func (b *batch) apply(st *State, statuses, stored bool) bool {
 	return changed
 }
 
+// holdsHeld reports whether the batch carries a held write (pendingMutation.heldOnly), whose
+// skip on a missing record write confirms with the stream's leader first.
+func (b *batch) holdsHeld() bool {
+	return slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return pending.heldOnly })
+}
+
 // statuses returns the contexts of the commit statuses that changed the record at the batch's
 // last apply, in arrival order.
 func (b *batch) statuses() []string {

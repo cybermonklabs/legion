@@ -188,8 +188,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
-		// Actions job on the default branch, of a run with no pull request, records nothing and is
-		// published below.
+		// Actions job on the default branch, of a run with no pull request, goes onto the records
+		// held of its commit below, and is published after that.
 		logRecorded := func(o contracts.CIObservation, held bool) {
 			line := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
 				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
@@ -238,6 +238,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		var held []contracts.CIHead
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
+			// The records changed before a failed write are logged as the attributed path logs
+			// each store before a later one fails.
+			for _, head := range heads {
+				recorded := o
+				recorded.Number = head.Number
+				logRecorded(recorded, true)
+			}
 			if err != nil {
 				action := "github ci record"
 				if o.CheckName == "" {
@@ -247,11 +254,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 			held = heads
-			for _, head := range heads {
-				recorded := o
-				recorded.Number = head.Number
-				logRecorded(recorded, true)
-			}
 		}
 		trigger := mentionTrigger
 		if trigger == "" {

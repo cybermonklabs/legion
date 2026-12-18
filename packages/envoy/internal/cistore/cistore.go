@@ -1561,17 +1561,19 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 
 // RecordHeld folds observation, a CI delivery of a commit that names no pull request
 // (contracts.GithubCIUnattributed), into every record the store already holds of that commit,
-// under any spelling of the repository and whatever App made the run, and answers those records'
-// heads in the order it wrote them. GitHub lists only open pull requests on a check run, so a run
-// that ends, or is rerun, after its pull request merges names none, and this is how it reaches
-// the merged head's record.
+// under any spelling of the repository and whatever App made the run, and answers the heads of
+// the records it changed, in the order it wrote them. GitHub lists only open pull requests on a
+// check run, so a run that ends, or is rerun, after its pull request merges names none, and this
+// is how it reaches the merged head's record.
 //
 // It makes no record. A record keyed by no pull request is one the summary loop could never
 // settle on a pull request's subject, and it would hold every push and merge-queue commit for the
 // bucket's whole age; a commit the store holds no record of is therefore no write and no head,
 // and a record the index still names that the bucket no longer holds is never written again
 // (pendingMutation.heldOnly). A merged head whose record has expired is answered from the rows
-// Dispatch kept at the merge or at the last settlement instead.
+// Dispatch kept at the merge or at the last settlement instead. A record that already holds the
+// observation, or whose own rules refuse it as older, is no head either: the write changed
+// nothing there.
 //
 // Each write is the attributed path's own rule, with the record's own owner, repository and
 // number in the observation's place: a run through applyCheckRun, a check suite through
@@ -1579,8 +1581,9 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // head does not change and only the record's content arrives sooner, and it re-arms the record as
 // any other change does, so the summary loop settles each record it changed.
 //
-// The first failed write is the error, with the heads written before it: the webhook route
-// answers that delivery as it answers a failed attributed write, and nothing is published.
+// The first failed write is the error, with the heads changed before it: the webhook route logs
+// those and answers the delivery as it answers a failed attributed write, and nothing is
+// published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
 	written := make([]contracts.CIHead, 0, len(heads))
@@ -1591,10 +1594,13 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 		if held.CheckName == "" {
 			mutate = func(st *State) bool { return s.applySuite(st, held) }
 		}
-		if _, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate)); err != nil {
+		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
+		if err != nil {
 			return written, err
 		}
-		written = append(written, head)
+		if changed {
+			written = append(written, head)
+		}
 	}
 	return written, nil
 }

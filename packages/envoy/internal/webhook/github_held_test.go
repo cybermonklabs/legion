@@ -123,13 +123,57 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		recorder := &mockRecorder{heldErr: fmt.Errorf("store unavailable")}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
-		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
+		// A finished Actions job of the default branch, which the envelope path would publish:
+		// nothing published shows the held write comes first and its failure ends the delivery.
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
 		failures := linesStarting(lines, "github ci record ")
 		if response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 503 and one `github ci record failed` line", response.Code, failures)
 		}
 		if len(publisher.published) != 0 || len(linesStarting(lines, "github delivery outcome ")) != 0 {
 			t.Fatalf("a failed held write published %+v and logged %q, want neither", publisher.published, linesStarting(lines, "github delivery outcome "))
+		}
+	})
+	t.Run("a held write that fails after a record it changed", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held, heldErr: fmt.Errorf("store unavailable")}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
+		recordedLines := linesStarting(lines, "github recorded ")
+		if response.Code != http.StatusServiceUnavailable || len(recordedLines) != 1 || !strings.Contains(recordedLines[0], `number="7" held="true"`) {
+			t.Fatalf("status=%d recorded lines=%q, want 503 and the line of #7, which the write changed before it failed", response.Code, recordedLines)
+		}
+		if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 {
+			t.Fatalf("a failed held write logged the outcomes %q, want none", outcomes)
+		}
+	})
+	t.Run("a completed check suite that names no pull request", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		suite := map[string]any{
+			"action": "completed",
+			"check_suite": map[string]any{
+				"id": float64(900), "status": "completed", "conclusion": "success", "head_sha": heldSHA, "head_branch": "feature/x",
+				"app": map[string]any{"id": float64(15368)}, "updated_at": "2026-12-17T03:01:00Z", "pull_requests": []any{},
+			},
+			"repository": heldRepository(),
+		}
+		response, lines := postHeld(t, handler, logged, "check_suite", suite)
+		if response.Code != http.StatusOK || len(recorder.heldCalls) != 1 || len(recorder.suiteCalls) != 0 {
+			t.Fatalf("status=%d held calls=%+v suite calls=%+v, want 200 and one held call", response.Code, recorder.heldCalls, recorder.suiteCalls)
+		}
+		if o := recorder.heldCalls[0]; o.CheckName != "" || o.SuiteID != "900" || !o.SuiteListsNoPullRequest {
+			t.Fatalf("the held call carried %+v, want suite 900 that lists no pull request", o)
+		}
+		want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "d-held", "202", "ci-recorded", 1)
+		if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 1 || outcomes[0] != want {
+			t.Fatalf("outcomes = %q, want one %q", outcomes, want)
+		}
+		recorder.heldErr = fmt.Errorf("store unavailable")
+		response, lines = postHeld(t, handler, logged, "check_suite", suite)
+		if response.Code != http.StatusServiceUnavailable || len(linesStarting(lines, "github ci suite record ")) == 0 {
+			t.Fatalf("status=%d after a failed held suite write, want 503 and the `github ci suite record failed` line", response.Code)
 		}
 	})
 	t.Run("a tester run from an untrusted App", func(t *testing.T) {

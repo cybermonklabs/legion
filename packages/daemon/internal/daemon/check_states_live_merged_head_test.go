@@ -27,7 +27,8 @@ import (
 // intake. Every GitHub delivery is posted to the listener, signed; every row of the table is read
 // with psql from Dispatch's own database. The group files no issue: its pull requests name none.
 //
-//   - merge-keeps: #a opens at H. acme-unit's terminal success, under acme/widgets, and acme-lint's
+//   - merge-keeps: #a opens at H, a commit of 64 hexadecimal digits as a SHA-256 repository names
+//     one (sha256Head). acme-unit's terminal success, under acme/widgets, and acme-lint's
 //     terminal failure, under Acme/Widgets, reach the listener, which records them under the two
 //     spellings (record-held) and settles #a. While #a is open Dispatch keeps nothing at H
 //     (open-keeps-nothing). GitHub then holds #a merged, and its closed delivery (merged true, at H)
@@ -124,7 +125,7 @@ func (r *statesProof) mergedHeadCI() {
 	word := r.cfg.Project + "-merged-head"
 	opened := time.Now().Add(-2 * time.Minute)
 	m := &mergedHeadRun{
-		a: statesPull{number: int(base) + 1, head: headCommit(word, "H"), branch: "merged-head/a", title: "A merged head keeps its CI runs", updatedAt: opened},
+		a: statesPull{number: int(base) + 1, head: sha256Head(word, "H"), branch: "merged-head/a", title: "A merged head keeps its CI runs", updatedAt: opened},
 		b: statesPull{number: int(base) + 2, head: headCommit(word, "H2"), branch: "merged-head/b", title: "An unmerged close keeps no CI runs", updatedAt: opened},
 	}
 	r.note("pull requests #%d at H %.12s and #%d at H2 %.12s on %s", m.a.number, m.a.head, m.b.number, m.b.head, liveRepo)
@@ -147,6 +148,15 @@ func (r *statesProof) mergedHeadCI() {
 		return
 	}
 	fmt.Printf("ok %s (%ds)\n", statesMergedHeadGroup, int(time.Since(started).Seconds()))
+}
+
+// sha256Head is the commit a SHA-256 repository names for word of this run: 64 lower-case
+// hexadecimal digits, as GitHub writes a commit of such a repository, where headCommit writes the
+// 40 of a SHA-1 repository's. #a's merged head H is one, so the group holds a 64-digit head through
+// the listener's record, its held write and Dispatch's kept rows.
+func sha256Head(issue, word string) string {
+	sum := sha256.Sum256([]byte(issue + " " + word))
+	return hex.EncodeToString(sum[:])
 }
 
 // mergedHeadRunOf is a new check run of name, in status, with conclusion where it is completed.
@@ -361,7 +371,13 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 		rows, now := r.keptRuns(head)
 		for _, row := range rows {
 			if row.name == statesLintJob && row.checkRunID == want && row.conclusion == "success" {
-				r.note("read back: acme-lint's row at H moved to the rerun %d:\n%s", rerun.id, indent(now))
+				settled := r.bus.settlementsAt(head, terminal)
+				if row.source != "settlement" || row.pullRequest != strconv.Itoa(m.a.number) || len(settled) == 0 {
+					r.fail("row-moves-to-rerun", "acme-lint's row at H is %s after %d settlements naming H since the delivery, want the rerun %d's success written by a settlement of #%d",
+						row, len(settled), rerun.id, m.a.number)
+				}
+				r.note("read back: the listener settled #%d on %s, naming H, and acme-lint's row at H moved to the rerun %d, written by the settlement:\n%s",
+					m.a.number, settled[0].subject, rerun.id, indent(now))
 				return
 			}
 		}
@@ -378,7 +394,7 @@ func (r *statesProof) rerunAsGitHubSends(m *mergedHeadRun) {
 
 // unheldCommit is the row unheld-commit (the group's comment).
 func (r *statesProof) unheldCommit(m *mergedHeadRun) {
-	head := headCommit(r.cfg.Project+"-merged-head", "H3")
+	head := sha256Head(r.cfg.Project+"-merged-head", "H3")
 	if keys := r.recordKeysAt(m.a.head); len(keys) == 0 {
 		r.fail("no-record-at-the-commit", "the CI record's bucket holds no key at H %.12s, so a reading of none at H3 would say nothing", m.a.head)
 	}
@@ -397,13 +413,11 @@ func (r *statesProof) unheldCommit(m *mergedHeadRun) {
 		r.fail("no-record-at-the-commit", "the CI record's bucket holds %v at H3 %.12s, want no record: a delivery that names no pull request makes none",
 			keys, head)
 	}
-	settled := append(r.bus.settlementsOf(m.a.number, from), r.bus.settlementsOf(m.b.number, from)...)
-	if len(settled) != 0 {
-		r.fail("no-settlement", "the listener published %d settlements of #%d and #%d, the group's two pull requests, in the %s after the delivery at H3: %+v",
-			len(settled), m.a.number, m.b.number, statesHold, settled)
+	if settled := r.bus.settlementsAt(head, from); len(settled) != 0 {
+		r.fail("no-settlement", "the listener published %d settlements naming H3 in the %s after the delivery there: %+v", len(settled), statesHold, settled)
 	}
-	r.note("read back: %s after the delivery the CI record's bucket holds no key at H3, and the listener published no settlement of #%d or #%d",
-		statesHold, m.a.number, m.b.number)
+	r.note("read back: %s after the delivery the CI record's bucket holds no key at H3, and the listener published no settlement naming H3",
+		statesHold)
 }
 
 // recordKeysAt is every key of the CI record's bucket that ends in head: each record of that

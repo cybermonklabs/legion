@@ -483,40 +483,52 @@ func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string)
 	}`, runID, name, sha), delivery)
 }
 
-// settlement is the summary a settlement carries, from the next message on the rig's subscription.
-func (r *heldE2E) settlement(t *testing.T, what string) cistore.Summary {
+// settlement is the subject and the summary of the next settlement on the rig's subscription.
+func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary) {
 	t.Helper()
+	msg := nextMsg(t, r.checks, what)
 	var env contracts.Envelope
-	if err := json.Unmarshal(nextMsg(t, r.checks, what).Data, &env); err != nil {
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		t.Fatalf("checks envelope not JSON: %v", err)
 	}
 	var sum cistore.Summary
 	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	return sum
+	return msg.Subject, sum
 }
 
 // GitHub lists only open pull requests on a check run, so a run that ends, or is rerun, after its
 // pull request merges arrives with no pull request named. The listener records it onto the record
-// it holds of that commit, and the summary loop settles that record again, naming the run. The
-// head is a SHA-256 repository's commit, 64 hexadecimal digits, which Legion's own repositories
-// use: every key the listener writes takes it as it takes a SHA-1 repository's 40.
+// it holds of that commit, and the summary loop settles that record again, on the pull request's
+// own subject, naming the run. The head is a SHA-256 repository's commit, 64 hexadecimal digits,
+// which some of Legion's repositories use: every key the listener writes takes it as it takes a
+// SHA-1 repository's 40.
 func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t *testing.T) {
 	r := startHeldE2E(t)
-	const sha = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
+	const (
+		sha     = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
+		subject = "notifications.github.example-org.example-repo.pr.42.checks"
+	)
 	key := cistore.Key("example-org", "example-repo", "42", sha)
 	r.openPullRequest(t, "42", sha, "build", 1, "d1")
 	r.c.settle(t, r.store, r.conn, key)
-	if sum := r.settlement(t, "the settlement of pull request 42"); sum.Number != "42" || sum.Passed.Count != 1 {
-		t.Fatalf("the first settlement = %+v, want pull request 42 passing build", sum)
+	if got, sum := r.settlement(t, "the settlement of pull request 42"); got != subject || sum.Number != "42" || sum.Passed.Count != 1 {
+		t.Fatalf("the first settlement on %s = %+v, want pull request 42 passing build on %s", got, sum, subject)
 	}
 	r.postUnattributed("lint", sha, 2, "d2")
 	posted := r.c.fake.Now()
 	r.c.settleAt(t, r.store, r.conn, key, posted)
-	sum := r.settlement(t, "the settlement of pull request 42 after the run that named no pull request")
-	if sum.Number != "42" || sum.SHA != sha || sum.Failed.Count != 1 || len(sum.FailingChecks) != 1 || sum.FailingChecks[0].Name != "lint" {
-		t.Fatalf("the second settlement = %+v, want pull request 42 at %s failing lint, the run that named no pull request", sum, sha)
+	got, sum := r.settlement(t, "the settlement of pull request 42 after the run that named no pull request")
+	if got != subject || sum.Number != "42" || sum.SHA != sha || sum.Failed.Count != 1 || len(sum.FailingChecks) != 1 || sum.FailingChecks[0].Name != "lint" {
+		t.Fatalf("the second settlement on %s = %+v, want pull request 42 at %s failing lint, the run that named no pull request, on %s", got, sum, sha, subject)
+	}
+	runs := map[string]cistore.CheckRunRef{}
+	for _, run := range sum.CheckRuns {
+		runs[run.Name] = run
+	}
+	if lint := runs["lint"]; lint.ID != 2 || lint.Conclusion != "failure" || runs["build"].ID != 1 {
+		t.Fatalf("the second settlement names the runs %+v, want lint's run 2 failed beside build's run 1", sum.CheckRuns)
 	}
 }
 
@@ -533,7 +545,7 @@ func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *t
 	)
 	r.openPullRequest(t, "42", held, "build", 1, "d1")
 	r.c.settle(t, r.store, r.conn, cistore.Key("example-org", "example-repo", "42", held))
-	if sum := r.settlement(t, "the settlement of pull request 42"); sum.Number != "42" || sum.Passed.Count != 1 {
+	if _, sum := r.settlement(t, "the settlement of pull request 42"); sum.Number != "42" || sum.Passed.Count != 1 {
 		t.Fatalf("the settlement of the held commit = %+v, want pull request 42 passing build", sum)
 	}
 	r.postUnattributed("lint", unheld, 2, "d2")

@@ -86,6 +86,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
+	// fromLeader says the next read goes to the stream's leader: a held write (updateHeld) writes
+	// only a record the bucket holds, and a direct read that any copy near enough to current may
+	// answer can call a record missing that the leader holds, so a miss of a batch that carries a
+	// held write stands only on the leader's read, as casRecord's decline does.
+	fromLeader := false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -98,11 +103,19 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+			if fromLeader {
+				return kv.GetFromLeader(ctx, key)
+			}
+			return kv.Get(key)
+		})
 		var rev uint64
 		switch {
 		case err == nil:
 			rev = entry.Revision()
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.holdsHeld():
+			fromLeader = true
+			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)

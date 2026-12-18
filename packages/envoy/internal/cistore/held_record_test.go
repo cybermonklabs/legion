@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 
 // The two commits these rows hold records of. heldCommit is written as GitHub writes a SHA-1
 // repository's commit (40 hexadecimal digits) and heldCommit2 as it writes a SHA-256 one's (64),
-// which Legion's own repositories use: the commit index reads neither length.
+// which some of Legion's repositories use: the commit index reads neither length.
 const (
 	heldCommit  = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 	heldCommit2 = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
@@ -197,13 +198,87 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 		if heads := s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 1 {
 			t.Fatalf("the commit index names %+v for the purged key, want the one row the copy holds", heads)
 		}
-		if _, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha)); err != nil {
-			t.Fatalf("record the run onto the held records: %v", err)
+		heads, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha))
+		if err != nil || len(heads) != 0 {
+			t.Fatalf("RecordHeld onto a key the bucket does not hold answered %+v, %v, want no head written and no error", heads, err)
 		}
 		if keys := bucketKeys(t, s); len(keys) != 0 {
 			t.Fatalf("the bucket holds %v after a held write onto a key it does not hold, want no record made", keys)
 		}
 	})
+}
+
+// staleKV is the CI bucket as a copy behind the stream's leader answers it: a direct read of key
+// answers it missing, though the leader holds it. The leader's own read is the store's other handle
+// (bus.KeyValue.GetFromLeader), which this wrapper does not reach.
+type staleKV struct {
+	natsgo.KeyValue
+	key   string
+	reads atomic.Int64
+}
+
+func (kv *staleKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key {
+		kv.reads.Add(1)
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return kv.KeyValue.Get(key)
+}
+
+// A held write that a copy of the bucket behind its leader answers missing reads the record from
+// the leader before it gives up on it: the record the index names is held, and the delivery is
+// written onto it rather than dropped with a 200.
+func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	h := head{"acme", "widgets", "7", heldCommit}
+	settledRecord(t, s, h, fake)
+	stale := &staleKV{KeyValue: s.watcher.KV().Legacy(), key: h.key()}
+	useKV(t, s, stale)
+	fake.Advance(time.Second)
+	heads, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha))
+	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
+		t.Fatalf("RecordHeld with a direct read that answers the record missing answered %+v, %v, want #%s written", heads, err, h.number)
+	}
+	if stale.reads.Load() == 0 {
+		t.Fatal("the held write read nothing through the stale copy, so this row proves nothing of a stale miss")
+	}
+	if run, held := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks["lint"]; !held || run.CheckRunID != 500 {
+		t.Fatalf("the record of %s holds lint %+v, want the run 500 the stale copy's miss must not drop", h.key(), run)
+	}
+}
+
+// A completed check suite that names no pull request goes onto the records of its commit as a
+// listed one would: the suite is recorded, the record re-armed, and its webhook mark kept.
+func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	h := head{"acme", "widgets", "7", heldCommit}
+	before := settledRecord(t, s, h, fake)
+	fake.Advance(time.Second)
+	suite := contracts.CIObservation{
+		Owner: "Acme", Repo: "Widgets", SHA: heldCommit,
+		SuiteID: "901", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "failure",
+		ObservedAt: "2026-12-17T03:10:00Z", SuiteListsNoPullRequest: true,
+	}
+	heads, err := s.RecordHeld(t.Context(), suite)
+	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
+		t.Fatalf("RecordHeld of a completed suite answered %+v, %v, want #%s written", heads, err, h.number)
+	}
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if got, held := st.Suites["901"]; !held || got.Status != "completed" || got.Conclusion != "failure" || !got.NoPullRequest {
+		t.Fatalf("the record of %s holds suite 901 %+v, want the completed suite that named no pull request", h.key(), got)
+	}
+	if st.SettledEmitted || st.Generation <= before.Generation {
+		t.Fatalf("the record of %s is settled=%t at generation %d, want it re-armed past generation %d", h.key(), st.SettledEmitted, st.Generation, before.Generation)
+	}
+	if !st.Webhook || st.WebhookAt != before.WebhookAt {
+		t.Fatalf("the held suite moved the record's mark to %t at %d, want it kept at %d", st.Webhook, st.WebhookAt, before.WebhookAt)
+	}
 }
 
 // The commit index holds what the copy holds, through every way the copy takes a row and gives one
