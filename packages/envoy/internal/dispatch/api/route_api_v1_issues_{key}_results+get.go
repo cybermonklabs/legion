@@ -90,7 +90,9 @@ var _ = declareRoute(routeDecl{
 		"standing fail at that commit.\n\n" +
 		"Each check names its comparison bases in compared_with, in the order Dispatch reads them. If there " +
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
-		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
+		"repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo, and so does " +
+		"the basis of a pull request of a fork's parent that Dispatch read through the fork, which names the " +
+		"parent while its commit is the fork's. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
 		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
 		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +

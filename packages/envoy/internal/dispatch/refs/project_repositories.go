@@ -50,7 +50,8 @@ var projectRepositoriesQuery = `
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
-// issues, attributed to one or linked from one: each in lower case and once, sorted byte by byte,
+// issues, attributed to one or linked from one, but a pull request of a fork's parent read through
+// the fork (read_via), which the attribution does not add: each in lower case and once, sorted byte by byte,
 // and an empty list, never nil, where there is none, as for a key no project has. The pull
 // requests are in it because a role is given the repositories of its issue's pull requests, which
 // can be another repository than the issue's own, and the broker holds a credential's
