@@ -545,8 +545,9 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 
 // buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds each of asOfSyntheticVectorIndexes. It answers the time of each
-// step.
+// its newest event, loads the embeddings, copies their vectors into meaning_vectors by the boot's
+// fill rather than one trigger call for each row the load writes (withMeaningVectorsFilledAfter),
+// and builds each of asOfSyntheticVectorIndexes. It answers the time of each step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -588,7 +589,8 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 
 	started = time.Now()
 	dropAsOfSyntheticVectorIndexes(t, database)
-	windows := corpus.loadEmbeddings(t, database)
+	var windows int
+	withMeaningVectorsFilledAfter(t, ctx, database, func() { windows = corpus.loadEmbeddings(t, database) })
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
@@ -1489,11 +1491,11 @@ type asOfSyntheticWindowKind struct {
 	window func(owner, number int, random *rand.Rand) asOfSyntheticWindow
 }
 
-// windowKinds is the windows of each kind the arms read, spread evenly over the items of that kind:
+// windowKinds is the corpus's windows of each indexed kind, spread evenly over the items of that kind:
 // the i-th window of a kind is the item i modulo the items' count, so each item holds as many as
 // any other, give or take one, and an issue holds one. A window's id is the shape the indexer
-// writes and the arms parse: an issue's key; a document's id and the id of the block the window
-// starts at; an item's owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
+// writes: an issue's key; a document's id and the id of the block the window starts at; an item's
+// owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
 func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	documents := c.documentsOfKindDoc()
 	item := func(kind refs.ItemKind, post asOfSyntheticPost, number int) asOfSyntheticWindow {

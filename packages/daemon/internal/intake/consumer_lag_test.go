@@ -37,7 +37,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -48,10 +48,10 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	awaitWaiting(t, stream, github, 3)
 
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
+	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
 		t.Fatalf("Lag names %q, want the Dispatch, GitHub, listener-wake and stored-notice consumers", names)
 	}
-	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, wakeConsumerName(spec.Project)), lagNamed(t, lags, keptConsumerName(spec.Project))} {
+	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, WakeConsumerName(spec.Project)), lagNamed(t, lags, keptConsumerName(spec.Project))} {
 		if lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
 			t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
 		}
@@ -122,7 +122,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, migratedPool(t), spec)
+	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -188,7 +188,9 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	ctx := context.Background()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
-	_, uri := testnats.StartNkeyAuthorizedUsers(t, testnats.Image,
+	// The in-process server (the linked v2.15.4) refuses the stored-message get by the user's deny
+	// permission as Release would: what the row reads is the refusal, not the release.
+	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["$JS.API.STREAM.MSG.GET.>"] } }`},
 		testnats.NkeyUser{Public: adminPublic})
 	admin := jetStreamAs(t, uri, adminSeed, "admin")
@@ -199,7 +201,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock := &lagClock{now: time.Now()}
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Now = clock.Now
-	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), migratedPool(t), spec)
+	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}
@@ -213,7 +215,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	awaitWaiting(t, stream, githubConsumerName(spec.Project), 3)
-	awaitWaiting(t, stream, wakeConsumerName(spec.Project), 1)
+	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 1)
 	awaitWaiting(t, stream, keptConsumerName(spec.Project), 1)
 	clock.advance(consumerStallAfter + time.Second)
 
@@ -226,7 +228,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	want := []ConsumerLag{
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
-		{Name: wakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		{Name: WakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
 	if !slices.Equal(lags, want) {

@@ -206,7 +206,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", roleEpochStatement{}); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0, roleEpochStatement{}); err != nil {
 								t.Errorf("the holder's renewal that wins the race: %v", err)
 							}
 						})
@@ -227,7 +227,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, roleEpochStatement{}); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 								t.Errorf("the first heartbeat that adopts the claim: %v", err)
 							}
 						})
@@ -474,7 +474,7 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 					// Adoption raises the holder epoch and must wait for the clock to pass E.
 					row := registeredRow(t, adopter, holder)
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-					_, err := adopter.RenewRoleClaims(ctx, holder, roleClaimInstance, row, nil, nil)
+					_, err := adopter.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, nil)
 					cancel()
 					if err == nil {
 						t.Fatalf("adoption succeeded with clock at %v <= epoch %d, want wait timeout", adopter.now(), claimed.HolderEpoch())

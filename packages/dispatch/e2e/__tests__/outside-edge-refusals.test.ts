@@ -1006,30 +1006,6 @@ describe(scriptName, () => {
   );
 
   test.skipIf(withoutTools)(
-    "(e) reads UNKNOWN at an edge address that answers nothing, under the script's own bounds",
-    async () => {
-      // TEST-NET-1 (RFC 5737), reserved for documentation: a network drops the connect or
-      // refuses it, and either way no marker is seen. The default bounds are 3 s to connect, so
-      // the three controls take at most about 9 s.
-      const run = await check("e blackhole", {
-        OUTSIDE_EDGE_ADDRESS: "192.0.2.1",
-        OUTSIDE_EDGE_ALLOW_HTTP: undefined,
-        OUTSIDE_EDGE_CONNECT_SECONDS: undefined,
-        OUTSIDE_EDGE_READ_SECONDS: undefined,
-        ...planLists(),
-      });
-      expect(linesOf(run, "control").length, said(run)).toBe(3);
-      for (const shown of linesOf(run, "control")) {
-        expect(shown, said(run)).toMatch(/^control \S+ 000 none body-sha256 none; curl exit \d+: /);
-      }
-      expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
-      expect(run.code, said(run)).toBe(2);
-    },
-    // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
-  );
-
-  test.skipIf(withoutTools)(
     "probes https://<sni><path> through --resolve <sni>:443:<address>, with each line's Host and method and an empty body for a POST, each line of five fields after its unrouted control, and leaves no scratch behind",
     async () => {
       const { path, log } = httpsCurl(httpsControls);

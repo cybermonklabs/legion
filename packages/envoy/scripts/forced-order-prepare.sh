@@ -110,7 +110,7 @@ prepare_tree() {
   # holds none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved
   # without their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it
   # would fetch the zip on every run. It is the fallback, for a version no cache holds (-server
-  # 2.15.3 or -server 2.10.29, which no build links). Both run with no workspace in <out>/lookup,
+  # 2.10.29, which no build links). Both run with no workspace in <out>/lookup,
   # a module of its own that requires nothing: go mod download writes the go.mod of the module it
   # runs in, so wherever <out> is, no other module's go.mod or go.sum is written.
   mkdir "$out/lookup"

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -528,7 +529,7 @@ type loseTheAcknowledgement struct{ conn *nats.Conn }
 
 func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if _, ok := fact.(intake.KeptNotice); ok {
-		store.OnCommit(ctx, h.conn.Close)
+		pg.OnCommit(ctx, h.conn.Close)
 	}
 	return intake.Result{}, nil
 }

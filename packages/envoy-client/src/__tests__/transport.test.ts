@@ -18,7 +18,7 @@ import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-int
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
+import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice, ledgerIdentity } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
@@ -3829,7 +3829,7 @@ describe("an envelope that carries the role field", () => {
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, DedupeIdentitySchema): a frame with the field is looked up under the identity it has without it", () => {
     const lookedUp = (envelope: object) => {
       const asked: unknown[] = [];
-      const replies: RelayReply[] = [];
+      const replies: Array<Parameters<ConsumerDeliveryOptions["publish"]>[1]> = [];
       const delivery = createConsumerDelivery({
         sessionID: SESSION,
         host: {

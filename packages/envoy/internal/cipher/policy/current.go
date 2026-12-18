@@ -929,3 +929,8 @@ func (c *Current) serves(set *Set, id string) bool {
 
 // Get answers the live policy.
 func (c *Current) Get() *Set { return c.set.Load() }
+
+// Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's
+// own, every other namespace of a dotted name being the person's whose email's local part it is
+// (ReasonNamespaceOwnerMismatch). The file is read once, at boot, so the answer never changes.
+func (c *Current) Namespaces() []string { return c.loader.Profiles.Namespaces() }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pi-legion-build job's pack (//packages/pi-legion:pack), the release's pack (release.yaml's
+# The graph target //packages/pi-legion:pack and the release's pack (release.yaml's
 # pi_legion_build job), which is also that job's build: the manifest pointed at the one bundle,
 # then scripts/pi-plugin-prepack.sh, which bundles legion.ts, writes dist/THIRD_PARTY_NOTICES
 # (failing the pack on a bundled package whose license cannot be determined) and stages this
@@ -9,8 +9,9 @@
 # committed manifest names none, and the daemon built from this tree requires it.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
-# to <destination>, by default the target's undeclared outputs, from which the job uploads
-# pi-legion-pr.
+# to <destination>, by default the target's undeclared outputs. The test-arm64 leg retains it
+# in bazel-bep-<job>-<leg>: find //packages/pi-legion:pack in ordinary/bep.json, then test.outputs
+# beside that result's test.log, rather than assuming a leg number.
 #
 # Usage: scripts/pack-check.sh [destination]
 set -euo pipefail
