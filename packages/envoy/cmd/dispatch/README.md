@@ -4910,6 +4910,17 @@ Where two builds serve at once, the build holds off the earlier build's writes t
 An index build and an index drop each refuse and rewrite no row.
 The release before them reads `block_refs` by `to_kind` and `to_id` alone, which the new index serves, so it runs unchanged beside them.
 
+Migration `20261218220000_block_refs_node_link` creates `block_refs_node_link` on `block_refs (node_kind, node_address, kind, to_kind, to_id)`.
+`graph_edges`' tuple arm keeps a block's link only while the `block_refs` row of the pair carries the block's node, and probes `block_refs` once for each such link with five equalities, one on each of those columns, each bound from the tuple.
+No index keyed all five, so the planner read the probe as a `BitmapAnd` of `block_refs_to_source`, which gives every block link into the node, and `block_refs_node_address`, once for each block link: a time that grows with the square of a node's block links (for the issue with the most links on production, 3,096 probes of 3,116 index entries each, 1,526 ms of a read of its Referenced by list).
+`20261218220100_graph_edges_node_link_probe` (The view over the store, below) writes the probe so that `block_refs_node_link` serves it, for every read of a node's links and for `GET /api/v1/reference-rows` and `GET /api/v1/reference-row-count`, which run the same statement.
+It is a performance index: it changes no answer, and no constraint or DDL depends on it, though that view's probe relies on it for its plan; `block_refs_node_address` stays as it is.
+Its widest key stays under the about 2,704 bytes a B-tree entry holds: a row that names its node holds a `node_address` and a `to_id` of at most `graphstore.MaxAddressBytes` (1,024) each, and a row that names none a `to_id` of at most `text.MaxTargetBytes` (2,048) beside two nulls (`refs.TestABlockRefAtItsBoundsIsWrittenWithTheNodeLinkIndex`).
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because every version a document writes writes its `block_refs` rows, and a plain build would hold `SHARE` on the table, blocking every write of a document's block index, for a read of the whole table.
+A start applies it before it serves, so its build is time the new process is not ready at the deploy that carries it.
+A failed build leaves an INVALID index of that name, which the runner drops and builds again (above); its `.down.sql` drops the index by hand, `concurrently`, outside a transaction, and with it gone the view's probe falls back to `block_refs_node_address`.
+An index build refuses and rewrites no row.
+
 Migration `20261101030537_server_processes_schema` adds four columns to `server_processes`:
 `schema_version` and `schema_creatable`, the document schema numbers each process reads and creates, which the document socket's admission reads (Two builds at once, above);
 `embedder_identity`, the identity of the process's embedder; and `file_store`, whether it stores files in a bucket.
@@ -6729,8 +6740,15 @@ The tuple arm's class `store` leaves out a tuple out of such a block, so no rela
 
 The two changes are one migration because a migrate pass applies each file in its own transaction, in version order, and applies a file below a version the database already holds: a re-statement from an arm list without `20261125163553`'s would leave a database already at `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads, until a later file put them back.
 
-Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
-From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition, the arm list a later migration re-states from.
+Migration `20261126050007_graph_edges_store_class_last` re-states the view from the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
+From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002`.
+
+Migration `20261218220100_graph_edges_node_link_probe` is the view's last restatement: every arm and test as `20261126050007` states them, but the tuple arm's probe of `block_refs` tests `to_id` as `projected.to_id || '' = edge.to_id`.
+The planner prices that probe before it knows the tuple's values, and where `block_refs` links thousands of targets once or twice each it read the probe through the shallower `block_refs_to_source`, every block link into the target, rather than `block_refs_node_link` (`20261218220000`, above): on a copy of production's largest issue, 802 ms of an 851 ms count read.
+`to_id || ''` is an expression no index keys, so `block_refs_to_source` can key the probe by `to_kind` alone, and the planner reads it through `block_refs_node_link`, the few rows of the one block (`refs.TestTheTupleArmsProbeReadsTheNodeLinkIndexWhereTheTargetsAreMany`).
+`to_id` is text and never null, so the test keeps exactly the rows the equality kept, and no answer changes.
+Re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE` for the migration's short transaction, so a reference read waits behind it; it reads, refuses and rewrites no row.
+From empty a database runs it after `20261126050007` and ends on its definition, the arm list a later migration re-states from.
 
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.
 One transaction writes both sides of a row — the writer that states a row's tuples names its node on the row — so the view answers each row exactly once, at every point of the backfill and not only at its end, and a row a previous release wrote during a roll, a row written after a rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
@@ -6789,6 +6807,17 @@ each block the attribute points at is an edge of that kind from the typed block 
 `GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
 A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
+
+`GET /api/v1/reference-rows?to=<issue>&surface=&kind=&node_kind=&limit=&offset=` (served at `/api/v2/reference-rows` too, by one row, `internal/dispatch/api/route_api_v2_reference-rows+get.go`) reads an issue's Referenced by list one page at a time, as one surface of the dashboard draws it.
+The list is the edges `GET /api/v1/references?to=<the issue>` answers that the surface draws, grouped by source (the citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in the place of its newest edge and its edges in that read's order, so a page holds the 20 rows the dashboard draws at a time, where the whole read answers every link of the issue.
+`to` names the issue (`400 INVALID_REFERENCE` for any other target);
+`surface` is `header` (today's issue page) or `details` (the new page's Details, which also leaves out each edge whose citing item is an ask, a comment or a message of the issue itself);
+`kind` and `node_kind`, each a comma list and each required (`400 INVALID_QUERY`), name the edge kinds and the citing node kinds the page draws, and an edge of any other kind is no row.
+The answer is `{items, total, limit, offset}`, `total` null and `limit` 1 to 200 (default 20), each item the edge as the whole read answers it, with each excerpt's `text_tree` for a caller that sends `Dispatch-Trees: 1`, carrying the footnotes of the same 16 documents the whole read gives footnotes to (`footnoteDocumentsMax`);
+beside it `node`, the issue as `GET /api/v2/references` answers it, `sources`, `{key, nodes}` for each source the page holds rows of, `nodes` the distinct citing nodes among all of the source's rows, and `more`, whether the list holds a row after the page.
+`GET /api/v1/reference-row-count?to=<issue>&surface=&kind=&node_kind=` (and `/api/v2/reference-row-count`) answers `{count}`, the rows the pages with the same parameters hold joined, in one statement that counts them from each link's ids with every check the whole read makes and no read of a node (`refs.ReferencedByCount`).
+Both leave out each edge whose source belongs to a project or a conversation the caller may not read (`refs.ReferencedByQuery.Viewer`), and both answer `404 NOT_FOUND` for an issue that does not exist, that the caller may not see, or whose project the caller may not read.
+Each runs its statements over `graph_edges` in one read transaction with JIT off, as the whole read does (`inJITOffRead`); a page past the first checks the rows before its offset again.
 
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:

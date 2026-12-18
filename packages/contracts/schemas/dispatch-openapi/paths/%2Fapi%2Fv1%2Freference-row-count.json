@@ -1,0 +1,96 @@
+{
+  "get": {
+    "description": "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what they mean there and are refused as they are there (400 INVALID_REFERENCE for a target that is no issue, 400 INVALID_QUERY for a surface, a kind or a node_kind missing). It counts the list in one statement, from each link's ids, with every check GET /api/v1/references?to=\u003cthe issue\u003e makes, less each edge whose source belongs to a project or a conversation the caller may not read, and no read of a node, so it costs about what that read's statement costs, without that read's node reads, shaping and encoding. 404 NOT_FOUND for an issue that does not exist, the caller may not see, or of a project the caller may not read.",
+    "operationId": "getApiV1ReferenceRowCount",
+    "parameters": [
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "surface",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "header",
+            "details"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "node_kind",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ReferencedByCountV2"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

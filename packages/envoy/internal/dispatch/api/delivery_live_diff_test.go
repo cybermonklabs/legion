@@ -22,7 +22,7 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// ten tests here write files the repository commits, in nine places:
+// eleven tests here write files the repository commits, in ten places:
 // TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
 // TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
 // (packages/contracts/fixtures/ask-reply-recipients.json),
@@ -33,10 +33,12 @@ import (
 // my-answers-head.json and my-answers-head-v2.json),
 // TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers),
 // TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree),
-// TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
-// TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
+// TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change),
+// TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes) and
+// TestReferencesWithoutTheNewRouteAnswerAsTheBase (testdata/references-at-3161ca6b, written in a
+// checkout of that commit: referencesBaseCapture).
 // packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
-var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
+var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change), TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes) and TestReferencesWithoutTheNewRouteAnswerAsTheBase (testdata/references-at-3161ca6b, at that commit)")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {
