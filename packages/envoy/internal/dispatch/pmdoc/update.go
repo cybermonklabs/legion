@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
@@ -53,6 +54,131 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 	return writeDocument(txn, frag, want.doc, func() *Node { return held })
 }
 
+// UpdateDocumentBlocks is UpdateDocument of want, a tree its holder has already validated, that
+// writes only the top-level children runs says the change touched: each changed block is
+// written into the element frag holds in its place, each inserted block is created there and
+// each deleted one is removed, so a write costs the blocks it changed and not the document's.
+// It reads the fragment's children through the child iterator, which builds no slice of them,
+// and compares none of the blocks runs keeps: the caller guarantees that each of them is what
+// want holds in its place, as it guarantees it to Layout.Splice.
+//
+// runs is the change from the document frag holds to want, in document order (BlockRun). A
+// change the runs do not describe - runs of another document's blocks, or a want holding other
+// blocks than they count - is refused, rather than written as a document no caller asked for.
+// It refuses an element this build may not create yet, over the blocks it writes, as Update
+// does.
+func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, runs []BlockRun) error {
+	if err := updateShape(txn, frag, want.doc); err != nil {
+		return err
+	}
+	children := want.doc.Children
+	held := 0
+	frag.EachChild(func(int, crdt.XMLNode) bool {
+		held++
+		return true
+	})
+	blocks, ok := newBlocks(runs, held)
+	if !ok || blocks != len(children) {
+		return fmt.Errorf("%w: the change describes %d blocks of %d, and the document holds %d", ErrSchema, blocks, held, len(children))
+	}
+	written := writtenBlocks(children, runs)
+	// A block the change writes holds the content it writes: a stand-in holds none, so writing one
+	// would empty the block it stands for.
+	if err := standInAmong(written, "a block write"); err != nil {
+		return err
+	}
+	if err := refuseUncreatable(written, heldInFragment(frag)); err != nil {
+		return err
+	}
+	elements := changedElements(frag, runs)
+	var buffers writeBuffers
+	at, next, old := 0, 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			at, next, old = at+run.Blocks, next+run.Blocks, old+run.Blocks
+		case BlockDeleted:
+			frag.Delete(txn, at, run.Blocks)
+			old += run.Blocks
+		case BlockChanged:
+			for range run.Blocks {
+				if err := writeBlock(txn, frag, at, elements[old], children[next], &buffers); err != nil {
+					return err
+				}
+				at, next, old = at+1, next+1, old+1
+			}
+		case BlockInserted:
+			if err := insertPChildren(txn, frag, at, appendPNodeContent(nil, children[next:next+run.Blocks]), &buffers); err != nil {
+				return err
+			}
+			at, next = at+run.Blocks, next+run.Blocks
+		}
+	}
+	return nil
+}
+
+// writtenBlocks is the blocks of children, want's, that runs changed or inserted: the blocks a
+// block write writes, and so the ones it is refused for where they hold an element this build
+// cannot create (refuseUncreatable). A block it keeps is in the document already.
+func writtenBlocks(children []*Node, runs []BlockRun) []*Node {
+	var written []*Node
+	next := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockDeleted:
+		case BlockKept:
+			next += run.Blocks
+		default:
+			written = append(written, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return written
+}
+
+// changedElements is the child frag holds at each old index runs changes, read in one pass of
+// the child iterator, which walks the fragment's items once and builds nothing for the children
+// the change keeps. A child of another kind is left out, and the write replaces it.
+func changedElements(frag *crdt.YXmlFragment, runs []BlockRun) map[int]*crdt.YXmlElement {
+	changing := map[int]bool{}
+	old := 0
+	for _, run := range runs {
+		if run.Edit == BlockChanged {
+			for index := old; index < old+run.Blocks; index++ {
+				changing[index] = true
+			}
+		}
+		if run.Edit != BlockInserted {
+			old += run.Blocks
+		}
+	}
+	if len(changing) == 0 {
+		return nil
+	}
+	elements := make(map[int]*crdt.YXmlElement, len(changing))
+	frag.EachChild(func(index int, child crdt.XMLNode) bool {
+		if changing[index] {
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				elements[index] = element
+			}
+		}
+		return true
+	})
+	return elements
+}
+
+// writeBlock writes want, a block the change changed, where the element frag holds at index
+// stands: into that element where it is one of the block's kind, as updateChildren writes a
+// child that matches, and in its place otherwise, deleted and written again, as updateChildren
+// writes one that does not.
+func writeBlock(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
+	if element != nil && element.NodeName == want.Type {
+		return updateElement(txn, element, want, buffers)
+	}
+	frag.Delete(txn, index, 1)
+	return insertPChildren(txn, frag, index, appendPNodeContent(nil, []*Node{want}), buffers)
+}
+
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if txn == nil || frag == nil || want == nil {
 		return fmt.Errorf("%w: Update requires transaction, fragment, and document", ErrSchema)
@@ -68,10 +194,17 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 // write starts from (refuseUncreatable), and then writes want's children into frag. It is what
 // every writer here does once the tree it writes is validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+	// A whole-document write writes every block, and a sparse document holds blocks whose content
+	// no edit read: writing one would empty them. A write of the blocks an edit changed is
+	// UpdateDocumentBlocks'.
+	if err := wholeDocumentStandIn(want, "a whole-document write"); err != nil {
+		return err
+	}
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	return updateChildren(txn, frag, want.Children)
+	var buffers writeBuffers
+	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
@@ -86,13 +219,24 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	})
 }
 
+// Attribute entries are consumed before child recursion, so one buffer serves the whole write.
+type writeBuffers struct {
+	attrs []attrEntry
+}
+
+func (b *writeBuffers) attributes(node *Node) []attrEntry {
+	b.attrs = node.Attrs.appendEntries(b.attrs[:0], node.Type, true)
+	slices.SortFunc(b.attrs, compareAttrEntries)
+	return b.attrs
+}
+
 type normalizedChild struct {
 	element *Node
 	text    []*Node
 }
 
-func normalizePNodeContent(nodes []*Node) []normalizedChild {
-	out := make([]normalizedChild, 0, len(nodes))
+func appendPNodeContent(out []normalizedChild, nodes []*Node) []normalizedChild {
+	out = slices.Grow(out, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
 		if node.Type != "text" {
@@ -114,8 +258,9 @@ func (child normalizedChild) isText() bool {
 	return len(child.text) > 0
 }
 
-func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node) error {
-	pchildren := normalizePNodeContent(want)
+func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node, buffers *writeBuffers) error {
+	var childBuffer [8]normalizedChild
+	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
 	updateWork.Add(uint64(len(ychildren)))
 	left, right := 0, 0
@@ -129,6 +274,14 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	}
 	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
 		right++
+	}
+	// A scan's first unequal pair needs no second comparison when the write reaches it.
+	unequalLeft, unequalRight := -1, -1
+	if left < limit {
+		unequalLeft = left
+	}
+	if left+right < limit {
+		unequalRight = right
 	}
 
 	for len(ychildren)-left-right > 0 && len(pchildren)-left-right > 0 {
@@ -162,13 +315,17 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 
 		switch {
 		case leftMatches:
-			if err := updateElement(txn, leftElement, leftP.element); err != nil {
-				return err
+			if left == unequalLeft || !equalYElementForUpdate(txn, leftElement, leftP.element) {
+				if err := updateElement(txn, leftElement, leftP.element, buffers); err != nil {
+					return err
+				}
 			}
 			left++
 		case rightMatches:
-			if err := updateElement(txn, rightElement, rightP.element); err != nil {
-				return err
+			if right == unequalRight || !equalYElementForUpdate(txn, rightElement, rightP.element) {
+				if err := updateElement(txn, rightElement, rightP.element, buffers); err != nil {
+					return err
+				}
 			}
 			right++
 		default:
@@ -188,7 +345,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			}
 			frag.Delete(txn, left, run)
 			updateWork.Add(uint64(run))
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run]); err != nil {
+			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
 				return err
 			}
 			left += run
@@ -208,7 +365,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		frag.Delete(txn, left, deleteCount)
 		updateWork.Add(uint64(deleteCount))
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right])
+	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
 }
 
 // sameKind reports whether updateChildren can keep ychild for pchild: a text for a text, or an
@@ -224,12 +381,12 @@ func sameKind(ychild any, pchild normalizedChild) bool {
 	}
 }
 
-func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node) error {
+func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
 	current := element.GetAttributeValues()
-	for _, attr := range want.Attrs.entries(want.Type, true) {
+	for _, attr := range buffers.attributes(want) {
 		value, exists := current[attr.name]
 		delete(current, attr.name)
 		if attr.value == nil {
@@ -243,7 +400,7 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		element.DeleteAttribute(txn, key)
 	}
-	return updateChildren(txn, &element.YXmlFragment, want.Children)
+	return updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
 }
 
 func sameYjsAttribute(value, current any) bool {
@@ -278,11 +435,15 @@ var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 // (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
 // finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
 // call costs its distance from that marker as well as its children.
-func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
+func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, buffers *writeBuffers) error {
 	if len(children) == 0 {
 		return nil
 	}
-	nodes := slices.Grow(slices.Clip(emptyChildren), len(children))
+	single := len(children) == 1
+	nodes := emptyChildren
+	if !single {
+		nodes = slices.Grow(slices.Clip(nodes), len(children))
+	}
 	updateWork.Add(uint64(len(children)))
 	for _, child := range children {
 		if child.isText() {
@@ -290,21 +451,40 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			if err != nil {
 				return err
 			}
-			nodes = append(nodes, text)
+			if single {
+				frag.InsertText(txn, index, text)
+			} else {
+				nodes = append(nodes, text)
+			}
 			continue
 		}
-		element, err := createTypeFromElementNode(txn, child.element)
+		element, err := createTypeFromElementNode(txn, child.element, buffers)
 		if err != nil {
 			return err
 		}
-		nodes = append(nodes, element)
+		if single {
+			frag.InsertElement(txn, index, element)
+		} else {
+			nodes = append(nodes, element)
+		}
 	}
-	frag.Insert(txn, index, nodes...)
+	if !single {
+		frag.Insert(txn, index, nodes...)
+	}
 	return nil
 }
 
 func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlText, error) {
 	text := crdt.NewYXmlText()
+	if len(nodes) == 1 {
+		node := nodes[0]
+		if node.Type == "text" && len(node.Marks) == 0 && node.Text != "" && utf8.ValidString(node.Text) {
+			// Insert inherits formatting, but this new detached text has none.
+			// Leave invalid UTF-8 to ApplyDelta so its panic remains unchanged.
+			text.Insert(txn, 0, node.Text, nil)
+			return text, nil
+		}
+	}
 	delta := make([]crdt.Delta, 0, len(nodes))
 	for _, node := range nodes {
 		if node.Type != "text" {
@@ -320,17 +500,18 @@ func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlTe
 	return text, nil
 }
 
-func createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crdt.YXmlElement, error) {
+func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *writeBuffers) (*crdt.YXmlElement, error) {
 	if node.Type == "text" {
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	for _, attr := range node.Attrs.entries(node.Type, true) {
+	for _, attr := range buffers.attributes(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
-	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
+	var childBuffer [8]normalizedChild
+	if err := insertPChildren(txn, &element.YXmlFragment, 0, appendPNodeContent(childBuffer[:0], node.Children), buffers); err != nil {
 		return nil, err
 	}
 	return element, nil
@@ -349,13 +530,22 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
+// a write leaves alone: it groups node's children into the runs appendPNodeContent would make
 // as it walks them, rather than building that slice at each level of the tree. It compares
 // raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
+	return equalYElementChildren(element, node)
+}
+
+func equalYElementForUpdate(txn *crdt.Transaction, element *crdt.YXmlElement, node *Node) bool {
+	return element.NodeName == node.Type && node.Attrs.matchesUpdate(txn, element, node.Type) &&
+		equalYElementChildren(element, node)
+}
+
+func equalYElementChildren(element *crdt.YXmlElement, node *Node) bool {
 	ychildren := element.Children()
 	updateWork.Add(uint64(len(ychildren)))
 	child := 0
@@ -537,7 +727,8 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
 	updateWork.Add(uint64(len(children)))
-	normalized := normalizePNodeContent(node.Children)
+	var childBuffer [8]normalizedChild
+	normalized := appendPNodeContent(childBuffer[:0], node.Children)
 	limit := len(children)
 	if len(normalized) < limit {
 		limit = len(normalized)

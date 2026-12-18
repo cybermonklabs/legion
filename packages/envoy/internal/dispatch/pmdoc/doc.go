@@ -26,6 +26,19 @@
 //     source and independent authored fields to return the same snippet tree and eligible
 //     task-form-comment ordinals. PostgreSQL supplies the window's character start; the reader
 //     aligns normalization's inserted spaces without reimplementing SQL casing or its regex.
+//   - RenderWithLayout records each block's stored-byte read-back. A splice carries unchanged
+//     records and recomputes moved first blocks. Layout.StoredVerdictFromBlocks uses canonical
+//     128-bit shape and spread fingerprints to reproduce whole-document alignment and the exact
+//     ordered stale-difference verdict without parsing untouched blocks. Refusal candidates and
+//     guarded documents still use RefuseMisreadStored with whole trees and the stored bytes.
+//   - Layout.RefuseMisreadWrite checks touched blocks against the read-back budget using the
+//     kept blocks' recorded padding, including tables emitted by literal HTML. A possible budget
+//     overflow takes the whole verdict so its refusal text and schema classification stay exact;
+//     a write within the bound reads and renders no additional untouched block.
+//   - Whole-text readers drop one leading U+FEFF before reading Markdown; block-local readers
+//     do so only for the document's first block. Offsets still count that mark's bytes.
+//     Carry streams select render-time spellings when a content U+FEFF becomes the first byte,
+//     including any inline escapes the leading character reference changes, with no lazy render.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.
@@ -44,6 +57,24 @@
 // its server.
 //
 // The Dispatch server uses pmdoc.
+//
+// # Sparse documents
+//
+// An agent edit reads only the top-level blocks it touches. Its sparse document holds a stand-in
+// (StandIn) for each other block, and the block-id census, one streamed pass over the live
+// document (LiveFinder.BlockIDCensus), supplies those blocks' ids to the stamp
+// (EnsureBlockIDsSparse) and to the repeated-id verdict (RepeatedBlockIDSparse). Every block the
+// census names for repair (BlockIDCensus.RepairBlocks) is filled before the stamp. The census
+// keeps a count only for a repeated id, and the stamp marks the blocks it has passed in a bitset
+// rather than building a second table of every id.
+//
+// # Borrowed paths and buffers
+//
+// A positioned walk's path is borrowed for the duration of one visitor call (walk); a visitor
+// that keeps a path copies it. A splice's markdown is the splice's render buffer, taken as a
+// string without a copy: it owns that buffer once the renderer's last use is past
+// (Layout.splice), so a renderer whose buffer backs a string it answered is never pooled and
+// never writes that buffer again.
 //
 // # Line endings in Markdown
 //

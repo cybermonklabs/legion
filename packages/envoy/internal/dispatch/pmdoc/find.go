@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
@@ -126,8 +125,28 @@ func (e *ErrHeadingNotFound) Unwrap() error { return ErrTargetNotFound }
 const nearestBlockCount = 3
 
 // atxHeadingMarker is the `# ` … `###### ` prefix a quote may carry to mean "the heading
-// whose text follows"; the level is not matched, only the heading-ness.
-var atxHeadingMarker = regexp.MustCompile(`^#{1,6} +`)
+// whose text follows", or "" where it carries none; the level is not matched, only the
+// heading-ness. It is what `^#{1,6} +` finds, read without a regexp: every quote an edit locates
+// is read for it, and a regexp's backtracker takes about 37 KB of scratch from a pool that a
+// goroutine finds empty whenever it runs on another processor than the one that last returned it,
+// so a locate would allocate that much or nothing as the scheduler placed it.
+func atxHeadingMarker(quote string) string {
+	hashes := 0
+	for hashes < len(quote) && quote[hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 || hashes > 6 {
+		return ""
+	}
+	end := hashes
+	for end < len(quote) && quote[end] == ' ' {
+		end++
+	}
+	if end == hashes {
+		return ""
+	}
+	return quote[:end]
+}
 
 type Candidate struct {
 	Range
@@ -393,7 +412,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
+	if marker := atxHeadingMarker(quote); marker != "" && marker != quote {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
@@ -476,7 +495,8 @@ func (f *QuoteFinder) prepare() error {
 	}
 	if !f.prepared {
 		f.prepared = true
-		if !f.valid {
+		f.err = wholeDocumentStandIn(f.doc, "a quote finder")
+		if f.err == nil && !f.valid {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
@@ -577,6 +597,9 @@ func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error)
 }
 
 func findHeading(doc *Node, title string, occurrence *int) (Range, error) {
+	if err := wholeDocumentStandIn(doc, "FindHeading"); err != nil {
+		return Range{}, err
+	}
 	var matches []Candidate
 	pos := 0
 	for _, child := range doc.Children {
@@ -701,7 +724,7 @@ type textForms struct {
 // units16 is value encoded as UTF-16 units, computed on first use.
 func (t flattenedText) units16() []uint16 {
 	if !t.forms.unitsDone {
-		t.forms.units = utf16.Encode([]rune(t.value))
+		t.forms.units = utf16Units(t.value)
 		t.forms.unitsDone = true
 	}
 	return t.forms.units
@@ -936,7 +959,7 @@ var (
 )
 
 func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	needle := utf16.Encode([]rune(quote))
+	needle := utf16Units(quote)
 	var matches []quoteMatch
 	for _, offset := range findAllUnits(text.units16(), needle) {
 		matches = append(matches, quoteMatch{
@@ -1068,7 +1091,7 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 }
 
 func quoteNotFound(doc *Node, quote string) error {
-	if marker := atxHeadingMarker.FindString(quote); marker != "" {
+	if marker := atxHeadingMarker(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text
@@ -1236,28 +1259,19 @@ func findAll[E comparable](haystack, needle []E) []int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return nil
 	}
-	borders := make([]int, len(needle))
-	for index, length := 1, 0; index < len(needle); index++ {
-		for length > 0 && needle[index] != needle[length] {
-			length = borders[length-1]
-		}
-		if needle[index] == needle[length] {
-			length++
-		}
-		borders[index] = length
-	}
+	borders := kmpBorders(needle)
 	var matches []int
 	matched := 0
 	for index, element := range haystack {
 		for matched > 0 && element != needle[matched] {
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 		if element == needle[matched] {
 			matched++
 		}
 		if matched == len(needle) {
 			matches = append(matches, index-len(needle)+1)
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 	}
 	return matches

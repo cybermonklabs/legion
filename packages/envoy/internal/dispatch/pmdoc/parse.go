@@ -96,6 +96,7 @@ func blockParsers() []util.PrioritizedValue {
 }
 
 func Parse(markdown string) (*Node, error) {
+	observeParse()
 	return parseStamped(markdown, dropLeadingMark, NewWriteBudget())
 }
 
@@ -112,6 +113,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
 // tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
 func ParseRendering(markdown string) (*Node, error) {
+	observeParse()
 	return parseRenderingWithBlockIDs(markdown, mintBlockID)
 }
 
@@ -307,7 +309,7 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 // piece of the text it is written into, so a U+FEFF it starts with is its first character
 // (keepLeadingMark), wherever it is written.
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget, nil)
 }
 
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
@@ -316,7 +318,7 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // document over live may keep it; a `minutes` value outside the bound of an attribute this build
 // creates is still refused where the fragment sets or changes it (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
@@ -330,7 +332,7 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // holding those blocks, as ParseFragment's is; whether they may close the block is InsertInto's to
 // judge, against the children the block holds already.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget, nil)
 }
 
 // parseForWrite is the parse of a whole text a caller writes (ParseWritten), which drops the byte
@@ -342,7 +344,7 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 // held to the content rule of each block a live document keeps in any order (writtenContentError),
 // since a caller wrote it in one piece.
 func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
+	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget, nil)
 }
 
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
@@ -353,7 +355,7 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 // document the two judge alike. leading says whether the markdown is a whole text or a piece of
 // one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
 // for a document's (validateWithin).
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
@@ -365,11 +367,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element held holds that this build cannot create, never add one.
-	refuse := refuseUncreatable
-	if live != held {
-		refuse = refuseUncreatableFragment
-	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
 		return nil, err
 	}
 	carryBlockIDs(doc, live)
@@ -977,16 +975,20 @@ func ReadBackBlock(block *Node) BlockReadBack {
 }
 
 // readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
-// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
-// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
-// block nests (renderedNesting).
+// written spanless, and what that markdown reads back as (ParseRendering's parse). err is the
+// renderer's refusal, or the parser's, a refusal of blocks nested past the bound told by how many
+// blocks block nests (renderedNesting). The read-back of one block is no whole parse, as a render
+// of one block alone is no whole render (observeWholeRender), so it parses without entering
+// ParseRendering, which counts each whole parse (observeParse); docs counts its block read-backs
+// as such (countBlockReadBack). The parse is ParseRendering's own, so this changes what is
+// counted and nothing that is read back.
 func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
 	markdown, err := renderSpanless(alone)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = parseRenderingWithBlockIDs(markdown, mintBlockID); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

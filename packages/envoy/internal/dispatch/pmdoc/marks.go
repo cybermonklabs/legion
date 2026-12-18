@@ -703,6 +703,31 @@ func (at TextblockAt) TextOver(r Range) (string, error) {
 	return TextContent(&Node{Type: "paragraph", Children: runs}), nil
 }
 
+// SpellingOf reads the inline markup needle spells over r from the selected textblock alone.
+// needle is the markdown matcher input returned by LiveFinder. The temporary flattened text
+// holds only r, not the rest of its block or the document.
+func (at TextblockAt) SpellingOf(r Range, needle string) (Spelling, bool) {
+	runs, err := inlineRange(at.Node, at.Content.From-1, r.From, r.To)
+	if err != nil {
+		return Spelling{}, false
+	}
+	rendered, marked := renderedMarkdownQuote(needle)
+	if !marked {
+		return Spelling{}, false
+	}
+	text := buildFlattenedText(&Node{Type: "paragraph", Children: runs}, true)
+	for index := range text.positions {
+		text.positions[index] += r.From - 1
+	}
+	matches := normalizedMarkdownQuoteMatches(text, &rendered)
+	for _, match := range matches {
+		if match.Range == r {
+			return text.spelling(match), true
+		}
+	}
+	return Spelling{}, false
+}
+
 // SpaceBeside is r and the whole run of the characters of space beside each of its inner edges
 // across adjacent text runs, measured in UTF-16 units as every position is: the trailing space
 // before r where r starts after the textblock's text does, and the leading space after r where r

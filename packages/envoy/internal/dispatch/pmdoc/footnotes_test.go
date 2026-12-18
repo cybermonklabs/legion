@@ -289,7 +289,7 @@ func BenchmarkALongBlocksOpenCallsAgainstALongLabel(b *testing.B) {
 }
 
 // A footnote reference whose label equals a definition's byte for byte, which this package resolves
-// from a map of the parse's definitions by label (footnoteReferenceParser, footnoteDefinitionsOf),
+// against the parse's definitions by label (footnoteReferenceParser, footnoteParse.definition),
 // resolves as goldmark's own footnote reference parser resolves it, which compares the reference
 // with every definition in the document's list: the same definition, the first whose label equals
 // the reference's byte for byte, and the same Index, each definition numbered in the order of its
