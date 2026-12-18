@@ -32,7 +32,7 @@ def github_targets():
         tools = ["gh"],
     )
 
-    # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
+    # Job test-arm64: the harness pool ci.yaml's quality job queues its quality report through, and
     # its line stamper.
     harness_test(
         name = "harness_pool_test",
