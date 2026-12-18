@@ -260,7 +260,7 @@ func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
 // 20261215174226 built the graphs of LABL, NOGR and INVL, then a comment of LABL was soft-deleted
 // and its copy deleted, as the repair of the release before did, leaving a dead graph entry no
 // dirty row covers; NOGR's graph was dropped, and INVL's left invalid, as a build still running or
-// failed leaves it. After the migration LABL and INVL each hold one row counting no copies, LABL is
+// failed leaves it. After the migration LABL and INVL each hold one uncounted row, LABL is
 // out of search, and once a rebuild is recorded past the row's mark the clean deletes it; NOGR, with
 // no graph, holds none, as its first build will hold no entry of a copy deleted before it. The
 // control applies the migration without its last statement, the marking: LABL then has no dirty
@@ -436,7 +436,7 @@ func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
 
 // TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs holds the move of an artifact
 // that is no document on either side to queueing the repairs of the comment and the ask it owns
-// (migration 20261216053206), in the transaction that marks the old project's partition dirty with
+// (meaning_vectors_owner_hidden, migration 20261215200438), in the transaction that marks the old project's partition dirty with
 // the two copies it hides there, so the repairs take their copies out of LABL.
 // meaning_vectors_artifact_changed follows a document's project alone and queues none for such a
 // move. The control runs the same move with meaning_vectors_artifact_hidden disabled: no repair is

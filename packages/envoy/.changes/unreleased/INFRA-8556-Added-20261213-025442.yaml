@@ -29,7 +29,7 @@ body: |-
   unreadable and marks dirty, with no count, every partition that has a graph, valid or not, in a transaction
   of its own that takes no lock on the owner tables, only the row locks of the stale copies it
   deletes, held until it commits, and a move of an artifact that is no document queues its
-  comments' and asks' repairs (migration 20261216053206). An owner repair of this release copies
+  comments' and asks' repairs. An owner repair of this release copies
   at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row until it
   copies the rest, and goes behind the repairs queued after it after each such call (order_at,
   where seen_at keeps its first observation), so a large owner's move finishes within the repair's

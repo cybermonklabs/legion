@@ -65,7 +65,7 @@ create table public.meaning_vectors_graph_builds (
 -- A repair queued before this migration has no queued_xid, so no dirty row names it: every dirty
 -- partition waits for it until it is swept (store.ReadMeaningVectorIndexes). The copies deleted
 -- before this migration are covered by 20261216122529, which follows it and marks every named
--- partition dirty with no count. order_at is the repair's place in the queue once a batch has left
+-- partition that has a graph dirty, with no count. order_at is the repair's place in the queue once a batch has left
 -- windows to copy (store.RepairMeaningVectorOwners), where seen_at stays its first observation.
 alter table public.meaning_vectors_owner_repairs add column queued_xid xid8, add column swept_at timestamptz, add column order_at timestamptz;
 alter table public.meaning_vectors_owner_repairs alter column queued_xid set default pg_current_xact_id();
@@ -155,6 +155,19 @@ begin
     when 'artifacts' then
       v_old := old.project_key;
       v_new := case when tg_op = 'UPDATE' and (old.kind <> 'doc' or new.kind = 'doc') then new.project_key end;
+      -- meaning_vectors_artifact_changed follows a document's project alone, so a move of an
+      -- artifact that is no document on either side queues no repair for the comments and asks it
+      -- owns (those of no issue); queue them here, as that trigger does for a document.
+      if tg_op = 'UPDATE' and old.project_key is distinct from new.project_key
+         and old.kind is distinct from 'doc' and new.kind is distinct from 'doc' then
+        perform public.meaning_vectors_sync_owner('comment_block', 'comment/' || c.id::text)
+           from public.comments c left join public.issues i on i.key = c.issue_key
+          where c.artifact_id = new.id and i.project_key is null;
+        perform public.meaning_vectors_sync_owner('ask_part', 'ask/' || k.id::text)
+           from public.asks k left join public.issues i on i.key = k.issue_key
+          where (k.artifact_id = new.id or (k.artifact_id is null and k.block_artifact_id = new.id))
+            and i.project_key is null;
+      end if;
     when 'comments' then
       v_kind := 'comment_block';
       if old.deleted_at is null then
