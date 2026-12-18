@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -164,26 +165,41 @@ const keepForField = "keep_for"
 // parseKeepFor reads a nonempty keep time from Dispatch's verified principal or a Legion daemon's
 // own broker token (daemonCaller) alone: the daemon's notice core keeps no message of its own, and
 // asks Envoy to keep each notice for its recipient's next holder for the time the core waits on it.
-// It checks the caller first, then that the request is a role publish or a role-marked send, then
-// that the duration is in whole minutes from one minute through maxRoleKeepWindow.
+// role is the role the request is for, the lane of a role publish or a send's role mark, and empty
+// for any other request. It checks the caller first, then that the request is for a role, then
+// that a daemon's role is one of its own project's (roleNameOfProjects), and last that the
+// duration is in whole minutes from one minute through maxRoleKeepWindow, and for a daemon's token
+// through roleKeepWindow, Envoy's one-hour keep, which the daemon's notice core waits on.
 // It reports whether it refused the request; zero without a refusal leaves the default window.
-func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole bool) (time.Duration, bool) {
+func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw, role string) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" && !daemonCaller(r) {
+	refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField)
+	fromDispatch := refusal == ""
+	if !fromDispatch && !daemonCaller(r) {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
-			keepForField+" is taken from Dispatch's own principal and a Legion daemon's own broker token alone, and this request's credential is neither", keepForField)
+			refusal+"; a Legion daemon's own broker token may send it too, and this request's credential is none", keepForField)
 		return 0, true
 	}
-	if !isRole {
+	if role == "" {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" requires a role publish or a role-marked send", keepForField)
 		return 0, true
 	}
+	most := maxRoleKeepWindow
+	if !fromDispatch {
+		most = roleKeepWindow
+		caller, _ := brokerCaller(r)
+		if _, own := roleNameOfProjects(role, caller.Projects); !own {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+				fmt.Sprintf("%s is taken from a Legion daemon's token for a role of its own project, %s, alone, and role %s is not one", keepForField, strings.Join(caller.Projects, ", "), role), keepForField)
+			return 0, true
+		}
+	}
 	keepFor, ok := bus.ParseKeepFor(raw)
-	if !ok {
+	if !ok || keepFor > most {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, maxRoleKeepWindow), keepForField)
+			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, most), keepForField)
 		return 0, true
 	}
 	return keepFor, false

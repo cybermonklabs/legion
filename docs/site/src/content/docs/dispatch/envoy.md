@@ -452,23 +452,29 @@ restarts or loses its connection gets the forward once when it is back. No sessi
 receipt for one.
 Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
 `keep_for`, a Go duration such as `3h` or `90m`, a whole number of minutes from 1 minute to 3
-hours. A Legion daemon can ask for one on its role publishes too: its notice core keeps no message
-of its own and asks Envoy to keep each notice for the time it waits on the notice's recipient.
-The listener takes that field from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and
-from a Legion daemon's own broker token alone, and answers `403` naming it to every other caller.
-A listener that names no Dispatch principal takes it from a Legion daemon's token alone. A
-publish to a topic that is not a role's and a send with no role are
+hours. A Legion daemon can ask for one on a role publish to a role of its own project too, of at
+most one hour, Envoy's keep: its notice core keeps no message of its own and asks Envoy to keep
+each notice for the time it waits on the notice's recipient. The listener takes that field from
+Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and from a Legion daemon's own broker
+token alone, and answers `403` naming it to every other caller, and to a daemon for another
+project's role. A listener that names no Dispatch principal takes it from a Legion daemon's token
+alone. A publish to a topic that is not a role's and a send with no role are
 refused `400` naming `keep_for`, and so is a value that does not parse, is not a whole number of
-minutes, or is below 1 minute or above 3 hours, whose refusal names both bounds. When no live
-session holds the role and no Legion daemon takes the message, the listener keeps it for that time
-though it names no `source_session`, and answers `202` with `kept_until` at the end of that time; a
-marked send whose role's claim names the target while the target is not live is kept the same way.
+minutes, or is below 1 minute or above the caller's bound, whose refusal names both bounds. When no
+live session holds the role and no Legion daemon takes the message, the listener keeps Dispatch's
+message for that time though it names no `source_session`, and answers `202` with `kept_until` at
+the end of that time; a marked send whose role's claim names the target while the target is not
+live is kept the same way. A daemon names its own session as the sender of the message it asks a
+keep time for, and a daemon's message that names none is refused `404`, as any such publish to a
+role nobody holds is.
 Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
 so a message ends at its own end and never waits behind one kept for longer. A session that holds
 the role live before then is handed the message, and a session that takes the role from it before
 it read the message is handed it in turn, with the same keep time. When the time ends with no
 session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
-key and the keep time (below), and sends no dead letter. A repeat of the send's key while its
+key and the keep time (below), and sends no dead letter. A daemon's message is the daemon's own:
+when its time ends untaken, the listener sends the daemon's session a dead letter, and Dispatch
+hears nothing. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
@@ -494,9 +500,9 @@ report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
 that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
-Dispatch post or a copy kept for a time Dispatch asked (`keep_for`), can end with no session
-taking it: its hour or its keep time ends, or the role's live holder does not take its delivery
-mode. The listener then stores an expiry notice for
+Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
+end with no session taking it: its hour or its keep time ends, or the role's live holder does not
+take its delivery mode. The listener then stores an expiry notice for
 Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
 notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
 listener hands nothing off: its grant

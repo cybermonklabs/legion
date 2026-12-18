@@ -1085,7 +1085,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role)
 		if refused {
 			return
 		}
@@ -1634,7 +1634,8 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher
 // writes its lane straight to NATS, so no caller of this route needs any of the lanes, nor either
 // source but Dispatch, for its delivery of a post and for a role publish that asks for a keep time
-// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal).
+// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal). A Legion daemon's token may ask for a
+// keep time too, under no source of a publisher's: a keep time makes no publish Dispatch's.
 var publisherLanes = []struct{ prefix, source, publisher string }{
 	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
 	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
@@ -1675,7 +1676,7 @@ func publisherSourceRefusal(source string) string {
 // sequential (dispatch-<event id>), so a caller that chose one could make a host drop the real
 // event it names. The dispatch envelopes this route takes are Dispatch's delivery of a post and a
 // role publish that asks for a keep time, each from Dispatch's own principal (refuseDispatchPost,
-// parseKeepFor), and Dispatch never needs this route's key:
+// parseKeepFor, publisherSourceRefusal), and Dispatch never needs this route's key:
 // its outbox publishes to the bus directly and its sends go through /v1/messages/send, whose key
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
@@ -1745,7 +1746,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
+		keepRole := ""
+		if isRole {
+			keepRole = lane
+		}
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, keepRole)
 		if refused {
 			return
 		}
