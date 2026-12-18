@@ -1464,17 +1464,46 @@ class Verdict(unittest.TestCase):
     OTHER_REFS = (("merge_group", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"), ("pull_request", "refs/pull/42/merge"),
                   ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"))
 
-    def test_the_verdict_reads_no_private_names_off_the_staging_push(self):
-        # Off the merge bot's staging push the verdict reads none of private-names' result.
+    def test_a_scan_its_own_condition_skipped_fails_nothing_off_the_staging_push(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
-        for result in ("failure", "skipped", "cancelled"):
-            for event, ref in self.OTHER_REFS:
-                with self.subTest(result=result, event=event):
-                    self.assertEqual(self.verdict({**every, "private-names": result}, event=event, ref=ref).returncode, 0)
-        # The control: a copy that reads private-names fails a run whose scan failed.
-        broken = self.broken('| select(.key != "private-names")', "")
-        self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event="merge_group",
-                                      ref=self.OTHER_REFS[0][1]).returncode, 1)
+        for event, ref in self.OTHER_REFS:
+            with self.subTest(event=event):
+                self.assertEqual(self.verdict({**every, "private-names": "skipped"}, event=event, ref=ref).returncode, 0)
+
+    # The runs off the staging push where the scan runs: a merge group's first attempt and the
+    # scheduled run.
+    SCANNED_REFS = (OTHER_REFS[0], OTHER_REFS[3])
+
+    def failed_scan_faults(self, text=None):
+        """Each run where the scan ran and ended failed or cancelled that the judge (text, or the real
+        one) does not fail by naming private-names."""
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        faults = []
+        for event, ref in self.SCANNED_REFS:
+            for result in ("failure", "cancelled"):
+                ran = self.verdict({**every, "private-names": result}, text, event=event, ref=ref)
+                if ran.returncode != 1 or "::error::ci-ok fails: private-names did not succeed" not in ran.stdout:
+                    faults.append((event, result))
+        return faults
+
+    # The judge still leaves private-names out of the jobs it judges off the staging push, so a merge
+    # group whose scan alone failed passes; #10483 (INFRA-7839) removes that exclusion. This row
+    # states the rule and fails until then; once the judge holds it, the unexpected success fails
+    # the suite, and the marker goes.
+    @unittest.expectedFailure
+    def test_a_failed_scan_fails_the_verdict_wherever_it_ran(self):
+        self.assertEqual(self.failed_scan_faults(), [])
+
+    def test_the_failed_scan_row_holds_on_a_judge_that_reads_private_names(self):
+        # The control for the row above: a judge without the exclusion meets its check, and one that
+        # leaves private-names out of the jobs it judges is named on every run.
+        exclusion = ' | select(.key != "private-names")'
+        anchor = ".targets.result as $targets | to_entries[]"
+        reads = self.script().replace(exclusion, "")
+        self.assertIn(anchor, reads)
+        self.assertEqual(self.failed_scan_faults(reads), [])
+        self.assertEqual(self.failed_scan_faults(reads.replace(anchor, anchor + exclusion, 1)),
+                         [(event, result) for event, _ in self.SCANNED_REFS for result in ("failure", "cancelled")])
 
     def test_the_staging_push_requires_private_names_to_have_run_and_passed(self):
         # The merge bot reads ci-ok alone, so on its staging push ci-ok fails unless the scan ran and
