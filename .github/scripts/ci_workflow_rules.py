@@ -258,25 +258,22 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     attempt, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
     and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB does not need it, its own check run being the required check, except in a ci.yaml
-    whose dispatch declares merge-bot-staging: the merge bot reads ci-ok alone, so on its staging
-    dispatch the verdict must need the check's job and fail unless it succeeded (ci.yaml's verdict
-    step also judges it on every other run where it ran). A ci.yaml without ROUTER_JOB is held to
-    none of this."""
+    VERDICT_JOB needs it: main's ruleset requires ci-ok and pr-title, not the check's own run, so
+    ci.yaml's verdict step judges the check's job wherever it ran, and the merge bot reads ci-ok alone,
+    so on its staging dispatch the verdict also fails unless that job succeeded. A ci.yaml without
+    ROUTER_JOB is held to none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
     verdict = jobs.get(VERDICT_JOB) if isinstance(jobs.get(VERDICT_JOB), dict) else {}
     needed = verdict.get("needs") or []
     needed = {str(needed)} if isinstance(needed, str) else {str(need) for need in needed}
-    dispatch = (events(document) or {}).get("workflow_dispatch")
-    staging_aware = "merge-bot-staging" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     for check in MERGE_GROUP_CHECKS:
         job = jobs.get(check)
         if not isinstance(job, dict):
             problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
-                                            f"merge group, so a group gets the check {check}, which main's ruleset "
-                                            f"and the merge bot read, only from a job of this file of that id"))
+                                            f"merge group, so a group gets the check {check}, which the verdict "
+                                            f"judges and the merge bot reads, only from a job of this file of that id"))
             continue
         name = str(job.get("name", check))
         if name != merge_group_check_name(check):
@@ -299,13 +296,11 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
                                             f"copy of this file, which could print it; the job runs the public "
                                             f"rules alone, and the deployment's list stays with "
                                             f"{MERGE_GROUP_CHECKS[check]}"))
-        if staging_aware and check not in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: the merge bot reads "
-                                            f"{VERDICT_JOB} alone, so on its staging dispatch the verdict must need "
-                                            f"{check} and fail unless it succeeded"))
-        if not staging_aware and check in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose own check run is the required "
-                                            f"check {check}: the verdict waits for nothing of it"))
+        if check not in needed:
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: main's ruleset requires "
+                                            f"{VERDICT_JOB}, not the check's own run, and the merge bot's staging "
+                                            f"dispatch reads {VERDICT_JOB} alone, so the verdict must need {check} "
+                                            f"and fail where it ran and did not succeed"))
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
