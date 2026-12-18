@@ -274,7 +274,7 @@ func writeProcFiles(t *testing.T, process string, files map[string]string) {
 // one fifo for both reads, the second read's writer could open against that copy and return, and
 // the pass's own open of that gate would then wait for a writer that has already been: the pass
 // never returns. A copy of a read end held past its read is of a fifo no longer at the path, and
-// the new fifo's only reader is the pass's next read, blocked in its open.
+// the new fifo's only reader is the pass's next read.
 type gatedProc struct {
 	dir string
 	// gates are the two comm fifos, in the order one holder read opens them.
@@ -404,10 +404,11 @@ func (g *gatedProc) through(t *testing.T, which string) {
 	}
 }
 
-// renew puts a new fifo at gate, by a rename over it, once a holder read has opened the old one.
-// The next read can open nothing older: it reaches this gate only after the read before it has
-// passed the other one, whose rendezvous through waits for after this rename (gatedProc says why
-// each fifo serves one rendezvous).
+// renew puts a new fifo at gate once the pass has opened the old one there: a pass already
+// parked in the old fifo's open would meet no writer of the new one. The pass takes the two gates
+// in turn, so it opens this gate again only after a rendezvous at the other gate, and through
+// opens that gate's writer only after this rename (gatedProc says why each fifo serves one
+// rendezvous).
 func (g *gatedProc) renew(t *testing.T, gate string) {
 	t.Helper()
 	next := gate + ".next"
