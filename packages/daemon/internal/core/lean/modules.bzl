@@ -690,6 +690,9 @@ MODULES = {
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.Fact": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -836,6 +839,24 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.ProgressAttesterUnreadWaits": [
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.Faults.ProgressGateUnreadWaits": [
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.Faults.ProgressLackingWaits": [
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.Faults.ProgressLinkedRejection": [
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.Faults.ProgressMergedGateWaits": [
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.Faults.ProgressUnreadWaits": [
+        "Cores.Workflow.ProgressFact",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -997,6 +1018,149 @@ MODULES = {
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Progress": [
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.ProgressAttestPass": [
+        "Cores.Workflow.ProgressEntryAttest",
+        "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.ProgressAvailable": [
+        "Cores.Workflow.ProgressEvents",
+    ],
+    "Cores.Workflow.ProgressClose": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Rows.InputsOf",
+    ],
+    "Cores.Workflow.ProgressCloseActs": [
+        "Cores.Workflow.ProgressCloseWhole",
+    ],
+    "Cores.Workflow.ProgressCloseAvail": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.ProgressCloseCx": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressWhole",
+    ],
+    "Cores.Workflow.ProgressCloseCx2": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressWhole",
+    ],
+    "Cores.Workflow.ProgressCloseCx3": [
+        "Cores.Workflow.ProgressCloseCx",
+    ],
+    "Cores.Workflow.ProgressCloseLacking": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.Rows.EnterExact",
+    ],
+    "Cores.Workflow.ProgressCloseRead": [
+        "Cores.Workflow.ProgressCloseLacking",
+    ],
+    "Cores.Workflow.ProgressCloseRoute": [
+        "Cores.Workflow.ProgressCloseCx",
+        "Cores.Workflow.ProgressFact",
+    ],
+    "Cores.Workflow.ProgressCloseSettle": [
+        "Cores.Workflow.ProgressCloseRead",
+    ],
+    "Cores.Workflow.ProgressCloseWhole": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.ProgressCloseSettle",
+        "Cores.Workflow.ProgressWhole",
+    ],
+    "Cores.Workflow.ProgressEntry": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.ProgressEntryAttest": [
+        "Cores.Workflow.ProgressEntry",
+    ],
+    "Cores.Workflow.ProgressEntryMoves": [
+        "Cores.Workflow.ProgressEntryAttest",
+    ],
+    "Cores.Workflow.ProgressEvents": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.ProgressSettle",
+    ],
+    "Cores.Workflow.ProgressEventsFindings": [
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.ProgressEventsWhole": [
+        "Cores.Workflow.ProgressAttestPass",
+        "Cores.Workflow.ProgressAvailable",
+        "Cores.Workflow.ProgressEntryMoves",
+    ],
+    "Cores.Workflow.ProgressFact": [
+        "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressWhole",
+        "Cores.Workflow.ProgressWrites",
+    ],
+    "Cores.Workflow.ProgressFinal": [
+        "Cores.Workflow.ProgressEventsWhole",
+        "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressReport",
+    ],
+    "Cores.Workflow.ProgressHolds": [
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.ProgressRelease": [
+        "Cores.Workflow.ProgressRelease2",
+        "Cores.Workflow.ReportRuleSettle",
+    ],
+    "Cores.Workflow.ProgressRelease2": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.ProgressReport": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.ProgressAttestPass",
+        "Cores.Workflow.ProgressReportFrame",
+        "Cores.Workflow.ProgressReportRound",
+        "Cores.Workflow.ProgressReportTaken",
+    ],
+    "Cores.Workflow.ProgressReportFrame": [
+        "Cores.Workflow.C5Reach",
+    ],
+    "Cores.Workflow.ProgressReportRound": [
+        "Cores.Workflow.ProgressEntryMoves",
+    ],
+    "Cores.Workflow.ProgressReportStill": [
+        "Cores.Workflow.C5Reach",
+    ],
+    "Cores.Workflow.ProgressReportTaken": [
+        "Cores.Workflow.ProgressReportStill",
+    ],
+    "Cores.Workflow.ProgressSettle": [
+        "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.Rows.LastImpl",
+        "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.ProgressWhole": [
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.ProgressWrites": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1358,10 +1522,26 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
+            "Cores.Workflow.Faults.ProgressGateUnreadWaits",
+            "Cores.Workflow.Faults.ProgressLackingWaits",
+            "Cores.Workflow.Faults.ProgressLinkedRejection",
+            "Cores.Workflow.Faults.ProgressMergedGateWaits",
+            "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.ProgressCloseActs",
+            "Cores.Workflow.ProgressCloseCx",
+            "Cores.Workflow.ProgressCloseCx2",
+            "Cores.Workflow.ProgressCloseCx3",
+            "Cores.Workflow.ProgressCloseRoute",
+            "Cores.Workflow.ProgressEventsFindings",
+            "Cores.Workflow.ProgressFinal",
+            "Cores.Workflow.ProgressHolds",
+            "Cores.Workflow.ProgressRelease",
+            "Cores.Workflow.ProgressRelease2",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

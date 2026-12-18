@@ -12,7 +12,7 @@ the gate forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:928`), and the plant `stepWith` is `stepPass passedUnreadPass`.
+called only in `settle`, `Step.lean:938`), and the plant `stepWith` is `stepPass passedUnreadPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `gateNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -53,13 +53,13 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
   return st
 
-/-- `settle` (`Step.lean:926-929`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:936-939`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:937-948`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:947-958`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -120,8 +120,6 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
 instance (s : State) (t : Task) : Decidable (Close.MergeAtClosedPull s t) := by
   unfold Close.MergeAtClosedPull; infer_instance
 instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Close.NoMergeAtClosedPull; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.OpenAttesting s t) := by unfold Close.OpenAttesting; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.InputsHeaded s t) := by unfold Close.InputsHeaded; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.GateOpens s t) := by unfold Close.GateOpens; infer_instance
 instance (s : State) : Decidable (Close.FinishOwed s) := by unfold Close.FinishOwed; infer_instance
@@ -137,9 +135,6 @@ decided over the state's tasks. -/
 instance (s : State) : Decidable (Close.PullMovedAfterPass s) :=
   decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ ownHeadCovered t = true ∧ t.pullState ≠ "" ∧
       t.pullHead ≠ t.joinedHead)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
-instance (s : State) : Decidable (Close.OwnAttestationStale s) :=
-  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ attesterCovered s t = false ∧ Close.InputsHeaded s t)
     ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 instance (s : State) : Decidable (Close.MissingAttestationHead s) :=
   decidable_of_iff
@@ -252,10 +247,8 @@ theorem refutes : ¬ FactKeepsProgress stepWith := by
 
 /-- The planted result holds none of the close's exclusions (`Close.Excluded`): its stall is none of the configurations
 the guarantee leaves out. -/
-theorem planted_excluded : Close.Excluded planted :=
-  ⟨by decide +kernel, by decide +kernel, not_finishedAttesterUncovered (by decide +kernel), by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
+theorem planted_excluded : Close.Excluded planted := by
+  constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
 
 /-- Row 5's second rule refutes the registered guarantee, the close's exclusions carried (`FactKeepsProgressExcluded`,
 `ProgressFact.lean`): the same fact, whose result is not excluded. -/

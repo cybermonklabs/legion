@@ -17,7 +17,7 @@ changed on the report's path: `onMainFailure` (with `failedOnceKept`) and `attes
 refusals of a failure of the task's own merged work and of an implementation with no pull request, which `b1` does not
 reach), `tellLateReview`, `rejectedAttestation`, and `settleRound`'s silence after a rejection that returns nothing.
 `report` is their only caller
-(`Step.lean:605`, `:655`, `:680`; `settleRound` is the only caller of `rejectedAttestation` and `tellRejection`), so this
+(`Step.lean:615`, `:665`, `:690`; `settleRound` is the only caller of `rejectedAttestation` and `tellRejection`), so this
 module copies `report` and `settleRound` over those functions as parameters (`reportWith`, `settleRoundWith`) and `step`
 over its `report` (`stepRep`); over the copy's functions they are the copy's (`reportWith_copy`, `settleRoundWith_copy`,
 `stepRep_copy`), and the plant `stepWith` is `stepRep` over s2's. The fix's other changes (`settleAttestations`' and
@@ -31,12 +31,14 @@ each closed by `Settle` and `AgentAvailable`.
 - `refutes : ¬ FactKeepsProgress stepWith`: from the state the first fact leaves (`planted1`, which keeps `Inv` and
   where `c` waits for attestation with its read due, M4), the read's answer leaves `c` open with no next move
   (`stuck`). `run_refutes : ¬ RunKeepsProgress stepWith`: the same over the run of both facts from `b1`.
-- `planted2_stale`, `planted2_not_excluded`: the registered guarantee, the close's exclusions carried
-  (`FactKeepsProgressExcluded`, `ProgressFact.lean`), does not catch this plant: the planted result falls into the
-  exclusion `OwnAttestationStale`, since `c`'s evidence holds the fail of `a` the planted rule writes.
+- `planted2_failedAtHead`, `planted2_not_excluded`: the registered guarantee, the close's exclusions carried
+  (`FactKeepsProgressExcluded`, `ProgressFact.lean`), does not catch this plant yet: the planted result falls into the
+  exclusion `FailedAtHead`, since `c`'s evidence holds the fail of `a` at `a`'s current passed head that the planted
+  rule writes. LEGION ruled on 2026-12-18 at 06:36Z to fix the copy there; the exclusion then goes.
 - `control`: the copy's step on the reviewer's report writes no fail of `a`, tells the reviewer the failure is main's,
-  and leaves `c` at its reviewing step with its report taken, asking no read (`copied1_unread`, so the read's answer is
-  no write it allows); after that fact and after the next (its close alone) the round's notice is `c`'s next move (M7).
+  opens the round, and leaves `c` at its reviewing step with its report taken, asking no read (`copied1_unread`, so the
+  read's answer is no write it allows); after that fact and after the next (its close alone) the round's notice is
+  `c`'s next move (M7).
 -/
 
 namespace Workflow.Faults.ProgressLinkedRejection
@@ -141,9 +143,10 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- `settleRound` (`Step.lean:406-449`) over the rejection's judge `rejected` and what a rejection that returns nothing
-tells, `tell`: the copy's is `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) is
-`rejectedAttestationS2` and nothing (its `return st`). -/
+/-- `settleRound` (`Step.lean:438-459`) over the rejection's judge `rejected` and what a rejection that returns nothing
+tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) are
+`rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the round (`openRound`,
+LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's, which the plant keeps. -/
 def settleRoundWith (rejected : Stepping → Task → Row → Bool × Stepping)
     (tell : Stepping → Task → Row → Nat → Stepping) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
@@ -154,44 +157,22 @@ def settleRoundWith (rejected : Stepping → Task → Row → Bool × Stepping)
     let (returns, st') := rejected st t row
     st := st'
     if !returns then
-      return tell st t row r.other
+      return openRound (tell st t row r.other) ti worked
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return st
+      return openRound st ti worked
     return moveOn st ti carried ended worked
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
-      return tellStuckMergeState st t row r
-    let mut stuck := st.s.pullRequest
-    let mut has := st.s.pullRequest.state != ""
-    if r.other > 0 then
-      stuck := st.s.linked.getD (r.other - 1) default
-      has := true
-    if r.cause == .stuckUndecided && has then
-      if row.decision.deferred != default then
-        if deferredFor row stuck then
-          return st
-        st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
-      if reviewedConflictingHead row stuck && owedMergeForward st.s stuck Reviewing then
-        return st
-    if r.stuckAs before then
-      return st
-    let mut topic := ""
-    let reviewer := reviewerClaim st.s t
-    if reviewer != "" && isIssueKey st.s.issue then
-      topic := roleTopicPrefix ++ reviewer
-    st := (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
-        why := r.reason, topic } }).2
-  return st
+      return openRound (tellStuckMergeState st t row r) ti worked
+    return openRound (stuckRound st t row before r) ti worked
+  return openRound st ti worked
 
-/-- s2's `settleRound` (`Step.lean:406-449` at 324e7d84): its own rejection judge, and a rejection that returns nothing
-tells no one. -/
+/-- s2's rule in `settleRound`: s2's rejection judge, and a rejection that returns nothing tells no one (s2's
+`return st`, `Step.lean:414-415` at 324e7d84). -/
 def settleRoundS2 : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping :=
   settleRoundWith rejectedAttestationS2 fun st _ _ _ => st
 
@@ -199,7 +180,7 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   funext st ti row before at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:527-693`, the same text at 324e7d84) over `attOf`, `tellLate` and `round` in place of
+/-- `report` (`Step.lean:537-703`, the same text at 324e7d84) over `attOf`, `tellLate` and `round` in place of
 `attestationOf`, `tellLateReview` and `settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
@@ -379,7 +360,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:937-948`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:947-958`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -441,16 +422,6 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
   intro h
   exact hn ((h (fun _ => True) s acts at_ mid hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
-
-/-! ## The close's exclusions (`Close.Excluded`, `ProgressClose.lean`), read on a concrete state -/
-
-instance (s : State) (t : Task) : Decidable (Close.OpenAttesting s t) := by unfold Close.OpenAttesting; infer_instance
-instance (s : State) (t : Task) : Decidable (Close.InputsHeaded s t) := by unfold Close.InputsHeaded; infer_instance
-
-/-- `OwnAttestationStale` quantifies over any task, but reads only a task of the state (`OpenAttesting` names one). -/
-instance (s : State) : Decidable (Close.OwnAttestationStale s) :=
-  decidable_of_iff (∃ t ∈ s.tasks, Close.OpenAttesting s t ∧ attesterCovered s t = false ∧ Close.InputsHeaded s t)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 
 /-! ## The state of row8-check.md's case (b1) -/
 
@@ -608,23 +579,24 @@ theorem run_refutes : ¬ RunKeepsProgress stepWith := by
     ⟨acts1_plant, acts2_plant, trivial⟩ 2
     (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
 
-/-- **Row 8's plant is not caught by the registered guarantee** (`FactKeepsProgressExcluded`, `ProgressFact.lean`): the
-planted result falls into the close's exclusion `OwnAttestationStale` (`ProgressClose.lean`). `c` waits for its
-attestation, and its own evidence holds the fail of `a` the planted rule wrote, so its attestation does not cover `a`
-(`attesterCovered` needs a pass), while `a` passed at a recorded head (`InputsHeaded`). Every stall of the plant carries
-that fail, which is the rule, so each is a configuration the guarantee leaves out. -/
-theorem planted2_stale : Close.OwnAttestationStale planted2 := by decide +kernel
+/-- **Row 8's plant is not caught by the registered guarantee yet** (`FactKeepsProgressExcluded`, `ProgressFact.lean`):
+the planted result falls into the close's exclusion `FailedAtHead` (`ProgressClose.lean`). `c` waits for its
+attestation, its own evidence holds the fail of `a` the planted rule wrote, at `a1`, `a`'s current passed head, and
+`a` passed at a recorded head (`InputsHeaded`). LEGION ruled on 2026-12-18 at 06:36Z to fix the copy there (the settle
+rejoins such an attester, and coverage skips inputs on main); when that fix lands the exclusion goes, and the plant's
+refutation of the registered guarantee follows from `stuck`. -/
+theorem planted2_failedAtHead : Close.FailedAtHead planted2 := by decide +kernel
 
-theorem planted2_not_excluded : ¬ Close.Excluded planted2 := fun h => h.ownAttestationStale planted2_stale
+theorem planted2_not_excluded : ¬ Close.Excluded planted2 := fun h => h.failedAtHead planted2_failedAtHead
 
-/-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix` 5b3f7bdd) meets the first fact's contract;
-on the reviewer's report it writes no fail of `a` and tells the reviewer that the failure is main's (`tellRejection`,
-a role message); `c` stays at its reviewing step, its run open and its report taken, so after the first fact and after
-the next one (the close alone: no read is asked) the round's notice is its next move (M7), wherever the notices owed
-reach. -/
+/-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix`) meets the first fact's contract; on the
+reviewer's report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role
+message) and opens the round (`openRound`); `c` stays at its reviewing step, its run open and its report taken, so
+after the first fact and after the next one (the close alone: no read is asked) the round's notice is its next move
+(M7), wherever the notices owed reach. -/
 theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t n → reaches n)
     (h2 : ∀ t n, NoticeOwed copied2 t n → reaches n) :
-    FactActs step 210 [] b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage] ∧
+    FactActs step 210 [] b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       NextMove reaches copied1 (copied1.tasks.getD 1 default) ∧
       FactActs step 300 [] copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
@@ -640,9 +612,17 @@ theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t 
 /-- info: 'Workflow.Faults.ProgressLinkedRejection.run_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_refutes
 /--
-info: 'Workflow.Faults.ProgressLinkedRejection.planted2_stale' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.ProgressLinkedRejection.planted2_failedAtHead' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
-#guard_msgs in #print axioms planted2_stale
+#guard_msgs in #print axioms planted2_failedAtHead
+/--
+info: 'Workflow.Faults.ProgressLinkedRejection.planted2_not_excluded' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms planted2_not_excluded
 /-- info: 'Workflow.Faults.ProgressLinkedRejection.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
