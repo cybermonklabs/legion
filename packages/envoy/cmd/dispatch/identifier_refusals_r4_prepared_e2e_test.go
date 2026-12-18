@@ -123,6 +123,18 @@ func r4PreparedObserveSent(obs *r4Observation, name string, s *r4PreparedStack, 
 	obs.Answers[name] = answer
 }
 
+// r4PreparedWithoutSent is obs with every answer as it reaches the compatibility list where the
+// case records no sent request for it.
+func r4PreparedWithoutSent(obs *r4Observation) *r4Observation {
+	out := *obs
+	out.Answers = make(map[string]identifierObservedAnswer, len(obs.Answers))
+	for name, answer := range obs.Answers {
+		answer.Sent = nil
+		out.Answers[name] = answer
+	}
+	return &out
+}
+
 func r4PreparedObserveRow(obs *r4Observation, table, key string, columns map[string]any) {
 	obs.Tables[table] = append(obs.Tables[table], r4TableRow{Key: key, Columns: columns})
 }

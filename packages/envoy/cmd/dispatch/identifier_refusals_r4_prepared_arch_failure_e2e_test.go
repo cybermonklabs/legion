@@ -46,11 +46,23 @@ const (
 	r4PreparedJoinAttempts = 5
 )
 
+// r4PreparedArchSyncRoute is the path and route pattern of the case's sync of source A in shape:
+// "" the source's own sync, "plural" the project's sources' sync and "page" the v2 sync page.
+func r4PreparedArchSyncRoute(shape string) (path, pattern string) {
+	switch shape {
+	case "plural":
+		return "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/sync", "/api/v1/projects/{key}/architecture-sources/sync"
+	case "page":
+		return "/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-syncs", "/api/v2/projects/{key}/architecture-syncs"
+	}
+	return "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync", "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
+}
+
 // r4PreparedArchSyncRequest is the v1 single-source sync of source A as s.call sends it, built on
 // the test's goroutine so another goroutine only sends it; wrote is closed once it is written.
 func r4PreparedArchSyncRequest(t *testing.T, s *r4PreparedStack, wrote chan struct{}) *http.Request {
 	t.Helper()
-	path := "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync"
+	path, _ := r4PreparedArchSyncRoute("")
 	header := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, path)
 	header.Set("User-Agent", s.harness.nextUserAgent("r4p-"+s.Role))
 	request, err := http.NewRequest(http.MethodPost, s.Process.url(path), nil)
@@ -160,16 +172,7 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	if prefer != "" {
 		header.Set("Prefer", prefer)
 	}
-	path := "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync"
-	pattern := "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
-	switch shape {
-	case "plural":
-		path = "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/sync"
-		pattern = "/api/v1/projects/{key}/architecture-sources/sync"
-	case "page":
-		path = "/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-syncs"
-		pattern = "/api/v2/projects/{key}/architecture-syncs"
-	}
+	path, pattern := r4PreparedArchSyncRoute(shape)
 	before := r4PreparedArchCatalog(t, s, "architecture_sources")
 	win := identifierTimeWindow{Start: time.Now()}
 	ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, "", header)
@@ -204,18 +207,19 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 		select row_to_json(r)::text from (
 			select key, last_seq from projects where key=$1
 		) r`, r4PreparedArchFailProject)
-	for _, read := range []string{
-		"/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources",
-		"/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-sources",
+	for _, read := range []struct{ path, pattern string }{
+		{"/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources", "/api/v1/projects/{key}/architecture-sources"},
+		{"/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-sources", "/api/v2/projects/{key}/architecture-sources"},
 	} {
 		win := identifierTimeWindow{Start: time.Now()}
-		ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodGet, read, "", nil)
+		ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodGet, read.path, "", nil)
 		win.End = time.Now()
 		if ans.status != http.StatusOK {
-			t.Errorf("%s GET %s status=%d code=%s", s.Role, read, ans.status, ans.code())
+			t.Errorf("%s GET %s status=%d code=%s", s.Role, read.path, ans.status, ans.code())
 		}
-		r4PreparedObserveAnswer(obs, "read "+read, http.MethodGet, ans, win)
-		r4ObserveWindow(obs, "read "+read, effects)
+		r4PreparedObserveAnswer(obs, "read "+read.path, http.MethodGet, ans, win)
+		r4PreparedObserveSent(obs, "read "+read.path, s, identifierBuiltRequest{Method: http.MethodGet, Path: read.path, Credential: credPersonalPerson}, read.pattern)
+		r4ObserveWindow(obs, "read "+read.path, effects)
 	}
 }
 
@@ -663,6 +667,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					t.Fatalf("%s architecture-failure/shared-flight %s: %v", role.Name, sent.name, got.err)
 				}
 				r4PreparedObserveAnswer(obs, sent.name, http.MethodPost, got.answer, got.win)
+				// Both callers send the request r4PreparedArchSyncRequest builds.
+				syncPath, syncPattern := r4PreparedArchSyncRoute("")
+				r4PreparedObserveSent(obs, sent.name, s, identifierBuiltRequest{Method: http.MethodPost, Path: syncPath, Credential: credPersonalPerson}, syncPattern)
 				recipients, ok := r4PreparedDecodeMember(got.answer.body, "write_recipients").(map[string]any)
 				if ok {
 					recipientAnswers++

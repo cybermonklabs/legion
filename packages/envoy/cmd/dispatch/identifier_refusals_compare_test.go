@@ -304,6 +304,10 @@ type identifierEffectSnapshot struct {
 	// set (Tables), by name, which identifierTableGuard holds unchanged; nil where no database was
 	// read.
 	Unlisted map[string]identifierTableFingerprint `json:"-"`
+	// ReadRows is, by table, the rows of each table the snapshot read outside its compared set for
+	// the W-to-B list's builders (identifierBuiltRequest.ReadTables), read as Rows are: nothing
+	// compares them, and Unlisted holds each such table's fingerprint; nil where it read none.
+	ReadRows map[string]identifierSnapshotTable `json:"-"`
 	// Partitions is, by project key, the meaning vector partition each project of the database maps
 	// to and whether the catalog holds it attached, read after Unlisted (readProjectPartitions), by
 	// which the table guard admits the partition of a window's own new project
@@ -10227,10 +10231,11 @@ type identifierRequestEffectDelta struct {
 	// transaction that last wrote the row, by which an entry tells a row a write's own transaction
 	// wrote. A deleted row has no after image, so the transaction that deleted it is not here.
 	XMins map[string]map[string]map[string]string
-	// AfterRows is, of each table of identifierWToBAfterTables the after snapshot read, its rows as
-	// the snapshot read them, unchanged rows included: the W-to-B list's builders bind members of
-	// rows a write read but did not change to them (identifierWToBCase.LeftAfter). A table the
-	// snapshot did not read is absent.
+	// AfterRows is, of each table of identifierWToBAfterTables the after snapshot read, compared or
+	// read only (identifierEffectSnapshot.ReadRows), its rows as the snapshot read them, unchanged
+	// rows included: the W-to-B list's builders bind members of rows a write read but did not change
+	// to them (identifierWToBCase.LeftAfter). A table the snapshot did not read, as one the side's
+	// database does not have, is absent.
 	AfterRows map[string]identifierSnapshotTable
 	// Transactions is the database's transaction snapshots at the window's two ends, which each
 	// transaction id or snapshot a row holds is held to (identifierXactWindow).
@@ -10309,9 +10314,10 @@ func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
 
 // Only changed rows survive collection into Tables, and of the rest the personal tokens and the
 // issues' and asks' projects (identifierWindowTokensOf, identifierWindowProjectsOf). Table digests
-// never establish cross-build equality. Of the after snapshot's rows, only those of the tables
-// identifierWToBAfterTables names stay, whole, in AfterRows for the W-to-B list's builders; nothing
-// compares them.
+// never establish cross-build equality. Of the after snapshot's rows, compared or read only
+// (identifierEffectSnapshot.ReadRows), only those of the tables identifierWToBAfterTables names
+// stay, whole, in AfterRows for the W-to-B list's builders; nothing compares them, and a read-only
+// table reaches no other field.
 func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
 	d := &identifierRequestEffectDelta{
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
@@ -10325,6 +10331,8 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 	}
 	for _, table := range identifierWToBAfterTables {
 		if rows, read := after.Rows[table]; read {
+			d.AfterRows[table] = rows
+		} else if rows, read := after.ReadRows[table]; read {
 			d.AfterRows[table] = rows
 		}
 	}
@@ -10477,6 +10485,75 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		return nil, fmt.Errorf("NATS message reader unavailable")
 	}
 	return d, nil
+}
+
+// TestIdentifierReadTablesReachTheBuildersUncompared holds a table a capture reads only for the
+// W-to-B list's builders (identifierEffectSnapshot.ReadRows) to both halves of its use. W's
+// database has no artifact_deletions, so W's snapshots read none, while B's read it empty: read
+// only, the table reaches B's after rows and the W-to-B case's RightAfter, and every W-to-B, W-to-H
+// and B-to-H comparison stays equal; compared, as a route that writes it compares it, the same
+// table fails each comparison on its presence and still reaches the after rows. A read table
+// outside identifierWToBAfterTables reaches no after rows, and a side without the table has none.
+func TestIdentifierReadTablesReachTheBuildersUncompared(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(identifierWToBAfterTables, "artifact_deletions") || slices.Contains(identifierWToBAfterTables, "search_items") {
+		t.Fatalf("the test needs artifact_deletions in the after-table set and search_items outside it: %v", identifierWToBAfterTables)
+	}
+	start := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	const body = `{"code":"OK"}` + "\n"
+	deletions := identifierSnapshotTable{PrimaryKey: []string{"artifact_id"}, Rows: map[string]map[string]json.RawMessage{}}
+	items := identifierSnapshotTable{PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{
+		`{"id":"s-1"}`: {"id": json.RawMessage(`"s-1"`)},
+	}}
+	// side is one build's answer whose capture compared the tables of compared and read those of
+	// read, each unchanged across the window.
+	side := func(compared, read map[string]identifierSnapshotTable) identifierObservedAnswer {
+		snapshot := func(at time.Time) identifierEffectSnapshot {
+			return identifierEffectSnapshot{At: at, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Rows: compared, ReadRows: read}
+		}
+		d, err := identifierRequestEffectsDelta(snapshot(start), snapshot(start.Add(time.Second)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identifierObservedAnswer{
+			Method: http.MethodPost, Status: http.StatusCreated, Body: []byte(body), Window: d.Window, RequestEffects: d,
+			Header: http.Header{"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(body))}},
+		}
+	}
+	w := side(nil, nil)
+	bRead := side(nil, map[string]identifierSnapshotTable{"artifact_deletions": deletions, "search_items": items})
+	bCompared := side(map[string]identifierSnapshotTable{"artifact_deletions": deletions}, nil)
+
+	if len(w.RequestEffects.AfterRows) != 0 {
+		t.Errorf("a side whose database has no such table must hold no after rows of it: %v", slices.Sorted(maps.Keys(w.RequestEffects.AfterRows)))
+	}
+	for name, b := range map[string]identifierObservedAnswer{"read only": bRead, "compared": bCompared} {
+		if tables := slices.Sorted(maps.Keys(b.RequestEffects.AfterRows)); !slices.Equal(tables, []string{"artifact_deletions"}) {
+			t.Errorf("%s: the after rows hold tables %v, want artifact_deletions alone", name, tables)
+		}
+	}
+	if tables := slices.Sorted(maps.Keys(bRead.RequestEffects.Tables)); len(tables) != 0 {
+		t.Errorf("a read-only table must reach no compared table, got %v", tables)
+	}
+	c := identifierWToBAnswerCaseOf(identifierComparisonConfig{Mode: compareWToB, WToB: &identifierWToBCase{CaseID: "read-tables"}}, w, bRead)
+	if _, ok := c.RightAfter["artifact_deletions"]; !ok {
+		t.Errorf("the W-to-B case must give the builders B's read-only rows: %v", slices.Sorted(maps.Keys(c.RightAfter)))
+	}
+	if _, ok := c.LeftAfter["artifact_deletions"]; ok {
+		t.Error("the W-to-B case must give the builders no W rows of a table W does not have")
+	}
+
+	for _, mode := range []identifierComparisonMode{compareWToB, compareWToH, compareBToH} {
+		if res := compareIdentifierAnswersUnrecorded(w, bRead, identifierComparisonConfig{Mode: mode}); !res.Equal {
+			t.Errorf("%s: a read-only table one side does not have must make no difference: %v", mode, res.Differences)
+		}
+		res := compareIdentifierAnswersUnrecorded(w, bCompared, identifierComparisonConfig{Mode: mode})
+		if res.Equal || !slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool {
+			return f.Location == "table:artifact_deletions" && f.Detail == "table presence mismatch"
+		}) {
+			t.Errorf("%s: a compared table one side does not have must still differ on its presence: %v", mode, res.Differences)
+		}
+	}
 }
 
 // identifierWindowToken is a personal token row as a snapshot read it: its id, owner, name, hash

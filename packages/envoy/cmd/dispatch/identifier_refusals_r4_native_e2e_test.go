@@ -1100,6 +1100,15 @@ func r4NativeEventSubjects(t *testing.T, s *identifierRoleStack, after, through 
 	return ids, subjects
 }
 
+// r4NativeSendRouted sends req as r4NativeSendObserved does and records req on the answer as sent on
+// the route pattern names: the compatibility list chooses an answer's entries by its request.
+func r4NativeSendRouted(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest, pattern string) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	ans, observed, lines := r4NativeSendObserved(t, s, req)
+	observed.Sent = s.sentRequest(req, pattern)
+	return ans, observed, lines
+}
+
 // r4NativeRetryWriteRecipients is the write_recipients value the compatibility list's WB-1 holds
 // B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
 // roleName to (identifierWToBFixture.AnswerRecipients), derived from the fixture rather than from
@@ -1534,12 +1543,12 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 		var intObs, regObs, unsubObs identifierObservedAnswer
 		out.intAns, intObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
 		out.regAns, regObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
-		out.unsubAns, unsubObs, out.unsubLogs = r4NativeSendObserved(t, s, identifierBuiltRequest{
+		out.unsubAns, unsubObs, out.unsubLogs = r4NativeSendRouted(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("p02-dec-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/subscribers/{session_id}")
 		out.obs = r4Observation{
 			Role: s.Role,
 			Answers: map[string]identifierObservedAnswer{
@@ -1726,12 +1735,12 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 		out.manifestBefore = r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
 		out.intAns, intObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
 		out.regAns, regObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
-		out.unsubAns, unsubObs, out.logs = r4NativeSendObserved(t, s, identifierBuiltRequest{
+		out.unsubAns, unsubObs, out.logs = r4NativeSendRouted(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("p02-gen-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/subscribers/{session_id}")
 		out.obs = r4Observation{
 			Role: s.Role,
 			Answers: map[string]identifierObservedAnswer{
@@ -1939,12 +1948,12 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 
 		intAns, intObs := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
 		regAns, regObs := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
-		unsubAns, unsubObs, unsubLogs := r4NativeSendObserved(t, s, identifierBuiltRequest{
+		unsubAns, unsubObs, unsubLogs := r4NativeSendRouted(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("p02-sha-unsub-" + s.Role + "-" + tc.name),
-		})
+		}, "/api/v1/issues/{key}/subscribers/{session_id}")
 		// The count spans the three direct reads alone: the post and message windows that follow
 		// compare their own listener calls (r4NativeCompareAttemptSets).
 		s.Probes.ListenerProxy.mu.Lock()
@@ -2955,9 +2964,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				Method: http.MethodPost, Path: "/api/v2/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-retry-" + role),
 			}
-			retryAns, retryObs, _ := r4NativeSendObserved(t, eph.Stack, retryReq)
-			// The compatibility list chooses WB-1 by the route the Retry was sent on.
-			retryObs.Sent = eph.Stack.sentRequest(retryReq, "/api/v2/messages/{id}/deliveries")
+			retryAns, retryObs, _ := r4NativeSendRouted(t, eph.Stack, retryReq, "/api/v2/messages/{id}/deliveries")
 			if retryAns.status != http.StatusCreated {
 				t.Fatalf("%s retry aged role-marked send status=%d", role, retryAns.status)
 			}
@@ -3187,13 +3194,13 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 
 		beforeCalls := len(eph.ListenerProxy.Calls())
 		claimBody, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": "r4-d05-contender"}})
-		dispAns, dispObs, dispLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
+		dispAns, dispObs, dispLogs := r4NativeSendRouted(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/claim",
 			Body:       string(claimBody),
 			Credential: credSharedAgent,
 			UserAgent:  h.nextUserAgent("d05-disp-" + role),
-		})
+		}, "/api/v1/issues/{key}/claim")
 		afterCalls := len(eph.ListenerProxy.Calls())
 		return regReadObs{
 			nativeAns:    nativeAns,
@@ -3950,13 +3957,12 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 
 		escID := url.PathEscape(badID)
 		routes := []struct {
-			name string
-			path string
+			name, path, pattern string
 		}{
-			{"v1-issue", "/api/v1/issues/" + issueKey + "/subscribers/" + escID},
-			{"v2-issue", "/api/v2/issues/" + issueKey + "/subscribers/" + escID},
-			{"v1-doc", "/api/v1/artifacts/" + docID + "/subscribers/" + escID},
-			{"v2-doc", "/api/v2/artifacts/" + docID + "/subscribers/" + escID},
+			{"v1-issue", "/api/v1/issues/" + issueKey + "/subscribers/" + escID, "/api/v1/issues/{key}/subscribers/{session_id}"},
+			{"v2-issue", "/api/v2/issues/" + issueKey + "/subscribers/" + escID, "/api/v2/issues/{key}/subscribers/{session_id}"},
+			{"v1-doc", "/api/v1/artifacts/" + docID + "/subscribers/" + escID, "/api/v1/artifacts/{id}/subscribers/{session_id}"},
+			{"v2-doc", "/api/v2/artifacts/" + docID + "/subscribers/" + escID, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
 		}
 
 		start := time.Now().UTC()
@@ -3970,7 +3976,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 				Credential: credPersonalPerson,
 				UserAgent:  h.nextUserAgent("d07-" + role + "-" + rt.name),
 			}
-			ans, obsAns, logLines := r4NativeSendObserved(t, eph.Stack, req)
+			ans, obsAns, logLines := r4NativeSendRouted(t, eph.Stack, req, rt.pattern)
 			if ans.status != http.StatusServiceUnavailable {
 				t.Fatalf("%s %s: status=%d, want 503 ENVOY_UNAVAILABLE", role, rt.name, ans.status)
 			}

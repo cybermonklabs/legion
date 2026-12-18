@@ -572,12 +572,17 @@ func wtobFollowerAsk(ev wtobEvent) string {
 	return ""
 }
 
-// wtobGapRoute reports whether session's copy of ev may come from a route the list leaves a gap:
-// a Notify copy of a person's event (its route, claimant, primary-document author and author
-// routes, outbox/publisher.go:1356-1369), a follower route (:1496-1524) or an answer party
-// (:1540-1556). The outbox adds a subject once per event, so a copy a permitted route could also
-// have carried is still a gap.
+// wtobGapRoute reports whether session's copy of ev may come from a route WB-11b leaves a gap on a
+// write W refused and B handles (the classifier's refused-write shape): a Notify copy of a
+// person's event (its route, claimant, primary-document author and author routes,
+// outbox/publisher.go:1356-1369), a follower route (:1496-1524) or an answer party (:1540-1556).
+// The outbox adds a subject once per event, so a copy a permitted route could also have carried is
+// still a gap. In any other state the copy is a routed session, which the contract's patterns
+// judge.
 func wtobGapRoute(c *identifierWToBCase, ev wtobEvent, session string) (bool, error) {
+	if c.Shape != wtobShapeRefusedWrite {
+		return false, nil
+	}
 	target, _ := ev.payload["target"].(string)
 	targeted := (ev.kind == "message.created" || ev.kind == "message.answered") && target != ""
 	if ev.notify && !targeted && ev.actor["kind"] == "user" {
@@ -601,6 +606,45 @@ func wtobGapRoute(c *identifierWToBCase, ev wtobEvent, session string) (bool, er
 		return false, fmt.Errorf("event %d takes follower routes: %w", ev.id, err)
 	}
 	return slices.ContainsFunc(followers, func(row map[string]any) bool { return row["session_id"] == session }), nil
+}
+
+// wtobRoutedSessions is the session of each agent subject the outbox selects for ev, in its order
+// (outbox/write_recipients.go:95-103): those its published_destinations record, then, for a
+// subscription.removed or follower event, the payload's session_id where the publisher refused
+// that session's subject. B takes that route from payload.session_id (outbox/publisher.go:1884-1890
+// at B) inside addAuthorRoutes, which selectEventDestinations calls only for an event with Notify
+// true and whose recipient filter drops the actor's own session; it is the last route these event
+// types take, as they take no follower route, answer party or previous claimant. writeRecipients
+// names it from the selection, but a session id holding whitespace or an empty token makes an
+// agent subject NATS does not accept, which the publisher refuses before sending and so never
+// records. A refused subject of any other event's route stays unbound, so its routed item fails.
+func wtobRoutedSessions(ev wtobEvent) []string {
+	var sessions []string
+	for _, subject := range ev.destinations {
+		if session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok {
+			sessions = append(sessions, session)
+		}
+	}
+	switch ev.kind {
+	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	default:
+		return sessions
+	}
+	session, _ := ev.payload["session_id"].(string)
+	if !ev.notify || session == "" || ev.actor["kind"] == "session" && ev.actor["id"] == session {
+		return sessions
+	}
+	if !wtobNATSSubject(contracts.LegacyAgentSubject(session)) {
+		sessions = append(sessions, session)
+	}
+	return sessions
+}
+
+// wtobNATSSubject reports whether NATS accepts subject: no whitespace and no empty token
+// (validSubject, internal/bus/nats.go:3609-3612).
+func wtobNATSSubject(subject string) bool {
+	return subject != "" && subject[0] != '.' && subject[len(subject)-1] != '.' &&
+		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
 // wtobThreadEvent reports whether person-inbox read (1) covers ev: the repliers of its thread
@@ -760,17 +804,40 @@ func wtobOnRoutes(c *identifierWToBCase, routes []identifierWToBRouteKey) bool {
 	return slices.Contains(routes, identifierWToBRouteKey{Method: c.Request.Method, Pattern: c.Request.Pattern})
 }
 
+// wtobPatterns is a set of the patterns census 10 added to the positive value contract. Every
+// surface admits the v1 patterns (empty known audience, known event with no recipient,
+// subscriber, direct message); the list extends each census-10 pattern to named surfaces only.
+type wtobPatterns uint
+
+const (
+	wtobRoutedPattern wtobPatterns = 1 << iota
+	wtobPersonPattern
+	wtobRoutedPersonPattern
+	wtobAttemptedPattern
+	wtobRolePattern
+	wtobFreshUnknownPattern
+
+	wtobV1Patterns wtobPatterns = 0
+	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
+	// private recipients header of WB-11b's and WB-12b's kept 204 rows; WB-11a's and WB-14a's
+	// answers check their value under the same set.
+	wtobCensus10Patterns = wtobRoutedPattern | wtobPersonPattern | wtobRoutedPersonPattern | wtobAttemptedPattern | wtobRolePattern | wtobFreshUnknownPattern
+	// wtobWB4cHeaderPatterns is the routed session alone, which the list extends to WB-4c's private
+	// header on a fresh keyed 204 without the preference.
+	wtobWB4cHeaderPatterns = wtobRoutedPattern
+)
+
+func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
+
 // wtobContractWant is the write_recipients value of the positive value contract for B's write
 // answer, never read from that answer: the case's fixture recipients where the fixture fixes them,
 // otherwise the rows B stored for the write, in the order writeRecipients adds items
-// (api/write_recipients.go:265-293): per event, its routed sessions (the agent subjects of its
-// published_destinations, outbox/write_recipients.go:102), its recorded attempts, then its person
-// inbox. It names the captured pattern the value is. extended admits the routed-session,
-// person-inbox, attempted-session, attempted-role and fresh unknown-audience patterns, which
-// extend only WB-1, WB-6f and the private recipients header of a kept 204 that W refused.
-func wtobContractWant(c *identifierWToBCase, extended bool) (expectedWriteRecipients, string, error) {
+// (api/write_recipients.go:265-293): per event, its routed sessions (wtobRoutedSessions,
+// outbox/write_recipients.go:102), its recorded attempts, then its person inbox. It names the
+// captured pattern the value is, among the v1 patterns and those admits holds.
+func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWriteRecipients, string, error) {
 	if want, ok := wtobFixtureRecipients(c); ok {
-		pattern, err := wtobContractPattern(c, want, extended)
+		pattern, err := wtobContractPattern(c, want, admits)
 		return want, pattern, err
 	}
 	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
@@ -844,17 +911,15 @@ func wtobContractWant(c *identifierWToBCase, extended bool) (expectedWriteRecipi
 			continue
 		}
 		want.EventIDs = append(want.EventIDs, ev.id)
-		for _, subject := range ev.destinations {
-			if session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok {
-				gap, err := wtobGapRoute(c, ev, session)
-				if err != nil {
-					return want, "", err
-				}
-				if gap {
-					return want, "", fmt.Errorf("%w: session %s's copy of event %d", errWtobGap, session, ev.id)
-				}
-				add(expectedRecipientItem{Kind: "session", ID: session, State: "routed"})
+		for _, session := range wtobRoutedSessions(ev) {
+			gap, err := wtobGapRoute(c, ev, session)
+			if err != nil {
+				return want, "", err
 			}
+			if gap {
+				return want, "", fmt.Errorf("%w: session %s's copy of event %d", errWtobGap, session, ev.id)
+			}
+			add(expectedRecipientItem{Kind: "session", ID: session, State: "routed"})
 		}
 		id, _ := ev.payload["id"].(string)
 		switch {
@@ -924,7 +989,7 @@ func wtobContractWant(c *identifierWToBCase, extended bool) (expectedWriteRecipi
 	if wtobUnknownAudienceRoute(c) {
 		want.Known = false
 	}
-	pattern, err := wtobContractPattern(c, want, extended)
+	pattern, err := wtobContractPattern(c, want, admits)
 	return want, pattern, err
 }
 
@@ -996,19 +1061,19 @@ func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool
 		a.State == "failed" && !a.Kept && a.Attempt == 1 && a.Delivery == "aside"
 }
 
-// wtobContractPattern is the captured pattern of the positive value contract that want is, or an
-// error: a value outside them does not pass because it fits the schema. Without extended only the
-// empty audience, the known event, the subscriber and the direct message count. The extended
-// patterns are the ones list v2 permits: one routed session, one person inbox, one attempted
-// session, or a routed session then one person inbox; one attempted role on the Retry answers that
-// recorded it (wtobAttemptedRole); a fresh write's unknown audience without events, or an ask
-// rewrite's with its one event and one person inbox. Values B's source gives beyond them, several
-// person inboxes or attempted sessions and other unknown audiences, are gaps (errWtobGap).
-func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, extended bool) (string, error) {
+// wtobContractPattern is the captured pattern of the positive value contract that want is, among
+// the v1 patterns and those admits holds, or an error: a value outside them does not pass because
+// it fits the schema. The census-10 patterns are one routed session, one person inbox, one
+// attempted session, or a routed session then one person inbox; one attempted role on the Retry
+// answers that recorded it (wtobAttemptedRole); a fresh write's unknown audience without events,
+// or an ask rewrite's with its one event and one person inbox. Where admits holds a pattern, values
+// B's source gives beyond it, several person inboxes or attempted sessions and other unknown
+// audiences, are gaps (errWtobGap).
+func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, admits wtobPatterns) (string, error) {
 	items := want.Items
 	if !want.Known {
 		switch {
-		case !extended || !wtobUnknownAudienceRoute(c):
+		case !admits.has(wtobFreshUnknownPattern) || !wtobUnknownAudienceRoute(c):
 			return "", errors.New("an unknown audience here is no pattern of the positive value contract")
 		case len(items) == 0 && len(want.EventIDs) == 0:
 			return "unknown audience on a fresh write", nil
@@ -1029,18 +1094,19 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ex
 		return "direct message", nil
 	case len(items) == 1 && items[0].Kind == "session" && items[0].State == "subscribed" && items[0].SessionID == nil && len(items[0].Attempts) == 0 && len(want.EventIDs) > 0:
 		return "subscriber", nil
-	case !extended:
-	case len(items) == 1 && wtobRoutedItem(items[0]):
+	case admits.has(wtobRoutedPattern) && len(items) == 1 && wtobRoutedItem(items[0]):
 		return "routed session", nil
-	case len(items) == 1 && wtobPersonItem(items[0]):
+	case admits.has(wtobPersonPattern) && len(items) == 1 && wtobPersonItem(items[0]):
 		return "person inbox", nil
-	case len(items) == 1 && wtobAttemptedItem(items[0]):
+	case admits.has(wtobAttemptedPattern) && len(items) == 1 && wtobAttemptedItem(items[0]):
 		return "attempted session", nil
-	case wtobAttemptedRole(c, want):
+	case admits.has(wtobRolePattern) && wtobAttemptedRole(c, want):
 		return "attempted role", nil
-	case len(items) == 2 && wtobRoutedItem(items[0]) && wtobPersonItem(items[1]):
+	case admits.has(wtobRoutedPersonPattern) && len(items) == 2 && wtobRoutedItem(items[0]) && wtobPersonItem(items[1]):
 		return "routed session and person inbox", nil
-	case every(items, wtobPersonItem), every(items, wtobAttemptedItem), wtobRoutedItem(items[0]) && every(items[1:], wtobPersonItem):
+	case admits.has(wtobPersonPattern) && every(items, wtobPersonItem),
+		admits.has(wtobAttemptedPattern) && every(items, wtobAttemptedItem),
+		admits.has(wtobRoutedPersonPattern) && wtobRoutedItem(items[0]) && every(items[1:], wtobPersonItem):
 		return "", fmt.Errorf("%w: %d recipients where the recorded patterns hold one, or a routed session and one person inbox", errWtobGap, len(items))
 	}
 	return "", errors.New("recipients match no captured pattern of the positive value contract")
@@ -1182,7 +1248,7 @@ func wtobWB1Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wHas || !bHas {
 		return nil
 	}
-	want, pattern, err := wtobContractWant(c, true)
+	want, pattern, err := wtobContractWant(c, wtobCensus10Patterns)
 	wtobWriteReads("WB-1", c, want, out)
 	if errors.Is(err, errWtobGap) {
 		return nil
@@ -1310,7 +1376,7 @@ func wtobWB3Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayNone || !c.Preference || c.W.Status == http.StatusNoContent {
 		return nil
 	}
-	want, _, err := wtobContractWant(c, false)
+	want, _, err := wtobContractWant(c, wtobV1Patterns)
 	if errors.Is(err, errWtobGap) {
 		return nil
 	}
@@ -1421,11 +1487,17 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // ---- WB-4b: keyed answers send Vary as one merged line ----
 
+// The keyed layer's own refusals, KEY_REUSED and KEY_COMMITTED, are written by refuseKeyed, which
+// skips keyedAnswer's Vary merge (api/request_keys.go:248-254,2085-2093 at B), so they are in no
+// state of this entry.
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {
 		return nil
 	}
 	if c.Shape != wtobShapeObject && c.Shape != wtobShapeRefusal {
+		return nil
+	}
+	if code := identifierWToBAnswerCode(c.B); code == "KEY_REUSED" || code == "KEY_COMMITTED" {
 		return nil
 	}
 	rule := wtobRule("WB-4b")
@@ -1478,7 +1550,7 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayFresh || c.Preference || c.W.Status != http.StatusNoContent {
 		return nil
 	}
-	want, _, err := wtobContractWant(c, false)
+	want, _, err := wtobContractWant(c, wtobWB4cHeaderPatterns)
 	if errors.Is(err, errWtobGap) {
 		return nil
 	}
@@ -1575,7 +1647,7 @@ func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobUnchangedRouting(c.Fixture) {
 		return nil
 	}
-	pattern, err := wtobContractPattern(c, want, false)
+	pattern, err := wtobContractPattern(c, want, wtobV1Patterns)
 	if err != nil {
 		return fmt.Errorf("WB-5: %w", err)
 	}
@@ -2606,7 +2678,7 @@ func wtobWB11aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	case c.B.Status == http.StatusBadRequest && wtobActorEmpty(c):
 		rule = wtobActorKindRule("WB-11a", c.W.Status, wBody)
 	case c.B.Status == http.StatusOK && !wtobActorEmpty(c):
-		want, _, err := wtobContractWant(c, true)
+		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
 		if errors.Is(err, errWtobGap) {
 			return nil
 		}
@@ -2826,7 +2898,7 @@ func wtobWB12bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	var rule identifierCompatibilityRule
 	switch c.B.Status {
 	case http.StatusNoContent:
-		if c.Request.ProvedSession == "" || wtobPathSegment(c, 0) != c.Request.ProvedSession {
+		if acting := identifierWToBActingSession(c.Request); acting == "" || wtobPathSegment(c, 0) != acting {
 			return nil
 		}
 		rule = wtobEmptyAnswerRule("WB-12b", c, wBody)
@@ -2916,7 +2988,7 @@ func wtobWB12cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return nil
 	}
 	session := wtobPathSegment(c, 0)
-	if c.Request.ProvedSession == "" || session == c.Request.ProvedSession {
+	if acting := identifierWToBActingSession(c.Request); acting == "" || session == acting {
 		return nil
 	}
 	wantB := fmt.Sprintf("a session may remove only its own subscription; removing session %s's needs the person scope", session)
@@ -2989,7 +3061,7 @@ func wtobWB14aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	case c.B.Status == http.StatusBadRequest && wtobActorEmpty(c):
 		rule = wtobActorKindRule("WB-14a", c.W.Status, wBody)
 	case c.B.Status == http.StatusOK && !wtobActorEmpty(c):
-		want, _, err := wtobContractWant(c, true)
+		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
 		if errors.Is(err, errWtobGap) {
 			return nil
 		}

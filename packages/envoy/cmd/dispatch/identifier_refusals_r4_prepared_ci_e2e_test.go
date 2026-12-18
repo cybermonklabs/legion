@@ -388,7 +388,7 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 		id, _ := row["run_id"].(json.Number).Int64()
 		byRun[id] = row
 	}
-	r4PreparedObserveCall(t, obs, prefix+"results", s, http.MethodGet, "/api/v1/projects/"+r4PreparedCIProject+"/results?commit="+r4PreparedCIHead)
+	r4PreparedObserveCall(t, obs, prefix+"results", s, http.MethodGet, "/api/v1/projects/"+r4PreparedCIProject+"/results?commit="+r4PreparedCIHead, "/api/v1/projects/{key}/results")
 	attempts, err := s.Pool.Query(context.Background(), `select read, at, succeeded, coalesce(cause, '') from github_read_attempts order by read`)
 	if err != nil {
 		t.Fatalf("%s read github_read_attempts: %v", s.Role, err)

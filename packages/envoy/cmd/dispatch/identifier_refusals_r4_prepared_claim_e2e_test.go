@@ -991,15 +991,7 @@ func TestPreparedClaimAnswersReachTheListWithTheirKeys(t *testing.T) {
 		t.Errorf("%s: the unkeyed route's answer must get no keyed Vary rule", plain)
 	}
 
-	unsent := func(obs *r4Observation) *r4Observation {
-		out := r4PreparedNewObservation(obs.Role)
-		for name, answer := range obs.Answers {
-			answer.Sent = nil
-			out.Answers[name] = answer
-		}
-		return out
-	}
-	bare := listCase(r4PreparedClaimListCase(b), unsent(w), unsent(b))
+	bare := listCase(r4PreparedClaimListCase(b), r4PreparedWithoutSent(w), r4PreparedWithoutSent(b))
 	stateless := listCase(r4ComparisonConfig{}, w, b)
 	for name := range prefers {
 		if vary, _ := wb4b(t, bare, name); vary {

@@ -787,8 +787,11 @@ func wtobFxTestWB11b(t *testing.T) {
 		notSubscribed := `{"code":"SUBSCRIBER_NOT_FOUND","error":"session is not subscribed"}` + "\n"
 		wtobFxExpect(t, "a 404 removal's interest read and no event", true, wtobFxEffects(compareWToB, removal(http.StatusNotFound, notSubscribed).build(), wtobWB11bAnswer))
 		another := removal(http.StatusNotFound, notSubscribed)
-		another.proved = "sess-b"
-		wtobFxExpect(t, "a removal of a session the credential did not prove", false, wtobFxEffects(compareWToB, another.build(), wtobWB11bAnswer))
+		another.body = `{"actor":{"kind":"session","id":"sess-b"}}`
+		wtobFxExpect(t, "a removal of a session other than the one the body's actor names", false, wtobFxEffects(compareWToB, another.build(), wtobWB11bAnswer))
+		minted := removal(http.StatusNotFound, notSubscribed)
+		minted.proved = "sess-minted"
+		wtobFxExpect(t, "an own removal by an agent token the harness minted for another session", true, wtobFxEffects(compareWToB, minted.build(), wtobWB11bAnswer))
 		twoReads := removal(http.StatusNotFound, notSubscribed)
 		twoReads.bCalls = map[string][]map[string]any{"nats": {}, "listener": {twoReads.bCalls["listener"][0], twoReads.bCalls["listener"][0]}}
 		twoReads.bProbes = map[string]int64{"nats_stream_head": 0, "listener_requests": 2}
@@ -1432,6 +1435,20 @@ func wtobFxTestWB19(t *testing.T) {
 	}
 	wtobFxExpect(t, "a text tree keyed by version 8 on W and 10 on B", true, wtobFxEffects(compareWToB, trees("t"), wtobWB19Answer))
 	wtobFxExpect(t, "a text tree whose content differs beyond its version", false, wtobFxEffects(compareWToB, trees("u"), wtobWB19Answer))
+	// Two trees alike but for their bytes, which nothing orders, pair only by their key across the
+	// version, as each side's own rows of one render do.
+	sum := func(b byte) string { return `\x` + strings.Repeat(fmt.Sprintf("%02x", b), 32) }
+	stored := func(v int64, digest byte, created time.Time) r4TableRow {
+		return wtobFxRow(fmt.Sprintf("sum=%s,mode=0,version=%d", sum(digest), v), "added", nil, map[string]any{
+			"sum": sum(digest), "mode": wtobFxNum(0), "version": wtobFxNum(v), "tree": sum(digest + 1), "created_at": created.Format(time.RFC3339Nano)})
+	}
+	created := func(wAt, bAt time.Time) identifierWToBCase {
+		return build(map[string][]r4TableRow{"text_trees": {stored(8, 0xa0, wAt), stored(8, 0xb0, wAt)}}, map[string][]r4TableRow{"text_trees": {stored(10, 0xa0, bAt), stored(10, 0xb0, bAt)}})
+	}
+	wIn, bIn := wtobFxLWin.Start.Add(time.Second), wtobFxRWin.Start.Add(time.Second)
+	wtobFxExpect(t, "text trees paired by key, each created inside its side's window", true, wtobFxEffects(compareWToB, created(wIn, bIn), wtobWB19Answer))
+	wtobFxExpect(t, "a W tree created before W's window", false, wtobFxEffects(compareWToB, created(wtobFxLWin.Start.Add(-time.Hour), bIn), wtobWB19Answer))
+	wtobFxExpect(t, "a B tree created after B's window", false, wtobFxEffects(compareWToB, created(wIn, wtobFxRWin.End.Add(time.Second)), wtobWB19Answer))
 }
 
 func wtobFxTestWB20(t *testing.T) {
@@ -1502,4 +1519,17 @@ func wtobFxTestWB21(t *testing.T) {
 	warn := wtobFxLogLine("WARN", wtobFxSweepText, "status", "200", "path", "/app/hook/deliveries")
 	wtobFxExpect(t, "the sweep line at WARN", false, wtobFxR4(compareWToB, build([]r4LogEntry{read, warn, read}, wtobFxExpiryTextB), wtobWB21Observation))
 	wtobFxExpect(t, "another reworded line", false, wtobFxR4(compareWToB, build([]r4LogEntry{read, sweep, read}, "dispatch outbox: an expiry notice names nothing; it is passed over"), wtobWB21Observation))
+	failed := wtobFxLogLine("WARN", "webhook redelivery sweep failed", "error", "status 503")
+	withFailure := func(bFailure r4LogEntry) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB,
+			W: r4Observation{Logs: map[string][]r4LogEntry{"cut-clean|loop-log": {read, failed}}},
+			B: r4Observation{Logs: map[string][]r4LogEntry{"cut-clean|loop-log": {read, sweep, bFailure}}}}
+	}
+	wtobFxExpect(t, "the sweep line before a failure line W logs too", true, wtobFxR4(compareWToB, withFailure(failed), wtobWB21Observation))
+	counted := withFailure(wtobFxLogLine("WARN", "webhook redelivery sweep failed", "error", "status 503", "listing_requests", "1"))
+	var rules identifierWToBRules
+	if err := wtobWB21Observation(&counted, &rules); err != nil || len(rules.TakeOuts) != 1 || !slices.Equal(rules.TakeOuts[0].Lines, []int{1}) {
+		t.Errorf("a failure line with an added attribute must leave the sweep line taken out: err=%v take-outs=%+v", err, rules.TakeOuts)
+	}
+	wtobFxExpect(t, "a failure line with an attribute W's lacks stays a difference", false, wtobFxR4(compareWToB, counted, wtobWB21Observation))
 }
