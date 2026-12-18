@@ -1258,13 +1258,16 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				// A count alone would not do: a late answer to the client's connect-time read of the
 				// stream's subjects can reach its response subscription in the same window.
 				replyAt := testwait.Receive(t, "the relay to write the request's reply to the client", relay.replied)
-				if reconnects := conn.Stats().Reconnects; reconnects != before {
-					t.Fatalf("control: the connection reconnected %d times before the relay wrote the reply, so the relay's count of one link is not the connection's", reconnects-before)
-				}
 				testwait.Until(t, "the request connection to take the reply (the last read is the messages it took)", func() (uint64, bool) {
 					in := conn.Stats().InMsgs
 					return in, in >= replyAt
 				})
+				// nats.go counts a reconnect once the new link's socket is up, before it reads a
+				// message on it, so none counted now means every message the connection took came
+				// over the one link the relay counted.
+				if reconnects := conn.Stats().Reconnects; reconnects != 0 {
+					t.Fatalf("control: the connection reconnected %d times before it took the reply, so the relay's count of one link is not the connection's", reconnects)
+				}
 			}
 			relay.refuse.Store(row.refuse)
 			if row.close {
