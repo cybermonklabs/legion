@@ -1190,6 +1190,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	forcedStart(t, "fr629")
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
@@ -1276,7 +1277,10 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	relay := bus.DeliverSubject("live")
 	for _, s := range servers {
 		errs := make(chan error, 16)
-		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			forcedHoldOnce("fr629", "the client's first asynchronous error", 10*time.Second)
+			errs <- err
+		}))
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "a client with no credential is the session user")
 		_, err = conn.SubscribeSync(relay)
