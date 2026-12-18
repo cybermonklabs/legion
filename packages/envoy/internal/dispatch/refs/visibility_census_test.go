@@ -86,12 +86,14 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
-	// (WithResultNodes), so the result loader sends the statement the census holds to the
-	// registry; a read that has not opted in sends none for a result.
+	// The document BlockLinks reads and the issue the Referenced by reads list are written before
+	// any read runs: the reads share the seeded database, and none of them writes to it. Every
+	// read runs opted in to result nodes (WithResultNodes), so the result loader sends the
+	// statement the census holds to the registry; a read that has not opted in sends none for a
+	// result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	listed := seedReferencedByLinks(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, listed)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -440,9 +442,10 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // queryer that records their statements (graphReadFamily.record), so the test reads what
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
-// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
-// No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
+// listed the issue seedReferencedByLinks wrote. No read writes, so the families share the
+// database.
+func graphReads(ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -662,6 +665,54 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 	})
+	// The paged Referenced by list reads an issue's candidate links with no predicate and checks
+	// each through Edges' own statement restricted to it, which binds them, and reads the stored
+	// excerpts of the documents its rows name: with no link into the issue it checks none, so the
+	// issue the census lists is one its own comment and a document's own mention cite, the
+	// document's stored excerpt calling a footnote, which the footnote read checks. The new page's
+	// list leaves the issue's own comment out.
+	family("ReferencedBy list", func(recorder *recordingQueryer, record recordCall) {
+		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
+		var document string
+		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
+			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: model.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			record("ReferencedByRows", "ReferencedByRows of "+listed+" on the "+string(surface), func() error {
+				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
+				if err == nil && len(page.Edges) != rows {
+					err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
+				}
+				for _, edge := range page.Edges {
+					if edge.Node.Kind == "artifact" {
+						document = edge.Node.ID
+					}
+				}
+				return err
+			})
+			record("ReferencedByCount", "ReferencedByCount of "+listed+" on the "+string(surface), func() error {
+				_, err := ReferencedByCount(ctx, recorder, who, query)
+				return err
+			})
+		}
+		record("ReferencedByFootnoteDocuments", "ReferencedByFootnoteDocuments of "+listed, func() error {
+			documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, 16)
+			if err == nil && len(documents) != 1 {
+				err = fmt.Errorf("the read names %d footnote documents, want the seed's one", len(documents))
+			}
+			return err
+		})
+		record("StoredExcerptsOf", "StoredExcerptsOf the document citing "+listed, func() error {
+			stored, err := StoredExcerptsOf(ctx, recorder, who, "issue", listed, []string{document})
+			if err == nil && len(stored) != 1 {
+				err = fmt.Errorf("the read answers %d stored excerpts, want the document's one", len(stored))
+			}
+			return err
+		})
+		record("SetDocumentMentionExcerpts", "SetDocumentMentionExcerpts of the document citing "+listed, func() error {
+			return SetDocumentMentionExcerpts(ctx, recorder, who, Query{Direction: "in", Kind: "issue", ID: listed}, []Edge{
+				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
+			})
+		})
+	})
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
@@ -734,6 +785,31 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
+}
+
+// seedReferencedByLinks writes an issue that its own comment and a document's own mention cite,
+// the mention's stored excerpt naming a block and calling a footnote, and answers the issue's key.
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the referenced by seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "LIST")
+	createReferenceIssue(t, tx, "LIST-1", "LIST")
+	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
+	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
+	`, document); err != nil {
+		t.Fatalf("cite LIST-1 from the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the referenced by seed: %v", err)
+	}
+	return "LIST-1"
 }
 
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs

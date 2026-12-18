@@ -89,6 +89,77 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	}
 }
 
+// The excerpts stored on two documents' mentions of CORE-1 are read for the documents a caller
+// names and no other (StoredExcerptsOf), and no documents reads nothing and sends no statement.
+// SetDocumentMentionExcerpts replaces the excerpt of each document's own mention among the edges
+// it is given with its stored one, with no source, reading only those documents; an edge that is
+// no document's mention keeps its excerpt, and edges that hold no document's mention send no
+// statement. StoredExcerpts still reads every document's.
+func TestStoredExcerptsOfReadsOnlyTheDocumentsItIsGiven(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createReferenceProject(t, tx, "CORE")
+	excerpts := map[string]model.GraphExcerpt{}
+	var documents []string
+	for _, slug := range []string{"first", "second"} {
+		document, _ := createReferenceArtifact(t, tx, "", "CORE", slug)
+		if _, err := tx.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+			values ('artifact', $1, 'issue', 'CORE-1', 'b1', $2, 1)`, document, "The "+slug+" cites dispatch://CORE-1."); err != nil {
+			t.Fatalf("cite CORE-1 from %s: %v", slug, err)
+		}
+		excerpts[document] = model.GraphExcerpt{BlockID: "b1", Text: "The " + slug + " cites dispatch://CORE-1."}
+		documents = append(documents, document)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, second := documents[0], documents[1]
+
+	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || len(stored) != 2 {
+		t.Fatalf("StoredExcerpts = %#v, %v; want both documents'", stored, err)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{first}); err != nil || len(stored) != 1 || stored[first] != excerpts[first] {
+		t.Fatalf("StoredExcerptsOf the first = %#v, %v; want its excerpt alone", stored, err)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{referencedByMissingUUID}); err != nil || len(stored) != 0 {
+		t.Fatalf("StoredExcerptsOf a document that cites nothing = %#v, %v; want none", stored, err)
+	}
+	recorder := &recordingQueryer{inner: database.Pool}
+	if stored, err := StoredExcerptsOf(ctx, recorder, model.Actor{}, "issue", "CORE-1", nil); err != nil || len(stored) != 0 || len(recorder.statements) != 0 {
+		t.Fatalf("StoredExcerptsOf no documents = %#v, %v after %d statements; want none, and no statement", stored, err, len(recorder.statements))
+	}
+
+	named := model.GraphExcerpt{Text: "second"}
+	edges := []Edge{
+		{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: second}}},
+		{GraphEdge: model.GraphEdge{Kind: "attached_to", Node: model.GraphNode{Kind: "artifact", ID: first}, Excerpt: &named}},
+	}
+	edges[0].ReplaceExcerpt(&named, ExcerptSource{Head: "second"})
+	recorder = &recordingQueryer{inner: database.Pool}
+	if err := SetDocumentMentionExcerpts(ctx, recorder, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1"}, edges); err != nil {
+		t.Fatalf("set the document mention excerpts: %v", err)
+	}
+	if edges[0].Excerpt == nil || *edges[0].Excerpt != excerpts[second] || edges[0].Source() != (ExcerptSource{}) {
+		t.Errorf("the second document's mention carries %#v from %#v; want its stored excerpt %#v from no source", edges[0].Excerpt, edges[0].Source(), excerpts[second])
+	}
+	if edges[1].Excerpt != &named {
+		t.Errorf("the first document's attachment carries %#v; want its own excerpt", edges[1].Excerpt)
+	}
+	if len(recorder.statements) != 1 {
+		t.Errorf("SetDocumentMentionExcerpts sent %d statements; want the one read of the second document's excerpt", len(recorder.statements))
+	}
+	recorder = &recordingQueryer{inner: database.Pool}
+	if err := SetDocumentMentionExcerpts(ctx, recorder, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1"}, edges[1:]); err != nil || len(recorder.statements) != 0 {
+		t.Errorf("SetDocumentMentionExcerpts of no document's mention: %v after %d statements; want no statement", err, len(recorder.statements))
+	}
+}
+
 // owedDocument commits a document at version 1 whose one mention, of CORE-1, is owed an excerpt.
 func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	t.Helper()
