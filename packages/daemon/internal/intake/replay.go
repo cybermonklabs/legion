@@ -197,9 +197,10 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 // close the record inside the fact's own transaction (withReplayClose: ApplyFact's, or
 // recordDuplicate's for a Dispatch fact recorded already, which is not read back); a message the
 // handling acknowledges with no transaction, one that decodes to no fact, and a Dispatch fact whose
-// event Dispatch does not store close it in a statement of its own (closeAlone). A hand-off the
-// answer loop's consumer gave up goes to the loop instead (replayHandoff). A failure, a read-back
-// that failed among them, keeps its error (failed).
+// event Dispatch does not store close it in a statement of its own (closeAlone). A Dispatch fact of
+// an issue admission holds a newer row of fails with ReplayHeldError and stays open, for a replay
+// after the release (Records.Held). A hand-off the answer loop's consumer gave up goes to the loop
+// instead (replayHandoff). A failure, a read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	if given.Consumer == g.handoffs {
