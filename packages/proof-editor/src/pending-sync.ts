@@ -1129,13 +1129,9 @@ export function startPendingSync({
         switch (readVarUint(decoder)) {
           case messageYjsSyncStep2:
             // A SyncStep2 is acknowledged as covering every row recorded so far, so only its
-            // bounds are checked; its content is never copied. A read-only socket's covers no row:
-            // the server drops what such a socket sends, and can still answer its SyncStep2 1
-            // once the room holds nothing unstored, while a restored row whose Update it answered
-            // 0 is stored nowhere (the Go row "a read-only socket receives the 0 for its Update
-            // before the 1 for its SyncStep2" in envoy's docs/receipt_test.go).
+            // bounds are checked; its content is never copied.
             readField(decoder);
-            sent.push({ kind: "step2", through: readOnly ? 0 : nextOrdinal });
+            sent.push({ kind: "step2", through: nextOrdinal });
             break;
           case messageYjsUpdate:
             sent.push({ kind: "update", update: readField(decoder) });
@@ -1206,6 +1202,16 @@ export function startPendingSync({
             ? restoredRows.find((row) => equals(row.sent, entry.update))
             : undefined;
         await Promise.all(recorded.map((record) => record.written));
+        return;
+      }
+      // A read-only socket's SyncStep2 is no receipt: the server drops what such a socket sends,
+      // and can still answer its SyncStep2 1 once the room holds nothing unstored, while a
+      // restored row whose Update it answered 0 is stored nowhere (the Go row "a read-only socket
+      // receives the 0 for its Update before the 1 for its SyncStep2" in envoy's
+      // docs/receipt_test.go). The socket's admission is read as its answer arrives: the server
+      // answers a frame only once it has admitted the socket, while the page can write its
+      // SyncStep2 before that admission reaches it.
+      if (entry.kind === "step2" && readOnly) {
         return;
       }
       try {

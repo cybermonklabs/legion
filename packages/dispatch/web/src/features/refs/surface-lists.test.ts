@@ -2255,6 +2255,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
+    file: `${FEATURES}/doc/UnsavedInput.tsx`,
+    holds:
+      "input of the person's that the page holds and no store took, which Dispatch never stored: drawn as the characters typed, so Copy text gives back what is shown",
+    written: "text",
+  },
+  {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
@@ -2273,6 +2279,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
     holds: "the server's own words for why it refused a snooze",
     written: "first.reason",
+  },
+  {
+    file: `${FEATURES}/kept-edits/KeptEdits.tsx`,
+    holds: "the panel's own sentence for what a kept entry's edits change (`entryChanges`)",
+    written: "entryChanges(entry.summary)",
   },
   {
     file: `${FEATURES}/issue-page/IssueActionsMenu.tsx`,
