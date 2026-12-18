@@ -177,11 +177,10 @@ func (w *anchorCommandWorld) run(t *testing.T) string {
 }
 
 // peerEdit makes change in a browser peer's copy of the document and sends it to the room, which
-// is how a document comes to hold what no server write would leave: two blocks under one id. The
-// peer stays connected until the test ends, as an open editor does, and the edit is waited for
-// until the store holds an update of the document past the head it stood at before the edit: the
-// seed already left the document owing a settlement, so a pending settlement row says nothing of
-// this edit, and the command reads the store, not this service's room.
+// is how a document comes to hold what no server write would leave: two blocks under one id. Once
+// the room's text shows the edit, the peer leaves and the service is quiesced: Quiesce closes the
+// room, which stores the update, with every settle timer stopped, so the repeat reaches the
+// database unrepaired and the command, which reads the document from there, meets it.
 func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pmdoc.Node) error) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(w.documents.ServeHTTP))
@@ -192,18 +191,12 @@ func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pm
 			"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion()),
 		http.Header{"X-Dispatch-User": []string{"alice"}}, w.artifactID, document)
 	t.Cleanup(peer.Close)
+	if _, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate the peer: %v", err)
+	}
 	if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 		t.Fatalf("the peer's copy of the document: %v", err)
 	}
-	stored := func() int64 {
-		var head int64
-		if err := w.database.Pool.QueryRow(context.Background(),
-			`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, w.artifactID).Scan(&head); err != nil {
-			t.Fatalf("read the document's stored head: %v", err)
-		}
-		return head
-	}
-	before := stored()
 	fragment := document.GetXmlFragment("prosemirror")
 	var changeErr error
 	if _, err := peer.Send(func(txn *crdt.Transaction) {
@@ -219,11 +212,17 @@ func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pm
 	}); err != nil || changeErr != nil {
 		t.Fatalf("the peer's edit: %v %v", err, changeErr)
 	}
-	testwait.UntilPolling(t, 20*time.Millisecond,
-		"the store to hold the peer's update (the document's stored head)", func() (int64, bool) {
-			head := stored()
-			return head, head > before
-		})
+	testwait.UntilPolling(t, 20*time.Millisecond, "the room's text to show the peer's edit", func() (string, bool) {
+		markdown, err := w.documents.Text(context.Background(), w.artifactID)
+		if err != nil {
+			t.Fatalf("read the room's text: %v", err)
+		}
+		return markdown, markdown != text
+	})
+	peer.Close()
+	if err := w.documents.Quiesce(context.Background()); err != nil {
+		t.Fatalf("quiesce the document service: %v", err)
+	}
 }
 
 // peerMarkdown is the markdown a peer's copy of the document renders.
