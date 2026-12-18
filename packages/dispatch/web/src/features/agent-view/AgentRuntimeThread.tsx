@@ -813,7 +813,7 @@ export function AgentRuntimeThread({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <AgentThread
+      <AgentThread key={front ? "front" : "behind"}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
