@@ -274,7 +274,7 @@ test("an ask that took its thread's answer while the feed held an event this bui
     client.getQueryCache().build(client, target);
     const targets = unknownEventTargets({ issue_key: "CORE-1", type: "dispatch.unread_kind" });
     hearRefresh(client, targets);
-    expect<AskBody>(await client.fetchQuery(target)).toEqual(beforeTheEvent);
+    expect<AskBody | undefined>(await client.fetchQuery(target)).toEqual(beforeTheEvent);
     refreshQueries(client, targets, { heard: true });
     expect(client.getQueryState(target.queryKey)?.isInvalidated).toBe(true);
   } finally {
