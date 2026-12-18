@@ -161,8 +161,9 @@ const insertFileVersion = `
 // filled by the boot fill, and a version written or deleted on an artifact with versions and no
 // row. It holds the count to count(*) where two first writes of one artifact race, in each order
 // their transactions can end in, where the boot fill races a write's first row both ways round,
-// where the boot fill races the removal of an artifact of its batch both ways round, and where a
-// delete meets another writer's first row that is not committed yet; and the removal of an
+// where the boot fill races the removal of an artifact of its batch both ways round, where a
+// write of two artifacts, the later id first, closes a cycle of waits with the boot fill, and
+// where a delete meets another writer's first row that is not committed yet; and the removal of an
 // artifact to leaving no row. At each stop of the deploy between the count's two migrations
 // (20261203071000 and 20261203071001), it writes documents and versions and holds every
 // artifact's count to no row or count(*), and after the boot fill every artifact's row to
@@ -621,6 +622,55 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			assertNoWrongVersionCount(t, ctx, s, race.name)
 		})
 	}
+
+	// The boot fill meets a write of two files with no row that writes the later id first, as the
+	// decisions step's conversion writes two documents in one transaction: the write inserts
+	// version 2 of the later file, its trigger holding that file's row; the fill's insert stores
+	// the earlier file's row and waits on the later one's; the write then inserts version 2 of
+	// the earlier file, and its trigger waits on the fill's row. Each waits on the other, and
+	// Postgres ends the fill's statement, whose wait began first, once deadlock_timeout has
+	// passed: the write's insert then goes on. The fill runs the batch again, waits on the
+	// write's rows, and does nothing for them once the write commits, and both rows equal their
+	// count(*).
+	//
+	// Negative control: FillVersionCounts with no retry of a batch ended by a deadlock fails with
+	// "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: deadlock detected
+	// (SQLSTATE 40P01)".
+	t.Run("the fill deadlocked by a write of two files, the later id first, runs its batch again", func(t *testing.T) {
+		earlier := fileWithNoRow(t, "fill-cycle-one", 1)
+		later := fileWithNoRow(t, "fill-cycle-two", 1)
+		if later < earlier {
+			earlier, later = later, earlier
+		}
+		writer, _ := beginTitlesWrite(t, s, "the write of two files")
+		if _, err := writer.Exec(ctx, insertFileVersion, later, 2); err != nil {
+			t.Fatalf("the write's version 2 of the later file: %v", err)
+		}
+		filled := startFill(t, "the write's row of the later file")
+		// Not startBehind: once deadlock_timeout passes, the insert's wait ends with the fill's,
+		// and a poll that came later would read it as an insert that never waited.
+		insertCtx, cancel := context.WithCancel(testwait.Context(t))
+		var wg sync.WaitGroup
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+		inserted := make(chan error, 1)
+		wg.Go(func() {
+			_, err := writer.Exec(insertCtx, insertFileVersion, earlier, 2)
+			inserted <- err
+		})
+		if err := testwait.Receive(t, "the write's version 2 of the earlier file", inserted); err != nil {
+			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill's statement, whose wait began first, ended in its place", err)
+		}
+		endWrite(t, writer, "the write of two files", true)
+		if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
+			t.Fatalf("FillVersionCounts: %v", err)
+		}
+		requireVersionCountEqualsLive(t, ctx, s.Pool, earlier, "the earlier file of the cycle", 2)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, later, "the later file of the cycle", 2)
+		assertNoWrongVersionCount(t, ctx, s, "after the fill's batch ran again")
+	})
 
 	// A write's first insert meets the boot fill's row that is not committed yet: the fill's own
 	// statement, in a transaction held open, stores 2 for a file with 2 versions and no row; the
