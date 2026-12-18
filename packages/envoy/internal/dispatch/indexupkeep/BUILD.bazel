@@ -19,6 +19,7 @@ go_library(
         "record.go",
         "statement.go",
         "upkeep.go",
+        "wants.go",
         "warnings.go",
         "worker.go",
     ],
@@ -40,6 +41,7 @@ go_library(
 go_test(
     name = "indexupkeep_test",
     srcs = [
+        "catalog_test.go",
         "config_test.go",
         "cycle_test.go",
         "decide_test.go",
