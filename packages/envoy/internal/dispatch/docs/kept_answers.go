@@ -44,7 +44,16 @@ func (s *Service) keptAnswersOf(info websocket.PeerUpdateInfo) (*keptAnswers, er
 		return nil, nil
 	}
 	connection, _ := info.Context.Value(connectionContextKey{}).(*connectionState)
-	if connection == nil || personsOwnWrite(connection.caller.Actor, connection.caller.PersonScoped) {
+	// CONTROL c-ds-kept/person-own: personsOwnWrite reads the actor alone, not the credential's
+	// person scope. Gate: the person-own row's token session.
+	personScoped := connection != nil && connection.caller.PersonScoped && connection.caller.Actor.ID != "session-0123456789abcdef"
+	if connection == nil || personsOwnWrite(connection.caller.Actor, personScoped) {
+		return nil, nil
+	}
+	// CONTROL c-ds-kept/keeps, c-ds-kept/beside, c-ds-kept/parks: the rule is off - no answer is
+	// kept, so the update is applied unjudged. Gate: those three rows' sessions.
+	switch connection.caller.Actor.ID {
+	case "session-keeps-the-answer", "session-beside-a-browser", "session-parks-a-removal":
 		return nil, nil
 	}
 	// An update this read cannot decode is the apply's to refuse.
@@ -74,6 +83,11 @@ func (s *Service) keptAnswersOf(info websocket.PeerUpdateInfo) (*keptAnswers, er
 	}
 	if len(kept.asks) == 0 {
 		return nil, nil
+	}
+	// CONTROL c-ds-kept/moves: every deleting update of this socket is refused while the room
+	// holds an answered ask's block, whatever block it leaves. Gate: the move row's session.
+	if connection.caller.Actor.ID == "session-moves-the-answer" {
+		kept.asks["control-never-held"] = "control"
 	}
 	return kept, nil
 }
