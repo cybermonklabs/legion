@@ -422,13 +422,14 @@ retains the collected evidence, including an unsuccessful check.
 - `github-groups` changes a separately named scratch repository to test merge-group behavior.
   It refuses the production repository. Never use this check as a read-only production query.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
-  one plain pull request and a native stack: `merge-bot` from App 5341240 on the plain pull
-  request's head and its squash merge, then `merge-bot` on every layer's head and one squash
-  `merge-async` call on the top layer, each post after a read of `main`. It also needs GitHub to
-  refuse four negative cases on their own stacks: no merge method, a lower layer without
-  `merge-bot`, the `merge_queue` action, and a top head moved after its test. It refuses the
-  production repository, and any `--repo` that GitHub answers under another name. Never use this
-  check as a read-only production query.
+  one plain pull request and a native stack: the reviewer App `legion-reviewer` approves each pull
+  request at its tested head, then `merge-bot` from App 5341240 goes on the plain pull request's
+  head before its squash merge, then on every layer's head before one squash `merge-async` call on
+  the top layer, each post after a read of `main`. It reads the two Apps' tokens from `GH_TOKEN` and
+  `GH_REVIEW_TOKEN`, never from a flag. It also needs GitHub to refuse four negative cases on their
+  own stacks: no merge method, a lower layer without `merge-bot`, the `merge_queue` action, and a top
+  head moved after its test. It refuses the production repository, and any `--repo` that GitHub
+  answers under another name. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
