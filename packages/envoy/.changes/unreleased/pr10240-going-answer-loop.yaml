@@ -7,3 +7,6 @@ body: |-
   model call waiting on its reply, beside `ANSWER_DID_NOT_ARRIVE`, where one does. The window stays
   30 seconds. A run makes at most four model calls, a structured request the service refused with a
   400 among them. The fault logs name the model service's status, and no longer its own error text.
+time: 2026-12-18T07:28:50Z
+custom:
+    Issue: pr10240
