@@ -151,12 +151,8 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
 		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
-		// (waiting_on me), or there are no entries, no other person's ask is read; and a statement
-		// that counts reads no ask's newest reply, which only an entry's moment takes.
-		at, lastReply, mine := `coalesce(lr.created_at, a.created_at)`, inboxsql.LastReplyJoin, ``
-		if st.counting {
-			at, lastReply = `null::timestamptz`, ``
-		}
+		// (waiting_on me), or there are no entries, no other person's ask is read.
+		mine := ``
 		if st.counting || waiting == r.Reader {
 			mine = `
 		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
@@ -164,10 +160,10 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		ctes = `
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
-		       ` + askType + ` as type, ` + at + ` as at,
+		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
 		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
-		from asks a` + inboxsql.AskedOfPersonJoins + lastReply + snoozeJoin + `
+		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + listed + mine + `
 	),
 	waiting_asks as materialized (
