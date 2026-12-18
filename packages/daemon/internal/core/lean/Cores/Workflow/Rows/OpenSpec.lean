@@ -307,7 +307,7 @@ by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (enter st t mb c reason ended) := by
   have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensIn_forget _ _ h)
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p

@@ -46,6 +46,30 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (hm : start
   rw [awaitAgent_ids s at_ start hm h.1.1]
   exact h.2.2
 
+/-- A change that clears only the waits of tasks that wait for their agent at no step of their line, keeps the
+occupants, the agents known and the architect, and owes no task that was not owed, is calm: a cleared task stands at no
+step, so it reserves no agent. -/
+theorem calm_of_cleared {X Y : State} (ht : TasksCleared X.tasks Y.tasks)
+    (hk : Y.runningAgentsKnown = X.runningAgentsKnown) (ha : Y.ownArchitect = X.ownArchitect)
+    (hr : Y.runningAgents = X.runningAgents) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) : StartAgentStep.Calm X Y := by
+  refine ⟨hk, ha, hr, ht.ids, fun u hu hl hres => ?_⟩
+  obtain ⟨a, haX, hc⟩ := ht.mem hu
+  rcases hc with rfl | ⟨-, -, hs, rfl⟩
+  · obtain ⟨h1, h2, h3⟩ := hl
+    refine ⟨u, haX, rfl, rfl, rfl, rfl, h1, h2, ?_⟩
+    rcases h3 with h3 | ⟨o, hoY, h4⟩
+    · exact Or.inl h3
+    · exact Or.inr ⟨o, ho o hoY, h4⟩
+  · exact absurd (hs.symm.trans hres.2.1) (by decide)
+
+/-- The boot's adoption of the legacy waits keeps the per-agent invariant: it writes no running agent, owes no task
+(`adopt_frame`), and clears only waits of tasks at no step of their line, so the change is calm. -/
+theorem adopt_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (adoptLegacyAgentWaits s at_).1 := by
+  obtain ⟨ts, ow, ws, L, hs, hsub, htc⟩ := adopt_frame s at_
+  refine calm_keeps (calm_of_cleared ?_ ?_ ?_ ?_ ?_) h <;> rw [hs]
+  · exact htc
+  · exact hsub
+
 /-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off left out. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s)
     (hm : e.kind = EventAwaitAgent → e.agentStart.phase ≠ Merging) : AgentInv (step s e).1 := by
@@ -74,6 +98,9 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s)
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventAdoptLegacyAgentWaits) = true
+  · rw [if_pos h9]; exact adopt_keeps s e.«at» h
+  rw [if_neg h9]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

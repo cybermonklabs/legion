@@ -308,7 +308,7 @@ theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Steppi
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
   have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensSince_forget _ _ h)
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p

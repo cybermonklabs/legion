@@ -65,7 +65,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
         rw [putTask_getD_same (by simpa [forgetRunningAgent_tasks] using hkl)]
         exact ⟨rfl, Or.inr rfl, Or.inl rfl⟩
     · rw [forgetRunningAgent_tasks, hget]; exact Entered.refl t
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p

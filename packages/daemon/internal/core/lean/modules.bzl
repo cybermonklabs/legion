@@ -459,6 +459,7 @@ MODULES = {
     ],
     "Cores.Tree.State": [],
     "Cores.Workflow": [
+        "Cores.Workflow.AdoptLoop",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -499,6 +500,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.LegacyWaitSkipped",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -551,6 +553,8 @@ MODULES = {
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.LackingRules",
+        "Cores.Workflow.LegacyWaits",
+        "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedRejectionRules",
@@ -596,6 +600,10 @@ MODULES = {
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
+    "Cores.Workflow.AdoptLoop": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.ProofsAttest",
+    ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
     ],
@@ -611,6 +619,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.C5": [
+        "Cores.Workflow.AdoptLoop",
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
@@ -758,6 +767,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.LegacyWaitSkipped": [
+        "Cores.Workflow.LegacyWaitsTable",
     ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
@@ -935,6 +947,12 @@ MODULES = {
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.LegacyWaits": [
+        "Cores.Workflow.AwaitAgentRepeat",
+    ],
+    "Cores.Workflow.LegacyWaitsTable": [
+        "Cores.Workflow.LegacyWaits",
     ],
     "Cores.Workflow.Link": [
         "Cores.Workflow.Codec",

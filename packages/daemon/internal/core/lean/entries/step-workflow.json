@@ -3,7 +3,10 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -70,7 +73,9 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/leancopy/..."],
+    "packages": [
+      "./internal/core/workflow/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -5376,6 +5381,81 @@
       "name": "Workflow.Faults.OnMainOutside.facts",
       "module": "Cores.Workflow.Faults.OnMainOutside",
       "test": "TestLean_Faults_OnMainOutside_facts"
+    },
+    {
+      "name": "Workflow.adopt_foldl",
+      "module": "Cores.Workflow.AdoptLoop",
+      "test": "TestLean_adopt_foldl"
+    },
+    {
+      "name": "Workflow.adopt_frame",
+      "module": "Cores.Workflow.AdoptLoop",
+      "test": "TestLean_adopt_frame"
+    },
+    {
+      "name": "Workflow.LegacyWaits.adopt_backs",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_adopt_backs"
+    },
+    {
+      "name": "Workflow.LegacyWaits.adopt_clears",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_adopt_clears"
+    },
+    {
+      "name": "Workflow.LegacyWaits.adopt_frame_rules",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_adopt_frame_rules"
+    },
+    {
+      "name": "Workflow.LegacyWaits.adopt_again_changes_nothing",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_adopt_again_changes_nothing"
+    },
+    {
+      "name": "Workflow.LegacyWaits.adopt_released",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_adopt_released"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.free_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_free_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.busy_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_busy_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.two_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_two_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.held_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_held_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.retro_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_retro_case"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
+      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
+      "test": "TestLean_Faults_LegacyWaitSkipped_copy_backs"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitSkipped.skip_never_releases",
+      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
+      "test": "TestLean_Faults_LegacyWaitSkipped_skip_never_releases"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitSkipped.facts",
+      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
+      "test": "TestLean_Faults_LegacyWaitSkipped_facts"
     }
   ],
   "faults": [
@@ -7075,6 +7155,26 @@
       "test": "TestLean_Faults_OnMainOutside_refutes",
       "valid": "Workflow.Faults.OnMainOutside.controls",
       "valid_test": "TestLean_Faults_OnMainOutside_controls"
+    },
+    {
+      "id": "legacy-agent-wait-skipped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
+      "refutes": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitSkipped.refutes_skip",
+      "test": "TestLean_Faults_LegacyWaitSkipped_refutes_skip",
+      "valid": "Workflow.Faults.LegacyWaitSkipped.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitSkipped_controls"
+    },
+    {
+      "id": "legacy-agent-wait-held-at-no-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
+      "refutes": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitSkipped.refutes_hold_all",
+      "test": "TestLean_Faults_LegacyWaitSkipped_refutes_hold_all",
+      "valid": "Workflow.Faults.LegacyWaitSkipped.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitSkipped_controls"
     }
   ]
 }

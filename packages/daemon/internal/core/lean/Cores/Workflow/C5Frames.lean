@@ -177,11 +177,17 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
+/-- The boot's adoption of the legacy waits for an agent (`adoptLegacyAgentWaits`, LEGION 2026-12-18 03:49Z) holds the
+start of a task that runs and waits for its agent, at its place, as a busy entry holds it. It reads no held start, so
+it is exact only together with the boot's statements (`LegacyWaits.lean`), which fix the event's answer. -/
+def AdoptEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ t.wait = WaitAgent
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
+event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+whose own head's read lacks an input; and the start the boot's adoption holds. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -190,7 +196,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place)
+      InputReturnEntry s task place) ∨
+    e.kind = EventAdoptLegacyAgentWaits ∧ AdoptEntry s task place
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

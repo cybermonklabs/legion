@@ -371,7 +371,7 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   have h1 := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
     (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks] at h1
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p

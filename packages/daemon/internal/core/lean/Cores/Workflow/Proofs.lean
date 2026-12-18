@@ -5955,7 +5955,7 @@ theorem Al.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
 
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
-  ok_unfold [Workflow.enter]
+  ok_unfold [Workflow.enter, Workflow.holdForAgent]
   repeat' al_step
 
 theorem Al.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Al L st) :

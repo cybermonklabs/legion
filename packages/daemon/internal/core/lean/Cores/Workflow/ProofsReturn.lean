@@ -448,7 +448,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
     exact holdsStart_shape _ t mb c ended
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
   have hidx := EnterShape.index h
@@ -580,7 +580,7 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     (enter st t mb c reason n).s.attests = st.s.attests := by
   have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
   rw [forgetRunningAgent_attests] at h
-  unfold enter
+  unfold enter holdForAgent
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
   obtain ⟨b, st'⟩ := r

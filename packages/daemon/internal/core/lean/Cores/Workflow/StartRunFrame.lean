@@ -489,7 +489,7 @@ theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
 
 theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Rf X G st) : Rf X G (enter st t mb c reason n) := by
-  ok_unfold [Workflow.enter]
+  ok_unfold [Workflow.enter, Workflow.holdForAgent]
   repeat' rf_step
 
 theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
@@ -687,6 +687,13 @@ theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
+/-- The boot's adoption of the legacy waits writes no open run and keeps the generation (`adopt_frame`). -/
+theorem adopt_runsKept (s : State) (t : Core.Time) : RunsKept s (adoptLegacyAgentWaits s t) := by
+  obtain ⟨ts, ow, ws, L, hs, -⟩ := adopt_frame s t
+  unfold RunsKept
+  rw [hs]
+  exact ⟨List.Sublist.refl _, rfl⟩
+
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
 theorem step_runs_sublist (s : State) (e : Event) :
@@ -716,6 +723,9 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventAdoptLegacyAgentWaits) = true
+  · rw [if_pos h9]; exact adopt_runsKept s e.«at»
+  rw [if_neg h9]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/
