@@ -22,6 +22,7 @@ import {
   selectWords,
   TESTER,
   tester,
+  withKept,
 } from "./ask-card";
 import { forgetModelRequests, modelRequests, setModelRules } from "./fake-model-helpers";
 import {
@@ -209,8 +210,10 @@ async function measureRewrite(
   }: RewritePress = {}
 ): Promise<Measured> {
   if (!OWN_MODEL) {
+    // A run of instructions must answer with `kept`, and one without must not.
+    const answer = await keptRewrite(seeded.askId);
     await setModelRules([
-      rewriteRule(await keptRewrite(seeded.askId), {
+      rewriteRule(instructions === undefined ? answer : withKept(answer), {
         chunkMs: PIECE_MS,
         delayMs,
         ...(instructions === undefined ? {} : { contains: instructed(instructions) }),
