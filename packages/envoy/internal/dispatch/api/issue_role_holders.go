@@ -552,8 +552,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // the stored fold's revision under the issue's owner lock, after its read of the stored set and
 // before its first write, as writeIssue compares expected_sequence: at another revision it answers
 // 409 ROLE_HOLDERS_CHANGED and writes nothing, also where its pairs are the stored ones. So of two
-// writes that read one revision, the one that takes the lock second is refused, where a write that
-// names no revision stores the set of the one that finishes last. The
+// writes that read one revision and each change the pairs, the one that takes the lock second is
+// refused (a first write that keeps the pairs leaves the revision, and the second is stored), where
+// a write that names no revision stores the set of the one that finishes last. The
 // answer's revision is the one the write leaves: the revision it read, one more where its fold's
 // pairs differ from the stored copy of the fold it replaces (issue_role_holders, readLegacyRoleHolders),
 // since the triggers raise it then and only then.

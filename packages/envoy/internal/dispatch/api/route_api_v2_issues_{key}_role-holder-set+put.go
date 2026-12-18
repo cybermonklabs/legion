@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, "+
 			"or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 "+
 			"ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes "+
-			"at once that name one revision one is stored and the other refused. A write that names none replaces "+
+			"at once that name one revision and each change the pairs, one is stored and the other refused. A write that names none replaces "+
 			"the set whatever its revision. A write that changes the fold appends one "+
 			"issue event, issue.role_holders_changed, whose payload is the fold it "+
 			"stored and the fold it replaced, each in the order the answer names them, as the "+

@@ -28,8 +28,8 @@ import (
 type Fence struct {
 	Project string
 	Epoch   int64
-	// RaisedAt is when the raise that set the fence committed its transaction, by the database's
-	// clock, and RaisedBy the session that raised it.
+	// RaisedAt is when the raise that set the fence wrote it, holding the gate, just before its
+	// commit, by the database's clock, and RaisedBy the session that raised it.
 	RaisedAt *time.Time
 	RaisedBy *string
 }
@@ -285,10 +285,12 @@ const (
 	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	// raiseWrite writes the raised epoch, and changes nothing where the stored fence is at or
 	// above it already: the raise reads the fence under the gate first, so it writes only above it.
+	// Its time is clock_timestamp(), the time of the write under the gate; now() is the start of
+	// the raise's transaction, before its wait for the gate.
 	raiseWrite = `
-		insert into legion_fences (project_key, epoch, raised_by) values ($1, $2, $3)
+		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
 		on conflict (project_key) do update
-			set epoch = excluded.epoch, raised_at = now(), raised_by = excluded.raised_by
+			set epoch = excluded.epoch, raised_at = excluded.raised_at, raised_by = excluded.raised_by
 			where legion_fences.epoch < excluded.epoch
 		returning epoch, raised_at, raised_by`
 )

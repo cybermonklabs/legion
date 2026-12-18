@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -768,7 +769,8 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 // its step holds the gate shared, makes a raise to the next epoch wait on the gate (the raise's
 // backend waits for the gate behind the held transaction, and the raise has not answered);
 // once released, the transaction commits, and only then does the raise answer 200 at the new epoch:
-// the write's tester is stored when the raise answers. Second, the same, with the held transaction
+// the write's tester is stored when the raise answers, and the raise's raised_at, by the database's
+// clock, is after the release, since the raise writes it under the gate. Second, the same, with the held transaction
 // rolled back after its step by a fault the rig injects: while it is held, a repeat's take-over of
 // its Idempotency-Key is written as the keyed layer writes one (request_keys' attempt moved on, its
 // lease renewed), so the commit mark, which the transaction takes after the fence's step, finds the
@@ -804,8 +806,15 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 	for _, version := range fenceVersions {
 		session := "ses-committed-" + version
 		write, raise, release := held(version, session, "")
+		var released time.Time
+		if err := rig.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&released); err != nil {
+			t.Fatalf("%s: read the database's clock before the release: %v", version, err)
+		}
 		release()
-		requireFenceAnswer(t, version+": the raise once the transaction ends", testwait.Receive(t, version+": the raise", raise), fenceTestProject, epoch+1)
+		answer := requireFenceAnswer(t, version+": the raise once the transaction ends", testwait.Receive(t, version+": the raise", raise), fenceTestProject, epoch+1)
+		if answer.RaisedAt == nil || !answer.RaisedAt.After(released) {
+			t.Fatalf("%s: the raise to %d answered raised_at %v, want a time after the held transaction's release at %v: the raise's write comes after its wait for the gate", version, epoch+1, answer.RaisedAt, released)
+		}
 		if got := rig.tester(t, fenceTestProject); got != session {
 			t.Fatalf("%s: when the raise to %d answered, the tester stored was %q, want %q: the held transaction had not committed", version, epoch+1, got, session)
 		}
@@ -1740,11 +1749,12 @@ func TestAWriteWhoseBrokerTokenDidNotResolveCountsNoCheck(t *testing.T) {
 // TestARaiseBetweenTwoTransactionsKeepsTheFirst: a close of an issue whose
 // spec owes a settlement (an ask block; the settle delay is an hour, so only the close settles it),
 // sent by FENCEA's daemon at FENCEA/2, settles the spec in a transaction of its own
-// (settleIssueBeforeClose), which passes its step and commits: the block's ask opened, and the spec
-// settled at its version (its pending settlement's row gone; the settled text is the stored one, so
-// no version is added). The close is held there (afterCloseSettlement), before its own transaction
-// opens. FENCEA's fence is raised to 3; released, the close's transaction is refused at its step:
-// the close answers 409 STALE_EPOCH, the issue stays open, and what the settlement committed stays.
+// (settleIssueBeforeClose), which passes its step and commits: the block's ask opened, and a live
+// edit made before the close, which no version holds yet, saved at a new version of the spec (its
+// pending settlement's row gone). The close is held there (afterCloseSettlement), before its own
+// transaction opens. FENCEA's fence is raised to 3; released, the close's transaction is refused at
+// its step: the close answers 409 STALE_EPOCH, the issue stays open, and what the settlement
+// committed stays, the new version with the edit included.
 func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour})
@@ -1766,9 +1776,23 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 		t.Helper()
 		return countRows(t, rig.database, `select count(*) from doc_settlements_pending where artifact_id = $1`, spec)
 	}
+	const edited = "A line only the settlement saves."
+	if err := insertLiveBlocks(rig.database, rig.deps.Docs, spec, edited+"\n", model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+		t.Fatalf("edit the spec live: %v", err)
+	}
+	// savedEdit reports whether the spec's newest version holds the live edit.
+	savedEdit := func() bool {
+		t.Helper()
+		var markdown string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1`, spec).Scan(&markdown); err != nil {
+			t.Fatalf("read the spec's newest version: %v", err)
+		}
+		return strings.Contains(markdown, edited)
+	}
 	asks := asksOf()
-	if rows := owed(); rows != 1 {
-		t.Fatalf("the spec owes %d settlements before the close, want the one its create left", rows)
+	if rows, at := owed(), versionsOf(); rows != 1 || at != versions || savedEdit() {
+		t.Fatalf("before the close the spec owes %d settlements at %d versions (edit saved: %t), want one owed at %d versions with the edit unsaved", rows, at, savedEdit(), versions)
 	}
 	reached := make(chan struct{})
 	released, release := heldUntilReleased(t)
@@ -1786,9 +1810,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	}))
 	testwait.Receive(t, "the close to settle the spec", reached)
 	settledAsks := asksOf()
-	if settledAsks != asks+1 || owed() != 0 || versionsOf() != versions {
-		t.Fatalf("the close's settlement left the issue with %d asks and the spec owing %d settlements at %d versions, want %d asks, none owed, %d versions",
-			settledAsks, owed(), versionsOf(), asks+1, versions)
+	if settledAsks != asks+1 || owed() != 0 || versionsOf() != versions+1 || !savedEdit() {
+		t.Fatalf("the close's settlement left the issue with %d asks and the spec owing %d settlements at %d versions (edit saved: %t), want %d asks, none owed, %d versions, the newest holding the edit",
+			settledAsks, owed(), versionsOf(), savedEdit(), asks+1, versions+1)
 	}
 	requireFenceAnswer(t, "the raise to 3 between the settlement and the close", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
 	release()
@@ -1801,9 +1825,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	if status == "done" || closedAt != nil {
 		t.Errorf("the refused close left %s %s, closed at %v, want it open", issue.Key, status, closedAt)
 	}
-	if afterAsks, afterOwed, after := asksOf(), owed(), versionsOf(); afterAsks != settledAsks || afterOwed != 0 || after != versions {
-		t.Errorf("after the refused close the issue holds %d asks and the spec owes %d settlements at %d versions, want the settlement's %d asks, none owed, %d versions",
-			afterAsks, afterOwed, after, settledAsks, versions)
+	if afterAsks, afterOwed, after := asksOf(), owed(), versionsOf(); afterAsks != settledAsks || afterOwed != 0 || after != versions+1 || !savedEdit() {
+		t.Errorf("after the refused close the issue holds %d asks and the spec owes %d settlements at %d versions (edit saved: %t), want the settlement's %d asks, none owed, %d versions, the newest holding the edit",
+			afterAsks, afterOwed, after, savedEdit(), settledAsks, versions+1)
 	}
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }

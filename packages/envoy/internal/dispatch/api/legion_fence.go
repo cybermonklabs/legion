@@ -367,8 +367,8 @@ func (fenceEpoch) JSONSchemaBytes() ([]byte, error) {
 func (fenceEpoch) InlineJSONSchema() {}
 
 // legionFenceAnswer is what the raise and the read of a project's fence answer: the project, its
-// epoch, when the raise that set it committed and the session that raised it, with the epoch 0
-// and both others null where no raise set the fence.
+// epoch, when the raise that set it wrote it (holding the gate, just before its commit) and the
+// session that raised it, with the epoch 0 and both others null where no raise set the fence.
 type legionFenceAnswer struct {
 	Project  string     `json:"project"`
 	Epoch    int64      `json:"epoch"`

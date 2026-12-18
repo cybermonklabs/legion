@@ -8,8 +8,8 @@
 -- daemon leader raises the fence to its epoch (legion.RaiseFence).
 --
 -- legion_fences is one row for each project whose fence a raise set, and legion.RaiseFence is its
--- only writer: the epoch the fence stands at (from 1), when the raise that set it committed its
--- transaction, and the session that raised it. No row is a fence of 0. A row goes with nothing: a
+-- only writer: the epoch the fence stands at (from 1), when the raise that set it wrote it (holding
+-- the gate, just before its commit), and the session that raised it. No row is a fence of 0. A row goes with nothing: a
 -- project keeps its fence as long as it exists.
 --
 -- server_process_fence_protocols holds one row per server process of a build that registers

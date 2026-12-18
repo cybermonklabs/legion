@@ -1258,7 +1258,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}
 			})
 
-			t.Run("of two PUTs at once that name one revision, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
+			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
 				// Both PUTs wait on the issue's owner lock, so both read the set only once the lock
