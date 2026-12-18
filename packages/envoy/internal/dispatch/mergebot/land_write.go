@@ -18,6 +18,8 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // GitHub refuses either merge of a head where merge-bot from the App does not pass, and of a stack
 // where it does not pass at every layer (merge-queue-spike, arm a).
 type LandWrites interface {
+	// App is the GitHub App the writes post merge-bot and merge as.
+	App() int64
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
 	// MergeStack on that context, minted now: the landing mints it before its success post, so no

@@ -22,10 +22,20 @@ func rulesetCutOver(s mergewindow.Snapshot) bool {
 }
 
 // landingAllowed is whether land mode may post a merge-bot check or merge in repo now: the rules of
-// the window read the bot last took for repo are cut over (rulesetCutOver). A repository with no
-// such read is not. The passed staging stays in flight meanwhile, and the group the bot records
-// says why (WaitsRulesetNotCutOver).
+// the window read the bot last took for repo are cut over (rulesetCutOver), and the bot's writes
+// post as MergeBotApp, the one App those rules take merge-bot from. A repository with no such read
+// is not. The passed staging stays in flight meanwhile, and the group the bot records says why
+// where the rules are the cause (WaitsRulesetNotCutOver); writes of another App are logged, since
+// every merge they made would be refused.
 func (b *Bot) landingAllowed(repo string) bool {
 	seen, judged := b.latest[repo]
-	return judged && rulesetCutOver(seen.snapshot)
+	if !judged || !rulesetCutOver(seen.snapshot) || b.Writes == nil {
+		return false
+	}
+	if app := b.Writes.App(); app != MergeBotApp {
+		b.log().Warn("dispatch: merge bot: land mode posts and merges nothing: its writes post as another App than the one the rules take merge-bot from",
+			"repo", repo, "app", app, "rules_app", MergeBotApp)
+		return false
+	}
+	return true
 }

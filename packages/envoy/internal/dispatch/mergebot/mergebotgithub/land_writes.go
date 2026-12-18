@@ -89,6 +89,10 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
+// App is the GitHub App the writes post merge-bot and merge as: the App of the client's own
+// configuration.
+func (w LandWrites) App() int64 { return w.client.AppID() }
+
 // preparedMergeKey is the context key of a merge call's Contents: write token minted ahead of the
 // call (PrepareMerge).
 type preparedMergeKey struct{}

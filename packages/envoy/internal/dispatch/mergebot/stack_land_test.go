@@ -186,7 +186,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	h := &stackGitHub{t: t, g: g}
 	base := githubtest.Server(t, githubtest.Spec{Handle: h.serve})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

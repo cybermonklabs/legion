@@ -225,7 +225,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
-		return encode(map[string]any{"id": 1, "slug": "runtime"})
+		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "runtime"})
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
@@ -285,7 +285,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		_ = json.Unmarshal(body, &check)
 		h.nextCheck++
 		check.ID = h.nextCheck
-		check.App.ID = 1
+		check.App.ID = mergebot.MergeBotApp
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b
@@ -599,7 +599,7 @@ func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) 
 func (h *mergeBotRuntime) botCheck(head string) string {
 	conclusion := ""
 	for _, c := range h.checks {
-		if c.Name == "merge-bot" && c.Head == head && c.App.ID == 1 {
+		if c.Name == "merge-bot" && c.Head == head && c.App.ID == mergebot.MergeBotApp {
 			conclusion = c.Conclusion
 			if c.Status != "completed" {
 				conclusion = ""

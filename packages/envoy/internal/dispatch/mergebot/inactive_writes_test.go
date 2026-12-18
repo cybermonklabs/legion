@@ -48,6 +48,7 @@ func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, er
 	w.tokens++
 	return "test-scoped-token", nil
 }
+func (w *modeWritePaths) App() int64 { return mergebot.MergeBotApp }
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
