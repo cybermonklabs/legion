@@ -32,10 +32,11 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
 attester of it and of each input they co-read covered its inputs, its join holds the head at which each input was
-attested by an attester that does not read it, and its own head is current. -/
+attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
+now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
-    attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent t = true
+    attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
 
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
@@ -319,10 +320,11 @@ def readOf (s : State) (t : Task) : ReadInputs :=
   { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
 
 /-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done, no
-read of its own current head stands (`ownHeadCovered`: a merged pull request is none, cybermonklabs/legion#9982; a head
-is read once), and its step has run. -/
+read of its own current head stands for the inputs it needs now (`readStands`: a merged pull request is none,
+cybermonklabs/legion#9982; a head is read once for the inputs it compared, and again once they change, main's
+`ReadStands` at 22fa0ba1), and its step has run. -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 
@@ -451,7 +453,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent t && inputsDone q.tasks t &&
+    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
         joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
         (onMain t = true ∨ AttestationComplete q t)) := by
       intro q

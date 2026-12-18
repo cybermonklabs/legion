@@ -10,8 +10,9 @@ issue's branch is no merge of the task's work (v105). Each case is read on the c
 
 The fixture: a plan that attests; `a` implements and is done at `head-a`; `m` implements, needs `a`, merges, and waits
 for attestation at its implementing place 1, before its merge at place 2, its implementer's row completed at `h`, its
-pass at `h`; the read of `h` stands, and lacks `a` (`lackingRead`) or holds it (`holdingRead`). The issue's pull request,
-which the move into the merge reads, is `m`'s own pull request #7 in the state its case names.
+pass at `h`; the read of `h` stands, it compared `a@head-a`, and it lacks `a` (`lackingRead`) or holds it
+(`holdingRead`). The issue's pull request, which the move into the merge reads, is `m`'s own pull request #7 in the
+state its case names.
 
 - `merged_lacking_moves`: `m`'s pull request merged to main, the read lacking `a`: the gate lets `m` through, and its
   merge takes the merge already made: `m` is verifying at its merge, the phase-finished notice, `take_merge` of #7 and
@@ -45,12 +46,13 @@ def lackingRead : List Input := [{ key := "head:m", head := "h" }]
 def holdingRead : List Input := [{ key := "a", head := "head-a" }, { key := "head:m", head := "h" }]
 
 /-- `m` at the merge's gate, with the record `inputs`, its own pull request in state `pull` at `h`, merged into another
-issue's branch where `intoBase`. -/
+issue's branch where `intoBase`. A read of `h`, where `inputs` holds one, compared `a@head-a`. -/
 def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
     joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
-    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep] }
+    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep], readCompared := carried,
+    readComparedKnown := true }
 
 /-- `m`'s own pull request #7 as the issue's. -/
 def mPull (pull : String) (intoBase : Bool) : PullRequest :=
@@ -72,8 +74,9 @@ def mergedLacking : State := atGate lackingRead PullRequestMerged false (mPull P
 /-- `m`'s pull request merged to main, the read holding `a`. -/
 def mergedHolding : State := atGate holdingRead PullRequestMerged false (mPull PullRequestMerged false)
 
-/-- What the start of a returned `m` carries: its own head as the head that failed. -/
-def mFailed : FailedInput := { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h" }
+/-- What the start of a returned `m` carries: its own head as the head that failed, and the input `a@head-a` it lacks. -/
+def mFailed : FailedInput :=
+  { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried }
 
 def mergedLackingOut : State × List Effect := step mergedLacking (NewSettle 100)
 

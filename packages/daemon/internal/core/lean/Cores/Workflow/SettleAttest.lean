@@ -146,7 +146,7 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
 
 theorem incomplete_iff (s : State) (t : Task) :
     (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-      !containsAttestationHeads s t || !passedHeadCurrent t) = true ↔ ¬ AttestationComplete s t := by
+      !containsAttestationHeads s t || !passedHeadCurrent s t) = true ↔ ¬ AttestationComplete s t := by
   unfold AttestationComplete
   simp only [Bool.or_eq_true, Bool.not_eq_true']
   constructor
@@ -323,7 +323,7 @@ theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
       if (t.state != TaskPassed) = true then pure (ForInStep.yield (r.fst, r.snd + 1))
       else
         if (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-            !containsAttestationHeads s t || !passedHeadCurrent t) = true then
+            !containsAttestationHeads s t || !passedHeadCurrent s t) = true then
           pure (ForInStep.yield (queueAttestationRead r.fst s t, r.snd + 1))
         else
           pure (ForInStep.yield ({ queueAttestationRead r.fst s t with
@@ -2244,7 +2244,7 @@ theorem grows_queue (x : Stepping) (s : State) (T : Task) : Grows x (queueAttest
 theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     AsksRead s T (queueAttestationRead x s T).effects := by
   obtain ⟨h1, h2, h3⟩ := h
-  have hc : (!inputsDone s.tasks T || ownHeadCovered T) = false := by
+  have hc : (!inputsDone s.tasks T || readStands s T) = false := by
     simp only [h1, h2, Bool.not_true, Bool.or_self]
   unfold queueAttestationRead
   simp only [hc, Bool.false_eq_true, ↓reduceIte]
@@ -2568,14 +2568,14 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   · rw [← hm]
     exact settle_reads st hN ha hlin j hj hp hd
 
-/-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered: its
-attestation is complete. -/
+/-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
+compared the inputs `x` needs now (none): its attestation is complete. -/
 def completeCase : Stepping :=
   { s := { (default : State) with
       attests := true,
       tasks := [{ (default : Task) with
         id := "x", line := [dupStep], «at» := 1, state := TaskPassed, passedHead := "h", joinedHead := "h",
-        joinedInputs := [{ key := "head:x", head := "h" }] }] },
+        joinedInputs := [{ key := "head:x", head := "h" }], readComparedKnown := true }] },
     effects := [], «at» := 0 }
 
 /-- An attesting plan where `i` implements and passed at head `h1`, and `a` implements nothing, attests at its one
@@ -2611,7 +2611,7 @@ def gateOpenCase : Stepping :=
       tasks := [
         { (default : Task) with
           id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, passedHead := "h", joinedHead := "h",
-          joinedInputs := [{ key := "head:m", head := "h" }],
+          joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true,
           line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] },
         { (default : Task) with id := "o", line := [dupStep], «at» := 1, state := TaskDone }],
       rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }] },

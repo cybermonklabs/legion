@@ -29,7 +29,7 @@ def oldMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     if u.id != t.id && !isDone u then
       return (false, st)
   st := queueAttestationRead st st.s t
-  return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+  return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
 /-- The copy's `passAttested` with the planted gate. -/
