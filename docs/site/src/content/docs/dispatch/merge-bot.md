@@ -48,7 +48,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
-  The bot takes at most N compatible ready heads in delivery-rank order.
+  The bot takes ready units in delivery-rank order, and N is the only cap. A unit is one pull
+  request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
+  ready with every layer below it ready, bottom first; each layer counts one place, and no group
+  boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
+  of more layers while it then holds at most N plus half of N (12 at N = 8), and a larger unit is a
+  group of its own. The first unit that does not go in closes the group: no lower-ranked unit takes
+  the room it leaves. The bot reads each pull request's trunk and stack run as the merge window
+  does, so it takes a pull request whose trunk is the default branch; one whose trunk is another
+  branch is not the bot's and has no row in the group record.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -325,10 +333,14 @@ write requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 
-When a `splits` cause leaves only one unit, that unit cannot be divided safely. It ends `unknown`
-without naming a member or writing a failure exclusion, even if a known target is reached by
-several members of that stacked chain. A uniquely attributed failure takes the ordinary `leaves`
-path instead.
+When a `splits` cause leaves only one unit, a group of one member or of one stack's unit, that
+unit cannot be divided. On readable failed-target evidence that is not complete, with no member
+named alone, the failure is the unit's own: every member leaves as `failed_alone` with the failed
+tests, and its unchanged head stays excluded. Otherwise, on an unknown cause or on complete
+evidence that several members reach, it ends `unknown` without naming a member or writing a
+failure exclusion. A uniquely attributed failure takes the ordinary `leaves` path instead: a named
+layer leaves, the layers above it wait for it in the next group, and the layers below it run once
+more.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
