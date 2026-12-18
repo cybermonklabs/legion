@@ -40,8 +40,8 @@ import (
 // The steps a search's record lists, each one that ran, in the order it began, with its time and
 // its outcome (searchStep). No two overlap but the query's embedding, which a search of the present
 // makes beside its BM25 read (runSearch); embed_wait is the part of it the search waited for once
-// its read had answered. So every step but the embedding together take at most the search's total
-// time.
+// its read, and the capped count after it, had answered. So every step but the embedding together
+// take at most the search's total time.
 const (
 	// searchStepIndexes records a present search that read around missing search indexes.
 	searchStepIndexes = "search_indexes"
@@ -58,9 +58,9 @@ const (
 	// A search of the present makes it beside its BM25 read (queryEmbedding), and the step stands
 	// where the embedding began, before the read's.
 	searchStepEmbed = "embed"
-	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read had
-	// answered, for the embedding it made beside the read (queryEmbedding.collect): zero where the
-	// embedding had already answered.
+	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
+	// capped count after it (countBM25) had answered, for the embedding it made beside them
+	// (queryEmbedding.collect): zero where the embedding had already answered.
 	searchStepEmbedWait = "embed_wait"
 	// searchStepBM25Read is the candidate scoring read before the page statement.
 	searchStepBM25Read = "bm25_read"
