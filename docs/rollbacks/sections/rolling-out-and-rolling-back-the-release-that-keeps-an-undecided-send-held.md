@@ -2,7 +2,7 @@
 
 This release changes two parts that deploy apart.
 Dispatch stores a session's held reports and the reason a session gives when it cannot tell whether it took a Send.
-It also serves the two routes a plugin of this release uses to recover an accepted Send and to post its write receipt.
+It also serves the three routes a plugin of this release uses to recover an accepted Send, to record a Send's handoff before the bridge writes it to Claude Code, and to post its write receipt.
 The worker image carries the Claude Code bridge (`legion claude-bridge`) and the claude-envoy plugin together, so a pod always runs a matching pair.
 
 Deploy Dispatch first, then the Legion release whose worker image carries the bridge and the plugin.
@@ -12,16 +12,21 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   The person then reads the Send as not delivered where this release would read "cannot tell yet".
   Nothing is handed over twice: the accept answer of either Dispatch reads a failed attempt answered, as does the recover answer of a Dispatch of this release, and a later write receipt still moves the attempt to sent.
 
-- A plugin of this release recovers an accepted Send with `POST /api/v2/messages/{id}/deliveries/{attempt}/recover` and posts its write receipt with `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`.
-  A Dispatch of the release before serves neither route, and answers each `404 NO_ROUTE`, as it answers every `/api/v2` path that no route serves (`writeNoRoute` in `packages/envoy/internal/dispatch/routes/router.go`).
-  The plugin reads that answer as a plain refusal (`packages/envoy-client/src/dispatch-http.ts`), so these two calls do not get the rolling-release retry that a `/api/v1` route's `404 NOT_FOUND` gets.
+- A plugin of this release recovers an accepted Send with `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`, records a Send's handoff with `POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs`, and posts its write receipt with `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`.
+  A Dispatch of the release before serves none of these routes, and answers each `404 NO_ROUTE`, as it answers every `/api/v2` path that no route serves (`writeNoRoute` in `packages/envoy/internal/dispatch/routes/router.go`).
+  The plugin reads that answer as a plain refusal (`packages/envoy-client/src/dispatch-http.ts`), so these calls do not get the rolling-release retry that a `/api/v1` route's `404 NOT_FOUND` gets.
   A recovery refused so keeps the Send's reservation, and the write receipt is posted again later.
+
+- In a pane whose bridge takes receipts, the bridge writes a person's Send that the plugin accepted to Claude Code only once the plugin acknowledges the bridge's handoff line of it, which the plugin does only once Dispatch holds the Send's handoff record (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`).
+  A handoff record refused `404 NO_ROUTE` leaves that line unacknowledged, and the line comes again on a receipts connection the plugin reopens after a wait that grows to 30 s (`packages/claude-envoy/src/legion-inbox.ts`).
+  So against a Dispatch of the release before, such a Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch serves the route.
+  Deploying Dispatch first keeps this from happening.
 
 - The bridge of this release reports held Sends to routes that a Dispatch of the release before does not serve.
   That Dispatch answers each report `404 NO_ROUTE`, the bridge logs the failed report, and the live view shows no held line.
   No delivery waits on a report.
 
-With Dispatch first, every plugin and bridge of this release reaches a Dispatch that stores the reason and the reports and serves the recovery and the write receipt.
+With Dispatch first, every plugin and bridge of this release reaches a Dispatch that stores the reason and the reports and serves the recovery, the handoff record and the write receipt.
 In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one.
 
 Roll back in the reverse order: the worker image first, then Dispatch.
@@ -34,10 +39,13 @@ After an upgrade back, each dropped list costs this:
   Where a row holds its words, or Dispatch holds the reply reason `transcript_unread`, the frame hands Claude Code nothing and the attempt gets the cannot-tell reply.
   Otherwise it stays a card.
 
-- `receipt_states`, `unknown_writes`, `take_pending`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them.
+- `receipt_states`, `unknown_writes`, `take_pending`, `take_confirmed`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them, a saved take's write-receipt retry included.
   Each keeps the answer Dispatch already holds, and a frame of one that comes back is handled as above.
 
 - `late_writes`: a Send answered "cannot tell yet" keeps that reply.
+
+- `inbox_held`: no saved line counts as held by the bridge any more, so a frame that waited behind the bridge's hold before the rollback states no hold on its late first accept, Dispatch refuses that accept `ACCEPT_STALE`, and the Send stays a card (`waitedBehindBridge` in `packages/pi-shared/src/accept-user-turn.ts`).
+  A hold counts again once the bridge holds a line and a new held span covers a frame's wait.
 
 - `withdrawn`, `withdrawn_recorded_at` and `withdrawn_after_write`: the plugin forgets each Stop's withdrawal, so it never posts an error reply the withdrawal still owed.
   A frame of a withdrawn Send that comes back is handled as above, so Claude Code gets the Send after its Stop where the Stop's answer never reached Dispatch.

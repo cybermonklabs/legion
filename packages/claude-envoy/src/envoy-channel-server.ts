@@ -1822,9 +1822,8 @@ export function createChannelDelivery(input: {
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
         // A frame handed over by another way than a line keeps no order the bridge keeps, so it
-        // waits, announced, for each earlier frame's first answer, as it did before the queue
-        // wrote lines ahead of their answers. Each frame queued behind it waits here meanwhile, its
-        // line unwritten, so it is announced too.
+        // waits, announced, for each earlier frame's first answer. Each frame queued behind it
+        // waits here meanwhile, its line unwritten, so it is announced too.
         if (write !== undefined && write.modRun === true) {
           announce(write)
           const waits = {}

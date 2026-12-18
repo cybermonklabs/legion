@@ -24,13 +24,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
-- In a Legion pane, the delivery queue hands each line to the bridge once the line before it is written, never waiting for its answer (`ChannelNotifier.queuesLines`, `src/envoy-channel-server.ts`).
+- In a Legion pane, the delivery queue hands each line to the bridge once the line before it is written, never waiting for its answer (`src/envoy-channel-server.ts`).
   The bridge's own queue keeps the order, holds a line behind one Claude Code has not decided and reports it held, saves it across a restart, lets it pass an undecided line at that line's bound, and a Stop withdraws a queued line there.
   A queue that waited for each answer would keep a Send behind an undecided line out of the bridge's sight, with no held line for the person.
-  A line still waiting for the bridge's answer when the connection to the bridge ends is offered again with no failure counted toward the relay's give-up, since the bridge read it and may still hand it to Claude Code (`InboxUnansweredError`, `src/legion-inbox.ts`).
+  A line still waiting for the bridge's answer when the connection to the bridge ends is offered again with no failure counted toward the relay's give-up, since the bridge read it and may still hand it to Claude Code (`src/legion-inbox.ts`).
   The inbox pairs each answer with the waiting line it names by that line's id, never by the order the lines were written (`src/legion-inbox.ts`), since several lines wait on one connection at once.
   A frame handed to Claude Code through the mod (a person's slash command, a BTW, a pick) keeps no order the bridge keeps, so it waits for each earlier frame's first answer, and every frame queued behind it waits with it.
-  While they wait, the queue announces each of these frames to the bridge on a connection of its own, under the id and row ids its line carries or would carry (`ChannelNotifier.announce`), so the bridge reports it held as it reports a queued line; the announcement is display state alone, and the queue still delivers the frame.
+  While they wait, the queue announces each of these frames to the bridge on a connection of its own, under the id and row ids its line carries or would carry, so the bridge reports it held as it reports a queued line; the announcement is display state alone, and the queue still delivers the frame.
   A frame of a line ends its announcement only once the bridge has answered that line, so the bridge holds the line before the announcement ends, and a close that raced the line cannot clear the frame's hold.
   Every line carries the person's wait start, taken as the queue accepts the frame (`wait_start`), since a frame can wait in the queue before its line is written, as behind a card whose cut body is read whole first.
 
@@ -59,11 +59,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A line of a person's Send this session accepted as its user's turn is marked `handoff_record`: when the bridge asks, before it writes the line, the plugin records the Send's handoff in Dispatch and only then acknowledges, so Dispatch's gone deadline can tell a Send that may have arrived from one that never left the session (`src/legion-inbox.ts`, `src/user-turn-router.ts`).
   A Send whose write is recorded while its receipt waits for the bridge's take, with no hold of its line, goes to the bridge once more after a restart, and when a frame of it comes back, marked `row_seen` and with no content, which the bridge never hands to Claude Code; only that take posts the receipt, so recovery does not keep asking Dispatch about it.
 
-- A frame of a person's Send whose attempt this session holds reserved, and has not counted written, is recovery's whatever fails it: it is answered `nak` with no failure counted toward the relay's give-up and no failure notice (`recoveryOwns`, `src/envoy-channel-server.ts`).
+- A frame of a person's Send whose attempt this session holds reserved, and has not counted written, is recovery's whatever fails it: it is answered `nak` with no failure counted toward the relay's give-up and no failure notice (`src/envoy-channel-server.ts`).
   Only the Send's own outcome settles that reservation: its take and write, a refusal with its reply, the cannot-tell reply, a Stop's withdrawal or Dispatch's gone deadline, which a recovery pass or a later frame of it reaches, so a notice that the Send is not coming back would be false.
   A lasting drop is the Send's own outcome too, and its frame counts toward the give-up, whose error reply settles the attempt failed.
   The give-up and its notice stay for a frame of which the session holds no reservation, as an agent's message or a card, and for an attempt whose reservation has settled.
-  Of those, a line the bridge may still hold (`InboxUnansweredError`) or could not record (`InboxUnrecordedSendError`), and a Send a release before write receipts recorded handled whose words or Dispatch's thread cannot be read yet (`UserTurnUndecidedError`), which a redelivery's read decides, count toward no give-up either.
+  Of those, a line the bridge may still hold or could not record (`src/legion-inbox.ts`), and a Send a release before write receipts recorded handled whose words or Dispatch's thread cannot be read yet (pi-shared's `UserTurnUndecidedError`), which a redelivery's read decides, count toward no give-up either.
   The failure notice of a person's Send's frame names the Send's Dispatch message and attempt in fields right after the frame's event id, before every field a sender sets, since the Legion bridge holds the Send's line by its message id, never the frame's event id, and keeps the notice of a Send it holds from Claude Code.
 
 - Where the bridge's last answer of a person's Send names Claude Code's lasting drop of it and the frame is given up, the channel server posts the Send's error reply on Dispatch, naming the drop, before the failure notice (`src/envoy-channel-server.ts`, `src/user-turn-router.ts`).

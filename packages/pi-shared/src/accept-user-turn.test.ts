@@ -2398,7 +2398,7 @@ test("a handled attempt Dispatch holds never accepted stays unresolved while the
 });
 
 // A Send the host's record can match nothing of, one with neither words nor a picture's link,
-// keeps its card, as before: no read can tell anything of it. An attempt Dispatch shows any other
+// keeps its card: no read can tell anything of it. An attempt Dispatch shows any other
 // way keeps its card too, the host's record unread: another session's, accepted by another
 // session, withdrawn, failed, or answered by a reply. One answered with the cannot-tell reason
 // cannot be told, as a later frame of a Send that got that reply.
