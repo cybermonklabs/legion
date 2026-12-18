@@ -1217,6 +1217,7 @@ go_test(
         "credential_requests_test.go",
         "dashboard_builds_test.go",
         "database_clock_test.go",
+        "database_test_hooks_test.go",
         "decision_block_checks_test.go",
         "decision_block_route_guard_test.go",
         "decision_block_test.go",
