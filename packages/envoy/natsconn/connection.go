@@ -155,11 +155,11 @@ func relayed(err error) bool {
 // compares the host and the port alone, and a URL that names no port by its host, since the client
 // adds a default port to one; a blank entry, which the client drops, is no server; and a server
 // urls does not hold is one the cluster advertised, which the client adds to the servers it dials.
-// A blank connected, which the client returns once the connection is no longer connected, names
-// no server, so the position is unknown.
+// A blank connected, which the client returns whenever the connection is not connected (it has
+// dropped, or it drains), names no server, so the position is unknown.
 func ServerPosition(urls []string, connected string) string {
 	if strings.TrimSpace(connected) == "" {
-		return "unknown: no longer connected"
+		return "unknown: the client no longer reports it"
 	}
 	if reached, err := url.Parse(connected); err == nil && reached.Host != "" {
 		for index, raw := range urls {
