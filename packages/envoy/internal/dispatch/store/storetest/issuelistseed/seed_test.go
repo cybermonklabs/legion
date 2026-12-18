@@ -628,7 +628,8 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 // (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue its drift
 // predicate (docs.TaskProgressDrift) takes, and after Seed of AccessTree that predicate takes none
 // of the corpus's issues, as on a deployment that has booted once. With the three columns left
-// null, every issue drifted, and every boot of a fresh copy of the corpus wrote every issue again.
+// null, or with no stamp of issue_task_progress_rules beside them, every issue drifted, and every
+// boot of a fresh copy of the corpus wrote every issue again.
 //
 // Not parallel: seeded logs how long the seed took, as for each profile's test.
 func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {

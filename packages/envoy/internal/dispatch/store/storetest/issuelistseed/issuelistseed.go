@@ -284,6 +284,7 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		{"the private project's access", l.writeAccess},
 		{"the architecture models", l.writeArchitecture},
 		{"the issues", l.writeIssues},
+		{"the task progress stamps", l.writeTaskProgressRules},
 		{"the blocked_by links", l.writeLinks},
 		{"the component attachments", l.writeComponents},
 		{"the priorities", l.writePriorities},
@@ -427,14 +428,16 @@ func (l *layout) writeArchitecture(ctx context.Context, tx pgx.Tx) error {
 // title lexemes are the insert trigger's (issues_search), as on every write.
 //
 // tasks_done, tasks_total and tasks_version are 0, 0 and 0, the values Dispatch's boot writes on an
-// issue with no primary document, which no issue of the corpus has. The boot's reconciliation
+// issue with no primary document, which no issue of the corpus has, and writeTaskProgressRules
+// stamps each count as the boot's own write does. The boot's reconciliation
 // (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue whose
 // tasks_version is distinct from its primary document's latest version number, 0 for an issue
-// with none (docs.TaskProgressDrift), so a deployment's rows hold the reconciled values after any
-// boot, and its boot writes almost nothing. Left null, they made every boot of a fresh copy of the
-// corpus write every issue again, 17,502 updates of Production's, inside the first minute of the
-// window a load step measures. An issue counted with no task item answers `tasks: null`, as one
-// not yet counted does (0069_issue_task_progress), so no answer of the issue list changes.
+// with none, or whose count no stamp vouches for (docs.TaskProgressDrift), so a deployment's rows
+// hold the reconciled values after any boot, and its boot writes almost nothing. Left null, they
+// made every boot of a fresh copy of the corpus write every issue again, 17,502 updates of
+// Production's, inside the first minute of the window a load step measures. An issue counted with
+// no task item answers `tasks: null`, as one not yet counted does (0069_issue_task_progress), so
+// no answer of the issue list changes.
 var issueColumns = []string{
 	"key", "project_key", "number", "title", "status", "labels", "parent_key", "route", "created_by",
 	"created_at", "updated_at", "closed_at", "last_seq", "rank", "priority", "assignee", "claimed_by",
@@ -518,6 +521,29 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	}
 	if landed != int64(len(rows)) {
 		return fmt.Errorf("%d of %d rows landed in issues", landed, len(rows))
+	}
+	return nil
+}
+
+// taskProgressRule is the rule a stored task count was read by that this build's server trusts
+// (docs.TaskProgressRule). The seed's own test (TestTheSeedLeavesNoTaskProgressForTheBootToWrite)
+// reads the server's drift predicate, so a change of the server's rule fails it.
+const taskProgressRule = "paragraph-task-markers-v1"
+
+// writeTaskProgressRules writes each issue's row of issue_task_progress_rules, the stamp a writer
+// of the server records beside a count it wrote: the issue's tasks_version and taskProgressRule.
+// The boot's reconciliation counts again every issue whose count no such row vouches for
+// (docs.TaskProgressDrift), so without the rows every boot of the seeded corpus writes every issue
+// again, inside the window a load step measures.
+func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
+	written, err := tx.Exec(ctx, `
+		insert into issue_task_progress_rules (issue_key, counted_version, rule)
+		select key, tasks_version, $2 from issues where project_key = any($1)`, l.corpus.ProjectKeys(), taskProgressRule)
+	if err != nil {
+		return err
+	}
+	if written.RowsAffected() != int64(len(l.issues)) {
+		return fmt.Errorf("stamped %d of %d issues", written.RowsAffected(), len(l.issues))
 	}
 	return nil
 }
