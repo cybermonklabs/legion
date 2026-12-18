@@ -57,11 +57,14 @@ const currentInIndex = "graph_tuples_current_in"
 // Over the large issue of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks
 // (seedLinkedIntoIssue with 40 documents of its own and 500 that link into them). The document is
 // one of the issue's, into which each of its blocks states its tuples, among the tuples of every
-// other document and block of the seed, and the test fails where a read of the document reads no
-// tuple through the index in the view's tuple arms (the rows EXPLAIN ANALYZE counts for those
-// scans), since a read of an empty range says nothing of the index a read of the document's tuples
-// takes; the block is one of that document's, which blocks of other documents mention, and the
-// issue is the seed's. The seed holds no node of the other kinds, whose read is planned for an
+// other document and block of the seed, and the test fails where the document's in read, as Edges
+// sends it and as GET /api/v1/references?to= sends it, reads no tuple through the index in the
+// view's tuple arms (the rows EXPLAIN ANALYZE counts for those scans), since a read of an empty
+// range says nothing of the index a read of the document's tuples takes. ReferencedBy's read asks
+// only for mentions from no block (Kinds mentions, WholeDocuments), and no tuple either arm
+// answers is one, so its tuple arms read an empty range in any seed: its plan is judged and its
+// rows are not. The block is one of that document's, which blocks of other documents mention, and
+// the issue is the seed's. The seed holds no node of the other kinds, whose read is planned for an
 // address nothing holds: the planner picks its index from the statement and the table's
 // statistics, which count no tuple into such a kind. Each plan, read by EXPLAIN (ANALYZE,
 // BUFFERS), holds a scan of graph_tuples under the alias the view's two tuple arms give it, tuple
@@ -107,8 +110,9 @@ const currentInIndex = "graph_tuples_current_in"
 // out of its INCLUDE list, every read's tuple arms read graph_tuples_current_in by an Index Scan
 // under each mode, since each arm reads asserted from the table, so the test fails naming each
 // statement, each mode and that node type. With the tuples into the seed's document deleted after
-// the reads and before their plans are read, the document's three reads read no tuple through the
-// index under each mode, so the test fails naming each of those statements and each mode.
+// the reads and before their plans are read, the document's in read as Edges and as
+// GET /api/v1/references?to= send it reads no tuple through the index under each mode, so the
+// test fails naming those two statements and each mode.
 func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,8 +130,8 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
 
-	// filled marks a read of the seed's document, whose tuple arms read a range of the index that
-	// holds its tuples.
+	// filled marks a read of the seed's document whose tuple arms read the document's tuples, a
+	// range of the index that holds some.
 	type edgeRead struct {
 		name      string
 		statement explaintest.Statement
@@ -193,7 +197,7 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	})
 	reads = append(reads,
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
-		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), true})
+		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
 	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
 	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
