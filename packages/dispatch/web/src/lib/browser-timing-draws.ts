@@ -1051,7 +1051,7 @@ export class BrowserDraws {
         if (own(identifier)) witnesses.push(element);
         if (inboxOpenDemanded(element)) inView.push(element);
       }
-      demanded = inView;
+      demanded = inView.slice(0, 1);
       // A visible body can precede the final text that Chromium is allowed to time. A body's box
       // can reach into view above its first line, where Chromium paints nothing of it, so a body
       // with no element carrying the open's identifier in view counts only where any of its words
