@@ -153,6 +153,7 @@ The pull request that adds N runs both real-pair histories, `before-l` and `from
 Select N's version and a base that holds L's exact identity but not N.
 Record both complete Go and browser passes.
 The synthetic pair's pass does not prove that real pair.
+No real superseding migration merges until the merge-group fixture targets merge, since until then no CI run executes a fixture.
 
 The `from-empty` fixture compares whole forward text by migration version, not filename, including valid renames with a `-- replaces:` line.
 When shared versions have different forward text, an ordinary two-build run skips only `from-empty` and names the candidate's files.

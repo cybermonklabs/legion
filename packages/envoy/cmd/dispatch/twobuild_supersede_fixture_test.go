@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The variables an explicit supersede run sets nonempty, all three or none.
@@ -154,12 +155,14 @@ func readSupersedeSelection() (*supersedeSelection, error) {
 // requireStagedHead holds this tree's migrations directory, which the test binary and every build
 // it makes compile, to the head the fixture names: each synthetic file the head holds is there,
 // with the fixture's text, and the real migrations beside them are the candidate's that select
-// read (SupersedeMigrationsDigest).
+// read (SupersedeMigrationsDigest). The directory is the checkout's (testcheckout), where stage
+// wrote: under Bazel the runfiles tree holds only the files the target declares.
 func requireStagedHead(f pgmigratetest.SupersedeFixture, manifest string) error {
-	dir, err := filepath.Abs(filepath.Join("..", "..", filepath.FromSlash(pgmigratetest.SupersedeStoreMigrations)))
+	pkg, err := testcheckout.Find()
 	if err != nil {
 		return err
 	}
+	dir := filepath.Join(pkg, "..", "..", filepath.FromSlash(pgmigratetest.SupersedeStoreMigrations))
 	files, err := pgmigratetest.SupersedeMigrationFiles(os.DirFS(dir), ".")
 	if err != nil {
 		return fmt.Errorf("read this tree's migrations: %w", err)

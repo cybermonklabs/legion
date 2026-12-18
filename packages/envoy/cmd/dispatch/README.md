@@ -4014,8 +4014,7 @@ When `schema_migrations` has no row for L, `pgmigrate.SkipSuperseded` records L 
 The skip takes none of the locks L's text would take.
 Dispatch rechecks recorded rows and writes the skip in one transaction under its migration advisory lock.
 This also skips a superseded non-transactional file without executing its concurrent index statement.
-The broker skips in its existing transaction.
-It still refuses every non-transactional file before applying anything, superseded or not.
+The broker records the skip in the transaction of the migration's batch, a superseded non-transactional file included, so it runs none of that file's concurrent index statement either (`Store.migrate` in `internal/cipher/store`).
 
 The skipped row records L's `RecordedIdentity`, a null `applied_checksum`, and N's version in the nullable `superseded_by bigint` column.
 After commit, one INFO log line names both files and versions (`pgmigrate.LogSkips`).
@@ -4055,6 +4054,7 @@ The pull request that adds N runs both real-pair histories, `before-l` and `from
 Select N's version and a base that holds L's exact identity but not N.
 Record both complete Go and browser passes.
 A synthetic pair's pass does not prove that real pair.
+No real superseding migration merges until the merge-group fixture targets merge, since until then no CI run executes a fixture.
 
 No CI job runs a fixture.
 From the repository root of a checkout of the candidate head, build the real pair's fixture and run the suite on it once for each history, as `../../scripts/README.md` ("A fixture run of the two-build suite") gives the commands:
@@ -4080,7 +4080,7 @@ A rollback reads the skip's row through `pgmigrate.Reconcile`:
 - A build holding L but not N accepts L's skipped row as recorded and runs none of L's text, whether or not the table records N.
   The row has the recorded identity that L accepts and no applied text to refuse.
   The build does not need to read `superseded_by`.
-  Dispatch commits L's skip in L's own transaction, before N's separate transaction, while the broker commits both in one transaction.
+  Dispatch commits L's skip in L's own transaction, before N's separate transaction, while the broker commits both in one transaction unless a non-transactional migration between them, or N itself, ends L's batch.
   So in Dispatch such a build can boot between those two commits, or after a head boot that recorded the skip and failed before N applied.
   It then accepts the skip and serves without L's effects.
 

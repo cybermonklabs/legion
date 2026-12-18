@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // migrationBaseVariable names the commit the L-only release is built from: the base the run's tree
@@ -125,15 +126,14 @@ func selectedSupersedeScenario(t *testing.T, selection *supersedeSelection, page
 // ordinarySupersedeScenario selects the synthetic pair over the base DISPATCH_MIGRATION_BASE names
 // and this tree, and builds each of its variants: the base's migration-only program and its two
 // servers in the base's extracted tree, this tree's migration-only program, and this tree's head,
-// each with the fixture's files its variant holds added by an overlay.
+// each with the fixture's files its variant holds added by an overlay. This tree is the checkout's
+// packages/envoy (testcheckout): under Bazel the test runs in its runfiles tree, whose links hold
+// only the target's files, and where neither a go build nor an overlay of a migration finds them.
 func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 	t.Helper()
 	root, base := migrationBase(t)
 	baseTree := extractBase(t, root, base)
-	thisTree, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	thisTree := testcheckout.In(t, filepath.Join("..", ".."))
 	head, err := pgmigratetest.SupersedeGit(root, "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,10 @@ func supersedeReleases(f pgmigratetest.SupersedeFixture, page string, binaries m
 	return releases
 }
 
-// migrationBase answers the checkout's root and the full sha of the base: the commit
+// migrationBase answers the checkout's root, the top of the work tree of the checkout's directory
+// of this package (testcheckout.Dir: the working directory under go test, and under Bazel, whose
+// runfiles tree is in no repository, the checkout its .bazelversion runfile links to, as
+// dispatch-build-test.sh finds it), and the full sha of the base: the commit
 // migrationBaseVariable names, else the one previousCommitVariable names, else the one
 // changeBaseVariable names, each read only where the one before it is unset. With none set, it
 // skips the test outside CI and fails it in CI (testdb.SkipOutsideCI). It fails the test when
@@ -259,10 +262,7 @@ func migrationBase(t *testing.T) (string, string) {
 	if named == "" {
 		t.Fatalf("%s is set but empty: name the base this tree lands onto, which the L-only release is built from", variable)
 	}
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("find the package's directory: %v", err)
-	}
+	here := testcheckout.Dir(t)
 	root, err := pgmigratetest.SupersedeGit(here, "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatalf("find the checkout this test runs in: %v", err)
