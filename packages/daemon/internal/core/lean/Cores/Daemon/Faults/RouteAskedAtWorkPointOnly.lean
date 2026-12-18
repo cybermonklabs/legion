@@ -63,7 +63,8 @@ theorem at_work_point_only_breaks_workflow_asked_closed : ¬ WorkflowAskedClosed
     Option.isSome_iff_exists.mp (by decide +kernel)
   have hsteps : IssueSteps readAnswered readSettle "L-7" readSettle.workflow :=
     ⟨by decide +kernel, Or.inl ⟨rfl, rfl, rfl⟩⟩
-  obtain ⟨g, hg⟩ : ∃ g, stepEnd (Workflow.step (readAnswered.issues.getD
+  obtain ⟨g, hg⟩ : ∃ g, stepEnd (readAnswered.issues.getD (issueIndex readAnswered.issues "L-7").1 default)
+      (Workflow.step (readAnswered.issues.getD
       (issueIndex readAnswered.issues "L-7").1 default) readSettle.workflow).1 readSettle.workflow
       (Workflow.step (readAnswered.issues.getD (issueIndex readAnswered.issues "L-7").1 default)
         readSettle.workflow).2 "L-7" readRef = some g :=

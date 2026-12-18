@@ -76,13 +76,14 @@ open Core
 abbrev RouteFn := Limits → WorkflowState → WorkflowEvent → WorkflowState × List WorkflowEffect
 
 /-- The answer of issue `issue`'s step to `ev` in `s`: the route's end of each read, join or round
-of that issue the table holds (`askedEnds`, read from the event, the core's answer and the state the
-step leaves; LEGION 2026-12-17 22:45Z and 23:07Z), then `Workflow.step` of the issue's state, so a
-round its reviewer answered leaves the table before the core asks the next one; nothing where `s`
-does not hold the issue. -/
+of that issue the table holds (`askedEnds`, read from the event, the core's answer and the states
+before and after the step; LEGION 2026-12-17 22:45Z and 23:07Z), then `Workflow.step` of the issue's
+state, so a round its reviewer answered leaves the table before the core asks the next one; nothing
+where `s` does not hold the issue. -/
 def issueAnswer (s : WorkflowState) (issue : String) (ev : Workflow.Event) : List Workflow.Effect :=
   if (issueIndex s.issues issue).2 = true then
-    askedEnds (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
+    askedEnds (s.issues.getD (issueIndex s.issues issue).1 default)
+        (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
         (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2 issue s.table.entries ++
       (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2
   else []
@@ -172,7 +173,7 @@ def opensOf (issue k s : String) (g : Workflow.Effect) : Bool :=
   (g.kind == Workflow.EffectOpen && g.open.kind == k && g.open.subject == s) ||
     (g.kind == Workflow.EffectReadInputs && k == ObligationRead && readSubject issue g.inputs == s) ||
     (g.kind == Workflow.EffectJoin && k == ObligationJoin && joinSubject issue g.join == s) ||
-    (g.kind == EffectRound && k == ObligationRound && roundSubject issue g.owe.task g.owe.role == s)
+    (g.kind == Workflow.EffectRound && k == ObligationRound && roundSubject issue g.owe.task g.owe.role == s)
 
 /-- R7's "Deadline" and "Escalation points" of an entry, written from the limits: the deadline is
 the work point plus P = s + 2n + 5r, the controller point the deadline minus (s/2 + n + 3r), the
@@ -434,7 +435,8 @@ Hypothesis `Inv s.table`: as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_
 def WorkflowAskedClosed (R : RouteFn) : Prop :=
   ∀ l s e, Inv s.table → ∀ issue ev, IssueSteps s e issue ev →
     ∀ id x g, find? id s.table.entries = some x → cut id.subject = (issue, true) →
-      stepEnd (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
+      stepEnd (s.issues.getD (issueIndex s.issues issue).1 default)
+        (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).1 ev
         (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default) ev).2 issue id = some g →
       Gone (R l s e).1.table id
 
@@ -509,7 +511,7 @@ theorem askedOpen_shape {issue owner : String} {g : Workflow.Effect} {o : Core.O
          o.workLimit = DeliverBound ∨
        g.kind = Workflow.EffectJoin ∧ o.kind = "join" ∧ o.subject = joinSubject issue g.join ∧
          o.workLimit = DeliverBound ∨
-       g.kind = EffectRound ∧ o.kind = "round" ∧ o.subject = roundSubject issue g.owe.task g.owe.role ∧
+       g.kind = Workflow.EffectRound ∧ o.kind = "round" ∧ o.subject = roundSubject issue g.owe.task g.owe.role ∧
          o.workLimit = StartBound) := by
   unfold askedOpen at h
   split at h
@@ -587,8 +589,8 @@ theorem askedEnd_some {s : Workflow.State} {found : Bool} {issue : String} {ref 
     · cases h
 
 /-- `roundEnd` answers a route end of the round it reads, or nothing. -/
-theorem roundEnd_some {issue : String} {ev : Workflow.Event} {effs : List Workflow.Effect} {ref : ID}
-    {g : Workflow.Effect} (h : roundEnd issue ev effs ref = some g) :
+theorem roundEnd_some {issue : String} {b s : Workflow.State} {ev : Workflow.Event}
+    {effs : List Workflow.Effect} {ref : ID} {g : Workflow.Effect} (h : roundEnd issue b s ev effs ref = some g) :
     RouteEnd g ∧ ((g.kind = Workflow.EffectClose ∧ closeID g.close = ref) ∨
       (g.kind = Workflow.EffectMoot ∧ mootID g.moot = ref)) := by
   unfold roundEnd at h
@@ -602,8 +604,8 @@ theorem roundEnd_some {issue : String} {ev : Workflow.Event} {effs : List Workfl
       · cases h
   · cases h
 
-theorem stepEnd_some {s : Workflow.State} {ev : Workflow.Event} {effs : List Workflow.Effect}
-    {issue : String} {ref : ID} {g : Workflow.Effect} (h : stepEnd s ev effs issue ref = some g) :
+theorem stepEnd_some {b s : Workflow.State} {ev : Workflow.Event} {effs : List Workflow.Effect}
+    {issue : String} {ref : ID} {g : Workflow.Effect} (h : stepEnd b s ev effs issue ref = some g) :
     RouteEnd g ∧ ((g.kind = Workflow.EffectClose ∧ closeID g.close = ref) ∨
       (g.kind = Workflow.EffectMoot ∧ mootID g.moot = ref)) := by
   unfold stepEnd at h
@@ -633,11 +635,11 @@ theorem routeEnd_not_open {g : Workflow.Effect} (h : RouteEnd g) : g.kind ≠ Wo
 theorem routeEnd_askedOpen {g : Workflow.Effect} (h : RouteEnd g) (issue owner : String) :
     askedOpen issue owner g = none := by
   rcases routeEnd_cases h with ⟨hk, -⟩ | ⟨hk, -⟩ <;> simp [askedOpen, hk, Workflow.EffectReadInputs,
-    Workflow.EffectJoin, EffectRound, Workflow.EffectClose, Workflow.EffectMoot]
+    Workflow.EffectJoin, Workflow.EffectRound, Workflow.EffectClose, Workflow.EffectMoot]
 
-theorem mem_askedEnds {s : Workflow.State} {ev : Workflow.Event} {effs : List Workflow.Effect}
-    {issue : String} {held : List Entry} {g : Workflow.Effect} (h : g ∈ askedEnds s ev effs issue held) :
-    RouteEnd g ∧ ∃ x ∈ held, cut x.id.subject = (issue, true) ∧ stepEnd s ev effs issue x.id = some g := by
+theorem mem_askedEnds {b s : Workflow.State} {ev : Workflow.Event} {effs : List Workflow.Effect}
+    {issue : String} {held : List Entry} {g : Workflow.Effect} (h : g ∈ askedEnds b s ev effs issue held) :
+    RouteEnd g ∧ ∃ x ∈ held, cut x.id.subject = (issue, true) ∧ stepEnd b s ev effs issue x.id = some g := by
   unfold askedEnds at h
   obtain ⟨x, hx, hg⟩ := List.mem_filterMap.mp h
   split at hg
@@ -645,10 +647,10 @@ theorem mem_askedEnds {s : Workflow.State} {ev : Workflow.Event} {effs : List Wo
   · cases hg
 
 /-- `askedEnds` reads only the identities of the entries it is given. -/
-theorem askedEnds_map (s : Workflow.State) (ev : Workflow.Event) (effs : List Workflow.Effect)
+theorem askedEnds_map (b s : Workflow.State) (ev : Workflow.Event) (effs : List Workflow.Effect)
     (issue : String) (held : List Entry) :
-    askedEnds s ev effs issue held = (held.map Entry.id).filterMap
-      (fun id => if cut id.subject = (issue, true) then stepEnd s ev effs issue id else none) := by
+    askedEnds b s ev effs issue held = (held.map Entry.id).filterMap
+      (fun id => if cut id.subject = (issue, true) then stepEnd b s ev effs issue id else none) := by
   unfold askedEnds
   rw [List.filterMap_map]
   rfl
@@ -2345,7 +2347,7 @@ theorem routedOpen_opensOf {I O : String} {g : Workflow.Effect} {o : Core.Open}
   split at h
   · rename_i hk; cases h; simp [opensOf, hk]
   · rcases (askedOpen_shape h).2.2.2 with ⟨hk', hkd, hs, -⟩ | ⟨hk', hkd, hs, -⟩ | ⟨hk', hkd, hs, -⟩ <;>
-      simp [opensOf, hk', hkd, hs, ObligationRead, ObligationJoin, ObligationRound, EffectRound,
+      simp [opensOf, hk', hkd, hs, ObligationRead, ObligationJoin, ObligationRound, Workflow.EffectRound,
         Workflow.EffectReadInputs, Workflow.EffectJoin, Workflow.EffectOpen]
 
 theorem answerEvent_opensOf {I O : String} {at' : Time} {a : Workflow.Effect} {ev : TableEvent}

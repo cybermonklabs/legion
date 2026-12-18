@@ -66,15 +66,11 @@ core's effect `join` (LEGION 2026-12-17 22:45Z). -/
 def ObligationJoin : String := "join"
 
 /-- Go's `ObligationRound`: the kind of the obligation the step opens for a review round the
-workflow core leaves waiting for the next report of its reviewer, the core's effect `round` (LEGION
-2026-12-17 23:07Z, cybermonklabs/legion#10082 case (ii)). -/
+workflow core leaves waiting for the next report of its reviewer, the core's effect
+`Workflow.EffectRound` (`Review.lean` `openRound`, `roundEffect`: its `owe` names the reviewer's claim,
+the role `reviewer`, the task, its place and the entry; LEGION 2026-12-17 23:07Z,
+cybermonklabs/legion#10082 case (ii)). -/
 def ObligationRound : String := "round"
-
-/-- The workflow core's effect kind `round` (its payload in `Effect.owe`: claim, task, place, role,
-entry). The core's own `Workflow.EffectRound` comes with Row8Check's change of the workflow core
-(`infra-6532/row7-row8-fix`), which this copy's core does not have yet, so the route names the word
-here until it lands. -/
-def EffectRound : Workflow.EffectKind := "round"
 
 /-- `readSubject`: `<issue>/<task>/<position>/read/<attempt>/<entry>`. -/
 def readSubject (issue : String) (r : Workflow.ReadInputs) : String :=
@@ -99,7 +95,7 @@ def askedOpen (issue owner : String) (f : Workflow.Effect) : Option Core.Open :=
   else if f.kind = Workflow.EffectJoin then
     some { kind := ObligationJoin, subject := joinSubject issue f.join, episode := f.id, owner,
            workLimit := DeliverBound, «until» := 0 }
-  else if f.kind = EffectRound then
+  else if f.kind = Workflow.EffectRound then
     some { kind := ObligationRound, subject := roundSubject issue f.owe.task f.owe.role, episode := f.id,
            owner, workLimit := StartBound, «until» := 0 }
   else none
@@ -180,15 +176,22 @@ def askedEnd (s : Workflow.State) (found : Bool) (issue : String) (ref : ID) : O
     else none
   else none
 
-/-- `roundEnd`: how the core's step of `issue`, its event `e` and its answer `effs`, ends the round
-`ref` (LEGION 2026-12-17 23:07Z): it closes `answered` where the step takes a report of the round's
-task by the round's role, answering no refusal; it is moot by `entry_superseded` where the step owes
-the round's task (`owe_task`, `owe_entry`), holds its start (`await_agent`) or joins it (`join`).
-Otherwise neither. -/
-def roundEnd (issue : String) (e : Workflow.Event) (effs : List Workflow.Effect) (ref : ID) :
-    Option Workflow.Effect :=
+/-- `reportTaken`: the core's step from `b` to `s` took the report `e` carries: its key was not
+applied before the step and is after it. A retry of an applied report changes nothing and is not
+taken again. -/
+def reportTaken (b s : Workflow.State) (e : Workflow.Event) : Bool :=
+  e.kind == Workflow.EventReport && !(Workflow.appliedOf b.applied e.report.key).2 &&
+    (Workflow.appliedOf s.applied e.report.key).2
+
+/-- `roundEnd`: how the core's step of `issue` from `b` to `s`, its event `e` and its answer `effs`,
+ends the round `ref` (LEGION 2026-12-17 23:07Z): it closes `answered` where the step takes a report
+of the round's task by the round's role (`reportTaken`), answering no refusal; it is moot by
+`entry_superseded` where the step owes the round's task (`owe_task`, `owe_entry`), holds its start
+(`await_agent`) or joins it (`join`). Otherwise neither. -/
+def roundEnd (issue : String) (b s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Effect)
+    (ref : ID) : Option Workflow.Effect :=
   if ref.kind = ObligationRound then
-    if e.kind == Workflow.EventReport && roundSubject issue e.report.task e.report.role == ref.subject &&
+    if reportTaken b s e && roundSubject issue e.report.task e.report.role == ref.subject &&
         !effs.any (·.kind == Workflow.EffectRefuse) then
       some (askedClose ref Answered)
     else
@@ -200,20 +203,20 @@ def roundEnd (issue : String) (e : Workflow.Event) (effs : List Workflow.Effect)
       else none
   else none
 
-/-- `stepEnd`: after the core of `issue` took `e` and stepped to `s`, answering `effs`, the end of
-the read, join or round `ref`: a round's from the step (`roundEnd`), a read's or a join's from the
-state (`askedEnd`). -/
-def stepEnd (s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Effect) (issue : String)
+/-- `stepEnd`: after the core of `issue` took `e` and stepped from `b` to `s`, answering `effs`, the
+end of the read, join or round `ref`: a round's from the step (`roundEnd`), a read's or a join's
+from the state (`askedEnd`). -/
+def stepEnd (b s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Effect) (issue : String)
     (ref : ID) : Option Workflow.Effect :=
-  if ref.kind = ObligationRound then roundEnd issue e effs ref else askedEnd s true issue ref
+  if ref.kind = ObligationRound then roundEnd issue b s e effs ref else askedEnd s true issue ref
 
 /-- `askedEnds`: the end (`stepEnd`) of each read, join or round of `issue` the table held before the
 core's step (`held`), in the table's order. An obligation closes at its work outcome whenever that
 comes, and an outage item ends when none of it is open (R7, R14), so the step does not wait for the
 work point (LEGION 2026-12-17 22:45Z). -/
-def askedEnds (s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Effect) (issue : String)
+def askedEnds (b s : Workflow.State) (e : Workflow.Event) (effs : List Workflow.Effect) (issue : String)
     (held : List Entry) : List Workflow.Effect :=
-  held.filterMap fun x => if cut x.id.subject = (issue, true) then stepEnd s e effs issue x.id else none
+  held.filterMap fun x => if cut x.id.subject = (issue, true) then stepEnd b s e effs issue x.id else none
 
 /-- `core`. The owner of the reads, joins and rounds the core asks is the issue's owner, which the
 core does not write. The ends of the reads, joins and rounds the table held (`askedEnds`) go to the
@@ -226,7 +229,7 @@ def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Even
   else
     let s := st.s.issues.getD i default
     let r := Workflow.step s e
-    (askedEnds r.1 e r.2 issue st.s.table.entries ++ r.2).foldl (coreEffect l issue s.owner e.«at»)
+    (askedEnds s r.1 e r.2 issue st.s.table.entries ++ r.2).foldl (coreEffect l issue s.owner e.«at»)
       { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 /-- `asked`: at the work point of the asked read or join `ref` of `issue`, its end from the issue's

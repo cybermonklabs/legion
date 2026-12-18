@@ -560,6 +560,21 @@
       "name": "Daemon.WorkflowWitness.round_reasked_after_answer",
       "module": "Cores.Daemon.WorkflowAsked",
       "test": "TestLean_round_reasked_after_answer"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_opened_by_core",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_opened_by_core"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_reasked_by_core",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_reasked_by_core"
+    },
+    {
+      "name": "Daemon.WorkflowWitness.round_replay_keeps_round",
+      "module": "Cores.Daemon.WorkflowAsked",
+      "test": "TestLean_round_replay_keeps_round"
     }
   ],
   "faults": [

@@ -21,7 +21,9 @@ var (
 		"Daemon.WorkflowWitness.join_opened_routed", "Daemon.WorkflowWitness.join_made_at_work_point",
 		"Daemon.WorkflowWitness.join_made_after_step", "Daemon.WorkflowWitness.join_unmade_reaches_outage",
 		"Daemon.WorkflowWitness.round_opened_routed", "Daemon.WorkflowWitness.rounds_ended_after_step",
-		"Daemon.WorkflowWitness.round_unanswered_reaches_outage", "Daemon.WorkflowWitness.round_reasked_after_answer")
+		"Daemon.WorkflowWitness.round_unanswered_reaches_outage", "Daemon.WorkflowWitness.round_reasked_after_answer",
+		"Daemon.WorkflowWitness.round_opened_by_core", "Daemon.WorkflowWitness.round_reasked_by_core",
+		"Daemon.WorkflowWitness.round_replay_keeps_round")
 	routeNoReadObligation = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteNoReadObligation",
 		"Daemon.Faults.RouteNoReadObligation.no_read_obligation_breaks_workflow_read_join_deadline_met",
 		"Daemon.Faults.RouteNoReadObligation.no_read_obligation_control")
@@ -84,6 +86,18 @@ func TestLean_round_unanswered_reaches_outage(t *testing.T) {
 
 func TestLean_round_reasked_after_answer(t *testing.T) {
 	workflowAsked.Check(t, "Daemon.WorkflowWitness.round_reasked_after_answer")
+}
+
+func TestLean_round_opened_by_core(t *testing.T) {
+	workflowAsked.Check(t, "Daemon.WorkflowWitness.round_opened_by_core")
+}
+
+func TestLean_round_reasked_by_core(t *testing.T) {
+	workflowAsked.Check(t, "Daemon.WorkflowWitness.round_reasked_by_core")
+}
+
+func TestLean_round_replay_keeps_round(t *testing.T) {
+	workflowAsked.Check(t, "Daemon.WorkflowWitness.round_replay_keeps_round")
 }
 
 func TestLean_no_read_obligation_breaks_workflow_read_join_deadline_met(t *testing.T) {

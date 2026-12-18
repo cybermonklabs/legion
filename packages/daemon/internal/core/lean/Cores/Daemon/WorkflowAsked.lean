@@ -18,9 +18,14 @@ the issue's owner (`askedOpen`). R9's witnesses of them, each evaluated by `deci
   controller, is told, and it joins the outage item by its deadline);
 - a join: `join_opened_routed` (a settle carries a join), `join_made_at_work_point`,
   `join_made_after_step`, `join_unmade_reaches_outage`, the same four for the join;
-- a round: the workflow core of this copy does not emit `round` yet (Row8Check's change of the core,
-  `infra-6532/row7-row8-fix`), so `round_opened_routed` gives the route's `coreEffect` a round
-  effect, and a second one of the same round opens nothing (`holds`); `rounds_ended_after_step`
+- a round, which the workflow core emits since Row8Check's `Workflow.EffectRound`
+  (`infra-6532/row7-row8-fix` 0c7a203b, `Review.lean` `openRound`): `round_opened_by_core` (a
+  reviewer's completion whose round answers nothing, Row8Check's counterexample (ii)
+  `Silent.iiState`, opens the round), `round_reasked_by_core` (the reviewer's next completion closes it
+  `answered` and the core's new round opens), `round_replay_keeps_round` (a retry of the applied
+  report is not taken again, so the round stays); `round_opened_routed` gives the route's
+  `coreEffect` a round effect, and a second one of the same round opens nothing (`holds`);
+  `round_reasked_after_answer` folds both orders of an end and a new round; `rounds_ended_after_step`
   holds two rounds of task `a` in a table the table's own step made, and the planner's report closes
   the planner's round `answered` and moots the reviewer's by `entry_superseded`, since it owes task
   `a` again; `round_unanswered_reaches_outage` is the round nobody reports, from the table its Open
@@ -211,14 +216,111 @@ theorem round_opened_routed :
 order `core` gives the table: the route's end first, then the core's effects (`Workflow.lean`, `core`).
 The answered round leaves the table and round 9 opens. In the other order the round effect finds
 round 7 still held, opens nothing, and the close then leaves no round: the task waits with no
-obligation. No core emits `round` yet, so the witness folds the route's `coreEffect` over the two
-lists the two orders give. -/
+obligation. The witness folds the route's `coreEffect` over the two lists the two orders give;
+`round_reasked_by_core` is the same through the core. -/
 theorem round_reasked_after_answer :
     let ends := [askedClose roundRef Core.Answered]
     (((ends ++ [roundEffect 9]).foldl (coreEffect defaultLimits "L-7" "L-1/architect" 1000)
         roundOpened).s.table.entries.map (·.id) = [⟨ObligationRound, "L-7/a/reviewer/round", 9⟩]) ∧
     ((([roundEffect 9] ++ ends).foldl (coreEffect defaultLimits "L-7" "L-1/architect" 1000)
         roundOpened).s.table.entries = []) := by
+  decide +kernel
+
+/-! ### The round the core emits (Row8Check's `Workflow.EffectRound`, 0c7a203b) -/
+
+def roundImplStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true,
+                              type := TypeImplementation }
+def roundReviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview }
+def roundMergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
+
+def roundDecision : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionChangesRequested, head := "l1", body := "L: fix this" }
+
+/-- The linked pull request that requests changes. -/
+def roundLinked : PullRequest :=
+  { (default : PullRequest) with
+    state := PullRequestOpen, head := "l1", repo := "o/r", number := 13, mergeState := "clean",
+    decision := roundDecision }
+
+/-- Row8Check's counterexample (ii), `Silent.iiState` (`scratch/Silent.lean`, workspace
+`infra-6532-progress`): integration task `c` at its reviewer's place, its own pull request open at
+`c1`, a linked pull request requesting changes while the own reviewer row holds no decision. -/
+def roundIssue : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
+    runningAgentsKnown := true,
+    pullRequest := { (default : PullRequest) with
+      state := PullRequestOpen, head := "c1", repo := "o/r", number := 12, task := "c", mergeState := "clean" },
+    tasks := [
+      { (default : Task) with
+        id := "a", line := [roundImplStep], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
+        joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1" },
+      { (default : Task) with
+        id := "c", line := [roundReviewStep, roundMergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+        joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
+        pullState := PullRequestOpen, pullHead := "c1" }],
+    runs := [
+      { (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true },
+      { (default : Run) with task := "c", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }],
+    openRuns := [{ generation := 3, task := "c", place := 1, role := Reviewer, claim := "v", entry := 1,
+                   retroOpen := false }],
+    rows := [{ (default : Row) with task := "c", place := 1, role := Reviewer }],
+    linked := [roundLinked],
+    runningAgents := [{ task := "c", place := 1, agent := "", claimAgent := "v", childrenHeld := false }] }
+
+/-- The reviewer's completion of `c` (`Silent.iiReport`). -/
+def reviewerReport : Report :=
+  { (default : Report) with
+    key := "rev-1", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
+    commit := "c1", summary := "review", body := "{\"review\":1}", write := WriteWritten, record := "rec-rev",
+    version := 1, session := "s-rev" }
+
+def roundReviewed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 reviewerReport)
+
+/-- The state after the completion. -/
+def roundFirst : WorkflowState := (stepWorkflow defaultLimits ⟨Table.empty, [roundIssue]⟩ roundReviewed).1
+
+def coreRoundRef : ID := ⟨ObligationRound, "L-7/c/reviewer/round", 2⟩
+
+/-- The reviewer's completion takes the round and moves nothing, so the core tells the reviewer and
+emits the round (`openRound`), its `owe` the reviewer's claim, the role `reviewer`, task `c`, place 1,
+entry 1; the step passes both on and opens `⟨round, L-7/c/reviewer/round, 2⟩` under the start limit,
+owed by the issue's owner. -/
+theorem round_opened_by_core :
+    (answer ⟨Table.empty, [roundIssue]⟩ roundReviewed).map (·.kind) = [EffectRoleMessage, EffectRound] ∧
+    ((answer ⟨Table.empty, [roundIssue]⟩ roundReviewed).getD 1 default).id = 2 ∧
+    ((answer ⟨Table.empty, [roundIssue]⟩ roundReviewed).getD 1 default).owe =
+      { (default : Owe) with claim := "v", role := Reviewer, task := "c", place := 1, phase := Reviewing, entry := 1 } ∧
+    roundFirst.table.entries.map (·.id) = [coreRoundRef] ∧
+    roundFirst.table.entries.map (·.owner) = ["L-1/architect"] ∧
+    roundFirst.table.entries.map (·.workPoint) = [200 + defaultLimits.workStart] ∧
+    roundFirst.table.entries.map (·.deadline) = [4670200] := by
+  decide +kernel
+
+/-- The reviewer's next completion, under a new key. -/
+def reviewerReport2 : Report := { reviewerReport with key := "rev-2", record := "rec-rev-2", version := 2 }
+
+def roundReviewedAgain : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 300 reviewerReport2)
+
+/-- The reviewer's next completion (a new key) answers the round: the route closes round 2
+`answered`, and the core, whose round again answers nothing, emits round 3, which opens. -/
+theorem round_reasked_by_core :
+    (answer roundFirst roundReviewedAgain).map (·.kind) = [EffectClose, EffectRound] ∧
+    closeID ((answer roundFirst roundReviewedAgain).getD 0 default).close = coreRoundRef ∧
+    ((answer roundFirst roundReviewedAgain).getD 0 default).close.outcome = Core.Answered ∧
+    ((answer roundFirst roundReviewedAgain).getD 1 default).id = 3 ∧
+    (stepWorkflow defaultLimits roundFirst roundReviewedAgain).1.table.entries.map (·.id) =
+      [⟨ObligationRound, "L-7/c/reviewer/round", 3⟩] := by
+  decide +kernel
+
+/-- A retry of the applied report changes nothing in the core, and the route does not take it for an
+answer (`reportTaken`): the round stays. -/
+theorem round_replay_keeps_round :
+    answer roundFirst (workflowCoreEvent "L-7" (NewReport 300 reviewerReport)) = [] ∧
+    (stepWorkflow defaultLimits roundFirst (workflowCoreEvent "L-7" (NewReport 300 reviewerReport))).1.table.entries.map
+      (·.id) = [coreRoundRef] := by
   decide +kernel
 
 /-- The planner's round and the reviewer's round of task `a`, in a table the table's own step made. -/
@@ -297,3 +399,11 @@ info: 'Daemon.WorkflowWitness.round_unanswered_reaches_outage' depends on axioms
 #guard_msgs in #print axioms Daemon.WorkflowWitness.round_unanswered_reaches_outage
 /-- info: 'Daemon.WorkflowWitness.round_reasked_after_answer' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Daemon.WorkflowWitness.round_reasked_after_answer
+/-- info: 'Daemon.WorkflowWitness.round_opened_by_core' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Daemon.WorkflowWitness.round_opened_by_core
+/-- info: 'Daemon.WorkflowWitness.round_reasked_by_core' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Daemon.WorkflowWitness.round_reasked_by_core
+/--
+info: 'Daemon.WorkflowWitness.round_replay_keeps_round' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Daemon.WorkflowWitness.round_replay_keeps_round
