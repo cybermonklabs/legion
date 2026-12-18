@@ -89,8 +89,8 @@ type promptData struct {
 	// Answer says the call reads the writer's answer, and Define that it defines words.
 	Answer, Define bool
 	// Instructions says the call reads the reader's own instructions for a rewrite, and Keeps
-	// are then the rules of what a rewrite keeps of the text's kind (KeepsOf), which its reply
-	// names where it kept one against them.
+	// are then the rules of a text of its kind that its reply names where it kept one against
+	// them (keptRules).
 	Instructions bool
 	Keeps        []keepLine
 	// Noslop and Phrases are the texts of those two rule sets.
@@ -150,7 +150,7 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
 	if data.Instructions = x.instructions != ""; data.Instructions {
-		for _, keep := range KeepsOf(record.Text.Kind) {
+		for _, keep := range keptRules(record.Text.Kind) {
 			data.Keeps = append(data.Keeps, keepLine{Name: string(keep), Sentence: keep.Sentence()})
 		}
 	}
