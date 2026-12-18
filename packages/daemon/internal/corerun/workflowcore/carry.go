@@ -549,10 +549,10 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 // waitForJoin does, a move back. The join of a wait a re-admission carried
 // (Join.Carried, the core settle's joinCarried) queues the join alone: the start the task's row
 // keeps from before that re-admission stands as it is, its re-admission, pull selection and task
-// among it. The join of a task's first start (the core settle's startReady, its start_task carried
-// this apply) queues nothing where the engine stopped the task for a lost role; else it keeps a
-// first start (record.WaitedStart.StartFirst), naming the reason and re-admission the start_task
-// carrier read.
+// among it. The join of a task's start (the core settle's startReady, its start_task carried this
+// apply) queues nothing where the engine stopped the task for a lost role; else it keeps the start
+// the engine decided at start_task (Engine.FirstStart: a first start, or a restart on its own pull
+// request), with the join's phase and its move back (Join.MovedBack: the task ran before).
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -570,8 +570,8 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 	}
 	start := record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: true, StartReason: j.Reason}
 	if firstStarts && first.carried {
-		start = record.WaitedStart{StepWaitFrom: phase.Phase(j.From), StartMovedBack: j.MovedBack, StartReason: first.reason,
-			Readmission: first.readmission, StartFirst: true}
+		start = first.begun
+		start.StepWaitFrom, start.StartMovedBack = phase.Phase(j.From), j.MovedBack
 	}
 	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, start)
 }
@@ -579,8 +579,8 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 // startTask carries the start_task of step's task, which waited for its needs and which the core's
 // settle starts (its startReady), once Save put it at its first step waiting for its join and gave
 // it its branch: the engine's part of that start (Engine.FirstStart), which stops the task for a
-// lost role or prepares it. What it made of the start, and the reason the start names, are kept for
-// the join carrier, which follows in the same apply.
+// lost role or prepares it and decides the start its join holds. What it made of the start is kept
+// for the join carrier, which follows in the same apply.
 func (c Core) startTask(ctx context.Context, tx pgx.Tx, subject string, step workflow.StepRecord) error {
 	first, ok := firstStartOf(ctx, subject, step.Task)
 	if !ok {
@@ -590,7 +590,7 @@ func (c Core) startTask(ctx context.Context, tx pgx.Tx, subject string, step wor
 	if err != nil {
 		return err
 	}
-	if first.prepared, first.reason, err = c.flow.FirstStart(ctx, tx, issue, step.Task, first.reason); err != nil {
+	if first.begun, first.prepared, err = c.flow.FirstStart(ctx, tx, issue, step.Task, first.reason, first.readmission); err != nil {
 		return err
 	}
 	first.carried = true
@@ -618,14 +618,15 @@ type starts struct {
 
 // firstStart is what a task that waited for its needs at no act kept on its row for its first
 // start, read by Save before the move that starts it clears it: the reason and the person's
-// re-admission (record.Store.KeepStartAtNoAct). Once its start_task is carried (carried), reason
-// is the reason the start names, and prepared says the start goes on to its join: false where
-// the engine stopped the task for a lost role.
+// re-admission (record.Store.KeepStartAtNoAct). Once its start_task is carried (carried), begun is
+// the start the engine decided its join holds, and prepared says the start goes on to its join:
+// false where the engine stopped the task for a lost role.
 type firstStart struct {
 	reason      string
 	readmission *record.Readmission
 	carried     bool
 	prepared    bool
+	begun       record.WaitedStart
 }
 
 // noteFirstStart keeps, for the apply's carriers, what task of subject kept at no act for its first

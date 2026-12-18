@@ -56,11 +56,11 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// FirstStart carries the engine's part of the first start of task, which the core's settle
-	// started and Save put at its first step waiting for its join: it stops the task for a lost role,
-	// answering false, or prepares it, answering true; and the reason the start names, kept with the
-	// defects the generation carries for it.
-	FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (bool, string, error)
+	// FirstStart carries the engine's part of the start of task, which the core's settle started
+	// and Save put at its first step waiting for its join: it stops the task for a lost role,
+	// answering false, or prepares it, answering true and the start its join holds: a first start, or
+	// a restart on the task's own pull request, with the reason and the re-admission it names.
+	FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string, readmission *record.Readmission) (record.WaitedStart, bool, error)
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
 	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error

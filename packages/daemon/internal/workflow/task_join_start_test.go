@@ -212,6 +212,48 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)
 		}
 	})
+	// A restart of a stopped task with needs, which the workflow core's settle starts, is not a first
+	// start: as main's restart (startAtFirstStep) does, it starts on the task's own pull request,
+	// decided at the start, and keeps its branch. c, on its own branch with its own open pull request
+	// #46, is stopped; version 2 starts it again; the start its join holds names #46 and is no first
+	// start, and once its join ends the run records #46 on c's branch.
+	//
+	// The fault it catches is a restart kept as a first start (WaitedStart.StartFirst), whose text
+	// names no pull request of its own and whose pull request the first-start rule picks again at
+	// the join's end (its control: Engine.FirstStart marking every start a first start, as 99e51923 did).
+	t.Run("a start again keeps its task's own pull request and branch", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
+		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 46,
+			Branch: "legion/" + root.Key + ".c", Base: "main", HeadSHA: "head-c", Failing: []string{}})
+		stopTasks(t, pool, root.Key, root.Generation, "c")
+
+		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
+
+		c := tasksOf(t, pool, engine, root.Key)["c"]
+		want := record.PullRequestSnapshot{Known: true, Repo: root.Repo, Number: 46}
+		if c.StepWait != record.StepWaitJoin || c.StartFirst || c.StartPull != want || !c.StartMovedBack || c.Branch != "legion/"+root.Key+".c" {
+			t.Fatalf("c after version 2 waits %q keeping a start first %t on %+v, moved back %t, on branch %q; want it waiting for its join, its start no first start on %+v, moved back, on legion/%s.c",
+				c.StepWait, c.StartFirst, c.StartPull, c.StartMovedBack, c.Branch, want, root.Key)
+		}
+
+		joinEnds(t, pool, engine, root.Key, "c")
+
+		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
+		if !run.PullRequest.Names(root.Repo, 46) || run.Entry.GivenPull != want {
+			t.Fatalf("the implementer's run after c's join records %+v with selection %+v; want c's own #46", run.PullRequest, run.Entry.GivenPull)
+		}
+	})
 	t.Run("a move back to a first step joins nothing", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

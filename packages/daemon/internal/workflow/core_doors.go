@@ -318,48 +318,62 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// FirstStart carries the engine's part of the first start of task of issue, which the workflow
-// core's settle started (its startReady, start_task): Save has put the task at its first step,
-// waiting for the join of its needs. As the engine's start of a ready task did for each task, the
-// deployment that no longer defines the first step's role stops the task for it (stopLostRole);
-// else the start goes on: the first step's role's handoff is cleared, the tree's news is queued and
-// the merge forward of the entry is asked. It answers whether the start goes on to its join
-// (prepared), and the reason the start names: kept, what the task kept at no act (waitAtNoAct),
-// with the defects the generation carries for it (carriedForTask). The core reads no step as lost,
-// so the stop is the engine's write here (CHECK's answer of 2026-12-18 18:18Z, item 6). No open
-// child holds the start: a task the core starts has a need, so its plan holds two tasks or more,
-// whose starts no unbound child holds (unboundChildrenHold).
-func (e *Engine) FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string) (bool, string, error) {
+// FirstStart carries the engine's part of the start of task of issue, a task that waited for its
+// needs at no act, which the workflow core's settle started (its startReady, start_task): Save has
+// put the task at its first step, waiting for the join of its needs. As the engine's start of a
+// ready task did for each task, the deployment that no longer defines the first step's role stops
+// the task for it (stopLostRole), and the start goes no further (false); else the start goes on:
+// the run is marked started, the first step's role's handoff is cleared, the tree's news is queued
+// and the merge forward of the entry is asked. It answers the start the task's join holds
+// (record.WaitedStart, which the join carrier keeps with the join's phase and move back): its
+// reason, kept, what the task kept at no act (waitAtNoAct), with the defects the generation carries
+// for it (carriedForTask), and readmission, the person's re-admission it kept there. A task's first
+// start is a first start (StartFirst: its pull request resolved at the actual start, its text naming
+// none of its own). A restart, a task that ran before (its Pass raised), starts on its own pull
+// request, decided now (startPull), as main's restart does (startAtFirstStep). The core reads no
+// step as lost, so the stop is the engine's write here (CHECK's answer of 2026-12-18 18:18Z, item
+// 6). No open child holds the start: a task the core starts has a need, so its plan holds two tasks
+// or more, whose starts no unbound child holds (unboundChildrenHold).
+func (e *Engine) FirstStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task, kept string, readmission *record.Readmission) (record.WaitedStart, bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
-		return false, "", err
+		return record.WaitedStart{}, false, err
 	}
 	if lost, ok := s.walk.lostAt(record.TaskPlace{Kind: record.PlaceStep, Position: 1}, e.cfg.Deployment); ok {
-		return false, "", e.stopLostRole(ctx, tx, s, lost, stepStopped)
+		return record.WaitedStart{}, false, e.stopLostRole(ctx, tx, s, lost, stepStopped)
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
-		return false, "", err
+		return record.WaitedStart{}, false, err
 	}
 	steps := s.walk.steps()
-	if len(steps) == 0 {
-		return false, "", fmt.Errorf("start task %s of %s: its line %v holds no first step", task, issue.Key, s.walk.Line)
+	row, ok := s.plan.TaskOf(task)
+	if len(steps) == 0 || !ok {
+		return record.WaitedStart{}, false, fmt.Errorf("start task %s of %s: its plan holds no such task with a first step (line %v)", task, issue.Key, s.walk.Line)
+	}
+	begun := record.WaitedStart{StartReason: withCarried(kept, carriedForTask(open, issue, task)), Readmission: readmission, StartFirst: true}
+	if row.Counts.Pass > 0 {
+		pull, err := e.startPull(ctx, tx, s, taskPull{})
+		if err != nil {
+			return record.WaitedStart{}, false, err
+		}
+		begun.StartFirst, begun.StartPull = false, pull.snapshot()
 	}
 	// The move out of admitted is where the run starts, as arrive marks it for the engine's moves: a
 	// first start of a task whose run has not started yet starts it, with the line it walks
 	// (record.RunRetro.RetroBesideMerge), which the task's later moves read.
 	if carriesRun(steps[0]) {
 		if err := e.markRunStarted(ctx, tx, s.issue); err != nil {
-			return false, "", err
+			return record.WaitedStart{}, false, err
 		}
 	}
 	if err := e.clearHandoff(ctx, tx, s.issue, s.walk, s.walk.endingRole(steps[0])); err != nil {
-		return false, "", err
+		return record.WaitedStart{}, false, err
 	}
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-		return false, "", err
+		return record.WaitedStart{}, false, err
 	}
-	return true, withCarried(kept, carriedForTask(open, issue, task)), e.mergeForwardOnEntry(ctx, tx, s)
+	return begun, true, e.mergeForwardOnEntry(ctx, tx, s)
 }
 
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or
