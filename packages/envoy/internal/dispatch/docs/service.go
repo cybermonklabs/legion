@@ -2942,10 +2942,11 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// room's commit order, then the stamp, with the class the room measured for it (storeRepair),
 	// and the commit takes that instance through the versions the transaction appended
 	// (commitSettlement). The lock is taken before the room's queue is read, as every durable
-	// writer of a document takes it: a room's own worker that has committed an update and not
-	// marked it stored yet holds that lock until it has (AppendRoomFlush), so a reader that takes
-	// the lock first never reads a stored update as one still to store and stores it a second
-	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
+	// writer of a document takes it: a room's own worker that has committed an update keeps its run
+	// in flight until it has marked it stored (AppendRoomFlush), and a reader that takes the lock
+	// waits for that run (roomCursor.resolved, storeRepair), so it never reads a stored update as
+	// one still to store and stores it a second time. The ledger is settlement's shape, a
+	// transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
@@ -3069,7 +3070,7 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
 // the document artifactID was removed with its row (api's removeArtifact), retired
 // (RetireDocument), or marked deleted by an earlier build's delete, in a transaction of any process
-// whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a
+// whose commit announced it (AnnounceDocumentRemoved, announceDocumentRetired). It is what the same lane's pass after a
 // LISTEN calls too, for each room whose row it reads deleted, retired or gone
 // (recheckRemovedRooms), and what an append the gate refused for the delete calls when the refused
 // update carries no room instance (refuseDeletedDocumentAppend). A deleted document takes typing

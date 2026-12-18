@@ -115,7 +115,7 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 	}
 }
 
-// requireSocketEndedAndReloadsNewHistory asserts R2's outcome after a decision ran: the peer's
+// requireSocketEndedAndReloadsNewHistory asserts a replaced room's outcome after a decision ran: the peer's
 // socket on process A's first instance ends (after any catch-up queued on A's lane finishes),
 // and a new socket connecting to A loads wantMarkdown (not oldMarkdown).
 func requireSocketEndedAndReloadsNewHistory(t *testing.T, pair processPair, alice *docstest.Peer, what, wantMarkdown, oldMarkdown string) {

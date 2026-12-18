@@ -177,7 +177,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	}
 
 	// requireRoomReloaded starts A's room sync, whose first sweep makes the follower's decision,
-	// and asserts R2's outcome. It reads the reloaded text before it reports a room left standing:
+	// and asserts the replaced room's outcome. It reads the reloaded text before it reports a room left standing:
 	// a room the decision wrongly left open answers the next browser itself, with the branch it
 	// still holds, so that text is what names the defect.
 	requireRoomReloaded := func(t *testing.T, pair processPair, alice *docstest.Peer, first *crdt.Doc, what string) {

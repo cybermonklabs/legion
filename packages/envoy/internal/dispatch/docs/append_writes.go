@@ -32,8 +32,8 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // batch's first pipeline (queueAppendGate, PgVersioned.AppendRoomFlush).
 //
 // It takes no lock of its own: every flush runs under the room's advisory lock already, the
-// session-level one on the room's own persistence worker's connection and the transaction-level
-// one on every other writer's, taken before the head the flush is gated on was read
+// transaction-level one every writer takes (the room's own persistence worker in its batch's first
+// pipeline), taken before the head the flush is gated on was read
 // (Service.flushThrough states the rule and names the callers). A second acquisition would cost a
 // round trip and grant what the caller holds.
 //

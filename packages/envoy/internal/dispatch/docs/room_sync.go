@@ -65,7 +65,7 @@ const (
 	// documentRemovedChannel carries the bare id of a document whose row a removal has just
 	// deleted (api's removeArtifact), whose retirement has just retired it, or whose delete by an
 	// earlier build has just marked it, sent inside that write's own transaction
-	// (AnnounceDocumentRemoved), so every process closes its room of it (Service.documentRemoved).
+	// (AnnounceDocumentRemoved, announceDocumentRetired), so every process closes its room of it (Service.documentRemoved).
 	// It is a close, not a change: none of the three stores a version, so no head announcement
 	// (documentHeadChannel) would reach a catch-up, and a catch-up of a room already at the stored
 	// head closes nothing.

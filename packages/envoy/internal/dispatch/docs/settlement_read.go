@@ -64,11 +64,18 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.afterSettleLock != nil {
 		s.afterSettleLock(room)
 	}
+	// Every read below of the room's instance and cursor comes once the room holds no version
+	// another writer's commit left in flight (roomCursor.resolved): the document's lock this
+	// transaction holds passes on at that commit, so a version that writer may never store, and the
+	// mark it takes for an update it cut from its batch, are read only once that commit answered.
+	if err := st.cursor.resolved(ctx); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
 	// The first read of a refused update's second order (roomRefusedUpdate): the room's
 	// persistence worker met the append gate's refusal before this settlement took the
 	// document's advisory lock, so the room's tree holds an update no store write of this
-	// settlement will meet. Read once the lock is held, since from here to the commit no append
-	// of the room is refused.
+	// settlement will meet. Read once the lock is held and the room's in-flight versions resolved,
+	// since from here to the commit no append of the room is refused.
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
@@ -110,13 +117,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// room's close needs, and the room is closed and reloaded (reloadReplacedRoom).
 	//
 	// The cursor is the one this settlement marked its context with, which its repairs' appends
-	// are gated on (appendingCursor), so the two can never disagree. It is read once the room
-	// holds no version another writer's commit left in flight: the document's lock this
-	// transaction holds passes on at that commit, and a version it may never store would say
-	// this room stands where the store does when it does not (roomCursor.resolved).
-	if err := st.cursor.resolved(ctx); err != nil {
-		return settleDone, st.stoppedShort(err)
-	}
+	// are gated on (appendingCursor), so the two can never disagree.
 	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {

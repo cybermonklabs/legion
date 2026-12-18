@@ -286,11 +286,13 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // to run.
 //
 // An update the gate refused is dropped, for the delete or the closed issue, and the instance that
-// took it is marked by the append that dropped it (roomCursor.dropRefused), under the document's
-// lock and so before the update leaves the room's queue at this call's end: the room holds that
+// took it is marked by the append that dropped it (roomCursor.dropRefused) before the update leaves
+// the room's queue at this call's end - under the document's lock for a run refused whole, and
+// after the commit, before the stored run lands, for an update cut from it: the room holds that
 // update and the store never will, and the room's later updates can build on it. A writer that
-// takes the document's lock once the append has given it back reads the queue and finds the update
-// there, so the mark has to be there with it. This call drops every later update of that instance
+// takes the document's lock once the append has given it back waits for that run
+// (roomCursor.resolved), then reads the queue and finds the update there, so the mark has to be
+// there with it. This call drops every later update of that instance
 // as it dropped the refused one, whatever the gate would read of the document by then: the restore
 // and the reopen both lift the gate's refusal, and an update the gate then stored would leave the
 // store holding an update whose predecessor it lacks. The instance closes over the refusal, and
@@ -1102,8 +1104,8 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // does not mark the instance (roomCursor.refusalDropped). Bytes of an instance whose persistence
 // has marked it are dropped unstored, as every later update of it is: the read here, before the
 // append, only spares the append its transaction, and the append reads the mark again once it
-// holds the document's lock (appendRoomTx), which is the read that decides, since the refusal that
-// marks the instance takes the mark under that lock. Bytes wait for an edit the room lacks and can
+// holds the document's lock (appendRoomTx), which is the read that decides, since a refusal marks
+// the instance before a writer holding that lock can read it (roomCursor.resolved). Bytes wait for an edit the room lacks and can
 // build on the update the gate refused as well; the browser that reconnects to the room loaded
 // after the close sends them again with the edit they wait for.
 //

@@ -128,8 +128,8 @@ const closeMargin = 2 * time.Second
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
 // so the read takes the document's id alone and a batch can queue it into the very pipeline that
 // takes the document's lock (queueAppendGate), reading the cursor after that pipeline returns.
-// Under the lock neither the cursor nor the head can move, so the later read is in the gate's
-// order.
+// Under the lock the head cannot move, and the cursor is read only once it holds no version in
+// flight (resolvedAppendingCursor), so the later read is in the gate's order.
 //
 // The issue is read here, in the append's own transaction, because a room whose process has not
 // heard the issue close (its listener redialing, up to RedialBackoff's ceiling, or the notification
@@ -311,9 +311,11 @@ func updateAge(observed time.Time) time.Duration {
 // (errRoomDroppedRefusal), for either kind and before any other rule, when the instance has
 // dropped an update this gate refused (roomCursor.refusalDropped): nothing of the instance is
 // stored from then on, whatever the document's delete or issue read now, after the restore or the
-// reopen that lifted the refusal included. The mark is taken under the document's lock
-// (appendRoomTx) and read here under it, so a writer that takes the lock after the refusal finds
-// the mark whether or not the refused update has left the room's queue yet. An append that names
+// reopen that lifted the refusal included. The mark is taken under the document's lock for a run
+// refused whole, and after the commit, before the stored run lands, for an update cut from a run
+// (appendRoomTx); it is read here under the lock once the instance holds no version in flight, so
+// a writer that takes the lock after the refusal finds the mark whether or not the refused update
+// has left the room's queue yet. An append that names
 // no instance - the update the room's observer recorded no class for, a cold write's own update
 // (coldFork) - has no cursor, is not gated and has no mark to read.
 //

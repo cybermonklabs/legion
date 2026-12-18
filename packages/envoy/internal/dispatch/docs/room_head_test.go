@@ -54,8 +54,8 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 }
 
 // requireKeptNotAheadOfRow fails unless the kept value stands at or behind row, in the order the
-// pair is compared in (the generation first, then the head): R3's rule, which holds in every
-// state of this build.
+// pair is compared in (the generation first, then the head): the contract's rule, which holds in
+// every state of this build.
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
 	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
