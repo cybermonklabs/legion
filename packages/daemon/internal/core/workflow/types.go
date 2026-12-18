@@ -670,10 +670,15 @@ type Notice struct {
 	Topic   string
 }
 
+// Refusal is a refused event's answer: its HTTP status, code and words. Unspent says the request's
+// fact stays unspent, so the same request is judged again: a move back's fences against a record
+// that moved since its requester read it (its generation, its run of accepting) and a phase
+// worker's claim that does not work the step, as the engine answered them (Result.Unspent).
 type Refusal struct {
-	Status int64
-	Code   string
-	Words  string
+	Status  int64
+	Code    string
+	Words   string
+	Unspent bool
 }
 
 // The obligation kind this core opens beside the start obligation of a busy agent's held start

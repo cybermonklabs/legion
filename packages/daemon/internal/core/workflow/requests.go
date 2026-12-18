@@ -218,6 +218,15 @@ func backwardRefused(status int64, code, words string) backwardJudged {
 	return backwardJudged{refused: true, refusal: Refusal{Status: status, Code: code, Words: words}}
 }
 
+// backwardFenced is the refusal of a move back by a fence against a record that moved since its
+// requester read it, or of a claim that does not work the step: unspent, so the same request is
+// judged again (Refusal.Unspent).
+func backwardFenced(status int64, code, words string) backwardJudged {
+	judged := backwardRefused(status, code, words)
+	judged.refusal.Unspent = true
+	return judged
+}
+
 // backwardRoles is the roles running the step t stands at, as the move back's guard reads them: the
 // role of that step where t runs there, at a place of stands; none else.
 func backwardRoles(t Task, stands Phase) []string {
@@ -277,7 +286,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardStaleWords(s.Issue, b.Role, stands, entry.Entry, b.Entry))
 	}
 	if worker := backwardWorker(s, t, b.Role); b.Role != Architect && b.By != "" && t.ID != "" && worker != "" && b.By != worker {
-		return backwardRefused(409, "BACKWARD_REFUSED", backwardNotTheWorkerWords(b.By, b.Role, s.Issue, worker))
+		return backwardFenced(409, "BACKWARD_REFUSED", backwardNotTheWorkerWords(b.By, b.Role, s.Issue, worker))
 	}
 	return backwardJudged{ti: ti, target: target}
 }
@@ -289,10 +298,10 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 // the guard (backwardGuard).
 func backwardJudge(s State, b Backward) backwardJudged {
 	if b.Role == Architect && b.Generation != 0 && b.Generation != s.Generation {
-		return backwardRefused(409, "BACKWARD_STALE_GENERATION", backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation))
+		return backwardFenced(409, "BACKWARD_STALE_GENERATION", backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation))
 	}
 	if b.Role == Architect && b.Run != s.OpenStep {
-		return backwardRefused(409, "BACKWARD_STALE_ENTRY", backwardStaleEntryWords(s.Issue, b.Run, s.OpenStep))
+		return backwardFenced(409, "BACKWARD_STALE_ENTRY", backwardStaleEntryWords(s.Issue, b.Run, s.OpenStep))
 	}
 	ti, refusal := backwardScope(s, b)
 	if refusal.Code != "" {
@@ -344,7 +353,8 @@ func backward(s State, at core.Time, b Backward) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	judged := backwardJudge(s, b)
 	if judged.refused {
-		return st.refuse(judged.refusal.Status, judged.refusal.Code, judged.refusal.Words)
+		st.emit(Effect{Kind: EffectRefuse, Refuse: judged.refusal})
+		return st.s, st.effects
 	}
 	st.applyBackward(judged.ti, judged.target, b)
 	return st.s, st.effects
