@@ -13,10 +13,11 @@ import (
 // every invalid <index>_ccnew[N] and <index>_ccold[N] of one of the table's recorded indexes,
 // whoever left it, with DROP INDEX CONCURRENTLY under the store's lock watch for index drops, on
 // the process's maintenance connection, named dispatch-maintenance:leftover-drop and holding UPKP,
-// and logs each drop. It dials only where a leftover is to be dropped. It answers false where the
-// pass must end, as the process's maintenance slot is taken or another session holds UPKP, and
-// otherwise the tables that still hold a leftover: one another build runs on, or one whose drop
-// failed and is tried again at the next pass.
+// and logs each drop. A build whose table this login cannot see (otherBuilds' 0) could be on any
+// table, so while one runs it drops none. It dials only where a leftover is to be dropped. It
+// answers false where the pass must end, as the process's maintenance slot is taken or another
+// session holds UPKP, and otherwise the tables that still hold a leftover: one another build runs
+// on, or might, or one whose drop failed and is tried again at the next pass.
 func (u *Upkeep) dropLeftovers(ctx context.Context, indexes map[string]*indexRow, tables []string) (bool, map[string]bool, error) {
 	leftovers, err := u.readLeftovers(ctx, indexes, tables)
 	if err != nil || len(leftovers) == 0 {
@@ -27,8 +28,9 @@ func (u *Upkeep) dropLeftovers(ctx context.Context, indexes map[string]*indexRow
 		return false, nil, err
 	}
 	remaining := map[string]bool{}
+	unknown := slices.Contains(built, 0)
 	leftovers = slices.DeleteFunc(leftovers, func(l leftover) bool {
-		building := slices.Contains(built, l.tableOID)
+		building := unknown || slices.Contains(built, l.tableOID)
 		if building {
 			remaining[l.table] = true
 		}

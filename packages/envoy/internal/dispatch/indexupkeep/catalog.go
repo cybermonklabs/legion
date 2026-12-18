@@ -213,9 +213,11 @@ func (u *Upkeep) backendAlive(ctx context.Context, pid uint32, backendStart time
 }
 
 // otherBuilds counts the index builds of this database, pg_stat_progress_create_index's rows, and
-// answers the tables they build on.
+// answers the tables they build on, 0 for a build whose table PostgreSQL does not show this login:
+// it shows another role's relid as null unless the login holds pg_read_all_stats or that role's
+// privileges.
 func (u *Upkeep) otherBuilds(ctx context.Context) ([]uint32, error) {
-	rows, err := u.store.Pool.Query(ctx, `select relid from pg_catalog.pg_stat_progress_create_index
+	rows, err := u.store.Pool.Query(ctx, `select coalesce(relid, 0) from pg_catalog.pg_stat_progress_create_index
 		where datname = pg_catalog.current_database()`)
 	if err != nil {
 		return nil, fmt.Errorf("read the index builds of this database: %w", err)

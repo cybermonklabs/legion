@@ -82,8 +82,8 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\t\tproduced = \"\"\n"}}},
 	// The leftover check drops a leftover while another build runs on its table.
 	{"drops-during-build", []substitution{{upkeepLeftover,
-		"\t\tbuilding := slices.Contains(built, l.tableOID)\n",
-		"\t\tbuilding := false && slices.Contains(built, l.tableOID)\n"}}},
+		"\t\tbuilding := unknown || slices.Contains(built, l.tableOID)\n",
+		"\t\tbuilding := unknown || false && slices.Contains(built, l.tableOID)\n"}}},
 	// A maintenance statement takes no key: the try answers held without taking it.
 	{"no-maintenance-key", []substitution{{upkeepKey,
 		"`select pg_try_advisory_lock($1, 0)`",
