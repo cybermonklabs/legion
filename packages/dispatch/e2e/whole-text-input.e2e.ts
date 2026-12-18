@@ -77,6 +77,9 @@ interface WantedIssue {
   readonly title: string;
 }
 
+/** How many of the seed's issues go in at once (`issuesSeed`). */
+const SEED_LANES = 8;
+
 /** The issues of every row of this file, each of its spec and title, in the project CORE: one
  *  seeded state, which each row reads a fresh copy of (`blockState`, e2e/test.ts). */
 function issuesSeed(
@@ -87,18 +90,25 @@ function issuesSeed(
     params: { issues },
     run: async (api) => {
       await api.createProject({ key: "CORE", name: "Core" });
+      // The issues go in side by side, `SEED_LANES` at a time: one after another they took 3.5 s of
+      // the seed in each worker. A row finds its issue by its spec and title, never by its key.
       const made: SeededIssue[] = [];
-      for (const { spec, title } of issues) {
-        // Several issues share a title, which an unforced create refuses as a possible duplicate.
-        const issue = await api.createIssue({ force: true, project: "CORE", spec, title });
-        const { markdown } = await api.getArtifactText(issue.primary_artifact_id);
-        made.push({
-          key: issue.key,
-          markdown,
-          primary_artifact_id: issue.primary_artifact_id,
-          title,
-        });
-      }
+      let taken = 0;
+      const lane = async (): Promise<void> => {
+        for (let index = taken++; index < issues.length; index = taken++) {
+          const { spec, title } = issues[index];
+          // Several issues share a title, which an unforced create refuses as a possible duplicate.
+          const issue = await api.createIssue({ force: true, project: "CORE", spec, title });
+          const { markdown } = await api.getArtifactText(issue.primary_artifact_id);
+          made[index] = {
+            key: issue.key,
+            markdown,
+            primary_artifact_id: issue.primary_artifact_id,
+            title,
+          };
+        }
+      };
+      await Promise.all(Array.from({ length: SEED_LANES }, lane));
       return { issues: made };
     },
   };
