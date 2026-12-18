@@ -313,12 +313,13 @@ func identifierSweepsStartedIn(passes []identifierSweepPass, window identifierTi
 // identifierCompactionStandIn is one document of a stand-in compaction schedule: listed from
 // written, the moment the serving process wrote its first row after the first, or an earlier
 // process did where earlier is set; written again by the serving process at edited, where set, with
-// two rows the eviction of its room then folds; due by docs' due rule at due; and gone from the
-// reading from compacted on, or never where compacted is zero.
+// two rows the eviction of its room then folds, or folds only if it comes late enough where late is
+// set; due by docs' due rule at due; and gone from the reading from compacted on, or never where
+// compacted is zero.
 type identifierCompactionStandIn struct {
 	artifact                        string
 	written, edited, due, compacted time.Time
-	earlier                         bool
+	earlier, late                   bool
 }
 
 // identifierCompactionReading is the stand-in schedule's reading at now, as compactionReading reads
@@ -336,7 +337,8 @@ func identifierCompactionReading(now time.Time, docs []identifierCompactionStand
 				last = d.edited
 			}
 			doc.Written, doc.FirstWritten, doc.LastWritten, doc.LastWrittenAgo = true, now.Sub(d.written), last, now.Sub(last)
-			doc.EvictionFolds = !d.edited.IsZero()
+			edited := !d.edited.IsZero()
+			doc.EvictionFolds, doc.EvictionMayFold = edited && !d.late, edited
 		}
 		reading[d.artifact] = doc
 	}
@@ -548,6 +550,42 @@ func TestIdentifierCompactionWaitWaitsOutARoomEviction(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			now, clock := identifierCompactionTestClock(start, 100*time.Millisecond)
 			docs := []identifierCompactionStandIn{{artifact: identifierCompactionArtifact(1), written: identifierCompactionLongAgo(due), edited: c.edited, due: due, compacted: evicted}}
+			waited, err := identifierAwaitCompactions(30*time.Second, clock, func() (map[string]identifierCompactionDoc, error) {
+				return identifierCompactionReading(*now, docs), nil
+			})
+			if err != nil {
+				t.Fatalf("the wait failed after %s: %v", waited, err)
+			}
+			if waited < c.waited || waited > c.waited+time.Second {
+				t.Errorf("the wait ended after %s, want %s", waited, c.waited)
+			}
+		})
+	}
+}
+
+// TestIdentifierCompactionWaitWaitsOutARoomEvictionThatMayFold holds the wait to the eviction of a
+// room whose two rows are a tail old only by its latest moment, 40 s into the wait for a document
+// edited 50 s before it: owed from the first read, the wait ends where that eviction folds, 35 s in,
+// and where the sweep evicted the room sooner and folded nothing, it ends without failing at
+// identifierRoomEvictionSlack past the latest moment, by which the room has gone. Without the
+// branch the document owes nothing, and a fold 35 s in would land inside the window a capture opens.
+func TestIdentifierCompactionWaitWaitsOutARoomEvictionThatMayFold(t *testing.T) {
+	t.Parallel()
+	start := identifierCompactionTestStart
+	due := start.Add(10 * time.Minute)
+	latest := start.Add(identifierRoomIdleTimeout + identifierRoomIdleSweep - 50*time.Second)
+	for _, c := range []struct {
+		name              string
+		edited, compacted time.Time
+		waited            time.Duration
+	}{
+		{"its eviction folding late", start.Add(-50 * time.Second), start.Add(35 * time.Second), 35 * time.Second},
+		{"its room evicted sooner, folding nothing", start.Add(-50 * time.Second), time.Time{}, latest.Sub(start) + identifierRoomEvictionSlack},
+		{"without the branch", time.Time{}, start.Add(35 * time.Second), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now, clock := identifierCompactionTestClock(start, 100*time.Millisecond)
+			docs := []identifierCompactionStandIn{{artifact: identifierCompactionArtifact(1), written: identifierCompactionLongAgo(due), edited: c.edited, due: due, compacted: c.compacted, late: true}}
 			waited, err := identifierAwaitCompactions(30*time.Second, clock, func() (map[string]identifierCompactionDoc, error) {
 				return identifierCompactionReading(*now, docs), nil
 			})

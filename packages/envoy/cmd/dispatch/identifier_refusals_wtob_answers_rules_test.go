@@ -515,6 +515,15 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			return withEffects(wtobTestAnswer(1, 202, fmt.Sprintf(`{"ask_id":"a-1","started":%t,"write_recipients":%s}`, started, recipients)+"\n", nil), events...)
 		}
 		rewriting := wtobTestEvent(7, "ask.rewriting", map[string]any{"id": "a-1"}, wtobTestSubjectKey)
+		rewriteFailed := func(id int64, ask string) r4TableRow {
+			return wtobTestEvent(id, "ask.rewrite_failed", map[string]any{"id": ask}, wtobTestSubjectKey)
+		}
+		rewriteV2Queried := wtobTestUnkeyed(http.MethodPost, "/api/v2/asks/{id}/rewrites", "/api/v2/asks/a-1/rewrites").with(func(r *wtobTestRequest) {
+			r.query, r.cred = "session=ses-a", credPersonalPerson
+		})
+		startedInbox := func(login string, events string) string {
+			return `{"known":false,"items":[{"kind":"person","id":"` + login + `","state":"inbox"}],"event_ids":` + events + `}`
+		}
 		definition := wtobTestUnkeyed(http.MethodPost, "/api/v2/definitions", "/api/v2/definitions")
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"known-event", wtobTestCase(write, wEffects, withEffects(answer(known, nil), issueEvent), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
@@ -555,6 +564,30 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"unknown-audience-of-a-started-v1-rewrite", wtobTestCase(rewriteV1, rewriteW(true),
 				rewriteB(true, `{"known":false,"items":[{"kind":"person","id":"alice","state":"inbox"}],"event_ids":[7]}`, rewriting), inbox),
 				wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"unknown-audience-of-a-started-v1-rewrite-whose-run-failed-in-its-window", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[7]"), rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"unknown-audience-of-a-started-v2-rewrite-under-a-session-parameter-whose-run-failed", wtobTestCase(rewriteV2Queried, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[7]"), rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"a-started-rewrite's-event-ids-naming-its-run's-failure", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[8]"), rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-started-rewrite's-event-ids-naming-its-run's-failure-too", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[7,8]"), rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-started-rewrite's-known-audience", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, `{"known":true,"items":[{"kind":"person","id":"alice","state":"inbox"}],"event_ids":[7]}`, rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-started-rewrite's-inbox-item-for-another-login", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("bob", "[7]"), rewriting, rewriteFailed(8, "a-1")), inbox),
+				wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-started-rewrite-beside-a-failure-of-another-ask", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[7]"), rewriting, rewriteFailed(8, "a-2")), identifierWToBFixture{InboxPerson: map[int64][]string{7: {"alice"}, 8: {"alice"}}}),
+				wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
+			{"a-started-rewrite-after-a-failure-of-its-ask", wtobTestCase(rewriteV1, rewriteW(true),
+				rewriteB(true, startedInbox("alice", "[7]"), rewriteFailed(6, "a-1"), rewriting), identifierWToBFixture{InboxPerson: map[int64][]string{6: {"alice"}, 7: {"alice"}}}),
+				wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
 			{"unknown-audience-of-a-rewrite-its-running-run-answered", wtobTestCase(rewriteV1, rewriteW(false), rewriteB(false, wtobTestUnknown), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
 			{"known-audience-of-a-rewrite-its-running-run-answered", wtobTestCase(rewriteV1, rewriteW(false), rewriteB(false, wtobTestKnownEmpty), identifierWToBFixture{}), wtobShapeObject, wtobWB1Answer, wtobTestNoRule},
 			{"unknown-audience-of-a-definition", wtobTestCase(definition, wtobTestAnswer(0, 201, `{"id":"d-1"}`+"\n", nil),

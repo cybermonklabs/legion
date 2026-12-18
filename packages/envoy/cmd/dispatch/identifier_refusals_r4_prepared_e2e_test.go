@@ -932,7 +932,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		natsServer, natsURL = testnats.Start(t)
 		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 		if opts.Listener {
-			listener = startNativeListenerProcess(t, label, role.Input.ListenerBin, natsURL, h.Rig.issuerURL)
+			listener = startNativeListenerProcess(t, label, role.Input, natsURL, h.Rig)
 			proxy = startIdentifierListenerProxy(t, listener.url(""))
 			stack.Hook = r4PreparedStartHookProxy(t, proxy.URL())
 			stack.ListenerURL = stack.Hook.server.URL
