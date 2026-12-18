@@ -834,11 +834,18 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
 		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
-		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
 		if result, err := applyRankedFact(t, context.Background(), pool, "api", step.id, step.fact, engine, admission); err != nil || result.Refusal != nil || result.Duplicate {
 			t.Fatalf("%s = %#v, %v", step.id, result, err)
 		}
+	}
+	// Generation 2 has no pull request of its own (generation 1's closed one is not carried), so
+	// its implementer's completion is one no pull request lets move: it is refused
+	// HANDOFF_NO_PULL_REQUEST and records nothing (LEGION 2026-12-17 23:07Z, case (i)), and the
+	// issue stays in implementing until its own pull request opens.
+	implemented := intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}
+	if result, err := applyRankedFact(t, context.Background(), pool, "api", "gen2-implement", implemented, engine, admission); err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
+		t.Fatalf("gen2-implement = %#v, %v; want HANDOFF_NO_PULL_REQUEST: generation 2 has no pull request yet", result, err)
 	}
 	if got := issue(t, pool, key); got.Phase != phase.Implementing {
 		t.Fatalf("generation 2 phase = %s, want implementing until its own pull request opens", got.Phase)

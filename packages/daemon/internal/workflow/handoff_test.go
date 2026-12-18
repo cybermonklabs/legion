@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -367,9 +369,11 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 }
 
 // The implementer's completion never moves its issue on a pull request closed without merging: it
-// is no pull request a tester can test, and the completion records the handoff and leaves the
-// issue where it is, with no worker started and the status unchanged.
-func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInImplementing(t *testing.T) {
+// is no pull request a tester can test. Such a completion is no pull request's to let move, so it
+// is refused 409 HANDOFF_NO_PULL_REQUEST, unspent, and records nothing: the issue stays where it is,
+// with no worker started, the status unchanged and no handoff recorded (LEGION's decision of
+// 2026-12-17 23:07Z, case (i), INFRA-3570).
+func TestAnImplementerCompletionOnAPullRequestClosedWithoutMergingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -380,17 +384,17 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
-	if result.Refusal != nil {
-		t.Fatalf("handoff refused: %+v", *result.Refusal)
+	if result.Refusal == nil || result.Refusal.Status != http.StatusConflict || result.Refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
+		t.Fatalf("handoff refusal = %+v, want 409 HANDOFF_NO_PULL_REQUEST: a closed pull request lets no completion move", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Implementing)
 	assertOutboxKinds(t, pool, []string{})
 	var commit string
-	if err := pool.QueryRow(ctx, "select handoff_commit from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil {
+	if err := pool.QueryRow(ctx, "select coalesce(handoff_commit, '') from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the implementer's handoff: %v", err)
 	}
-	if commit != "handoff-0" {
-		t.Fatalf("implementer handoff commit = %q, want handoff-0 recorded", commit)
+	if commit != "" {
+		t.Fatalf("implementer handoff commit = %q, want none recorded by a refused completion", commit)
 	}
 }
 

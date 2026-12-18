@@ -420,12 +420,15 @@ func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.P
 // The implementer's completion of an implementing round names the handoff record it wrote on the
 // Dispatch issue and the commit it pushed, which the route records as reported: it reads the
 // record back from Dispatch, and no branch head and no handoff file on GitHub. A request without a
-// commit, or without a record, is refused before anything is recorded or read. The completion also
-// reads its branch's open pull request on GitHub, as the implement App minted for the repository's
-// owner: one the daemon has not recorded - its opened webhook lost, or still waiting behind the
-// GitHub consumer's backlog - is recorded, and the completion moves the issue to its task's next
-// step, testing in the default steps this issue walks, where without the read it would wait in
-// implementing for that webhook.
+// commit is refused before anything is recorded or read. A request without a report reads nothing
+// either, and with no pull request recorded the core refuses it HANDOFF_NO_PULL_REQUEST, the refusal
+// the proved copy judges before the report (Cores/Workflow/Step.lean, attestationOf before
+// HANDOFF_REPORT_REQUIRED; LEGION 2026-12-17 23:07Z, case (i)). The completion that carries its
+// report also reads its branch's open pull request on GitHub, as the implement App minted for the
+// repository's owner: one the daemon has not recorded - its opened webhook lost, or still waiting
+// behind the GitHub consumer's backlog - is recorded, and the completion moves the issue to its
+// task's next step, testing in the default steps this issue walks, where without the read it would
+// be refused until that webhook arrived.
 func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -439,9 +442,12 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	if served := github.serves(); len(served) != 0 {
 		t.Fatalf("GitHub was asked for %v for a completion refused for its fields, want nothing", served)
 	}
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
-	if !strings.Contains(message, "its implement handoff report as one JSON object in report") || strings.Contains(message, "handoff-write") {
-		t.Fatalf("a completion carrying no report was refused with %q; want it told to carry its report", message)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if !strings.Contains(message, "no pull request of task default's branch is recorded") {
+		t.Fatalf("a completion carrying no report, with no pull request recorded, was refused with %q; want it told no pull request is recorded", message)
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Fatalf("GitHub was asked for %v for a completion carrying no report, want nothing", served)
 	}
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
@@ -606,10 +612,12 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	}
 }
 
-// GitHub failing the read never blocks a completion: the completion is applied as it is with no
-// read, the read's failure logged at warn, and the issue waits in implementing for a pull request
-// to be recorded, by its opened webhook or the required-checks pass.
-func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
+// GitHub failing the read never blocks the judgement of a completion: it is judged on the record
+// with no read, the read's failure logged at warn. With no pull request recorded, it is one no pull
+// request lets move, so it is refused HANDOFF_NO_PULL_REQUEST and records nothing (LEGION
+// 2026-12-17 23:07Z, case (i)): the worker completes again once the pull request is recorded, by
+// its opened webhook or the required-checks pass.
+func TestHandoffCompleteJudgesTheCompletionOnTheRecordWhenGitHubFailsTheRead(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	var logs bytes.Buffer
@@ -618,9 +626,9 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	written := implementer.report("implement", 1)
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
-		t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s recorded and no pull request", at, row, pr, headSHA)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
+		t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded", at, row, pr)
 	}
 	warnings := 0
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -633,15 +641,16 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 	}
 }
 
-// A completion applied with GitHub's read failing is held in implementing (above), and a pull
-// request recorded after it moves the issue on it only at the commit it reports: the head its
-// report names, which the next step's task names. A pull request that opens at another head moves
-// nothing. The implementer's completion at the held commit sent again is the same completion (its
-// key names the commit and the entry), answered HANDOFF_ALREADY_RECORDED with nothing changed; its
-// completion at the pull request's head moves the issue to its task's next step (testing, in the
-// default steps this issue walks). A pull request that opens at the held commit moves the issue,
-// as before. The refusal of a first completion at another head than the open pull request's,
-// HANDOFF_NO_PULL_REQUEST, is handoff_base_test.go's.
+// A completion GitHub's read fails for, with no pull request recorded, is refused
+// HANDOFF_NO_PULL_REQUEST and records nothing (above). Once the pull request is recorded, by its
+// opened webhook, the same completion sent again with the read still failing is judged on the
+// record: at the commit it reports it moves the issue to its task's next step (testing, in the
+// default steps this issue walks), and at another head it is held in implementing for a pull
+// request at its own commit. The held completion sent again is the same completion (its key names
+// the commit and the entry), answered HANDOFF_ALREADY_RECORDED with nothing changed; its completion
+// at the pull request's head moves the issue on. The refusal of a first completion at another head
+// than the open pull request's when GitHub is read, HANDOFF_NO_PULL_REQUEST, is
+// handoff_base_test.go's.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -649,7 +658,7 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 		want   phase.Phase
 	}{
 		{"a pull request opened at another head", pushedSHA, phase.Implementing},
-		{"a pull request opened at the held commit", headSHA, phase.Testing},
+		{"a pull request opened at the completion's commit", headSHA, phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := newHandoffGitHub(t)
@@ -663,20 +672,21 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 					Report: implementer.report("implement", version)})
 			}
 
-			completion(t, complete(headSHA, 1))
-			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
-				t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
-					at, row, pr, headSHA)
+			refused(t, complete(headSHA, 1), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
+				t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded",
+					at, row, pr)
 			}
 
-			// The pull request opens, as its webhook tells the workflow, whose engine raises the held
-			// completion's pull_request event to the workflow core (coreEngine).
+			// The pull request opens, as its webhook tells the workflow (coreEngine), and the same
+			// completion is sent again with GitHub's read still failing.
 			applyEntryFact(t, h, coreEngine(h), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+			completion(t, complete(headSHA, 1))
 			at, row, pr := handoffRecord(t, h, "LEGION-208")
 			if at != tc.want || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != tc.opened {
-				t.Fatalf("after #42 opened at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want %s with the completion at %s and #42 open at %s",
-					tc.opened, at, row, pr, tc.want, headSHA, tc.opened)
+				t.Fatalf("after #42 opened at %s and the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want %s with the completion at %s and #42 open at %s",
+					tc.opened, headSHA, at, row, pr, tc.want, headSHA, tc.opened)
 			}
 			if tc.want != phase.Implementing {
 				return
@@ -732,11 +742,12 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 }
 
 // The opened a completion's own read of GitHub applies ahead of that completion tells the
-// architect nothing of the completion the issue holds at another commit: the completion in the
-// same request decides. Held at headSHA with no pull request recorded, the implementer's completion
-// at the head GitHub shows the pull request open at moves the issue to its task's next step
-// (testing, in the default steps this issue walks), and no pull-request-missing is queued.
-func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+// architect nothing: the completion in the same request decides. A first completion at headSHA
+// that GitHub's read failed for, with no pull request recorded, was refused HANDOFF_NO_PULL_REQUEST
+// and holds nothing (LEGION 2026-12-17 23:07Z, case (i)); the implementer's completion at the head
+// GitHub then shows the pull request open at moves the issue to its task's next step (testing, in
+// the default steps this issue walks), and no pull-request-missing is queued.
+func TestACompletionsOwnReadTellsNothingAfterARefusedCompletion(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -747,10 +758,10 @@ func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) 
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
 			Report: implementer.report("implement", version)})
 	}
-	completion(t, complete(headSHA, 1))
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
-		t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
-			at, row, pr, headSHA)
+	refused(t, complete(headSHA, 1), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
+		t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded",
+			at, row, pr)
 	}
 
 	// The implementer opens #42 at a later push and completes there before its opened webhook

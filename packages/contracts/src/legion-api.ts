@@ -767,7 +767,7 @@ const legionWaitingLineView = z.object({
   priority: dispatchPriority,
   reason: nonEmptyString.optional(),
   /** What a member whose running step's run holds a standing declared wait waits on, as its
-   * worker declared it (`declare_wait`'s `waiting_on`; entry 20261215183020, declared-wait-line),
+   * worker declared it (`declare_wait`'s `waiting_on`; entry 20261218082829, declared-wait-line),
    * absent for every other member and from a body served a caller below that entry. */
   waitingOn: z.string().optional(),
 });
@@ -937,7 +937,7 @@ const legionHeldOutboxRow = z.object({
  * about to start, the relaunch a task or a registration raises for a claim on another plugin
  * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
  * plugin speaks another contract than the daemon's, raised for the daemon-managed controller at
- * once and for a claim in a turn at that turn's end (contract 73, entry 20261216082511), both
+ * once and for a claim in a turn at that turn's end (contract 73, entry 20261218082834), both
  * held in the claim's machine and lost with a restart, which raises the wave again through its own
  * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
  * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
@@ -2182,7 +2182,7 @@ const legionPaused = z.object({
  * nothing left (contract 73): the daemon-managed controller, and the claims on another contract in
  * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
  * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
- * next task to it relaunches it, and its calls are served until then (entry 20261216082511). It is
+ * next task to it relaunches it, and its calls are served until then (entry 20261218082834). It is
  * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there, so the
  * waiting wakes are what the lane has raised and this is what it has left. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it
@@ -3311,7 +3311,7 @@ export const LegionP0BoundResponse = legionP0Bound;
  * turn while the project is paused: the code and the sentence every workflow refusal carries,
  * and what this one names beside them. `PAUSE_UNAVAILABLE` names the `setting` that turns the
  * pause off, `runtime: tmux` or `runtime.kubernetes.idle_release.idle_minutes: 0` (the wake pacing
- * is no such setting: entry 20261216082510), and none from a daemon that runs no workflow;
+ * is no such setting: entry 20261218082833), and none from a daemon that runs no workflow;
  * `PROJECT_ALREADY_PAUSED` and `PROJECT_PAUSED` name the `pause` that stands; `PROJECT_NOT_PAUSED`
  * names the `lastPause`, where one has ended. A blank reason's refusal (`PAUSE_REASON_REQUIRED`)
  * names nothing beside its sentence and is the plain refusal (`LegionErrorResponse`). The daemon

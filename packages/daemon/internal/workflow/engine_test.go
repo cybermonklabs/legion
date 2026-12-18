@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,7 +210,12 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	}
 }
 
-func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {
+// The implementer's completion moves its issue to testing once the task's pull request is open. A
+// completion that arrives before the pull request is no pull request's to let move, so it is
+// refused 409 HANDOFF_NO_PULL_REQUEST, unspent (LEGION's decision of 2026-12-17 23:07Z, case (i)),
+// and the worker sends it again after the pull request opens, which moves the issue as the
+// completion that follows the pull request does.
+func TestImplementationReachesTestingOnceItsPullRequestOpens(t *testing.T) {
 	t.Parallel()
 	for _, handoffFirst := range []bool{true, false} {
 		name := "pull-request-first"
@@ -223,10 +229,12 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, completion(pool, engine, "handoff"), engine, admissionStub{}); err != nil {
+			handoff := func() *intake.Refusal {
+				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, completion(pool, engine, "handoff"), engine, admissionStub{})
+				if err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
+				return result.Refusal
 			}
 			pullRequest := func() {
 				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "opened", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"}, engine, admissionStub{}); err != nil {
@@ -234,11 +242,14 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 				}
 			}
 			if handoffFirst {
-				handoff()
-				pullRequest()
-			} else {
-				pullRequest()
-				handoff()
+				if refusal := handoff(); refusal == nil || refusal.Status != http.StatusConflict || refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
+					t.Fatalf("the completion before the pull request: refusal = %+v, want 409 HANDOFF_NO_PULL_REQUEST", refusal)
+				}
+				assertPhase(t, pool, phase.Implementing)
+			}
+			pullRequest()
+			if refusal := handoff(); refusal != nil {
+				t.Fatalf("the completion after the pull request opened was refused: %+v", *refusal)
 			}
 			var gotPhase string
 			if err := pool.QueryRow(ctx, "select phase from issues where key = $1", "LEGION-208").Scan(&gotPhase); err != nil {

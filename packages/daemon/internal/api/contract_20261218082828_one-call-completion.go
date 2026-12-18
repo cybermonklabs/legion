@@ -1,6 +1,6 @@
 package api
 
-// 20261215183019 one-call-completion: one call finishes a step. `POST /legion/v1/handoff/complete`
+// 20261218082828 one-call-completion: one call finishes a step. `POST /legion/v1/handoff/complete`
 // takes `report`, the step's handoff report, one JSON object as text of at most 262,144 bytes,
 // and the daemon writes the Dispatch handoff record itself, under the session the claim
 // registered, keyed by the completion (`Idempotency-Key: legion-handoff-<hex SHA-256 of the
@@ -22,7 +22,7 @@ package api
 // verbatim with its phase word, version, author and head. A pod made by an older daemon runs a
 // plugin that sends no report and names a record, whose every phase completion this daemon
 // refuses, so DaemonAPIFloor moves to this entry and such a pod is updated.
-const oneCallCompletionContract = 20261215183019
+const oneCallCompletionContract = 20261218082828
 
 // DaemonAPIOneCallCompletion is this entry's number in this build: a plugin whose contract is
 // below it names a record its worker wrote, which the completion route refuses.

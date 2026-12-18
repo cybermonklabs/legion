@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,12 +38,14 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 // start of a step is the core's to owe (INFRA-3570 S2), and an owe nothing reports delivered stays
 // owed, so the core answers a later start of the task at that place "already owed". A lane runs one
 // row of an issue at a time, oldest first (record.Store's outboxInOrder), so a reading of what the
-// next start may do runs the start before it first.
+// next start may do runs the start before it first. The delivery takes the fact lock, as a fact's
+// writer's does, so its transaction is on a connection counted in facts (countedFixturePool,
+// pg.ClassFacts).
 func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		var id, owed int64
 		if err := tx.QueryRow(ctx, `select id, coalesce((payload->>'owedEffect')::bigint, 0) from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' = 'start' order by id limit 1`, issue).Scan(&id, &owed); err != nil {

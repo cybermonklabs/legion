@@ -1,6 +1,6 @@
 package api
 
-// 20261216104024 no-round-count: the daemon no longer counts review rounds and holds no review
+// 20261218082835 no-round-count: the daemon no longer counts review rounds and holds no review
 // round cap (INFRA-3570): the role prompts carry what a task that keeps coming back needs. So
 // `GET /legion/v1/state` and the issue record no longer carry `rounds` on any worker's phase view
 // (`workers.*.rounds`) or on any task's counts (`tasks.*.counts.rounds`), and the settings block
@@ -14,7 +14,7 @@ package api
 // notice.
 //
 // noRoundCountContract is this entry's id.
-const noRoundCountContract = 20261216104024
+const noRoundCountContract = 20261218082835
 
 func init() {
 	registerEntry(contractEntry{

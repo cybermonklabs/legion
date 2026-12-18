@@ -67,6 +67,7 @@ go_test(
         "project_state_test.go",
         "report_test.go",
         "rig_test.go",
+        "round_effect_test.go",
         "rows_test.go",
         "runner_contract_test.go",
         "save_paths_test.go",
@@ -84,6 +85,7 @@ go_test(
     embed = [":workflowcore"],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
         "external",
         "x86_64",
