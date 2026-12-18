@@ -111,8 +111,9 @@ func (state *startupState) prepareServer() {
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
 	// returns at once, rolling back the fill, fold or recount in flight. The four
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
+	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the first
+	// fill attempt's timeout, the first retry bound and the route's bound, and make fills fail, for
+	// a test of each.
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
 	}

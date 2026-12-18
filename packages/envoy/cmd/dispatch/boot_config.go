@@ -195,9 +195,10 @@ type bootConfig struct {
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
-	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
-	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
-	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
+	// CoverageFillTimeout bounds the first attempt of the fill of the search coverage counts in
+	// place of embedqueue's own, zero for that; the attempts after it keep embedqueue's. Only
+	// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test hooks, sets it, so a test sees a fill
+	// reach its timeout without waiting a deployment's out.
 	CoverageFillTimeout time.Duration
 	// CoverageFillBackoff replaces embedqueue's initial 10 s retry bound so a test can see a
 	// failed fill retried promptly. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF,

@@ -21,10 +21,11 @@ import (
 // scripts/coverage-scale.sh names here and drops once the test ends. CI never sets it.
 const coverageFillURLEnv = "DISPATCH_COVERAGE_FILL_URL"
 
-// coverageFillTimeoutHook is the server's own test hook for the fill's timeout. The test hands it
-// to both starts when it is set in its own environment, so the check's negative control can run
-// the server with a timeout below four times the fill, or below the fill; a Job leaves it unset,
-// and the server runs under the coverageFillTimeout it was built with.
+// coverageFillTimeoutHook is the server's own test hook for the timeout of the fill's first
+// attempt, the one readCountsStart reads. The test hands it to both starts when it is set in its
+// own environment, so the check's negative control can run the server with a timeout below four
+// times the fill, or below the fill; a Job leaves it unset, and the server runs under the
+// coverageFillTimeout it was built with.
 const coverageFillTimeoutHook = "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT"
 
 // The lines of the counts loop (embedqueue/counts.go) the fill-length check reads beside

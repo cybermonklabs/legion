@@ -26,13 +26,13 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-// ShortenCoverageFillTimeoutForTest points the bound of the whole fill of the coverage counts
-// (coverageFillTimeout) at timeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1
-// with DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
-// its timeout without waiting a deployment's out; the server sets it before the counts loop
-// starts.
+// ShortenCoverageFillTimeoutForTest points the bound of the first attempt of the fill of the
+// coverage counts (coverageFirstFillTimeout) at timeout; the attempts after it keep
+// coverageFillTimeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1 with
+// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches its
+// timeout without waiting a deployment's out; the server sets it before the counts loop starts.
 func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
+	coverageFirstFillTimeout = timeout
 }
 
 // ShortenCoverageBackoffForTest points the first bound of the wait after a failed fill or recount
