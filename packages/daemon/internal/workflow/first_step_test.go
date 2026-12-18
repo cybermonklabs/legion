@@ -13,7 +13,8 @@ import (
 )
 
 // todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
-// them: today's line up to the owner's acceptance, each with the type of its role.
+// them (stepsOfTask): today's line up to the owner's acceptance, each with the type of its role,
+// the tester before the reviewer.
 var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}
 
 // engineRunningByDefault is returnEngine for a project whose default_steps are words
@@ -60,6 +61,7 @@ func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, gene
 // planner. An owner's plan whose one block names no steps stores the project's default steps under
 // the block's id, and the first step writes no default plan beside it.
 func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
+	t.Parallel()
 	t.Run("a project that names no default_steps stores today's line and starts planning", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -129,6 +131,7 @@ func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 // and the notice name the plan it runs: the carried one. The twin: a child whose owner gave no
 // plan runs the default steps, from planning.
 func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
+	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
 
 	t.Run("a plan given at admitted starts its first step, and no planner", func(t *testing.T) {
@@ -242,6 +245,7 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 // same version is taken and its task starts. The twin: an issue that started its work before
 // the release, with no plan rows, is refused with that earlier release's text.
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
+	t.Parallel()
 	t.Run("the default task running refuses it, and stopped takes it", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -252,7 +256,7 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		id, version1 := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
 		before := planStandingOf(t, pool, engine, key, gen)
-		reason := "task default is running: stop it with stop_task before you change it."
+		reason := plan.RunningTaskChanged(plan.DefaultTask).Reason
 		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: plan.DefaultTask, Reason: reason}}}, before)
 
@@ -268,10 +272,13 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("the twin: an issue that started before the release is refused with that release's text", func(t *testing.T) {
+	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
+		// An issue that left the workflow before Legion took plans stands at done (OwnState
+		// IssueDone) with no plan rows; its generation is still refused StartedBeforePlans.
+		root := stepRoot(t, pool, phase.Done)
+		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 		id := planID(root.Key, root.Generation, 1)
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,

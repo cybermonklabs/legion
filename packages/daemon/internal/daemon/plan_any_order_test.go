@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -32,9 +34,10 @@ import (
 // `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
 // The tester fails the task through the completion route, and the implementer takes it again in
 // the session it registered, with no launch of its own, told the tester's handoff record and its
-// verdict. The reviewer and the tester then run again, the retro rates the plan, and the merge ends
-// the walk at done. The control is a second issue given the same steps as `implementer tester
-// reviewer`: it launches its tester before its reviewer, and the same check of the order must fail.
+// verdict. The reviewer and the tester then run again, the tester's pass moves the issue to merging
+// with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
+// The control is a second issue given the same steps as `implementer tester reviewer`: it launches
+// its tester before its reviewer, and the same check of the order must fail.
 func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -47,7 +50,7 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	r.runStep("tester", answerFail, phase.Implementing)
 	r.implementAfterTheTestersFail()
 	r.runStep("reviewer", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Retro)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 	if err := r.launchedInOrder(order); err != nil {
@@ -65,6 +68,39 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
 }
 
+func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
+	for i, tc := range []struct {
+		name  string
+		steps []string
+		fail  int
+	}{
+		{"joined defaults with a tester failure", ownerStepsDefault, 2},
+		{"joined defaults with reviewer changes", ownerStepsDefault, 3},
+		{"reviewer first with reviewer changes", []string{"planner", "implementer", "reviewer", "tester", "acceptance:owner"}, 2},
+	} {
+		r.on(r.issues[i].key)
+		t.Logf("%s: %s", r.key, tc.name)
+		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: stepplan.DefaultTask, BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		reviewerFirst := tc.steps[2] == "reviewer"
+		if reviewerFirst {
+			version.Version, version.Source, version.GivenBy = 1, record.PlanSourceOwner, r.token(claim.RoleArchitect)
+			version.ArtifactID = r.document("plan.md", planOf("planner", "implementer", "reviewer+tester", "acceptance:owner"))
+			task.Task, task.PlanVersion, task.StepsByDefault = "a", 1, false
+			task.BlockText = "Make the change the issue asks for."
+		}
+		seedStoredReviewJoin(t, r.st.Pool(), version, task, reviewerFirst)
+		r.openGate(phase.Planning)
+		answers := []stepAnswer{answerPass, answerPass, answerPass, answerPass}
+		answers[tc.fail] = answerFail
+		r.walkSteps(tc.steps, answers...)
+		r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	}
+}
+
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
 // verdict returned to it: the claim that implemented the task takes it in the session it
 // registered, with no launch after its first, and its task names the tester's handoff record and
@@ -80,7 +116,8 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
 	for _, want := range []string{
-		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d).", tested.HandoffVersion, r.key, tested.HandoffVersion),
+		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
+		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
 		"Tester's verdict: fail.",
 	} {
 		if !strings.Contains(told, want) {
@@ -109,26 +146,17 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 		}
 	}
 	if !slices.Equal(got, want) {
-		return fmt.Errorf("%s's workers were first launched in the order %s, want %s", r.key, joinRoles(got), joinRoles(want))
+		return fmt.Errorf("%s's workers were first launched in the order %s, want %s", r.key, runtime.JoinRoles(got), runtime.JoinRoles(want))
 	}
 	return nil
-}
-
-// joinRoles is roles as a list, `a, b, c`.
-func joinRoles(roles []claim.Role) string {
-	names := make([]string, len(roles))
-	for i, role := range roles {
-		names[i] = string(role)
-	}
-	return strings.Join(names, ", ")
 }
 
 // A step that reads the implementer's pull request waits for an implementer step before it:
 // register_plan of `tester implementer` is refused (testerFirstRefused). register_plan of
 // `implementer planner` answers 200, and the issue walks it: no planner starts while the
 // implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, and the retro and the
-// merge end the walk at done.
+// planner starts after that completion with the pull request recorded open, and its pass moves the
+// issue to merging with the retro beside the merge; the retro and the merge end the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -151,14 +179,14 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 		pr := r.pullRequest()
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
-	r.runStep("planner", answerPass, phase.Retro)
+	r.runStep("planner", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 }
 
 // testerFirstReason is the one reason register_plan gives the plan `tester implementer`: its
 // first step reads the pull request of an implementer no step before it names.
-const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet."
+const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer`
 // (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for task a,
@@ -189,7 +217,7 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	var pr *record.PullRequest
 	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(ctx, tx, r.key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
@@ -206,23 +234,31 @@ const releaseBeforeTaskText = "Make the change the issue asks for."
 // (seedPlanInReviewing): its task at step 2, the reviewer's, with the counts of one round that
 // requested changes, and the claims of its architect and its reviewer each a launch that release
 // began in the session it recorded. This release's daemon boots on it and resumes both. The
-// reviewer's approval moves the issue into its retro, the step after the review on the plan's line
+// reviewer requests changes once more, the implementer implements again, and the reviewer's approval
+// moves the issue into its retro, the step after the review on the plan's line
 // `implementing reviewing retro merging`; the retro rates the plan 4, and the merge ends the walk at
-// done. Each claim keeps its session, the task keeps its counts, and the read of the project on
-// Dispatch lists the issue with the retro's rating and its reason. The control, every run, is a
-// second issue seeded the same with its rows of issue_plans, plan_tasks and plan_steps deleted
-// before the boot: it walks today's line, the approval moves it to accepting, and the same check of
-// the move into the retro must fail on it.
+// done. Each claim keeps its session, the task's counts go on from the ones the release before
+// left (pass 2, rounds 2 and two moves back from reviewing to implementing, where counts read from
+// zero would show 1, 1 and one), and the read of the project on Dispatch lists the issue with the
+// retro's rating and its reason. The control, every run, is a second issue seeded the same with
+// its rows of issue_plans, plan_tasks and plan_steps deleted before the boot: it walks today's
+// line, the approval moves it to accepting, and the same check of the move into the retro must
+// fail on it.
 func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newReleaseBeforeRig(t)
 	walked := r.walks[0]
 	r.on(walked.key)
+	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	if err := r.approvedIntoRetro(); err != nil {
 		t.Fatal(err)
 	}
 	r.retro()
 	r.merge()
+	if len(walked.sessions) != 2 {
+		t.Fatalf("%s holds %d sessions the release before recorded, want its architect's and its reviewer's: the check of the sessions would read nothing", walked.key, len(walked.sessions))
+	}
 	for role, kept := range walked.sessions {
 		if got := r.d.claim(r.tokenOf(walked.key, role)).Session; got != kept.id {
 			t.Fatalf("%s's %s holds the session %q at done, want %q, the one the release before recorded", walked.key, role, got, kept.id)
@@ -234,9 +270,9 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 		walked.key).Scan(&state, &pass, &rounds, &moves); err != nil {
 		t.Fatalf("read the task a of %s: %v", walked.key, err)
 	}
-	if state != string(record.TaskDone) || pass != 1 || rounds != 1 || moves != `{"reviewing-implementing": 1}` {
-		t.Fatalf("%s's task a is %s with pass %d, rounds %d and the moves back %s at done, want done with the 1, 1 and %s the release before left",
-			walked.key, state, pass, rounds, moves, `{"reviewing-implementing": 1}`)
+	if state != string(record.TaskDone) || pass != 2 || rounds != 2 || moves != `{"reviewing-implementing": 2}` {
+		t.Fatalf("%s's task a is %s with pass %d, rounds %d and the moves back %s at done, want done with the 1, 1 and one the release before left, each one more for the round this release ran: 2, 2 and %s",
+			walked.key, state, pass, rounds, moves, `{"reviewing-implementing": 2}`)
 	}
 	r.waitPlansRead("the rating of "+walked.key+"'s retro", func(read projectPlansRead) error {
 		for _, listed := range read.Issues {
@@ -260,7 +296,7 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 }
 
 // approvedIntoRetro is the reviewer of the walk's issue taking its round in the session it was
-// resumed in and a person approving the pull request, and says whether the approval moved the
+// resumed in and approving the pull request (approve), and says whether the approval moved the
 // issue into its retro, the step after the review on the plan `implementer reviewer`. The error
 // names where the issue stands instead.
 func (r *inFlightRig) approvedIntoRetro() error {
@@ -268,7 +304,7 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
 	reviewer.endTurn()
-	r.publishReview(r.number, "APPROVED")
+	r.approve(reviewer, r.number)
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
@@ -280,13 +316,16 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before leaves, every migration applied, seeded with
-// the walk's issue and the control in reviewing on the plan `implementer reviewer`
+// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
+// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
 // (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
 // Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
+	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
+	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -309,20 +348,23 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	status := workflow.PhaseStatus(phase.Reviewing)
 	// Two titles of the in-flight run, which Dispatch takes as two issues of no near-copy title.
 	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(title)
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place},
+		// The seed writes no row of run_retros, so the run walks the line of the release before.
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
 			stands: phase.Reviewing, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, phase.Reviewing, status, created)
+		r.seedInFlight(issue, phase.Reviewing, status, created, spec)
 		r.seedPlanInReviewing(issue)
 		r.walks = append(r.walks, issue)
 	}
 	r.control, r.walks = r.walks[1], r.walks[:1]
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.control.key)
+	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
 	}
 	r.boot()
 	for _, issue := range []*inFlightIssue{r.walks[0], r.control} {

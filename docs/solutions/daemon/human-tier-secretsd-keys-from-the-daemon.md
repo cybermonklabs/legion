@@ -37,10 +37,11 @@ against the real broker (`secrets` 3.2.1; source github.com/sjawhar/forward, cra
 ## Status on the LEGION deployment: not in use, by decision
 
 The mechanism is merged and tested but the LEGION deployment does not use it. On 2026-09-13 Sami
-answered the store question (dispatch://LEGION-77/ask/5e3d2fa8-49d0-49d8-b4ea-5355b8f9b742) with
-**Wait for Kubernetes**: the two App keys stay agent-tier on this machine, readable by every pane,
-until the daemon runs in its own pod (LEGION-19), and the rotation happens at that cutover (recorded
-on LEGION-74). Do not move the keys or the launcher here. `docs/deployment.md` opens with that
+decided that the GitHub App keys stay agent-tier until the daemon runs in its own Kubernetes pod
+(https://github.com/cybermonklabs/legion/pull/1033#pullrequestreview-5191338654). Until then the
+two App keys on this machine are readable by every pane. The daemon's own pod is LEGION-19, and
+the keys rotate at that cutover. Do not move the keys or the launcher here.
+`docs/deployment.md` opens with that
 decision and presents everything below as the option a shared-box deployment may choose; how the
 runbook came to be corrected after the fact is
 `docs/solutions/legion/building-ahead-of-an-open-human-decision.md`.
@@ -96,11 +97,14 @@ interrupts a running daemon — only its next start.
 
 `secrets get <NAME> --no-request` prints `{"key":"<NAME>","tier":"agent"}` or
 `{"key":"<NAME>","tier":"human","grant":<bool>}` and never opens a request. Only a `human` key is
-fetched; anything else refuses with `App private key <NAME> is readable by agent-tier callers; move
-it to a daemon-only store`. `loadGitHubApps` iterates the two roles and `spawnSync` blocks, so at
-most one broker request is pending — the using-secrets "one at a time" rule holds without code.
-There is deliberately no daemon-imposed timeout: the broker's 90 s approval window (the CLI waits
-120 s) is the failure, reported as `secrets get <NAME> --value failed (exit N): <stderr>`.
+fetched; anything else refuses with `github_apps.<app>.private_key_secret: the App private key it
+names is readable by agent-tier callers; move it to a daemon-only store` (no refusal names the key,
+which can be the key itself pasted where its name goes). `loadGitHubApps` iterates the two roles
+and `spawnSync` blocks, so at most one broker request is pending — the using-secrets "one at a
+time" rule holds without code. There is deliberately no daemon-imposed timeout: the broker's 90 s
+approval window (the CLI waits 120 s) is the failure, reported as
+`github_apps.<app>.private_key_secret: secrets get [the key name] --value failed (exit N): <stderr>`,
+the key's name standing as `[the key name]` in the stderr too.
 
 An agent-tier key's `--value` also works tokenless from any stdin — that is what let the live boot
 use a fake `secrets` that fabricated only the tier status and delegated `--value` to the real binary

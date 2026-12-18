@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
+  KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
   broadcastDelivery,
@@ -12,9 +14,12 @@ import {
   deliveryOutcomeState,
   duplicateText,
   isSafeRetry,
+  keptForRole,
+  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
+  resendable,
   rowAnsweredWithError,
   safeRetryGuidance,
   strandedRetryGuidance,
@@ -69,6 +74,24 @@ test("a queued attempt is never offered a retry, and reads as stored for a stopp
   ]);
 });
 
+// A queued attempt that names no session was kept by the listener for a role's first holder: its
+// 202 to Dispatch's publish for the role (publishForRole). It waits on the role's kept lane for one
+// hour, for the role's next session. A queued attempt that names a session was stored for that
+// session, a role's holder included, and keeps the session wording.
+test("a queued role attempt with no session reads as kept for the role's next session", () => {
+  const role = "role:legion-infra-infra-204-planner";
+  expect(keptForRole(role, "")).toBe(true);
+  expect(keptForRole(role, null)).toBe(true);
+  expect(keptForRole(role, "s1")).toBe(false);
+  expect(keptForRole("session:s1", "")).toBe(false);
+  expect(keptForRole(null, "")).toBe(false);
+  expect(keptForRoleParts(role)).toEqual([
+    "Kept for ",
+    role,
+    ": the role's next session gets it if one takes the role within one hour",
+  ]);
+});
+
 // The route table carries a message attempt's state as a plain string, and the Agents card
 // (`attempts.ts`), the conversation model, the Sends strip and the search bar's send read it
 // through this one narrowing: a queued attempt must come through it queued, or they draw it as
@@ -94,6 +117,16 @@ test("an attempt the stream already had is not a safe retry either", () => {
 test("an attempt the session answered with an error is not offered a same-mode retry", () => {
   expect(isSafeRetry(attempt({ answeredWithError: true }), now)).toBe(false);
   expect(isSafeRetry(attempt({ answeredWithError: false }), now)).toBe(true);
+});
+
+// Dispatch refuses every new delivery of a deleted post, 409 POST_DELETED, a Retry and a mode
+// change alike, so no surface offers one once the post carries its deletion; a post nobody
+// deleted - its deletion null, or absent from a payload that predates the mark - still may.
+test("a deleted post is sent again in no mode, and a standing one still may be", () => {
+  expect(resendable({ at: "2026-09-25T11:59:00Z", by: { id: "alice", kind: "user" } })).toBe(false);
+  expect(resendable({ at: "2026-09-25T11:59:00Z", by: null })).toBe(false);
+  expect(resendable(null)).toBe(true);
+  expect(resendable(undefined)).toBe(true);
 });
 
 // Every failure Dispatch records itself leaves the envelope id null; only the session's own error
@@ -128,8 +161,8 @@ test("an unparseable timestamp is not promised anything", () => {
 // Only the receipt-timeout cause ends in a sentence, so joining with a bare space ran every
 // other cause into the guidance: "Failed: no live session Retry won't deliver it twice."
 test("the guidance is separated from a cause that has no trailing punctuation", () => {
-  expect(withGuidance("Failed: no live session", "Retry won't deliver it twice.")).toBe(
-    "Failed: no live session. Retry won't deliver it twice."
+  expect(withGuidance(`Failed: ${NO_LIVE_SESSION}`, "Retry won't deliver it twice.")).toBe(
+    `Failed: ${NO_LIVE_SESSION}. Retry won't deliver it twice.`
   );
   expect(withGuidance(`Failed: ${RECEIPT_TIMEOUT_CAUSE}`, "Retry won't deliver it twice.")).toBe(
     `Failed: ${RECEIPT_TIMEOUT_CAUSE} Retry won't deliver it twice.`
@@ -143,10 +176,12 @@ test("the mode-change clause is offered only for a send that may have landed, an
   const modeChange = "sending in a different mode delivers it again";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", "no live session s1")).not.toContain(modeChange);
+  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
 });
 
 // A host holds the keys it was handed in memory, so a session that restarted after the first

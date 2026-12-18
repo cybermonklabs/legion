@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -30,6 +29,7 @@ import (
 // the third scan sends the same batch and records it again, and the store has to hold no second
 // row of that delivery.
 func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
+	t.Parallel()
 	const role = "point-fact-role"
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -58,7 +58,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 
 	// The claim store names the session recordingPublisher takes a role forward to, so a
 	// forward is acknowledged unless the publisher fails it.
-	claim := roleClaimStub{holder: roleHolder, lastSeen: time.Now().UnixMilli()}
+	claim := liveClaim(roleHolder)
 	publisher := &recordingPublisher{failSummary: payloadSummary(earlier, "")}
 	outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
 		RoleClaims: claim, Sessions: claim})

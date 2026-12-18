@@ -29,23 +29,17 @@ func TestAnUnknownReservationKeyIsRefused(t *testing.T) {
 	}
 }
 
-// A file that sets no reservation keeps what an issue pod reserved before it ran in one container:
-// the sum of the six role defaults, 3 CPU and 19Gi each requested in full, and an 80Gi disk limit
-// over a 6Gi request. The controller's pod keeps its own default.
-func TestTheIssuePodsDefaultReservationIsTheSumOfTheSixRolesItReplaced(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
+// A claim can be on a role a deployment defines, but such a role never had a reservation of its
+// own: a key named for one is a key that is neither the issue pod's nor the controller's, refused
+// as any other, while a key of one of Legion's six is still refused naming the key that replaced it.
+func TestAReservationKeyNamedForADeploymentRoleIsNotGone(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {checker: {cpu: 1}}\n"), noEnv)
+	if want := `runtime.kubernetes.resources key "checker" must be issue or controller`; err == nil || err.Error() != want {
+		t.Errorf("LoadForValidation = %v, want %q", err, want)
 	}
-	want := PodResources{
-		Issue:      Reservation{CPU: "3", CPURequest: "3", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"},
-		Controller: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi"},
-	}
-	if got := cfg.Runtime.Kubernetes.Resources; got != want {
-		t.Fatalf("resources = %+v, want %+v", got, want)
-	}
-	if got := DefaultResources(); got != want {
-		t.Fatalf("DefaultResources() = %+v, want the settled block's %+v", got, want)
+	_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {tester: {cpu: 1}}\n"), noEnv)
+	if want := "runtime.kubernetes.resources.tester is gone: an issue pod has one reservation, runtime.kubernetes.resources.issue"; err == nil || err.Error() != want {
+		t.Errorf("LoadForValidation = %v, want %q", err, want)
 	}
 }
 
@@ -64,8 +58,8 @@ func TestTheIssuePodsReservationSettlesFieldByField(t *testing.T) {
 	if !cfg.Runtime.Kubernetes.Resources.Issue.Burstable() {
 		t.Errorf("resources.issue %+v reads Guaranteed, want Burstable: its memory request is below its limit", want)
 	}
-	_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {issue: {memory_request: 20Gi}}\n"), noEnv)
-	if want := "runtime.kubernetes.resources.issue.memory_request 20Gi exceeds memory 19Gi"; err == nil || err.Error() != want {
+	_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {issue: {memory_request: 9Gi}}\n"), noEnv)
+	if want := "runtime.kubernetes.resources.issue.memory_request 9Gi exceeds memory 8Gi"; err == nil || err.Error() != want {
 		t.Fatalf("LoadForValidation = %v, want %q", err, want)
 	}
 	_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {issue: {requests: {cpu: 1}}}\n"), noEnv)

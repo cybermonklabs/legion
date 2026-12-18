@@ -4,8 +4,9 @@
  *  It is the hook of every run, including the ones that start nothing, because the decision not
  *  to start is this file's: a run against servers a person started
  *  (`DISPATCH_E2E_REUSE_SERVERS=1`, which is also what `e2e/harness-up.ts` prints) and a run of
- *  the stubbed layer alone (`e2e/stub/selection.ts`) each return here before a directory is made
- *  or a server starts.
+ *  the stubbed layer alone (`e2e/stub/selection.ts`) each return here before a server starts. The
+ *  run of the stubbed layer alone makes no directory either; the run against servers a person
+ *  started makes one, the transpiler cache below.
  *
  *  The one thing it does BEFORE the reuse return is refuse a run of more than one worker whose
  *  caller set a variable one stack owns (`refuseStackConflicts`, `e2e/harness-ports.ts`), since
@@ -18,6 +19,14 @@
  *  with no `DATABASE_URL` and no Postgres provider the pool starts no database for it
  *  (`e2e/harness-postgres.ts`). The preflight then checks the deployed server against this run's
  *  own fake Envoy, which is the whole point of running it.
+ *
+ *  A run whose projects are all bus projects is a bus run (`busRunOf`, `e2e/configurations.ts`):
+ *  the pool gives each of its stacks a JetStream server of its own (`e2e/harness-bus.ts`), whose
+ *  address the stack carries as `DISPATCH_E2E_NATS_URLS`. A run that selects a bus project beside
+ *  a project of another kind is refused before anything starts, since the bus changes the server
+ *  for every row of the stack it runs in. A `DISPATCH_E2E_GITHUB_EVENTS=1` run of the verified
+ *  OIDC two-process profile gets the same bus from the same provider, which its real GitHub
+ *  webhook listener and both Dispatch processes share (`e2e/harness-github-events.ts`).
  *
  *  What a stack is, and why there is one per worker, is in `e2e/harness-pool.ts`. The pool
  *  reports its stacks on stderr, and this file's own line comes after those, so the log reads in
@@ -41,13 +50,25 @@
  *  would sign its person out at the first request B answers. Under DISPATCH_E2E_SIGNIN=oidc
  *  (`e2e/harness-signin.ts`) the servers have no dev sign-in to check that with; there the one
  *  spec it runs signs a person in through the issuer and asks both processes who they are.
+ *
+ *  THE COMMAND'S TRANSPILER CACHE. Every run that reaches a server - the stacks this hook starts,
+ *  a deployed server, or servers a person started - gets one directory of its own where Bun keeps
+ *  the compiled modules of each `dispatch` command a row starts (`e2e/cli-transpiler-cache.ts`
+ *  says why one directory serves the whole run). The hook makes it last: after the preflight, or
+ *  just before it returns for servers a person started. It returns the function that removes the
+ *  directory and its variable, which Playwright keeps and calls when the run ends, and in its UI
+ *  mode before a re-run sets up again; a hook that throws returns nothing to call
+ *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6597-6612 and
+ *  6936-6961), so a refused or failed setup makes no directory to leave behind.
  */
 import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
-import { stubProjectNames } from "./configurations";
+import { openCliTranspilerCache } from "./cli-transpiler-cache";
+import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
+import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
@@ -67,14 +88,17 @@ const playwrightEngines = ["chromium", "firefox", "webkit"] as const;
 type PlaywrightEngine = (typeof playwrightEngines)[number];
 
 /** The projects of `e2e/playwright.config.ts` whose names do not hold their engine's: `iphone`
- *  and `stub-phone` are an iPhone's viewport in Chromium, and `stub` is Chromium at the desktop
- *  width. Every other project is named for its engine (`chromium-plain-http`, `firefox-alone`,
- *  `webkit-iphone`), and a name this cannot read takes every engine of the mode, so a project
- *  added there is never skipped here. */
+ *  and `stub-phone` are an iPhone's viewport in Chromium, `stub` and `stub-layout` are Chromium at
+ *  the desktop width, and the ask card's pictures are Chromium at the demo's 1440 px. Every other
+ *  project is named for its engine (`chromium-plain-http`, `firefox-alone`, `webkit-iphone`), and
+ *  a name this cannot read takes every engine of the mode, so a project added there is never
+ *  skipped here. */
 const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
+  [askCardPicturesProject]: "chromium",
   iphone: "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
+  "stub-layout": "chromium",
 };
 
 /** The engines the projects of this run launch: two-process mode has the one Chromium project,
@@ -216,7 +240,7 @@ async function requireOneCookieKey(url: string): Promise<void> {
   }
 }
 
-export default async function globalSetup(config: FullConfig): Promise<void> {
+export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.
@@ -230,13 +254,21 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // database and no listener of this harness, so no number of workers can make two of its rows
   // share anything, and a `DATABASE_URL` in the caller's environment is nothing to do with it.
   if (stub.onlyStub) return;
+  // Whether this run's stacks run a bus, read from the projects it selected - which a user-
+  // interface session's hook reads as the default selection, where no bus project is - and
+  // refused here, naming both kinds, when it selects a bus project beside another kind. Before
+  // the reuse return below, since a run against servers a person started mixes them all the same.
+  const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   // Every other run of more than one worker is refused here if the caller set a variable one
   // stack owns, BEFORE the return below and before anything starts. `DISPATCH_E2E_REUSE_SERVERS`
   // is why the order matters: it would otherwise return from this hook and leave every worker
   // on the one server and the one database, which `e2e/test.ts` truncates before every row, so
   // the rows would delete each other's fixtures and fail as though the product were broken.
   if (config.workers > 1) refuseStackConflicts(config.workers);
-  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
+  // Servers a person started still give the `dispatch` command's rows this run's own transpiler
+  // cache. It is made here, after the refusal above, and nothing is left to fail between the
+  // making and Playwright taking the function that removes it.
+  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return openCliTranspilerCache();
 
   // Before a directory is made or a server starts, so a run whose browsers are missing says so
   // whatever else is wrong with it.
@@ -244,14 +276,15 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // `config.workers` is this run's resolved worker count, a `--workers` on the command line
   // included, and under `--shard` it is this process's own.
   const count = config.workers;
-  const stacks = await startStacks(count);
+  const stacks = await startStacks(count, { bus: bus || githubEventsRun });
   // Every worker inherits what this writes (Playwright carries the environment `globalSetup`
   // leaves behind into each worker process), and resolves its own stack out of the manifest
   // through `TEST_PARALLEL_INDEX`; a process with no index of its own, this one included, reads
-  // the first record. The manifest is the ONLY thing written: the plain names are left as the
-  // caller had them, so a second setup in this process - Playwright's UI mode re-runs that way -
-  // cannot read a stopped stack's `DATABASE_URL` as though the caller had named it and skip
-  // starting a Postgres. `e2e/global-teardown.ts` takes the manifest back out again.
+  // the first record. The manifest is the ONLY stack variable written: the plain names are left
+  // as the caller had them, so a second setup in this process - Playwright's UI mode re-runs that
+  // way - cannot read a stopped stack's `DATABASE_URL` as though the caller had named it and skip
+  // starting a Postgres. `e2e/global-teardown.ts` takes the manifest back out again, and the
+  // function this hook returns takes out the transpiler cache's variable.
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
   for (const stack of stacks) await checkStack(stack, count);
@@ -260,4 +293,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  // Last, once every check has passed: a hook that throws returns no function to remove it, so a
+  // directory made before a check that failed would be left behind.
+  return openCliTranspilerCache();
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // listenerLoopback is the address the session listener's probes ask, on the pod's own loopback.
@@ -29,6 +30,7 @@ const listenerLoopback = "http://127.0.0.1:9020"
 // so a run that never reached it cannot stand for one that did. The test needs curl and grep on
 // this machine, as the listener's image carries them, and fails, never skips, without one.
 func TestClusteredNatsHubListenerStartupProbePassesOnlyOnTheSample(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"curl", "grep"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("%s is not on PATH; the listener's image carries it, and this test fails rather than skips", tool)
@@ -73,9 +75,9 @@ func TestClusteredNatsHubListenerStartupProbePassesOnlyOnTheSample(t *testing.T)
 		})
 	}
 	t.Run("no server", func(t *testing.T) {
-		server := httptest.NewServer(http.NotFoundHandler())
-		closed := server.URL
-		server.Close()
+		// A port the test holds and nothing listens on, so curl's dial is refused and no other
+		// process can take the port and answer the scrape (testport.Refused).
+		closed := "http://" + testport.Refused(t)
 		exit, stderr := runStartupScript(t, strings.ReplaceAll(script, listenerLoopback, closed))
 		require.Equal(t, 1, exit, "the script's exit with nothing listening at %s (stderr %q)", closed, stderr)
 	})

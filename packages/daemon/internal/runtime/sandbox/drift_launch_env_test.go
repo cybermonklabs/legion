@@ -23,6 +23,7 @@ import (
 // own failure as a missing grant and reports a secrets problem. The two variables belong with the
 // flags: a launch that enrols its role sets them, and one that does not, does not.
 func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
@@ -49,7 +50,7 @@ func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	for _, name := range []string{"AGENT_SECRETS_URL", "AGENT_SECRETS_KEY_DIR"} {
 		if value, named := env[name]; named && value != "" {
 			t.Errorf("the role's generation is told %s=%q while its start enrols it with nothing and its pod mounts no %s; an agent reads those two to decide it holds a broker",
-				name, value, roleVolume(agentSecretsKeyVolume, claim.RoleTester))
+				name, value, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
 		}
 	}
 }
@@ -78,6 +79,7 @@ func enrolledWith(url string) func(*Options) {
 // it would describe a process that does not exist, and the variable left out of the record
 // entirely reads as moved ("(unrecorded)") the first time anything is compared.
 func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, enrolledWith(keptBrokerURL))
@@ -102,7 +104,7 @@ func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.
 	}
 	if held := record.Addresses[i]; held.Name != "(unset)" || held.SHA256 != addressDigest("") {
 		t.Errorf("the record holds AGENT_SECRETS_URL %+v, want it unset: the generation it records was started with no broker and its pod mounts no %s",
-			held, roleVolume(agentSecretsKeyVolume, claim.RoleTester))
+			held, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
 	}
 }
 
@@ -114,6 +116,7 @@ func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.
 // once every worker in it has answered the update message, no turn runs and no claim's activity
 // report holds it (internal/daemon's roundEnd.holding), or at the round's bound.
 func TestAKeptPodsGenerationIsNotStaleWhenTheBrokerItNeverHeldMoves(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, enrolledWith(keptBrokerURL))

@@ -240,7 +240,7 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
 	w.defaultBranches.onHold = w.heldThroughLimit
 
-	_, _, err := w.launchRepository(ctx, "LEGION-5")
+	_, _, err := launchedRepository(ctx, w, "LEGION-5")
 	if err == nil || !strings.Contains(err.Error(), "the name and default branch of zeta/tools could not be read") || !strings.Contains(err.Error(), "rate limit") {
 		t.Fatalf("the launch inside the limit = %v, want it refused for now, naming the limit", err)
 	}
@@ -250,7 +250,7 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 	if _, kept := w.defaultBranches.Kept("zeta/tools"); kept {
 		t.Fatal("a default branch is held for zeta/tools, want none: no record names it")
 	}
-	repo, branch, err := w.launchRepository(ctx, "LEGION-5")
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-5")
 	if err != nil || repo.String() != "zeta/tools" || branch != "trunk" {
 		t.Fatalf("the next launch = %s@%s, %v; want GitHub's zeta/tools@trunk", repo, branch, err)
 	}
@@ -417,11 +417,7 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
 	renames := ghrepo.MustRenames(ghrepo.MustRename("old/widgets", "New/Widgets"))
 	for _, tc := range []struct {
 		name string
@@ -486,7 +482,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				for _, key := range []string{"LEGION-7", "LEGION-9"} {
 					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-						values ($1, $1, 'LEGION', $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
+						values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
 						return err
 					}
 				}
@@ -506,13 +502,15 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
+				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
 					published = append(published, repos)
 					return nil
 				}}
-			left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, "LEGION", w.stateDir, w.defaultBranches, ghrepo.Renames{}, w.log)
+			left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
 			}
@@ -569,7 +567,7 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		for index := range repositoryReads + 4 {
 			repo := "acme/r" + strconv.Itoa(index)
 			named[repo], repos = repo+"@main", append(repos, repo)
-			if err := w.records.PutIssue(ctx, tx, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main")); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main"), phase.Done); err != nil {
 				return err
 			}
 		}
@@ -642,7 +640,7 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := record.NewStore().PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -665,7 +663,7 @@ func TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit(t *testin
 	var reset atomic.Int64
 	github := newLimitedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"}, spendsOnce("acme/widgets", 30*time.Second, &reset))
 	logs := &syncBuffer{}
-	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
+	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil); err != nil {
 		t.Fatalf("boot = %v, want it to come up on the recorded default branch", err)
 	}
 	testwait.Eventually(t, "the first job holding acme/widgets's recorded branch", func() bool {
@@ -734,7 +732,7 @@ func TestABootThroughASpentRateLimitComesUp(t *testing.T) {
 	var reset atomic.Int64
 	github := newLimitedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"}, spendsOnce("acme/widgets", 3*time.Second, &reset))
 	logs := &syncBuffer{}
-	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
+	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil); err != nil {
 		t.Fatalf("boot = %v, want it to come up through GitHub's rate limit", err)
 	}
 	testwait.Eventually(t, "acme/widgets read once more after the limit's reset", func() bool { return len(github.readsOf("acme/widgets")) >= 2 })
@@ -798,15 +796,16 @@ func TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait(t *t
 // maximum (c-boot-mint-rate-limit case 10, the maximum shortened to 5 s): an event's preparation
 // whose read a 429 refuses, asking for 17 s, is delivered again after 17 s, not 5 s.
 func TestAnEventsDefaultBranchReadAfterTheStartStillWaitsTheRetryAfterGitHubNames(t *testing.T) {
-	// Not parallel: it writes the package variable startRateLimits (withStartRateLimits).
-	withStartRateLimits(t, func(policy *rateLimitPolicy) { policy.Max = 5 * time.Second })
+	t.Parallel()
+	calls := productionAppCalls()
+	calls.rateLimits.Max = 5 * time.Second
 	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, _ string, _ int) bool {
 		w.Header().Set("Retry-After", "17")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
 		return true
 	})
-	w := &workflowRuntime{installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
+	w := &workflowRuntime{installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), appCalls: &calls,
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 	_, err := w.prepareUnrecorded(context.Background(), intake.DispatchIssue{Key: "LEGION-2", Status: "todo", HandedOver: true, ResolvedRepo: "zeta/tools"}, false)
 	var later *intake.RetryLater

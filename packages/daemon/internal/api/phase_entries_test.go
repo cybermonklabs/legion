@@ -88,7 +88,7 @@ func phaseEntriesServed(t *testing.T, body []byte) map[string]struct {
 // worker role: the absence is how a reader tells an issue the daemon reaches from one no sweep
 // of the entries passes over.
 func TestTheStateRouteServesThePhaseEntryNumbers(t *testing.T) {
-	body := stateFrom(t, phaseEntriesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion))
+	body := stateFrom(t, phaseEntriesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := phaseEntriesServed(t, body)
 
 	for key, want := range map[string]struct{ entry, given int64 }{
@@ -116,7 +116,7 @@ func TestTheStateRouteServesThePhaseEntryNumbers(t *testing.T) {
 // A plugin below phaseEntriesContract is served no issue carrying either number: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
 // for a key it does not name, and one built after strips the keys, so the strip is what keeps the
-// numbers from a caller that did not ask for them. The route authenticates nobody, so it knows
+// numbers from a caller that did not ask for them. A credential shapes no answer, so it knows
 // that plugin by the pod the request came from: a caller whose pod's claims record a contract
 // below this one is served neither number, and a caller whose pod records this contract is served
 // both.
@@ -146,8 +146,8 @@ func TestPhaseEntryContractIsTheContractThatAddedTheNumbers(t *testing.T) {
 		t.Fatalf("phaseEntriesContract = %d, want %d, the contract whose entry in version.go added the issues' phase entry and given entry",
 			phaseEntriesContract, addedPhaseEntries)
 	}
-	if phaseEntriesContract > DaemonAPIVersion {
+	if phaseEntriesContract > DaemonAPIVersion() {
 		t.Fatalf("phaseEntriesContract = %d, above DaemonAPIVersion %d: no caller could be served the two numbers",
-			phaseEntriesContract, DaemonAPIVersion)
+			phaseEntriesContract, DaemonAPIVersion())
 	}
 }

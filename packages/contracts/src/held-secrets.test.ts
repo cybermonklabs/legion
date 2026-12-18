@@ -14,7 +14,6 @@ afterEach(forgetHeldSecrets);
 
 const secret = () => `dsp_${randomBytes(24).toString("base64url")}`;
 
-/** How many values and windows the process's one registry holds now. */
 function registrySize(): { readonly values: number; readonly windows: number } {
   const registry = (globalThis as Record<symbol, unknown>)[
     Symbol.for("@legion/contracts/held-secrets")
@@ -32,8 +31,6 @@ describe("how long a secret is held", () => {
       holdSecret(secret(), now - HELD_PAST_LAPSE_MS - 1);
     }
     const lately = holdSecret(secret(), now);
-    // The lapsed trades are forgotten, and their windows with them; what is held for life, and
-    // what lapsed less than an hour ago, are held still.
     expect(registrySize().values).toBe(2);
     expect(registrySize().windows).toBe(2 * (life.length - 9));
     expect(scrub(`${life} ${lately}`)).toBe(`${WITHHELD} ${WITHHELD}`);
@@ -41,18 +38,14 @@ describe("how long a secret is held", () => {
 
   test("a forgotten secret is printed as it is, and a window it shared with a held one is not", () => {
     const lapsed = secret();
-    // Held for life, and shares its first ten characters with the one that lapses.
     const kept = holdSecret(`${lapsed.slice(0, 10)}${secret()}`);
     holdSecret(lapsed, Date.now() - HELD_PAST_LAPSE_MS - 1);
-    // Each hold forgets what has lapsed by then.
     holdSecret(secret());
     expect(scrub(`echo ${lapsed.slice(12)}`)).toBe(`echo ${lapsed.slice(12)}`);
     expect(scrub(`echo ${kept.slice(0, 10)}`)).toBe(`echo ${WITHHELD}`);
   });
 
   test("held again, a secret is held for the longer of the two, and for life where either says so", () => {
-    // On the fake clock, which the registry's lapses are read by (`Date.now`): each is due to be
-    // forgotten a second from now, and held again before then.
     jest.useFakeTimers();
     try {
       const soon = Date.now() - HELD_PAST_LAPSE_MS + 1_000;
@@ -60,13 +53,9 @@ describe("how long a secret is held", () => {
       holdSecret(renewed, Date.now());
       const forLife = holdSecret(secret(), soon);
       holdSecret(forLife);
-      // Held until an hour from now, then held again with a lapse long past: that shortens
-      // nothing.
       const late = holdSecret(secret(), Date.now());
       holdSecret(late, Date.now() - HELD_PAST_LAPSE_MS - 1);
       const once = holdSecret(secret(), soon);
-      // The control, held once with the same lapse: held a millisecond before its second is up,
-      // and forgotten at it. Each hold forgets what has lapsed by then.
       jest.advanceTimersByTime(999);
       holdSecret(secret());
       expect(scrub(once)).toBe(WITHHELD);

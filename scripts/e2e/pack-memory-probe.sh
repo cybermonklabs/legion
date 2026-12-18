@@ -15,9 +15,10 @@
 #      the release this checkout's worker.Dockerfile names (ARG JJ_TOOL, which the harness passes
 #      as PACK_MEMORY_JJ_TOOL_VERSION). R10's released jj is the image's own: the binary its jj
 #      wrapper runs, /usr/local/bin/jj, so a later pin needs no change here.
-#   3. `legion workspace-init cache` in the background, `workspace-init fetch` from it, and
-#      `workspace-init provision`, which looks jj up on PATH once (cmd/legion/workspace_init.go,
-#      provisioningTools) and so runs every jj command of its own through the measuring jj this
+#   3. `legion workspace-init cache` in the background, then `workspace-init provision` from it
+#      with the repository cache URL and token. Provisioning looks jj up on PATH once
+#      (cmd/legion/workspace_init.go, workspaceProcess.tools) and so runs every jj command of its
+#      own through the measuring jj this
 #      probe puts first on PATH: one RESULT line each, with its argv, peak and wall time.
 #   4. Under the role's own GIT_CONFIG block, which the harness put on this container, the four
 #      pack settings at command scope, with the clone's local value beside each.
@@ -25,7 +26,7 @@
 #      block unset, GIT_CONFIG_NOSYSTEM=1 and four -c values): in the workspace, `git log
 #      --first-parent -- <walk file>`, `git status` and a push of a new commit to a `git daemon`
 #      started before any measured command and outside every measured tree, which serves a bare
-#      copy of the feed; and a fetch from GitHub of the newer commits of the clone's own default
+#      copy of the clone; and a fetch from GitHub of the newer commits of the clone's own default
 #      branch into a clone that lacks them. K is the smallest step of a fixed ladder, 4096, 6400,
 #      8192 and 12800 first-parent commits back from the branch's tip in the workspace's clone,
 #      for which `git rev-list --objects --no-object-names <tip>~K..<tip>` take 100 MiB on the
@@ -42,8 +43,9 @@
 #      the original's `du -s`
 #      come first, and the run stops when the volume cannot hold every copy and one fresh root. A
 #      copy hardlinks the clone's objects/pack/* from the original, since git never writes a pack
-#      in place, and copies every other file with `cp -a`; then its workspace's .git is pointed at
-#      its own clone and `git worktree repair` run in it. Each workspace's `git rev-parse
+#      in place, and copies every other file with `cp -a`; provisioning writes the clone's own
+#      object store. Then its workspace's .git is pointed at its own clone and `git worktree repair`
+#      run in it. Each workspace's `git rev-parse
 #      --git-common-dir` must name its own clone's .git, and jj 0.45.1 must read its copied store
 #      (`op log`, exit 0 and no `Reindexing`); the run stops otherwise. Each R10 copy's jj reads
 #      its store the same way, and a copy whose jj cannot runs none of R10's role commands; its
@@ -51,17 +53,16 @@
 #   7. On the original and the 0.45.1 copy, the same edits to the walk file and to a file of another
 #      directory, with JJ_TIMESTAMP and JJ_OP_TIMESTAMP fixed and JJ_RANDOMNESS_SEED fixed per
 #      command, then `jj diff`, `jj diff --name-only`, a commit made with `git commit` and pushed
-#      with `git push`, handoff-record.ts's STANDING read, the fetch of the feed's heads, a commit,
-#      the shim's describedArgs, a second commit and the shim's adoptionArgs as
+#      with `git push`, handoff-record.ts's STANDING read, the fetch of the source clone's heads, a
+#      commit, the shim's describedArgs, a second commit and the shim's adoptionArgs as
 #      packages/daemon/internal/shim/commands.go builds them: with the image's jj,
 #      JJ_PACK_MAPPED_LIMIT unset, on the original, with jj 0.45.1 on its copy. The fetch is one
-#      unmeasured `git fetch --no-tags <the feed> +refs/heads/*:refs/remotes/feed/*` into the copy's
-#      shared clone, by the setup git and outside every measured tree: every branch head of the feed
-#      as a remote-tracking ref the clone does not hold, since the clone, made from the feed, holds
-#      each as origin's. The clone holds their objects, so the fetch writes refs and no pack, which
-#      it prints; its setup verdict holds when it exits 0 and writes at least one ref the clone did
-#      not hold. Each commit, by the setup git too, appends one line to a file, the walk file before
-#      describedArgs and third_file, of a third top-level directory, before adoptionArgs, and
+#      unmeasured `git fetch --no-tags <the source clone> +refs/heads/*:refs/remotes/source/*` into
+#      the copy's clone, by the setup git and outside every measured tree. The source clone's heads
+#      become remote-tracking refs the copy did not hold, so the fetch writes refs and no pack,
+#      which it prints; its setup verdict holds when it exits 0 and writes at least one ref the copy
+#      did not hold. Each commit, by the setup git too, appends one line to a file, the walk file
+#      before describedArgs and third_file, of a third top-level directory, before adoptionArgs, and
 #      commits it with `git add` and `git commit`, as the handoff commit is made, with the probe's
 #      identity and both of git's dates fixed; its setup verdict holds when HEAD moved to it, a
 #      child of the HEAD before. The two copies' commits before each command differ only in their
@@ -70,31 +71,32 @@
 #      describedArgs, the next command, imports the new refs and the new HEAD at its start and
 #      snapshots against that HEAD's tree, and adoptionArgs, the command after the second commit,
 #      imports that one's HEAD the same way and reads the old tree of third_file's directory from
-#      the pack, as jj does in a workspace colocated with git, which a workspace whose .git is a
-#      worktree of the clone is: what a role's jj does once git has fetched new branches into the
-#      shared clone and committed in the workspace. That import makes the new working-copy commit
-#      under the command's own identity, so the adopter is @'s author already when the measured
-#      adoptionArgs's metaedit runs, which then changes nothing. The author is shown on an
-#      unmeasured run instead, after the measured one and outside every measured tree: `jj new` as
-#      the probe, @'s author read with --ignore-working-copy, the same adoptionArgs argv as the
-#      adopter, @'s author read again, and `jj op log -n1`'s description. c-shim-adoption-memory's
-#      author verdict holds when @'s author was the probe's before that adoptionArgs and is the
-#      adopter's after it, and the operation is metaedit's, `edit commit metadata for commit <id>`.
+#      the pack, as jj does in a workspace colocated with git. That import makes the new
+#      working-copy commit under the command's own identity, so the adopter is @'s author already
+#      when the measured adoptionArgs's metaedit runs, which then changes nothing. The author is
+#      shown on an unmeasured run instead, after the measured one and outside every measured tree:
+#      `jj new` as the probe, @'s author read with --ignore-working-copy, the same adoptionArgs
+#      argv as the adopter, @'s author read again, and `jj op log -n1`'s description.
+#      c-shim-adoption-memory's author verdict holds when @'s author was the probe's before that
+#      adoptionArgs and is the adopter's after it, and the operation is metaedit's,
+#      `edit commit metadata for commit <id>`.
 #   8. R3 to R5's verdicts.
 #   9. R10's role commands on each R10 copy, with its jj and budget, JJ_TIMESTAMP and
 #      JJ_OP_TIMESTAMP fixed, and a JJ_RANDOMNESS_SEED for each command, the same on every copy:
-#      `jj --ignore-working-copy file list -r @-`, the STANDING read, step 7's fetch of the feed's
-#      heads and its two commits, describedArgs, adoptionArgs, `jj new`, `jj diff` after the same
-#      edits in two directories, and `jj --ignore-working-copy log -r '::@-' -- <walk file>`. The
+#      `jj --ignore-working-copy file list -r @-`, the STANDING read, step 7's fetch of the source
+#      clone's heads and its two commits, describedArgs, adoptionArgs, `jj new`, `jj diff` after
+#      the same edits in two directories, and `jj --ignore-working-copy log -r '::@-' -- <walk
+#      file>`.
 #      five copies' HEADs are one commit before the commits, so each commit is one id on all five,
 #      which a verdict checks, and each released row's stdout can equal its control's.
-#  10. R10's provisioning rows, for R10's control and for each budget, each on a fresh root: a `git
-#      clone --no-checkout` of the feed, its packs hardlinked, then every jj command the measuring
-#      jj recorded for the original's provision, in its order and with its argv, run with that jj
-#      and budget. Each path of the original root in an argv is rewritten to the fresh root, and
-#      provisioning's temporary clone (<clone>.clone-<digits>, which it renames into place once
-#      the clone is made) is named as the clone it becomes, which the fresh clone already is. The
-#      root is removed once its rows are read.
+#  10. R10's provisioning rows, for R10's control and for each budget, each on a fresh root: a
+#      plain `git clone --no-checkout` of the provisioned clone, its packs hardlinked into the fresh
+#      clone's own object store, then every jj command the measuring jj recorded for the original's
+#      provision, in its order and with its argv, run with that jj and budget. Each path of the
+#      original root in an argv is rewritten to the fresh root, and provisioning's temporary clone
+#      (<clone>.clone-<digits>, which it renames into place once the clone is made) is named as the
+#      clone it becomes, which the fresh clone already is. The root is removed once its rows are
+#      read.
 #  11. R10's verdicts, each beside one summary RESULT line for its command and budget.
 #
 # Every measured command runs under pack-memory-peak.py beside this file, which prints one
@@ -175,11 +177,8 @@ third_file=toolkit/moz.build
 
 bound_kib=2097152            # 2 GiB, the bound of every row of the image's jj and of the settings
 fetch_floor=104857600        # 100 MiB: a fetch row whose new pack is smaller exercises nothing
-# The fetch row's ladder: the first-parent steps K back from the default branch's tip, the smallest
-# of which whose <tip>~K..<tip> objects take fetch_floor on the clone's disk makes the clone that
-# lacks them.
 fetch_ladder=(4096 6400 8192 12800)
-row_timeout=7200             # seconds any one measured command may run
+row_timeout=7200
 
 # The four pack settings and their values (R1), and git's defaults as c-git-rows forces them.
 # git 2.47.3 takes the suffixes k, m and g only, so the limit's 32 TiB is written in g.
@@ -210,9 +209,9 @@ adopter_name='Pack Memory Adopter'
 adopter_email=adopter@example.invalid
 
 # The remote of the refs the fetch before each describedArgs writes, one for each branch head of
-# the feed: a remote the clone does not hold, since the clone, made from the feed, holds each of
-# those heads as origin's already.
-feed_remote=feed
+# the source clone: a remote the copy does not hold, since the provisioned clone holds the default
+# branch as origin's already.
+source_remote=source
 
 # R10: the four JJ_PACK_MAPPED_LIMIT budgets, each in KiB; one chunk of the chunked mapping; the
 # 32 MiB the pack figure's bound allows beyond the budget and the chunks; the 128 MiB the derived
@@ -224,10 +223,6 @@ chunk_kib=8192
 slack_kib=32768
 derived_slack_kib=131072
 control_share=90
-# The copies of the provisioning root, each at $scratch/<copy>: jj 0.45.1's for R3 to R5, then
-# R10's, R10's control's and the released jj's at each budget, with the jj and the budget each runs
-# (copy_jj is filled once the binaries are read). R10's commands, by the names its labels and
-# verdicts take: the role's seven, then provisioning's three.
 r10_copies=(r10-control "${budgets[@]/#/r10-}")
 copies=(control "${r10_copies[@]}")
 declare -A copy_jj=() copy_budget=()
@@ -258,7 +253,7 @@ expected+=(
   "c-release-source image jj version"
   "setup git daemon"
   "setup cache ready"
-  "setup fetch"
+  "setup cache-backed provision"
   "setup provision"
   "setup walk file"
   "setup image workspace's git common dir"
@@ -278,7 +273,7 @@ for copy in "${copies[@]}"; do
   expected+=("setup $copy jj reads the copied store")
 done
 for copy in image control; do
-  expected+=("setup $copy fetch of the feed's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
+  expected+=("setup $copy fetch of the source clone's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
 done
 expected+=("setup image and control commits before describedArgs" "setup image and control commits before adoptionArgs")
 expected+=(
@@ -303,7 +298,7 @@ expected+=(
   "c-shim-adoption-memory author control"
 )
 for copy in "${r10_copies[@]}"; do
-  expected+=("setup $copy fetch of the feed's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
+  expected+=("setup $copy fetch of the source clone's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
 done
 expected+=("setup r10 copies' commit id before describedArgs" "setup r10 copies' commit id before adoptionArgs")
 for copy in "${r10_copies[@]}"; do
@@ -323,7 +318,6 @@ voids=0
 
 say() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
-# group <n>: n with its digits grouped in threes, or n as it came when it is no whole number.
 group() {
   local n=$1 grouped=""
   [[ $n =~ ^[0-9]+$ ]] || { printf '%s' "$n"; return; }
@@ -334,7 +328,7 @@ group() {
   printf '%s' "$n$grouped"
 }
 
-verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
+verdict() {
   local name=$1 word=$2 got=${3//$'\n'/ } want=${4//$'\n'/ } why=${5:-} known=0 each
   why=${why//$'\n'/ }
   for each in "${expected[@]}"; do
@@ -362,11 +356,10 @@ verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
   esac
 }
 
-same() { # same <name> <got> <want>
+same() {
   if [ "$2" = "$3" ]; then verdict "$1" pass "$2" "$3"; else verdict "$1" fail "$2" "$3"; fi
 }
 
-# The run stops at a step every later row needs; going says whether it has not.
 stopped=""
 stop() {
   stopped=$1
@@ -374,20 +367,17 @@ stop() {
 }
 going() { [ -z "$stopped" ]; }
 
-# --------------------------------------------------------------------------------------------
-# The rows' figures, read back from the results file the sampler appends to.
-# --------------------------------------------------------------------------------------------
 out=$scratch/rows
 results=$scratch/results.jsonl
 time_bin=""
 
-field() { # field <label> <jq path>: the value in the label's last result, "null" when absent
+field() {
   jq -r --arg label "$1" "select(.label == \$label) | ($2 | tostring)" "$results" 2> /dev/null | tail -n 1
 }
 
 has_result() { [ -n "$(field "$1" .label)" ]; }
 
-figures() { # figures <label>: one line of a row's figures, for a verdict's got
+figures() {
   printf 'exit %s, GNU time %s KiB, sampled %s KiB (pack %s KiB, anonymous %s KiB, %s pack mappings, %s resident, of %s files), wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .sampled_total_kib)")" \
     "$(group "$(field "$1" .sampled_pack_kib)")" "$(group "$(field "$1" .sampled_anon_kib)")" \
@@ -425,8 +415,6 @@ charge() {
 
 whole() { [[ $1 =~ ^[0-9]+$ ]]; }
 
-# under_bound <name> <label>: a row of the image's jj: it exits 0 and both figures are under the
-# bound.
 under_bound() {
   local name=$1 label=$2 maxrss sampled want
   want="exit 0, GNU time and sampled both under $(group "$bound_kib") KiB"
@@ -474,7 +462,6 @@ reaches_bound() {
   fi
 }
 
-# exits_zero <name> <label> <what>: a row whose verdict is that it ran, not what it held.
 exits_zero() {
   if ! has_result "$2"; then
     verdict "$1" fail "no result for $2" "$3 exits 0" "the row did not run"
@@ -485,9 +472,6 @@ exits_zero() {
   fi
 }
 
-# print_processes <label>: each process of a row's tree on a line of its own, largest first: its
-# pid, the first three words of its cmdline and, at the sample where its own total was largest,
-# that total and its .pack, .idx, other file and anonymous memory.
 print_processes() {
   jq -r --arg label "$1" 'select(.label == $label) | .processes // [] | .[] |
     "  \($label) process \(.pid) [\(.name)]: largest total \(.total_kib) KiB at \(.at_s) s: .pack \(.pack_kib) KiB, .idx \(.idx_kib) KiB, other file \(.other_file_kib) KiB, anonymous \(.anon_kib) KiB"' \
@@ -496,9 +480,6 @@ print_processes() {
 
 signed() { [[ $1 =~ ^-?[0-9]+$ ]]; }
 
-# git_holds <name> <label> <field> <what> [void reason]: a git row with the role's settings
-# (c-git-rows): it exits 0 and its figure, the result's field, is under 2 GiB. Its processes are
-# printed before its line. A reason makes the row void instead, whatever its figures.
 git_holds() {
   local name=$1 label=$2 key=$3 what=$4 void=${5:-} value want
   want="exit 0, $what under $(group "$bound_kib") KiB"
@@ -521,9 +502,6 @@ git_holds() {
   fi
 }
 
-# git_control <name> <label> <field> <what> [void reason]: a git row with git's defaults forced, the
-# control of the settings row judged by the same figure: that figure must reach 2 GiB, or the line
-# is VOID. A control that never ran, or whose figure cannot be read, is a MISMATCH.
 git_control() {
   local name=$1 label=$2 key=$3 what=$4 void=${5:-} value want
   want="$what at or over $(group "$bound_kib") KiB (2 GiB)"
@@ -546,7 +524,7 @@ git_control() {
   fi
 }
 
-measure() { # measure <label> [sampler options…] -- <command…>: one measured command, in this directory
+measure() {
   local label=$1
   shift
   python3 "$peak" --label "$label" --time-bin "$time_bin" --out-dir "$out" --results "$results" \
@@ -557,24 +535,24 @@ measure() { # measure <label> [sampler options…] -- <command…>: one measured
 # with the role's block left out, so no pin of the role's reaches a step that is not a row.
 setup_git() { env -u GIT_CONFIG_COUNT /usr/bin/git "$@"; }
 
-largest_pack_bytes() { # largest_pack_bytes <clone>: its largest pack's size, in bytes
+largest_pack_bytes() {
   local bytes
   bytes=$(find "$1/.git/objects/pack" -maxdepth 1 -name '*.pack' -printf '%s\n' 2> /dev/null | sort -n | tail -n 1)
   whole "$bytes" && echo "$bytes"
 }
 
-largest_pack_kib() { # largest_pack_kib <clone>: its largest pack's size, in KiB
+largest_pack_kib() {
   local bytes
   bytes=$(largest_pack_bytes "$1") && echo $((bytes / 1024))
 }
 
-common_dir() { # common_dir <workspace>: the git common dir git names for it, resolved
+common_dir() {
   local dir
   dir=$(setup_git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>&1) && dir=$(realpath -m "$dir")
   printf '%s' "$dir"
 }
 
-common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guard, as a verdict
+common_dir_matches() {
   local got want
   got=$(common_dir "$2")
   want=$(realpath -m "$3/.git")
@@ -582,8 +560,8 @@ common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guar
   [ "$got" = "$want" ]
 }
 
-copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; } # copy_clone <copy>
-copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; } # copy_ws <copy>
+copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; }
+copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; }
 
 # copy_root <to>: a copy of the provisioning root at <to>. The clone's objects/pack/* are hardlinks
 # of the original's, since git writes a pack once and never in place; every other file is copied
@@ -632,7 +610,7 @@ derived_figure() {
   fi
 }
 
-r10_figures() { # r10_figures <label> <derived figure>: one line of an R10 row's figures, for a verdict's got
+r10_figures() {
   printf 'exit %s, pack figure %s KiB (its largest sampled pack Rss), derived figure %s KiB (GNU time %s KiB less anonymous %s KiB and other file %s KiB); %s mappings of its largest pack file; wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .max_pack_kib)")" "$(group "${2:-unread}")" \
     "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .max_anon_kib)")" \
@@ -640,16 +618,11 @@ r10_figures() { # r10_figures <label> <derived figure>: one line of an R10 row's
     "$(stops "$1")" "$(charge "$1")"
 }
 
-# same_output <label> <control label>: 0 when both rows ran and their stdout is the same bytes, 1
-# when it is not, 2 when either row has no result.
 same_output() {
   has_result "$1" && has_result "$2" || return 2
   cmp -s "$out/$1.out" "$out/$2.out"
 }
 
-# r10_result <command> <copy> <label> <outputs equal: true, false or null> <derived figure> <stores>
-# <bound>: R10's RESULT line for one command and budget, built from the row's own result. A
-# released row's derived figure is bounded by its bound plus 128 MiB.
 r10_result() {
   local line
   line=$(jq -c --arg command "$1" --arg copy "$2" --arg label "$3" --argjson equal "$4" \
@@ -666,9 +639,6 @@ r10_result() {
   echo "RESULT $line"
 }
 
-# r10_control <name> <label> <pack bytes> <derived figure>: a row of R10's control (r10-control).
-# Its larger figure, the larger of its pack and derived figures, must reach 90% of the .pack file's
-# size, or the check fails: a control row that reads no pack proves nothing about its patched row.
 r10_control() {
   local name=$1 label=$2 bytes=$3 derived=$4 pack least larger want
   if whole "$bytes"; then
@@ -728,8 +698,6 @@ r10_bound() {
   fi
 }
 
-# r10_output <name> <label> <control label> <same_output's status>: the released row's stdout is
-# the control row's.
 r10_output() {
   local name=$1 label=$2 control=$3 same=$4 want
   want="stdout the same bytes as $control's"
@@ -740,9 +708,6 @@ r10_output() {
   esac
 }
 
-# fetch_jj <copy> <url> <asset sha256> <binary sha256>: a release's musl jj at
-# $scratch/<copy>-jj/jj, the asset and its ./jj member each checked by sha256; fetched names the
-# binary when both hold.
 fetched=""
 fetch_jj() {
   local copy=$1 url=$2 asset_sha256=$3 binary_sha256=$4 dir=$scratch/$1-jj asset_got binary_got
@@ -751,8 +716,8 @@ fetch_jj() {
   asset_got=$( (curl -fsSL --retry 3 -o "$dir/jj.tar.gz" "$url" && sha256sum "$dir/jj.tar.gz" | cut -d' ' -f1) 2>&1)
   same "setup $copy jj asset" "$asset_got" "$asset_sha256"
   [ "$asset_got" = "$asset_sha256" ] || return 0
-  # Python's tarfile, not GNU tar: a tar built on glibc 2.43 or later calls openat2, which gVisor
-  # does not implement.
+  # Python's tarfile, not GNU tar: Ubuntu's GNU tar calls openat2, which a gVisor without openat2
+  # answers with ENOSYS.
   binary_got=$(python3 - "$dir/jj.tar.gz" "$dir/jj" 2>&1 << 'PY'
 import hashlib, sys, tarfile
 with tarfile.open(sys.argv[1]) as archive:
@@ -818,9 +783,6 @@ finish() {
   exit 0
 }
 
-# --------------------------------------------------------------------------------------------
-# Arguments.
-# --------------------------------------------------------------------------------------------
 bad_arguments=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -882,9 +844,6 @@ mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$out" "$scratch/logs" || {
 }
 : > "$results"
 
-# --------------------------------------------------------------------------------------------
-# 1. GNU time, and the two control jj.
-# --------------------------------------------------------------------------------------------
 echo
 say "== GNU time 1.9, from Debian trixie's package"
 time_deb=$scratch/time_1.9-0.2_amd64.deb
@@ -914,9 +873,6 @@ if [ -n "$fetched" ]; then
   [ "$printed" != "$r10_control_prints" ] || r10_control_jj=$fetched
 fi
 
-# --------------------------------------------------------------------------------------------
-# 2. The volume, the image and the versions, and the image reads.
-# --------------------------------------------------------------------------------------------
 echo
 say "== the volume, the image and the versions"
 echo "the volume: $(awk -v at="$scratch" '$2 == at' /proc/mounts)"
@@ -933,7 +889,6 @@ echo "JJ_PACK_MAPPED_LIMIT: ${JJ_PACK_MAPPED_LIMIT-unset}"
 echo "the role's git block:"
 env | grep '^GIT_CONFIG_' | sort -V | sed 's/^/  /'
 
-# R10's released jj is the binary the image's jj wrapper runs, as the wrapper's own line names it.
 if [ -x "$released_jj" ] && grep -qxF "real=$released_jj" "$image_jj" 2> /dev/null; then
   verdict "setup r10 released jj" pass "$image_jj runs $released_jj: $("$released_jj" --version 2>&1)" "the binary the image's jj wrapper runs"
 else
@@ -963,16 +918,12 @@ else
   esac
 fi
 
-# --------------------------------------------------------------------------------------------
-# 3. The cache, fetch and provision of the image's own code, and the git daemon the pushes go to.
-# --------------------------------------------------------------------------------------------
 daemon_dir=$scratch/daemon
 github_url=https://github.com/$repo
 
 root=$scratch/legion
-feed=$scratch/feed
-feed_repo=$feed/$owner/$name.git
 clone=$root/repos/github.com/$owner/$name
+source_repo=$clone/.git
 ws=$root/workspaces/$owner/$name/${issue,,}
 default_branch=""
 if going; then
@@ -982,13 +933,13 @@ if going; then
   mkdir -p "$secrets" "$scratch/cache"
   chmod 0700 "$secrets"
   # The provisioning token is a throwaway: a public repository's clone and fetch never send it.
-  # The bearer the cache checks on /tar is a random one the fetch below presents.
+  # The bearer the cache checks on /tar is a random one provisioning presents.
   od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/provision-token"
   od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/cache-token"
   chmod 0600 "$secrets/provision-token" "$secrets/cache-token"
   started=$SECONDS
-  # --refresh is a day so no refresh of its own runs while the fetch below reads it; the cache is
-  # stopped once the fetch is done.
+  # --refresh is a day so no refresh of its own runs while the provision below reads the cache; it
+  # stays up until that provision finishes.
   LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
     setsid legion workspace-init cache --repo "$repo" --root "$scratch/cache" --listen "$cache_listen" --refresh 24h \
     > "$scratch/logs/cache.log" 2>&1 < /dev/null &
@@ -996,7 +947,7 @@ if going; then
   health=""
   while :; do
     if health=$(curl -fsS --max-time 10 "http://$cache_listen/healthz" 2> /dev/null) &&
-      [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ]; then
+      [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ] && [ "$(jq -r '.defaultBranchOnly // false' <<< "$health" 2> /dev/null)" = true ]; then
       break
     fi
     health=""
@@ -1012,71 +963,23 @@ if going; then
   done
   tail -n 20 "$scratch/logs/cache.log"
   if [ -n "$health" ]; then
-    verdict "setup cache ready" pass "ready after $((SECONDS - started)) s: $health" "/healthz answers ready"
+    if default_branch=$(setup_git --git-dir="$scratch/cache/$owner/$name.git" symbolic-ref --short HEAD 2>&1); then
+      verdict "setup cache ready" pass "ready after $((SECONDS - started)) s: $health" "/healthz answers ready and defaultBranchOnly"
+    else
+      verdict "setup cache ready" fail "default branch: $default_branch" "/healthz answers ready and defaultBranchOnly"
+      stop "the repository cache named no default branch"
+    fi
   else
-    verdict "setup cache ready" fail "no ready answer" "/healthz answers ready"
+    verdict "setup cache ready" fail "no ready answer" "/healthz answers ready and defaultBranchOnly"
     stop "the repository cache never answered ready"
   fi
 fi
 
-if going; then
-  echo
-  say "== legion workspace-init fetch --repo $repo --feed $feed --cache-url http://$cache_listen"
-  started=$SECONDS
-  LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
-    legion workspace-init fetch --repo "$repo" --feed "$feed" --cache-url "http://$cache_listen" \
-    > "$scratch/logs/fetch.log" 2>&1 < /dev/null
-  status=$?
-  cat "$scratch/logs/fetch.log"
-  echo "exit $status in $((SECONDS - started)) s"
-  # The feed must have come from the cache, as an issue pod's does, and not from GitHub alone.
-  from_cache=$(grep -c 'from the repository cache' "$scratch/logs/fetch.log")
-  if [ "$status" -eq 0 ] && [ "$from_cache" -gt 0 ]; then
-    verdict "setup fetch" pass "exit 0, filled from the repository cache" "exit 0, filled from the repository cache"
-  else
-    verdict "setup fetch" fail "exit $status, $from_cache lines naming the repository cache" "exit 0, filled from the repository cache"
-    stop "workspace-init fetch did not fill the feed from the cache"
-  fi
-  # The cache has done its part: stopped, it holds no memory of the pod's while the rows run.
-  stop_background
-fi
-
-if going; then
-  echo
-  say "== the git daemon, outside every measured tree, serving a bare copy of the feed to the push rows"
-  default_branch=$(setup_git --git-dir="$feed_repo" symbolic-ref --short HEAD 2>&1)
-  echo "the default branch, as the feed's HEAD names it: $default_branch"
-  daemon_ok=0
-  mkdir -p "$daemon_dir"
-  if setup_git clone --bare --local --quiet "$feed_repo" "$daemon_dir/feed.git" > "$scratch/logs/feed-copy.log" 2>&1; then
-    setsid env -u GIT_CONFIG_COUNT /usr/bin/git daemon --export-all --enable=receive-pack --informative-errors \
-      --reuseaddr --listen=127.0.0.1 --port="$daemon_port" --base-path="$daemon_dir" \
-      > "$scratch/logs/git-daemon.log" 2>&1 < /dev/null &
-    daemon_pid=$!
-    for _ in $(seq 1 60); do
-      if setup_git ls-remote "git://127.0.0.1:$daemon_port/feed.git" HEAD > /dev/null 2>&1; then
-        daemon_ok=1
-        daemon_tree=(--daemon "$daemon_pid")
-        break
-      fi
-      sleep 1
-    done
-  else
-    cat "$scratch/logs/feed-copy.log"
-  fi
-  served=$(setup_git ls-remote "git://127.0.0.1:$daemon_port/feed.git" HEAD 2>&1 | head -n 1)
-  if [ "$daemon_ok" -eq 1 ]; then
-    verdict "setup git daemon" pass "serving the feed's HEAD: $served" "the daemon serves the feed's copy"
-  else
-    verdict "setup git daemon" fail "${served:-nothing}" "the daemon serves the feed's copy"
-    tail -n 20 "$scratch/logs/git-daemon.log"
-  fi
-fi
 
 if going; then
   echo
   say "== legion workspace-init provision, its jj commands through the measuring jj"
-  # Provisioning resolves jj from PATH once, at its start (provisioningTools), and passes that path
+  # Provisioning resolves jj from PATH once, at its start (workspaceProcess.tools), and passes that path
   # to every jj command it runs, so this jj, first on PATH for provisioning alone, is the one it
   # runs: each command runs the image's jj under the sampler, keeps its own stdin, stdout and
   # stderr for provisioning to read, and appends its RESULT line to the results.
@@ -1118,12 +1021,22 @@ SH
   chmod 0755 "$here/bin/jj"
   before=$(wc -l < "$results")
   started=$SECONDS
-  (cd "$root" && PATH=$here/bin:$PATH legion workspace-init provision --issue "$issue" --repo "$repo" \
-    --default-branch "$default_branch" --root "$root" --credential-helper '!legion git-credential' --feed "$feed") \
+  (cd "$root" && PATH=$here/bin:$PATH TMPDIR=/tmp LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token \
+    LEGION_REPOSITORY_CACHE_URL="http://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
+    legion workspace-init provision --issue "$issue" --repo "$repo" --default-branch "$default_branch" \
+    --root "$root" --credential-helper '!legion git-credential') \
     > "$scratch/logs/provision.log" 2>&1 < /dev/null
   status=$?
   cat "$scratch/logs/provision.log"
   echo "exit $status in $((SECONDS - started)) s"
+  cache_success_re="^workspace-init: [1-9][0-9,]* bytes from the repository cache http://${cache_listen//./\\.} in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$"
+  from_cache=$(grep -cE "$cache_success_re" "$scratch/logs/provision.log")
+  if [ "$status" -eq 0 ] && [ "$from_cache" -gt 0 ]; then
+    verdict "setup cache-backed provision" pass "exit 0, filled the clone from the repository cache" "exit 0, filled the clone from the repository cache"
+  else
+    verdict "setup cache-backed provision" fail "exit $status, $from_cache cache-stream success lines" "exit 0, filled the clone from the repository cache"
+    stop "workspace-init provision did not fill the clone from the cache"
+  fi
   tail -n +"$((before + 1))" "$results" | sed 's/^/RESULT /'
   provisioned=$(wc -l < "$results")
   if [ "$status" -eq 0 ] && [ -d "$ws" ] && [ "$provisioned" -gt "$before" ]; then
@@ -1131,6 +1044,39 @@ SH
   else
     verdict "setup provision" fail "exit $status, $((provisioned - before)) jj commands measured" "exit 0, the workspace, its jj commands measured"
     stop "workspace-init provision made no workspace"
+  fi
+fi
+
+if going; then
+  # Provisioning has read the cache. The later rows use its clone's own object store, not a second
+  # repository on the Job volume.
+  stop_background
+  echo
+  say "== the git daemon, outside every measured tree, serving a bare copy of the clone to the push rows"
+  daemon_ok=0
+  mkdir -p "$daemon_dir"
+  if setup_git clone --bare --local --quiet "$source_repo" "$daemon_dir/source.git" > "$scratch/logs/source-copy.log" 2>&1; then
+    setsid env -u GIT_CONFIG_COUNT /usr/bin/git daemon --export-all --enable=receive-pack --informative-errors \
+      --reuseaddr --listen=127.0.0.1 --port="$daemon_port" --base-path="$daemon_dir" \
+      > "$scratch/logs/git-daemon.log" 2>&1 < /dev/null &
+    daemon_pid=$!
+    for _ in $(seq 1 60); do
+      if setup_git ls-remote "git://127.0.0.1:$daemon_port/source.git" HEAD > /dev/null 2>&1; then
+        daemon_ok=1
+        daemon_tree=(--daemon "$daemon_pid")
+        break
+      fi
+      sleep 1
+    done
+  else
+    cat "$scratch/logs/source-copy.log"
+  fi
+  served=$(setup_git ls-remote "git://127.0.0.1:$daemon_port/source.git" HEAD 2>&1 | head -n 1)
+  if [ "$daemon_ok" -eq 1 ]; then
+    verdict "setup git daemon" pass "serving the clone's HEAD: $served" "the daemon serves the clone's copy"
+  else
+    verdict "setup git daemon" fail "${served:-nothing}" "the daemon serves the clone's copy"
+    tail -n 20 "$scratch/logs/git-daemon.log"
   fi
 fi
 
@@ -1143,9 +1089,9 @@ if going; then
     find "$clone/.git/objects/pack" -maxdepth 1 -type f -printf '  %s %f\n' | sort -k2
     tracked=$(setup_git -C "$ws" ls-files --error-unmatch -- "$walk_file" 2>&1)
     same "setup walk file" "$tracked" "$walk_file"
-    # A role pushes to origin, so the leak guard reads only what origin's remote-tracking refs do
-    # not hold. The push rows go there too, with origin's push URL the daemon's copy of the feed.
-    setup_git --git-dir="$clone/.git" config remote.origin.pushurl "git://127.0.0.1:$daemon_port/feed.git"
+    # The leak guard reads the refs advertised by the push URL, the git daemon's copy of the clone.
+    # The push rows use that same URL.
+    setup_git --git-dir="$clone/.git" config remote.origin.pushurl "git://127.0.0.1:$daemon_port/source.git"
   else
     stop "the workspace's git common dir is not its own clone's .git"
   fi
@@ -1157,15 +1103,26 @@ fi
 mkdir -p "$scratch/leak-check"
 cat > "$scratch/leak-check/public-leak-check.sh" << 'SH'
 #!/usr/bin/env bash
-# Clears every call: the push rows measure memory, and the embedded rule file still reads each push.
+# Clears every call: the push rows measure memory, and the rule pass still reads each push.
 exit 0
 SH
 chmod 0755 "$scratch/leak-check/public-leak-check.sh"
 export PUBLIC_LEAK_CHECK=$scratch/leak-check/public-leak-check.sh
+# Nor does the daemon hand it the deployment's private-name rule file, and a guard with no rule file
+# runs no rule pass, so a push would skip work a role's push does. This file of one rule, for a
+# host no push here carries, is what LEGION_PRIVATE_NAME_RULES_FILE names, so the rule pass reads
+# each push and refuses none.
+mkdir -p "$scratch/rules"
+cat > "$scratch/rules/private-name-rules.toml" << 'TOML'
+title = "the pack-memory probe's own rules"
 
-# --------------------------------------------------------------------------------------------
-# 4. The four pack settings under the role's block.
-# --------------------------------------------------------------------------------------------
+[[rules]]
+id = "pack_memory_probe_rule"
+description = "a host no push of this probe carries"
+regex = '''never-pushed-host[.]pack-memory[.]invalid'''
+TOML
+export LEGION_PRIVATE_NAME_RULES_FILE=$scratch/rules/private-name-rules.toml
+
 if going; then
   echo
   say "== the four pack settings, in the role's environment"
@@ -1180,11 +1137,6 @@ if going; then
   done
 fi
 
-# --------------------------------------------------------------------------------------------
-# 5. The git rows: git log, git status and the push on the original workspace, and the fetch into a
-# clone that lacks the newer commits of the default branch, each with the role's settings and with
-# git's defaults forced.
-# --------------------------------------------------------------------------------------------
 forced=(--unset GIT_CONFIG_COUNT --env GIT_CONFIG_NOSYSTEM=1)
 # The figure each git row is judged by: the pod's charge, but for the push, whose receiving daemon
 # shares the pod, its own process tree.
@@ -1208,12 +1160,6 @@ pack_objects() { # pack_objects <pack>: the object count its header holds (bytes
   od -An -tu1 -j8 -N4 "$1" | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'
 }
 
-# fetch_rows: c-git-rows' fetch rows. K is the smallest step of fetch_ladder for which the newer
-# objects of the default branch, <tip>~K..<tip> on the workspace's clone, take fetch_floor on its
-# disk. A bare repository holds that branch at <tip>~K alone, fetched by id from GitHub in one
-# pack, and lacks <tip>; each row fetches the branch from GitHub into a fresh `git clone --local
-# --no-checkout` of it. A row whose new pack is under fetch_floor is void, and so are both rows,
-# without running, when no step of the ladder reaches it.
 fetch_rows() {
   local tip k line base="" commits objects bytes chosen="" lack=$scratch/lacking.git arm row
   local before new pack status held absent got want reason void lack_pack branch=$default_branch
@@ -1344,9 +1290,6 @@ if going; then
   fetch_rows
 fi
 
-# --------------------------------------------------------------------------------------------
-# 6. The copies.
-# --------------------------------------------------------------------------------------------
 control_clone=$(copy_clone control)
 control_ws=$(copy_ws control)
 export JJ_TIMESTAMP=$jj_timestamp JJ_OP_TIMESTAMP=$jj_timestamp
@@ -1468,23 +1411,22 @@ edit_two_dirs() {
   printf 'pack-memory probe: an edit the jj rows snapshot\n' >> "$1/$second_file"
 }
 
-# fetch_feed_heads <copy> <clone>: the unmeasured fetch each copy's describedArgs follows. The setup
-# git fetches, outside every measured tree, every branch head of the feed the clone was made from
-# into the copy's shared clone, as refs of feed_remote, which the clone does not hold: it holds
-# origin's already, at the same tips. So the jj command after it imports new refs at its start, as
-# a role's jj does once git has fetched new branches into the shared clone. The clone holds the
-# feed's objects, so the fetch should write refs and no object, and the probe prints what it wrote.
-# Its setup verdict holds when it exits 0 and writes at least one ref the clone did not hold.
-fetch_feed_heads() {
+# fetch_source_heads <copy> <clone>: the unmeasured fetch each copy's describedArgs follows. The
+# setup git fetches the provisioned clone's branch heads into the copy's clone as refs of
+# source_remote, which the copy does not hold. The jj command after it imports those new refs at its
+# start, as a role's jj does after git fetched a named branch. The source clone holds the objects, so
+# the fetch should write refs and no object, and the probe prints what it wrote. Its setup verdict
+# holds when it exits 0 and writes at least one ref the copy did not hold.
+fetch_source_heads() {
   local copy=$1 git_dir=$2/.git refs_before refs_after brought count packs_before new_packs loose_before loose_after status
-  echo "the fetch of the feed's heads into the $copy clone, as refs/remotes/$feed_remote/*, unmeasured:"
+  echo "the fetch of the source clone's heads into the $copy clone, as refs/remotes/$source_remote/*, unmeasured:"
   refs_before=$(setup_git --git-dir="$git_dir" for-each-ref --format='%(refname) %(objectname)' | sort)
   packs_before=$(find "$git_dir/objects/pack" -maxdepth 1 -name '*.pack' | sort)
   loose_before=$(setup_git --git-dir="$git_dir" count-objects -v 2>&1 | awk '$1 == "count:" { print $2 }')
   setup_git -c gc.auto=0 -c maintenance.auto=false --git-dir="$git_dir" fetch --no-tags --no-write-fetch-head --quiet \
-    "$feed_repo" "+refs/heads/*:refs/remotes/$feed_remote/*" > "$scratch/logs/$copy-feed-heads.log" 2>&1
+    "$source_repo" "+refs/heads/*:refs/remotes/$source_remote/*" > "$scratch/logs/$copy-source-heads.log" 2>&1
   status=$?
-  cat "$scratch/logs/$copy-feed-heads.log"
+  cat "$scratch/logs/$copy-source-heads.log"
   refs_after=$(setup_git --git-dir="$git_dir" for-each-ref --format='%(refname) %(objectname)' | sort)
   brought=$(comm -13 <(echo "$refs_before") <(echo "$refs_after"))
   count=$(grep -c . <<< "$brought")
@@ -1498,9 +1440,9 @@ fetch_feed_heads() {
     echo "it wrote objects: packs [${new_packs:-none}]; loose objects $loose_before before, $loose_after after"
   fi
   if [ "$status" -eq 0 ] && [ "$count" -gt 0 ]; then
-    verdict "setup $copy fetch of the feed's heads" pass "exit 0, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
+    verdict "setup $copy fetch of the source clone's heads" pass "exit 0, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
   else
-    verdict "setup $copy fetch of the feed's heads" fail "exit $status, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
+    verdict "setup $copy fetch of the source clone's heads" fail "exit $status, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
   fi
 }
 
@@ -1543,15 +1485,15 @@ commit_before() {
 }
 
 # shim_rows <copy> <workspace> <jj> <clone> <seed> [sampler options…]: the shim's adoption on one
-# copy, as steps 7 and 9 both run it: the fetch of the feed's heads, a commit, describedArgs, a
-# second commit and adoptionArgs, each of the shim's two commands measured as the adopter, with
-# the caller's sampler options first and JJ_RANDOMNESS_SEED <seed> for describedArgs and
-# <seed> + 1 for adoptionArgs.
+# copy, as steps 7 and 9 both run it: the fetch of the source clone's heads, a commit,
+# describedArgs, a second commit and adoptionArgs, each of the shim's two commands measured as the
+# adopter, with the caller's sampler options first and JJ_RANDOMNESS_SEED <seed> for describedArgs
+# and <seed> + 1 for adoptionArgs.
 shim_rows() {
   local copy=$1 dir=$2 jj=$3 shared=$4 seed=$5
   local -a adopter=(--env "JJ_USER=$adopter_name" --env "JJ_EMAIL=$adopter_email")
   shift 5
-  fetch_feed_heads "$copy" "$shared"
+  fetch_source_heads "$copy" "$shared"
   commit_before "$copy" "$dir" describedArgs "$walk_file"
   measure "$copy-described" "$@" --env "JJ_RANDOMNESS_SEED=$seed" "${adopter[@]}" \
     -- "$jj" "${described_args[@]}" -R "$dir"
@@ -1563,7 +1505,7 @@ shim_rows() {
 # pushed keeps the commit each copy pushed, and authored, by <copy>/before, <copy>/after and
 # <copy>/operation, what the unmeasured adoptionArgs after the measured one showed.
 declare -A pushed=() authored=()
-jj_rows() { # jj_rows <copy> <workspace> <jj> <clone>
+jj_rows() {
   local copy=$1 dir=$2 jj=$3 shared=$4
   echo
   say "== the jj rows on the $copy copy, with $jj ($("$jj" --version 2>&1))"
@@ -1630,9 +1572,6 @@ if going; then
   done
 fi
 
-# --------------------------------------------------------------------------------------------
-# 8. R3 to R5's verdicts.
-# --------------------------------------------------------------------------------------------
 if going; then
   echo
   say "== the jj verdicts"
@@ -1728,8 +1667,6 @@ fi
 # the root is the same for every jj and budget.
 fresh=$scratch/r10-provision
 fresh_clone=$fresh/repos/github.com/$owner/$name
-# The label each R10 command's rows end in: the role's are their own names, and provisioning's
-# are the labels the measuring jj gave the original's provision, read below.
 declare -A r10_label=()
 for command in "${r10_role_commands[@]}"; do
   r10_label[$command]=$command
@@ -1752,15 +1689,15 @@ fresh_path() {
   rewritten=${text//"$root"/"$fresh"}
 }
 
-# r10_provision <copy>: a fresh root, a `git clone --no-checkout` of the feed whose packs are the
-# feed's own hardlinked, then the original provision's jj commands as the measuring jj recorded
+# r10_provision <copy>: a fresh root, a `git clone --no-checkout` of the provisioned clone whose
+# packs are hardlinked, then the original provision's jj commands as the measuring jj recorded
 # them, each with this copy's jj and budget, in its order, in its working directory and with its
 # argv, both rewritten to the fresh root. Each runs as provisioning runs it: without the role's
-# GIT_CONFIG block, which provisioning strips. Its origin is the feed itself, which the original's
-# fetch reached through provisioning's insteadOf. A step that fails ends the replay, since every
-# later step rests on it, and the root is removed once its rows are read.
+# GIT_CONFIG block, which provisioning strips. Its origin is the provisioned clone itself. A step
+# that fails ends the replay, since every later step rests on it, and the root is removed once its
+# rows are read.
 r10_provision() {
-  local copy=$1 jj=${copy_jj[$1]} step label cwd n=0 status i feed_inodes fresh_inodes
+  local copy=$1 jj=${copy_jj[$1]} step label cwd n=0 status i source_inodes fresh_inodes
   local -a limit=() argv
   [ -z "${copy_budget[$copy]:-}" ] || limit=(--env "JJ_PACK_MAPPED_LIMIT=${copy_budget[$copy]}")
   echo
@@ -1768,16 +1705,16 @@ r10_provision() {
   cd "$scratch" || return
   rm -rf "$fresh"
   mkdir -p "${fresh_clone%/*}" "$fresh/workspaces/$owner/$name"
-  if ! setup_git clone --quiet --no-checkout "$feed_repo" "$fresh_clone" > "$scratch/logs/$copy-fresh-clone.log" 2>&1; then
-    verdict "setup $copy fresh root" fail "$(tail -n 3 "$scratch/logs/$copy-fresh-clone.log")" "a git clone --no-checkout of the feed, its packs hardlinked"
+  if ! setup_git clone --quiet --no-checkout "$source_repo" "$fresh_clone" > "$scratch/logs/$copy-fresh-clone.log" 2>&1; then
+    verdict "setup $copy fresh root" fail "$(tail -n 3 "$scratch/logs/$copy-fresh-clone.log")" "a git clone --no-checkout of the source clone, its packs hardlinked"
     rm -rf "$fresh"
     return
   fi
-  feed_inodes=$(stat -c %i "$feed_repo/objects/pack"/*.pack 2> /dev/null | sort | tr '\n' ' ')
+  source_inodes=$(stat -c %i "$source_repo/objects/pack"/*.pack 2> /dev/null | sort | tr '\n' ' ')
   fresh_inodes=$(stat -c %i "$fresh_clone/.git/objects/pack"/*.pack 2> /dev/null | sort | tr '\n' ' ')
-  same "setup $copy fresh root" "a git clone --no-checkout of the feed, its packs' inodes ${fresh_inodes% }" \
-    "a git clone --no-checkout of the feed, its packs' inodes ${feed_inodes% }"
-  if [ "$fresh_inodes" != "$feed_inodes" ]; then
+  same "setup $copy fresh root" "a git clone --no-checkout of the source clone, its packs' inodes ${fresh_inodes% }" \
+    "a git clone --no-checkout of the source clone, its packs' inodes ${source_inodes% }"
+  if [ "$fresh_inodes" != "$source_inodes" ]; then
     rm -rf "$fresh"
     return
   fi

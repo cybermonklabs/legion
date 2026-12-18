@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // codeFlowClient is one confidential client the code flow serves: its secret,
@@ -46,9 +48,14 @@ type codeFlow struct {
 	token           tokenFailure
 	// tokenRequests is each token request's client authentication (TokenRequests).
 	tokenRequests []string
-	// tokenDelay is the token endpoint's wait before it answers (DelayToken).
+	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
+	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
-	revocation revocation
+	tokenClock clock.Clock
+	// tokenBodyDelay and tokenBodyClock hold back part of a granted answer (SlowTokenBodyOn).
+	tokenBodyDelay time.Duration
+	tokenBodyClock clock.Clock
+	revocation     revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
 	omitRefresh bool
@@ -355,13 +362,26 @@ func (i *Issuer) StallToken(status int) {
 	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
 }
 
-// DelayToken makes the token endpoint wait d before it answers each grant, or until the client
-// hangs up: an issuer slow to answer. The answer, a grant or a refusal, is the one the issuer's
-// state gives once the wait is over.
+// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
 func (i *Issuer) DelayToken(d time.Duration) {
+	i.DelayTokenOn(clock.Real(), d)
+}
+
+// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
+// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
+func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.tokenDelay = d
+	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
+}
+
+// SlowTokenBodyOn flushes the headers and the first part of each granted token response,
+// then waits d on c or until the client hangs up before sending the rest.
+// Call SlowTokenBodyOn(c, 0) to stop delaying responses.
+func (i *Issuer) SlowTokenBodyOn(c clock.Clock, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.tokenBodyClock, i.codeFlow.tokenBodyDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
@@ -498,7 +518,7 @@ func (i *Issuer) ApproveDeviceCode(userCode string) error {
 		switch {
 		case grant.claims != nil:
 			return fmt.Errorf("the user code %q was approved already", typed)
-		case !time.Now().Before(grant.expires):
+		case !i.clock.Now().Before(grant.expires):
 			return fmt.Errorf("the user code %q has expired", typed)
 		case len(flow.queued) > 0:
 			grant.claims, flow.queued = flow.queued[0], flow.queued[1:]
@@ -518,7 +538,7 @@ func (i *Issuer) ApproveDeviceCode(userCode string) error {
 func (i *Issuer) ExpireDeviceCodes() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	past := time.Now().Add(-time.Second)
+	past := i.clock.Now().Add(-time.Second)
 	for _, grant := range i.codeFlow.deviceCodes {
 		grant.expires = past
 	}
@@ -630,7 +650,7 @@ func (i *Issuer) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reques
 	flow.deviceCodes[deviceCode] = &deviceGrant{
 		clientID: r.PostForm.Get("client_id"),
 		userCode: userCode,
-		expires:  time.Now().Add(deviceCodeLifetime),
+		expires:  i.clock.Now().Add(deviceCodeLifetime),
 	}
 	verification := i.server.URL + "/device"
 	w.Header().Set("Content-Type", "application/json")

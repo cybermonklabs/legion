@@ -73,6 +73,11 @@ const testBootToken = "boot-token-of-this-launch"
 
 func newReportingRig(t *testing.T, args ...string) *reportingRig {
 	t.Helper()
+	return newReportingRigOn(t, nil, args...)
+}
+
+func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig {
+	t.Helper()
 	r := &reportingRig{
 		reports: make(chan claim.TurnOutcomeRequest, 16),
 		answer:  func(claim.TurnOutcomeRequest) claim.TurnOutcomeResponse { return claim.TurnOutcomeResponse{} },
@@ -102,11 +107,11 @@ func newReportingRig(t *testing.T, args ...string) *reportingRig {
 	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.rig = newRigWithEnv(t, []string{
+	r.rig = startRig(t, []string{
 		"LEGION_DAEMON_URL=" + daemon.URL,
 		"LEGION_BOOT_TOKEN_FILE=" + tokenFile,
 		"LEGION_GENERATION=4",
-	}, args...)
+	}, clock, args...)
 	return r
 }
 
@@ -139,7 +144,9 @@ func (r *rig) untilTurnEnds() {
 // The bridge reports every turn it ends, clean and refused alike, with its own sequence counted
 // from 1 within the launch generation and the launch's boot token as its name: the daemon's count
 // of refused turns is made of these reports and of nothing else. A step Claude Code ended with an
-// error is the turn's refusal, carrying what it said.
+// error is the turn's refusal, carrying what it said and the status Claude Code named in
+// api_error_status. Both turns ran the daemon's prompt, so neither report is marked unprompted:
+// their prompt results judge them.
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
@@ -166,14 +173,40 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	if refused.Message == "" || refused.BootToken != testBootToken {
 		t.Fatalf("the refused turn was reported %+v, want the provider's message and the launch's boot token", refused)
 	}
+	if refused.HTTPStatus != 529 || refused.Unprompted {
+		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and no unprompted mark: the daemon's prompt ran it", refused)
+	}
+}
+
+// A rig that reports to nobody posts no turn to a daemon the test process names: in a Legion pod
+// the process carries the live daemon's URL, the role's boot token file and its generation, and a
+// plain bridge test must never report a turn there.
+func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(daemon.Close)
+	tokenFile := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
+	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
+	t.Setenv("LEGION_GENERATION", "4")
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.prompt("p1", "say hello")
+	r.expect("agent_start", nil)
+	r.untilTurnEnds()
+	// The bridge logs this line only when it makes no reporter.
+	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
 }
 
 // What the daemon counts is the provider refusing a turn, keyed on the result's own terminal
 // reason as the pinned Claude Code writes it (providerFailed): a step
 // Claude Code ended with its own cap on the steps of one turn (error_max_turns) is the worker
 // having worked, not the provider refusing, and a turn whose newest step ran is the provider
-// having answered after all. Counting either would walk a working claim to the launch failure
-// limit, fail it, and abandon the session it is working in (dispatch://INFRA-714).
+// having answered after all. These outcomes report work the agent did, not provider refusals.
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
@@ -206,7 +239,8 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 // refused with nothing queued behind it ends its turn, and that turn is reported refused. A
 // delivery that arrives after it starts a turn of its own rather than continuing the one that
 // ended, and the step that runs there is a turn of its own, reported clean — which is what clears
-// the refused run the daemon counts (bridge.go's result).
+// the refused run the daemon counts (bridge.go's result). That turn ran no prompt of the daemon's,
+// so its report is marked unprompted, which is what has the daemon judge it from the report.
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -229,6 +263,9 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	clean := r.reported()
 	if clean.Outcome != claim.TurnClean || clean.Sequence != 2 || clean.Message != "" {
 		t.Fatalf("the delivery's turn was reported %+v, want the run's second turn clean: it is a turn of its own, and it clears the refusal", clean)
+	}
+	if !clean.Unprompted || refused.Unprompted {
+		t.Fatalf("the prompt's turn was reported %+v and the delivery's %+v, want only the delivery's marked unprompted", refused, clean)
 	}
 	if answer := inbox.answer(); !answer.OK || answer.ID != "ev1" {
 		t.Fatalf("the inbox answered %+v, want ev1 taken", answer)

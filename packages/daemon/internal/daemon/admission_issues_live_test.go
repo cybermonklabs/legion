@@ -5,7 +5,7 @@
 // tree through the daemon's own intake and routes, and reads GET /legion/v1/state at each step.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonWithin), so the proof exercises the real configuration
+// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration
 // load, the real store and its migrations, the real HTTP API, the real claim supervision, the real
 // openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
 // transports production has — the GitHub envelopes of the ENVOY_NOTIFICATIONS stream and the
@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -78,7 +79,12 @@ type admissionIssuesLive struct {
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
-	// seq numbers the check settlements this run publishes, so each carries a snapshot of its own.
+	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
+	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
+	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
+	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
+	// below that reading is none of the write's, and leaves its row to hold the issue's later
+	// events (intake's PendingOwnWrite).
 	seq int
 }
 
@@ -123,13 +129,13 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
 		root: proof.cfg.Project + "-1", childOne: proof.cfg.Project + "-2", childTwo: proof.cfg.Project + "-3",
-		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
+		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1, seq: 1,
 	}
 	r.seedTrees()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
-	r.d = startDaemonWithin(t, r.cfg, o, r.log(), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	return r
 }
@@ -175,12 +181,15 @@ func (r *admissionIssuesLive) seedTrees() {
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
+	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
+	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
+	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
@@ -194,11 +203,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -299,7 +308,7 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	dialShim(t, r.built.address, launch.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)
@@ -340,7 +349,7 @@ func (r *admissionIssuesLive) grant() string {
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}
@@ -550,25 +559,20 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 // session, which the daemon's consumer reads as it reads any issue event. session is the daemon's
 // own (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
 // or the architect's registered session for the architect's own write in Dispatch. The board is
-// moved with it, as Dispatch's board moves.
+// moved with it, as Dispatch's board moves, and stores the event (publishDispatch).
 func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
 	r.seq++
 	actor := map[string]string{"kind": "session", "id": session}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch",
-		fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
 }
 

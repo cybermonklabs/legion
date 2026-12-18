@@ -24,6 +24,7 @@ import (
 // nothing, since no run is the one it was told to. In every case the fold of the turn's result
 // writes what the read counted and no more, so the rows stand as the read left them.
 func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *testing.T) {
+	t.Parallel()
 	childSeed := map[record.DesignStep]int{record.DesignStepSpec: 3}
 	rootSeed := map[record.DesignStep]int{record.DesignStepSpec: 5}
 	rootTold := map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}
@@ -72,7 +73,11 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				r.wantTold("after the confirmation, in the run the copy was rendered in", toldRoot, record.AudienceArchitect, rootTold, false)
 			}
 			if tc.moved != "" {
-				r.exec(`update issues set generation = generation + 1 where key = $1`, tc.moved)
+				// A root set back to todo reruns its whole tree, which raises the tree's run with
+				// the root's generation (record.Postgres.ClearTreeGeneration); a child's own
+				// generation moves alone.
+				r.exec(`update issues set generation = generation + 1,
+					tree_generation = case when key = tree then generation + 1 else tree_generation end where key = $1`, tc.moved)
 			}
 			r.wantTold("while the credit stands", toldChild, record.AudienceHolder, childSeed, true)
 			r.wantTold("while the credit stands", toldRoot, record.AudienceArchitect, tc.root, false)

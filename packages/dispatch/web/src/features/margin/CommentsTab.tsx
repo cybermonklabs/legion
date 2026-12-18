@@ -1,15 +1,11 @@
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
-import {
-  borderDefault,
-  highlightRing,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -18,8 +14,7 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
-import { textSourceOf } from "../refs/text-references";
-import { Unfurl } from "../refs/Unfurl";
+import { MarginReadTogether } from "../refs/reference-reads-together";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -50,8 +45,10 @@ export interface MarginComposer {
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
+  /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
+   *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
+  arriving: boolean;
   artifactSlug: string;
-  asksPending: boolean;
   commentsError: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -90,9 +87,10 @@ interface CommentsTabProps {
  *  the document whatever unmounts the composer. On a closed issue a comment compose - one the
  *  selection bar opened by quote, since the closed document takes no mark - shows and sends; a
  *  suggestion or ask compose shows only its send or its refusal. While a newer selection-bar
- *  action waits on its send, it says so. It takes focus the first time it is on screen: a compose
- *  mounts it before the margin has opened the compact sheet, left its rail or the Pinned tab for
- *  it, and a field out of sight takes no focus. */
+ *  action waits on its send, it says so. A compose request, its live arrival, or an explicit reader
+ *  opening grants its first autofocus (`composeFocus`). It waits until the composer is on screen:
+ *  a compose can mount before the compact sheet, rail or Comments tab opens. Later openings keep
+ *  the composer's autofocus-once state. See the module doc of `components/focus-place.ts`. */
 export function MarginComposerSlot({
   composer,
   hidden,
@@ -110,7 +108,12 @@ export function MarginComposerSlot({
    *  Comments tab shows. */
   onScreen: boolean;
 }): ReactNode {
-  const { anchorRefusal } = useMargin();
+  const { anchorRefusal, composeFocus } = useMargin();
+  const artifact = composer.anchor.artifact;
+  const takeAutoFocus = useCallback(
+    () => composeFocus?.artifact === artifact && composeFocus.take(),
+    [artifact, composeFocus]
+  );
   const sendKey = useMemo(
     () => marginComposeSendKey(composer.anchor.artifact),
     [composer.anchor.artifact]
@@ -150,6 +153,7 @@ export function MarginComposerSlot({
         anchor={composer.anchor}
         anchorRefusal={anchorRefusal}
         autoFocus={onScreen}
+        box="margin-composer"
         closed={isClosed}
         frame="pt-3"
         kind={composer.kind}
@@ -159,6 +163,7 @@ export function MarginComposerSlot({
         owner={composer.owner}
         replyTo={null}
         stoppedAside={stoppedAside}
+        takeAutoFocus={takeAutoFocus}
         onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
       />
     </div>
@@ -192,7 +197,9 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
+          // The words each draft was written for, as the document has them: `anchor-quote`.
           key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
+          // Those words again, named in the line over the draft: `anchor-quote`.
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />
@@ -222,15 +229,16 @@ export function MarginAskCard({
       data-margin-item={ask.id}
       data-margin-section={section}
     >
-      <AskCard
-        ask={ask}
-        artifactSlug={artifactSlug}
-        documentLink={false}
-        markRead
-        owner={owner.kind === "document" ? owner : undefined}
-        variant="compact"
-      />
-      <Unfurl body={ask.question} source={textSourceOf("ask", ask.id)} />
+      <MarginReadTogether gathered={section === "needs-you"}>
+        <AskCard
+          ask={ask}
+          artifactSlug={artifactSlug}
+          documentLink={false}
+          markRead
+          owner={owner.kind === "document" ? owner : undefined}
+          variant="compact"
+        />
+      </MarginReadTogether>
     </div>
   );
 }
@@ -238,8 +246,8 @@ export function MarginAskCard({
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
+  arriving,
   artifactSlug,
-  asksPending,
   commentsError,
   commentsPending,
   decisions,
@@ -308,7 +316,11 @@ export function CommentsTab({
   }
   return (
     <div className="space-y-3 pt-3">
-      <section aria-label="Margin review items" className="space-y-3">
+      <section
+        aria-busy={arriving || undefined}
+        aria-label="Margin review items"
+        className="space-y-3"
+      >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
           <QueryError
@@ -351,19 +363,23 @@ export function CommentsTab({
               threads={threads}
               viewerLogin={viewerLogin}
             />
-            <DecisionList
-              blockPlacements={blockPlacements}
-              decisions={decisions}
-              hoveredItemId={hoveredItemId}
-              onSelect={onSelectCard}
-              selectedItemId={selectedItemId}
-            />
+            {/* Decisions stand beside an issue's spec alone (`useMarginItems`). */}
+            {owner.kind === "issue" ? (
+              <DecisionList
+                blockPlacements={blockPlacements}
+                decisions={decisions}
+                hoveredItemId={hoveredItemId}
+                isClosed={isClosed}
+                issueKey={owner.key}
+                onSelect={onSelectCard}
+                selectedItemId={selectedItemId}
+              />
+            ) : null}
             {threads.length === 0 &&
             resolvedThreads.length === 0 &&
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
-            !asksPending &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState

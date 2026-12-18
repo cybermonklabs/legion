@@ -22,11 +22,12 @@ type replacedBait struct {
 	dir   string
 	files []string
 	// within is the directory under dir that the swap case's link names, where it does not name
-	// dir itself: the deleter's /proc is a procfs of its own, whose links (/proc/1/root,
+	// dir itself: a gVisor pod's deleter's /proc is a procfs of its own, whose links (/proc/1/root,
 	// /proc/1/cwd) name the deleter's own root, and this kernel follows a link the recursion
 	// re-opens (volumedir.go), so a removal let into the procfs would go on through them into all
 	// the deleter sees, /legion with it. A directory only the container's tree holds is reached
-	// through a cover that shows that tree, and is nothing in a procfs.
+	// through a cover that shows that tree, and is nothing in a procfs, nor in the empty
+	// filesystem a microVM pod's deleter is given there.
 	within string
 }
 
@@ -90,6 +91,7 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 // it. The cover is the pod's own, written out as the worker image lays it out, with the
 // launcher's own construction of it read back beside it (roleCoverFor).
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
+	t.Parallel()
 	cover := podCover()
 	if built := roleCoverFor(cover.RolesDir); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
@@ -146,8 +148,9 @@ func baitPaths(bait []replacedBait) []string {
 // is a directory the pod's child never covers, and the flags read back as a cover other than the
 // one the trimmer was given.
 func TestTheDeletersCommandLineNamesEveryDirectoryItCovers(t *testing.T) {
+	t.Parallel()
 	cover := podCover()
-	argv, _, err := trimDeleteLaunch(cover)
+	argv, _, err := trimDeleteLaunch(cover, false)
 	if err != nil {
 		t.Fatal(err)
 	}

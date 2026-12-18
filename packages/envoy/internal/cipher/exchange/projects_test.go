@@ -7,6 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
 // TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry is the part of the check that this pure
@@ -23,13 +27,13 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		decide func([]string) (exchange.Claims, error)
 	}{
 		{"an account entry", func(p []string) (exchange.Claims, error) {
-			return set.Pod(podToken(workerAccount, podUID), "implementer-g1", p)
+			return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: p})
 		}},
 		{"a workflow entry", func(p []string) (exchange.Claims, error) {
-			return set.Workflow(workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", p)
+			return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: workflowToken(repository, runRef(workflow), runRef(workflow), ref), Session: "release-bot", Projects: p})
 		}},
 		{"a Google entry naming a person", func(p []string) (exchange.Claims, error) {
-			return set.Google(googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", p)
+			return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(pinnedAccount, true, cloudProject, instanceName), Session: "example-machine", Projects: p})
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -48,26 +52,26 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		})
 	}
 	t.Run("a fleet's service", func(t *testing.T) {
-		claims, err := set.Google(googleToken(poolAccount, true, "", ""), "example-pool-1", []string{project})
+		claims, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(poolAccount, true, "", ""), Session: "example-pool-1", Projects: []string{project}})
 		if !errors.Is(err, exchange.ErrProjectsNoPerson) || !strings.Contains(err.Error(), poolAccount) {
 			t.Fatalf("a fleet's service naming %s = %+v, %v; want ErrProjectsNoPerson naming its account", project, claims, err)
 		}
 	})
 	t.Run("a read entry's service", func(t *testing.T) {
-		claims, err := set.Pod(podToken(readerAccount, podUID), "", []string{project})
+		claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(readerAccount, podUID), Session: "", Projects: []string{project}})
 		if !errors.Is(err, exchange.ErrProjectsNoPerson) || !strings.Contains(err.Error(), readerAccount) {
 			t.Fatalf("a read entry's pod naming %s = %+v, %v; want ErrProjectsNoPerson naming its account", project, claims, err)
 		}
 	})
 	t.Run("a machine credential and a sign-in carry the asked list", func(t *testing.T) {
 		asked := []string{"OTHER", "PRIV"}
-		machine, err := set.Machine(credentialID, person, "ada-devbox", asked)
+		machine, err := set.Machine(credentialID, person, "ada-devbox", asked, exchange.ApproverUnrestricted, nil)
 		if err != nil || !slices.Equal(machine.Projects, asked) {
 			t.Fatalf("Machine(%v) = %+v, %v; want exactly that list", asked, machine, err)
 		}
-		signIn, err := set.Person(personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", asked)
+		signIn, err := set.decide(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: googleToken(poolAccount, true, "", ""), Session: "example-box", Projects: asked})
 		if err != nil || !slices.Equal(signIn.Projects, asked) {
-			t.Fatalf("Person(%v) = %+v, %v; want exactly that list", asked, signIn, err)
+			t.Fatalf("decide(a sign-in's trade naming %v) = %+v, %v; want exactly that list", asked, signIn, err)
 		}
 		asked[0] = "CHANGED"
 		if machine.Projects[0] != "OTHER" || signIn.Projects[0] != "OTHER" {
@@ -76,9 +80,76 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 	})
 }
 
+// TestAJobTradeNamesOnlyProjectsOfItsEntry: a job entry's token carries the entry's scope and
+// whole list whatever the trade names, since the entry is the deployment's grant, so a request
+// naming no project, or only keys of the list, gets that whole list. A request naming a key the
+// list does not name is refused, a public project's under a public list included: the broker
+// cannot tell a public project's key from one no project holds. It holds for a pod, a workflow
+// and a machine alike, and each token's list is its own: the taken rows change the list each
+// answer carries before the next row asks.
+func TestAJobTradeNamesOnlyProjectsOfItsEntry(t *testing.T) {
+	set := listed(t)
+	type decision struct {
+		name   string
+		decide func([]string) (exchange.Claims, error)
+	}
+	for _, list := range []struct {
+		name      string
+		decisions []decision
+		scope     exchange.ProjectScope
+		projects  []string
+		taken     [][]string
+		// refused holds requests the list does not answer, each naming last the key it lacks.
+		refused [][]string
+	}{
+		{name: "named ACME", decisions: []decision{
+			{"a pod", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: "example-job-1", Projects: p})
+			}},
+			{"a workflow", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, fixedJobWorkflow, ref), Session: "", Projects: p})
+			}},
+			{"a machine", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), Session: "", Projects: p})
+			}},
+		}, scope: exchange.ProjectScopeNamed, projects: []string{project},
+			taken: [][]string{nil, {project}, nil}, refused: [][]string{{"OTHER"}, {project, "OTHER"}}},
+		{name: "public [PRIVA PRIVB]", decisions: []decision{
+			{"a pod", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(publicJobAccount, podUID), Session: "example-job-2", Projects: p})
+			}},
+			{"a workflow", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, jobWorkflow, ref), Session: "example-run-1", Projects: p})
+			}},
+			{"a machine", func(p []string) (exchange.Claims, error) {
+				return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(jobMachineAccount, true, "", ""), Session: "example-job-machine-1", Projects: p})
+			}},
+		}, scope: exchange.ProjectScopePublic, projects: []string{privA, privB},
+			taken: [][]string{nil, {privA}, {privA, privB}, nil}, refused: [][]string{{"PUB"}, {privA, "PUB"}}},
+	} {
+		for _, d := range list.decisions {
+			t.Run(list.name+", "+d.name, func(t *testing.T) {
+				for _, asked := range list.taken {
+					claims, err := d.decide(asked)
+					if err != nil || claims.Scope != list.scope || !slices.Equal(claims.Projects, list.projects) {
+						t.Fatalf("a request naming %v = %+v, %v; want the scope %v and the entry's whole list %v", asked, claims, err, list.scope, list.projects)
+					}
+					claims.Projects[0] = "CHANGED"
+				}
+				for _, asked := range list.refused {
+					claims, err := d.decide(asked)
+					if !errors.Is(err, exchange.ErrProjectsFixed) || !strings.Contains(err.Error(), asked[len(asked)-1]) {
+						t.Fatalf("a request naming %v = %+v, %v; want ErrProjectsFixed naming %s, which the list does not name", asked, claims, err, asked[len(asked)-1])
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestMappedProjects: the person and projects an operator's entry gives a principal, which a
 // release reads for a pod or a machine with no token in hand; a principal no entry lists, and a
-// person's own, are answered false.
+// person's own, are answered false. A job entry of each kind answers no person and its whole list.
 func TestMappedProjects(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -96,6 +167,11 @@ func TestMappedProjects(t *testing.T) {
 		{personPrincipal, "", nil, false},
 		{"account:system:serviceaccount:example-ns:example-other", "", nil, false},
 		{"google:" + strangerAccount, "", nil, false},
+		{jobPrincipal, "", []string{project}, true},
+		{publicJobPrincipal, "", []string{privA, privB}, true},
+		{fixedJobWorkflowPrincipal, "", []string{project}, true},
+		{jobWorkflowPrincipal, "", []string{privA, privB}, true},
+		{jobMachinePrincipal, "", []string{privA, privB}, true},
 		{workerAccount, "", nil, false},
 	} {
 		gotPerson, gotProjects, ok := set.MappedProjects(c.principal)
@@ -103,10 +179,13 @@ func TestMappedProjects(t *testing.T) {
 			t.Errorf("MappedProjects(%q) = %q, %v, %v; want %q, %v, %v", c.principal, gotPerson, gotProjects, ok, c.person, c.projects, c.ok)
 		}
 	}
-	_, projects, _ := set.MappedProjects(workerPrincipal)
-	projects[0] = "CHANGED"
-	if _, again, _ := set.MappedProjects(workerPrincipal); !slices.Equal(again, []string{project}) {
-		t.Fatalf("MappedProjects after the caller changed its copy = %v, want [%s]: the set stays as it was built", again, project)
+	for _, principal := range []string{workerPrincipal, publicJobPrincipal} {
+		_, projects, _ := set.MappedProjects(principal)
+		want := slices.Clone(projects)
+		projects[0] = "CHANGED"
+		if _, again, _ := set.MappedProjects(principal); !slices.Equal(again, want) {
+			t.Fatalf("MappedProjects(%s) after the caller changed its copy = %v, want %v: the set stays as it was built", principal, again, want)
+		}
 	}
 }
 
@@ -125,20 +204,23 @@ func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 		{"a Google account naming a person", pinnedAccount, []string{project}, true},
 		{"a Google account naming none", poolAccount, nil, true},
 		{"an unlisted Kubernetes subject", "system:serviceaccount:example-ns:example-other", nil, false},
+		{"a named job account", jobAccount, []string{project}, true},
+		{"a public job account", publicJobAccount, []string{privA, privB}, true},
+		{"a public job Google account", jobMachineAccount, []string{privA, privB}, true},
 		{"an unlisted Google account", strangerAccount, nil, false},
 		{"a workflow's repository, which is no account", repository, nil, false},
 	} {
-		got, ok := set.ProjectsForAccount(c.account)
+		got, ok := set.registry.ProjectsForAccount(c.account)
 		if !slices.Equal(got, c.projects) || ok != c.ok {
-			t.Errorf("ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
+			t.Errorf("Registry.ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
 		}
 		if c.ok {
 			var minted exchange.Claims
 			var err error
 			if strings.HasPrefix(c.account, "system:serviceaccount:") {
-				minted, err = set.Pod(podToken(c.account, podUID), "example-session", nil)
+				minted, err = set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(c.account, podUID), Session: "example-session", Projects: nil})
 			} else {
-				minted, err = set.Google(googleToken(c.account, true, cloudProject, instanceName), "example-session", nil)
+				minted, err = set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(c.account, true, cloudProject, instanceName), Session: "example-session", Projects: nil})
 			}
 			if err != nil || !slices.Equal(minted.Projects, got) {
 				t.Errorf("the token minted for %s carries %v (%v), and ProjectsForAccount answers %v: the two must agree", c.account, minted.Projects, err, got)

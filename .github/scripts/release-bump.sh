@@ -9,6 +9,9 @@
 #   none   commits exist in the range but none bump the version
 #   empty  no commits touch the given paths in the range
 #
+# A git read that fails prints no token: it is an exit other than 0, never an
+# answer of none or empty, which would skip a release.
+#
 # Both commit subjects and bodies are classified, and a "BREAKING CHANGE:"
 # footer in a body bumps the major version, per the conventional-commits spec.
 # This repository's own squash settings decide a squash merge's message:
@@ -69,11 +72,15 @@ for patch_path in "${patch_paths[@]}"; do
   fi
 done
 
-messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
-if [ -z "$(printf '%s' "$messages" | tr -d '[:space:]')" ]; then
+# Whether a commit in the range touches the paths is read from the commits git lists, never from
+# their messages: a commit whose message is empty, or whitespace alone, still touches them. Each
+# read is a plain assignment, so a log git fails to make fails the script.
+touching=$(git rev-list -n 1 "$range" "$@")
+if [ -z "$touching" ]; then
   echo "empty"
   exit 0
 fi
+messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
 
 bump=none
 while IFS= read -r msg; do
@@ -87,9 +94,15 @@ while IFS= read -r msg; do
   fi
 done <<< "$messages"
 
-if [ "$bump" = none ] && [ ${#patch_paths[@]} -gt 0 ] \
-  && [ -n "$(git log -1 "$range" --format=%H -- "${patch_paths[@]}")" ]; then
-  bump="patch"
+# A commit touching a --patch-path bumps the patch version. git's status is
+# read: a log it fails to make is no "no such commit", which would print none
+# and skip the release.
+if [ "$bump" = none ] && [ ${#patch_paths[@]} -gt 0 ]; then
+  patch_commit=$(git log -1 "$range" --format=%H -- "${patch_paths[@]}") || {
+    echo "::error::release-bump.sh: reading the commits in $range that touch a --patch-path failed, so whether one bumps the patch version is unknown; refusing to answer none" >&2
+    exit 1
+  }
+  [ -z "$patch_commit" ] || bump="patch"
 fi
 
 if [ "$bump" = none ]; then

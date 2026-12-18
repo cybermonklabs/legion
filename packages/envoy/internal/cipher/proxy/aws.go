@@ -8,12 +8,12 @@
 // anywhere.
 //
 // This path is outside the Lean model, which covers the header swap alone: the model's Rewrite
-// swaps a placeholder for a value in the headers an entry names, and no signature is a
+// swaps a placeholder for a value in the headers a kind names, and no signature is a
 // substitution of that shape. What is inside the model is the decision that lets this path run.
 // proxyrules.Decide runs first, on the request as it came, so the bound host, the TLS name, the
-// Host header, the entry's allow list and the refusal of a request that already carries the
-// real value hold here exactly as they hold for a header swap; this file adds the signature and
-// nothing else.
+// Host header, the kind's and the profile's allow lists and the refusal of a request that
+// already carries the real value hold here exactly as they hold for a header swap; this file adds
+// the signature, and the removal of Cipher-Repository the swap would have made, and nothing else.
 package proxy
 
 import (
@@ -50,6 +50,11 @@ const (
 	streamingPayloadTrailer = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
 )
 
+// signerHeaders are the headers signAWS deletes before it signs and the signer writes back: the
+// Authorization header that carries the signature, the date and the session token. The leftover
+// scan in bound.go leaves them out for the same reason: the signer wrote them, not the command.
+var signerHeaders = [...]string{"Authorization", "X-Amz-Date", "X-Amz-Security-Token"}
+
 // maxHashedBody is how much of a body the proxy reads to hash when no header carries the
 // payload hash. 64 MiB: the calls that send no hash header are the small ones - STS, and the
 // JSON and query APIs - while S3's own clients, which send the large bodies, carry the hash,
@@ -66,14 +71,6 @@ const maxHashedBody = 64 << 20
 // bodies; a request past it waits for room rather than being refused, because a call that
 // waits a moment is one the command still makes.
 const hashedBodyBudget = 256 << 20
-
-// connectionHeaders belong to the connection the command opened to this proxy and not to the
-// service: httputil.ReverseProxy drops them from what it sends, so a signature that covered
-// them would cover headers the service never sees.
-var connectionHeaders = []string{
-	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
-	"Te", "Trailer", "Upgrade",
-}
 
 // signAWS answers the headers and the query the request goes upstream with, signed with the
 // grant's real key, or the reason the airlock will not sign it. A request with no payload-hash
@@ -170,23 +167,10 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	// a request built from what will be sent: the command's own headers, without the ones this
 	// connection owns and without the two the signer writes itself.
 	header := r.Header.Clone()
-	for _, name := range connectionHeaders {
+	removeConnectionHeaders(header)
+	for _, name := range signerHeaders {
 		header.Del(name)
 	}
-	// And every header the command's own Connection header names, which net/http drops with
-	// it for the same reason.
-	for _, value := range r.Header.Values("Connection") {
-		for _, named := range strings.Split(value, ",") {
-			if named = strings.TrimSpace(named); named != "" {
-				header.Del(named)
-			}
-		}
-	}
-	header.Del("Authorization")
-	header.Del("X-Amz-Date")
-	// Whatever the command put there, the identity of the call that leaves is this grant's key
-	// pair: the signer writes the real session token back when the pair has one.
-	header.Del("X-Amz-Security-Token")
 	signed := &http.Request{
 		Method:        r.Method,
 		URL:           &url.URL{Scheme: "https", Host: host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery},
@@ -201,7 +185,7 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 		// rest, and the signer carries it as this switch.
 		o.DisableURIPathEscaping = service == "s3"
 	})
-	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, s.now().UTC()); err != nil {
+	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, s.clock.Now().UTC()); err != nil {
 		release()
 		return nil, "", nil, "signing this request again with the real key: " + err.Error()
 	}

@@ -17,10 +17,12 @@ const dropUpdateAnswerMarksVersion = 20261113110610
 // themselves, which stand before the migration and take a write there.
 //
 // What the migration must not take with it is the claim. A claim in an open round, answered, is
-// written before the migration, and after it the release's own claim read (Store.Claims,
-// claimSelect) reads it back with its round, its reasons, its answer and its head as they were,
-// and with an opening, which the reset below sets to the migration's moment.
+// written before the migration, and after it the release's own claim read
+// (Store.EveryClaimOfProject, claimSelect) reads it back with its round, its reasons, its answer
+// and its head as they were, and with an opening, which the reset below sets to the migration's
+// moment.
 func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, dropUpdateAnswerMarksVersion-1)
@@ -55,7 +57,7 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 	if n := marks(); n != 0 {
 		t.Fatalf("claims holds %d of the two marks after the migration, want none", n)
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}
@@ -83,6 +85,7 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 // answer and the round it left, and both read back as written, so after the reset this release
 // still asks no role that answered and waits for no claim that left the round's pod.
 func TestAnOpenPodRoundStartsItsClockAndItsAskAgainAt20261113110610(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, dropUpdateAnswerMarksVersion-1)

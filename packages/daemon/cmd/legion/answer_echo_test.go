@@ -182,7 +182,7 @@ func TestADaemonStateThatDoesNotDecodePrintsNoValueItEchoes(t *testing.T) {
 // readRepositories is controller start's read of the repository mapping, as the error it prints.
 func readRepositories(t *testing.T, daemon *httptest.Server) string {
 	t.Helper()
-	err := checkControllerRepositories(context.Background(), daemon.URL)
+	err := checkControllerRepositories(context.Background(), daemon.URL, "")
 	if err == nil {
 		t.Fatal("the repository read took a state it cannot read")
 	}
@@ -198,7 +198,7 @@ func TestADesignGateStepPrintsNoBearerItEchoes(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"secret": "s", "designGateSteps": []string{"decisions", bearerOf(r)}})
 	}))
 	t.Cleanup(daemon.Close)
-	_, _, err := fetchControllerSecret(context.Background(), daemon.URL, echoProbe, api.DaemonAPIVersion)
+	_, err := fetchControllerSecret(context.Background(), daemon.URL, echoProbe, api.DaemonAPIVersion())
 	if err == nil {
 		t.Fatal("the secret fetch took a design gate step this legion does not know")
 	}
@@ -433,7 +433,7 @@ func TestAForkReadAnswerPrintsNoTokenItEchoes(t *testing.T) {
 		{"message", "the status 301", func(t *testing.T) string {
 			return echoForkRead(t, "moved.http", `"message": "Moved Permanently"`, `"message": "Moved Permanently, see `+echoProbe+`"`)
 		}},
-		{"location", "a redirect the helper does not follow", func(t *testing.T) string {
+		{"location", "a redirect that is not followed", func(t *testing.T) string {
 			return echoForkRead(t, "moved.http", "location: https://api.github.com/repositories/1146927990", "location: https://api.github.com/repositories/1146927990?access_token="+echoProbe)
 		}},
 		{"full-name", "GitHub answered the read of " + slug, func(t *testing.T) string {

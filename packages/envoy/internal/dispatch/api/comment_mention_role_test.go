@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The API's road to a mention asks the rule for a role route an earlier event still owes by the
@@ -32,7 +34,7 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 	ctx := context.Background()
 	listener, _ := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, clock: clocktest.Held(),
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A role route owed before a mention", "before")
 	earlier := decodeMentionedComment(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -67,7 +69,7 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 			`, issue.Key, earlierID, row.owed); err != nil {
 				t.Fatalf("set the earlier event owing %v: %v", row.owed, err)
 			}
-			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, "s1")
+			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, mentionCopyRecipient{session: "s1"})
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}
@@ -91,7 +93,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 	var mu sync.Mutex
 	var sent []string
 	open := false
-	sender := newMentionSender(lifetime, 100*time.Millisecond,
+	sender := newMentionSender(lifetime, nil, 100*time.Millisecond,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -106,7 +108,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, false)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -123,12 +125,13 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 	}
 
 	enqueue("a-first", "A-1")
-	waitUntil(t, 5*time.Second, "A's first send held on its own lane", func() bool { return parks.Load() >= 1 })
+	waitUntil(t, "A's first send held on its own lane", func() bool { return parks.Load() >= 1 })
 	enqueue("b-only", "B-1")
 	enqueue("a-second", "A-1")
-	waitUntil(t, 5*time.Second, "B's mention of s1 sent while A's wait", func() bool {
+	waitUntil(t, "B's mention of s1 sent while A's wait", func() bool {
 		return slices.Contains(sentNow(), "b-only")
 	})
+
 	if got := sentNow(); !slices.Equal(got, []string{"b-only"}) {
 		t.Fatalf("sent %v while A's earlier event was owed, want B's alone", got)
 	}
@@ -136,9 +139,10 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 	mu.Lock()
 	open = true
 	mu.Unlock()
-	waitUntil(t, 5*time.Second, "A's two sends once its earlier event was sent", func() bool {
+	waitUntil(t, "A's two sends once its earlier event was sent", func() bool {
 		return len(sentNow()) == 3
 	})
+
 	t.Logf("sent in the order %v", sentNow())
 	if got := sentNow(); !slices.Equal(got, []string{"b-only", "a-first", "a-second"}) {
 		t.Fatalf("sent %v, want B's, then A's first and A's second", got)
@@ -174,7 +178,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	state.landed = view.mentionLanded
 	state.mu.Unlock()
 	runOutboxBeside(t, deps, view)
-	waitUntil(t, 10*time.Second, "the issue's first events published", func() bool {
+	waitUntil(t, "the issue's first events published", func() bool {
 		return unpublishedEvents(t, database, issue.Key) == 0
 	})
 
@@ -185,7 +189,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		"body": "the earlier event, by a person",
 	}))
 	earlier := commentEventID(t, database, earlierComment.ID)
-	waitUntil(t, 10*time.Second, "the earlier event's route send backed off", func() bool {
+	waitUntil(t, "the earlier event's route send backed off", func() bool {
 		attempts, _ := eventAttempts(t, database, earlier)
 		return attempts > 0
 	})
@@ -196,13 +200,14 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	comment := commentEventID(t, database, mention.ID)
-	waitUntil(t, 60*time.Second, "every event of the issue published and the mention settled", func() bool {
+	waitUntil(t, "every event of the issue published and the mention settled", func() bool {
 		settled := true
 		for _, attempt := range waitForCommentDeliveries(t, database, mention.ID, "the mention's attempts", func([]model.CommentDelivery) bool { return true }) {
 			settled = settled && attempt.State != "pending"
 		}
 		return settled && unpublishedEvents(t, database, issue.Key) == 0
 	})
+
 	taken, own := view.order([]int64{earlier, comment}, map[string]int64{body: comment}, comment)
 	t.Logf("s1 takes %v (want %v), the comment's copies on s1's own channels: %v", taken, []int64{earlier, comment}, own)
 	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -227,7 +232,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	var gaveUp []mentionKey
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "first" {
 				once.Do(func() { close(started) })
@@ -254,7 +259,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	sender.capacity = 1
 	sender.mu.Unlock()
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -270,7 +275,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	<-started
 	second := enqueue("second", "A-1")
 	close(release)
-	waitUntil(t, 5*time.Second, "the first send parked on A-1's held lane", func() bool { return parks.Load() == 1 })
+	waitUntil(t, "the first send parked on A-1's held lane", func() bool { return parks.Load() == 1 })
 	queued, inflight := queuedAndInFlight(sender)
 	mu.Lock()
 	defer mu.Unlock()
@@ -291,14 +296,14 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 func TestEverySendOnAHeldLaneIsCounted(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 		func(_ context.Context, queued []mentionClaim) ([]mentionClaim, error) { return queued, nil },
 		rereadNone,
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -309,11 +314,12 @@ func TestEverySendOnAHeldLaneIsCounted(t *testing.T) {
 		})
 	}
 	held := heldLane(laneKey{recipient: "session:s1"}, "A-1")
-	waitUntil(t, 5*time.Second, "the three sends on A's held lane, parked", func() bool {
+	waitUntil(t, "the three sends on A's held lane, parked", func() bool {
 		sender.mu.Lock()
 		defer sender.mu.Unlock()
 		return parks.Load() == 1 && len(sender.lanes[held]) == 3
 	})
+
 	count, _ := sender.heldSamples(time.Now())
 	t.Logf("the held gauge reads %d", count)
 	if count != 3 {

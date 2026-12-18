@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The cap on a document's queued conditional edits holds across envoy-dispatch processes (plan D9,
@@ -35,6 +38,7 @@ func queuedAcrossProcesses(t *testing.T, database *store.Store, artifactID strin
 // (task B's first holds its own turn). The 33rd is refused on either process, though neither
 // process's own queue is near 32. Once every edit has left, no row remains.
 func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
+	t.Parallel()
 	pair := newProcessPair(t)
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
@@ -110,6 +114,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 // down - counts for nothing: a full queue written by such a process does not refuse an edit, and
 // the admission deletes its row. A member's row counts.
 func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
+	t.Parallel()
 	pair := newProcessPair(t)
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
@@ -146,6 +151,7 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 // process wait for it through one connection, the rest waiting in memory, and an admission whose
 // context ends while it waits there leaves. Once the lock is released every admission completes.
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
+	t.Parallel()
 	const storm = 20
 	// pileUpWindow is how long the test leaves the admissions to pile onto the lock: far longer
 	// than twenty goroutines take to reach Begin, and it is only the passing case that waits it out.
@@ -168,16 +174,75 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		err     error
 	}
 	results := make(chan acquired, storm)
+	left := make(chan acquired, 1)
+	var wg sync.WaitGroup
+	var pendingStorm, pendingLeft int
+	var heldRelease func()
+	var cancelLeft context.CancelFunc
+	releaseHeld := func() {
+		release := heldRelease
+		heldRelease = nil
+		release()
+	}
+	testcleanup.Add(t, func() {
+		if cancelLeft != nil {
+			cancelLeft()
+		}
+		if heldRelease != nil {
+			releaseHeld()
+		}
+		cleanupCtx := testwait.Context(t)
+		for pendingStorm > 0 || pendingLeft > 0 {
+			stormResults, leftResults := results, left
+			if pendingStorm == 0 {
+				stormResults = nil
+			}
+			if pendingLeft == 0 {
+				leftResults = nil
+			}
+			select {
+			case result := <-stormResults:
+				pendingStorm--
+				heldRelease = result.release
+				if heldRelease != nil {
+					releaseHeld()
+				}
+			case result := <-leftResults:
+				pendingLeft--
+				heldRelease = result.release
+				if heldRelease != nil {
+					releaseHeld()
+				}
+			case <-cleanupCtx.Done():
+				t.Errorf("conditional admission cleanup could not drain all results: pendingStorm=%d, pendingLeft=%d. Outcome unknown: %v", pendingStorm, pendingLeft, cleanupCtx.Err())
+				return
+			}
+		}
+		testwait.Returns(t, "the conditional admission callers to return after all results were drained", wg.Wait)
+	})
 	for range storm {
+		pendingStorm++
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
 			results <- acquired{release: release, err: err}
 		}()
 	}
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1, roomWait(t)); waiting < 1 {
-		t.Fatal("no admission came to wait on the document's queue lock")
-	}
-	if waiting := storetest.WaitForLockWaiters(t, holder, storm, pileUpWindow); waiting != 1 {
+	storetest.WaitForLockWaiters(t, holder, 1)
+	// A reading, not a wait for a fact: the admissions get pileUpWindow to pile onto the lock, and
+	// a correct run never queues a second, so a loaded machine only shortens what the window sees
+	// and cannot fail it.
+	waiting := 0
+	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
+		count, err := storetest.LockWaiters(context.Background(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiting = count
+		return count >= storm
+	})
+	if waiting != 1 {
 		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", waiting)
 	}
 	if inUse := service.store.Pool.Stat().AcquiredConns(); inUse != 1 {
@@ -185,34 +250,33 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	}
 
 	leaving, leave := context.WithCancel(context.Background())
-	left := make(chan error, 1)
+	cancelLeft = leave
+	pendingLeft++
+	wg.Add(1)
 	go func() {
-		_, err := service.AcquireConditionalEdit(leaving, artifactID)
-		left <- err
+		defer wg.Done()
+		release, err := service.AcquireConditionalEdit(leaving, artifactID)
+		left <- acquired{release: release, err: err}
 	}()
 	leave()
-	select {
-	case err := <-left:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("an admission whose context ended while it waited = %v, want its context's cancellation", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("an admission whose context ended stayed queued behind the document's queue lock")
+	result := testwait.Receive(t, "an admission whose context ended to leave the document's queue lock's queue", left)
+	pendingLeft--
+	heldRelease = result.release
+	if err := result.err; !errors.Is(err, context.Canceled) {
+		t.Fatalf("an admission whose context ended while it waited = %v, want its context's cancellation", err)
 	}
 
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatalf("release the document's conditional edit queue lock: %v", err)
 	}
 	for range storm {
-		select {
-		case result := <-results:
-			if result.err != nil {
-				t.Fatalf("a conditional edit within the cap: %v", result.err)
-			}
-			result.release()
-		case <-time.After(roomWait(t)):
-			t.Fatal("an admission did not complete once the document's queue lock was released")
+		result := testwait.Receive(t, "an admission to complete once the document's queue lock was released", results)
+		pendingStorm--
+		heldRelease = result.release
+		if result.err != nil {
+			t.Fatalf("a conditional edit within the cap: %v", result.err)
 		}
+		releaseHeld()
 	}
 	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)

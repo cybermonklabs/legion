@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,13 +26,19 @@ import (
 // which the daemon recorded at admitted and held there while C stood in retro or merging
 // (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
 //
-// An ancestor below the root does not keep its phase through that linger: C's pull request still
-// merges, a person still moves C to done or to backlog, and record.OpenBeneath leaves G out of
-// the wait any of them read, so nothing stops them. Decided from the hold, the expiry then read
-// G as held by nobody and left it todo at admitted in a closed tree for ever. Decided from G's
-// own state — in the workflow and never started — the hand-over is the same in all four.
+// An ancestor below the root need not keep its phase through the linger: C's pull request can
+// merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
+// workflow and never started — rather than whether an accepted ancestor still holds it.
+//
+// When C merges, its close counts G: C is entering verifying and is no longer accepted. The
+// successful read has no checks and began a second after the engine's fixed now, so it counts at
+// that entry even though it was stored before the merge fact. With production checks off, only G
+// holds the close. Previewing C still in merging would hide G and queue done instead of testing,
+// even though the wait stored after the move counts G.
 func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *testing.T) {
+	t.Parallel()
 	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
+	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	for _, during := range []struct {
 		name  string
 		close func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result)
@@ -44,15 +51,17 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			name: "the-parents-pull-request-merges",
 			close: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
 				t.Helper()
+				apply("child-read", intake.CloseChecksRead{Issue: child, Generation: 7, ReadAt: now.Add(time.Second),
+					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}})
 				apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge"})
-				if at := issueAt(t, pool, child); at != phase.Done {
-					t.Fatalf("%s stands at %s after its merge inside the linger, want done: a member of a lingering tree still closes at its merge", child, at)
+				if at := issueAt(t, pool, child); at != phase.Verifying {
+					t.Fatalf("%s stands at %s after its merge inside the linger, want verifying: a member of a lingering tree still takes its merge", child, at)
 				}
-				// That close opens the child's production check, and a tree lingers past its
-				// deadline while one is open: the check's own close is another rule's, so the
-				// fixture takes it away rather than driving a look to its end.
-				if _, err := pool.Exec(context.Background(), "delete from production_checks where issue = $1", child); err != nil {
-					t.Fatalf("close the production check of %s: %v", child, err)
+				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != held {
+					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, held)
+				}
+				if writes := statusWrites(t, pool, child); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Status == "done" }) {
+					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, held)
 				}
 			},
 		},
@@ -77,7 +86,6 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 	} {
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 				Clock: func() time.Time { return now }}, nil)
 			rootKey, childKey := root, child
@@ -85,9 +93,9 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
 				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 7,
-				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1})
+				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1}, phase.Merging)
 			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", DispatchStatus: "todo", Rank: "V2", LastDispatchSeq: 1})
@@ -116,18 +124,19 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 
 // A parent of the closing tree that is still waiting for its own Dispatch children when the
 // linger expires is handed over as every other member that never started is. Nothing held it at
-// admitted but the children-first wait (record.ChildWaits), which its new tree keeps: its
-// children are open in Dispatch still, so its first phase waits for them there as it waited
+// admitted but the children-first wait (record.LineFacts.ChildWaits), which its new tree keeps:
+// its children are open in Dispatch still, so its first phase waits for them there as it waited
 // here. Left behind instead, it would stand todo at admitted in a closed tree, which is the one
 // place no slot, no status and no person's move reaches.
 func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	root, parent, openChild := "LEGION-208", "LEGION-209", "LEGION-300"
 	rootKey := root
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done",
-		DispatchStatus: "done", Rank: "U", LingerUntil: &until})
+		DispatchStatus: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: parent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "a parent of its own", Phase: phase.Admitted, Generation: 4,
 		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
@@ -136,7 +145,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirror(t, pool, parent, "todo")
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger:LEGION-208:4",
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
 		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
@@ -152,6 +161,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 // released stay with the tree, their Dispatch status saying they wait on nobody
 // (record.OutOfWorkflow).
 func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
@@ -185,7 +195,8 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 }
 
 // seedMirrorChild writes what Dispatch says of a child filed under parent: its status and the
-// parent that makes it one of parent's open children (record.ChildWaits reads the pair).
+// parent that makes it one of parent's open children (record.ChildWaitsOf's judgement reads the
+// pair).
 func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -235,6 +246,7 @@ const (
 // behind, it lost its claims and its workspace with the rest of the tree and stood at
 // awaiting_merge for good, which is where INFRA-1333 stood until a person merged it by hand.
 func TestLingerHandsOver(t *testing.T) {
+	t.Parallel()
 	t.Run("a parked root hands over the member whose merge nothing else will make", func(t *testing.T) {
 		pool, logged, apply := handsOverFixture(t)
 		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
@@ -276,10 +288,10 @@ func TestLingerHandsOver(t *testing.T) {
 			}
 		}
 		// What the hand-over was for: the pull request it carried still merges, and that merge
-		// closes the issue (closeMerged, in a tree that lingers).
+		// stands the issue in verifying for its checks (closeMerged).
 		apply("the-handed-members-merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
-		if at := issueAt(t, pool, handsOverMergeReady); at != phase.Done {
-			t.Fatalf("%s stands at %s after the merge of the pull request it carried, want done", handsOverMergeReady, at)
+		if at := issueAt(t, pool, handsOverMergeReady); at != phase.Verifying {
+			t.Fatalf("%s stands at %s after the merge of the pull request it carried, want verifying", handsOverMergeReady, at)
 		}
 	})
 
@@ -323,9 +335,9 @@ func TestLingerHandsOver(t *testing.T) {
 		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 			Clock: func() time.Time { return now }}, nil)
 		rootKey := handsOverRoot
-		seedIssue(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
 		for _, member := range []struct {
 			key   string
 			rank  string
@@ -335,9 +347,9 @@ func TestLingerHandsOver(t *testing.T) {
 			{key: "LEGION-213", rank: "W", state: record.PullRequestMerged},
 			{key: "LEGION-214", rank: "X", state: record.PullRequestClosed},
 		} {
-			seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Merging,
-				Generation: handsOverGeneration, Status: "retro", DispatchStatus: "retro", Rank: member.rank, LastDispatchSeq: 1})
+				Generation: handsOverGeneration, Status: "retro", DispatchStatus: "retro", Rank: member.rank, LastDispatchSeq: 1}, phase.Merging)
 			if member.state == "" {
 				continue
 			}
@@ -370,9 +382,9 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)))
 	rootKey := handsOverRoot
-	seedIssue(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
 	// The member one merge from landing, the member a person took out of the workflow where it
 	// stood at the same phase, and the member still working.
 	for _, member := range []struct {
@@ -386,10 +398,10 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 		{key: handsOverParkedAtTheMerge, at: phase.Merging, status: "backlog", rank: "W", number: 45},
 		{key: handsOverWorking, at: phase.Implementing, status: "in_progress", rank: "X"},
 	} {
-		seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: member.at,
 			Generation: handsOverGeneration, Status: member.status, DispatchStatus: member.status, Rank: member.rank,
-			LastDispatchSeq: 1})
+			LastDispatchSeq: 1}, member.at)
 		if member.number == 0 {
 			continue
 		}
@@ -436,4 +448,66 @@ func closeDecisionLines(t *testing.T, logged *bytes.Buffer) []string {
 		lines = append(lines, line[strings.Index(line, "level="):])
 	}
 	return lines
+}
+
+// The daemon's labelled todo that handed a child over, delivered after the reopen that cancelled
+// its hand-over and after a newer event of the child, is still consumed as a stale hand-over: its
+// fence row goes and the child's status is reasserted. It records nothing of itself on the child,
+// whose record keeps the newer event's title, sequence and Dispatch status. Here the status repair
+// put the child back to in_progress on Dispatch (sequence 3) and a person then renamed it
+// (sequence 4) before the hand-over's own todo (sequence 2) reached the daemon, as a replay of a
+// message the intake gave up on does, however late.
+func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	pool := migratedPool(t)
+	parent := root
+	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "U", HandedOver: true, LastDispatchSeq: 1})
+	seedTreeLifecycle(t, pool, root)
+	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 2, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1}, phase.Planning)
+	// The linger of generation 1 handed the child over, and the root's reopen cancelled that.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutHandover(t.Context(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
+			return err
+		}
+		return records.CancelTreeHandovers(t.Context(), tx, root, 1)
+	})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	applyMirrored(t, pool, engine, "renamed", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated",
+		Status: "in_progress", Title: "the child, renamed", Parent: root, Rank: "B", HandedOver: true})
+	recordTheObservation(t, pool, child, "the child, renamed", "in_progress", 4)
+	newer := storedIssue(t, pool, child)
+
+	applyMirrored(t, pool, engine, "late-hand-over", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: true, DaemonActor: true})
+
+	if got := storedIssue(t, pool, child); got.LastDispatchSeq != newer.LastDispatchSeq || got.Title != newer.Title ||
+		got.DispatchStatus != newer.DispatchStatus || got.HandedOver != newer.HandedOver || got.Tree != root || got.Phase != phase.Planning {
+		t.Fatalf("the child after the late hand-over todo = sequence %d, title %q, Dispatch status %q, in %s at %s; want the newer record's sequence %d, title %q and Dispatch status %q, in %s at planning",
+			got.LastDispatchSeq, got.Title, got.DispatchStatus, got.Tree, got.Phase, newer.LastDispatchSeq, newer.Title, newer.DispatchStatus, root)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		handover, err := record.NewStore().Handover(t.Context(), tx, child)
+		if err == nil && handover != nil {
+			t.Errorf("the hand-over fence after its late todo = %+v, want it consumed", *handover)
+		}
+		return err
+	})
+}
+
+// recordTheObservation records on the issue what admission records of a newer Dispatch event
+// when it runs behind the workflow handler (its recordObservation): the title, the status Dispatch
+// shows and the event's sequence. A test that drives the engine alone writes it itself.
+func recordTheObservation(t *testing.T, pool *pgxpool.Pool, key, title, shown string, seq int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update issues set title = $2, dispatch_status = $3, last_dispatch_seq = $4 where key = $1",
+		key, title, shown, seq); err != nil {
+		t.Fatalf("record the observation of %s at sequence %d: %v", key, seq, err)
+	}
 }

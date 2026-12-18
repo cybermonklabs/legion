@@ -68,6 +68,18 @@ func TestWorkerSilenceRefusesAValueUnderTheFloor(t *testing.T) {
 	}
 }
 
+// A value under the floor whose text holds a token's run (tokenShaped), as a decimal of many
+// places can (15.123456789 minutes is 15m7.40740734s), is refused naming the key alone: the
+// refusal prints a value the operator wrote only where it holds no such run (keyWithDuration).
+func TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: 15.123456789\n"), noEnv)
+
+	want := "worker_silence_minutes is below the 16m0s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn"
+	if err == nil || err.Error() != want {
+		t.Errorf("LoadForValidation error = %v, want %q", err, want)
+	}
+}
+
 // readMinutes' own refusals, which run before the floor is reckoned at all: a value that is no
 // number, one that is not positive, and one past the timer bound in whole minutes.
 func TestWorkerSilenceRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T) {

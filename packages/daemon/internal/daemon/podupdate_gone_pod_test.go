@@ -57,12 +57,12 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 		// The member the end never reached: it answered the round before the round's own
 		// replacement, and its relaunch came up in the pod that replaced the round's own, which
 		// it records, leaving the round as that pod left it (supervise's leftPodRoundAt).
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion,
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
 		// The members the end did reach: in no round, and in that same pod.
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion,
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod},
-		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion,
+		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod},
 	)
 	// The pod in the place of the round's own was built before the change the round was opened
@@ -87,7 +87,7 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	// machine writes the claim before it decides anything else.
 	rig.awaitClaim(claim.RoleImplementer, "its round over the pod that went to end at the sweep that read the claims recording another pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims the store holds: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 // daemon's first sweep ends the round on it.
 func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	t.Parallel()
-	const overAPodInItsPlace = "supervise: the pod this issue's update round was opened over is gone; the round is over"
+	const overAPodInItsPlace = podWentOverLine
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig, ends := newPodUpdateRigCountingEnds(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -328,11 +328,11 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, supervise.Claim{
 		Token: token, Project: podUpdateProject, Tree: key, Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion,
+		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
 		Session: "ses_" + key, SessionFile: "/sessions/" + key + ".jsonl",
 		Locator: podUpdateLocator(token, key, pod),
 	})
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.IssueClaims(r.ctx, key)
 	if err != nil {
 		r.t.Fatalf("read the claims of %s: %v", key, err)
 	}
@@ -344,12 +344,12 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		r.t.Fatalf("restore the claim of %s: %v", key, err)
 	}
 	r.conns.Register(token, fake.NewConn())
-	r.rt.ScriptPodDrift(token, podUpdateDrift)
+	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
 	return token
 }
 
-// machineClaim is the claim of token as its machine holds it, for a claim of an issue the rig's
-// roles do not name (driftingIssue).
+// machineClaim is the claim of token as its machine holds it: claimOf by token, which also reads a
+// claim of an issue the rig's roles do not name (driftingIssue, secondIssue).
 func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
@@ -393,12 +393,14 @@ func newPodUpdateRigCountingEnds(t *testing.T, roles ...podUpdateRole) (*podUpda
 
 // podUpdateEndLines is the line the sweep logs as it ends a round, for each way a round ends: its
 // own replacement, its pod gone with another pod recorded in its place, its pod read gone with
-// every member answered, and its pod gone with a member that had not answered.
+// every member answered, its pod gone with a member that had not answered and ran a worker in it,
+// and its pod gone where each member that had not answered ran no worker in it.
 var podUpdateEndLines = []string{
 	podUpdateReplacedLine,
-	"supervise: the pod this issue's update round was opened over is gone; the round is over",
-	"supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over",
-	"supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed",
+	podWentOverLine,
+	podNotThereOverLine,
+	podWentLostLine,
+	podWentNoWorkerLine,
 }
 
 // endsLogged is how many times the sweep logged the end of round on the rig's issue, by any of
@@ -462,15 +464,23 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 }
 
 // awaitPosted waits until role's machine has decided every event posted to it so far, the round's
-// ends among them: a mark goes on the claim's queue behind them (supervisor.drained).
+// ends among them (awaitPostedOf).
 func (r *podUpdateRig) awaitPosted(role claim.Role) {
 	r.t.Helper()
+	r.awaitPostedOf(r.tokens[role], "the "+string(role)+"'s machine")
+}
+
+// awaitPostedOf waits until the machine of token's claim has decided every event posted to it so
+// far: a mark goes on the claim's queue behind them (supervisor.drained). who names the machine in
+// a failure.
+func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
+	r.t.Helper()
 	done := make(chan struct{})
-	r.sup.drained(r.tokens[role], done)
+	r.sup.drained(token, done)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		r.t.Fatalf("the %s's machine did not decide what was posted to it", role)
+		r.t.Fatalf("%s did not decide what was posted to it", who)
 	}
 }
 

@@ -1,8 +1,48 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..39538334beb7b07fbe56cd25ffb4033e66c16723 100644
+index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..00e4ccb8a286e52cdc368cf0d9585dd542463b51 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -91,7 +91,7 @@ var TableMap = class {
+ 		for (let row = rect.top; row < rect.bottom; row++) for (let col = rect.left; col < rect.right; col++) {
+ 			const index = row * this.width + col;
+ 			const pos = this.map[index];
+-			if (seen[pos]) continue;
++			if (pos == 0 || seen[pos]) continue;
+ 			seen[pos] = true;
+ 			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
+ 			result.push(pos);
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends prosemirror_state.Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -790,7 +796,7 @@ function fixTables(state, oldState) {
+ 	else if (oldState.doc != state.doc) changedDescendants(oldState.doc, state.doc, 0, check);
+ 	return tr;
+ }
+-function fixTable(state, table, tablePos, tr) {
++function fixTable(state, table, tablePos, tr, wasCut) {
+ 	const map = TableMap.get(table);
+ 	if (!map.problems) return tr;
+ 	if (!tr) tr = state.tr;
+@@ -825,7 +831,7 @@ function fixTable(state, table, tablePos, tr) {
+ 		}
+ 	}
+ 	let first, last;
+-	for (let i = 0; i < mustAdd.length; i++) if (mustAdd[i]) {
++	for (let i = 0; i < mustAdd.length; i++) if (mustAdd[i] && (!wasCut || wasCut(i))) {
+ 		if (first == null) first = i;
+ 		last = i;
+ 	}
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {
@@ -16,11 +56,138 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..39538334beb7b07fbe56cd25ffb4033e
  				if (node) nodes.push(node);
  			}
  			const side = (i == 0 || first == i - 1) && last == i ? pos + 1 : end - 1;
+@@ -2094,6 +2099,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
+ 		map = TableMap.get(table);
+ 		mapFrom = tr.mapping.maps.length;
+ 	}
++	if (map.problems) {
++		fixTable(state, table, tableStart - 1, tr, () => false);
++		recomp();
++	}
+ 	if (growTable(tr, map, table, tableStart, right, bottom, mapFrom)) recomp();
+ 	if (isolateHorizontal(tr, map, table, tableStart, left, right, top, mapFrom)) recomp();
+ 	if (isolateHorizontal(tr, map, table, tableStart, left, right, bottom, mapFrom)) recomp();
+@@ -2628,7 +2637,9 @@ exports.ResizeState = ResizeState;
+ exports.TableMap = TableMap;
+ exports.TableView = TableView;
+ exports.__clipCells = clipCells;
++exports.__fixTable = fixTable;
+ exports.__insertCells = insertCells;
++exports.__normalizeSelection = normalizeSelection;
+ exports.__pastedCells = pastedCells;
+ exports.addColSpan = addColSpan;
+ exports.addColumn = addColumn;
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 7ab704a78a47482ef59f06bb8965b0a8443160b9..033298d9399890e58448b0cb634cc2ad52e87045 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -20,6 +20,28 @@ declare const fixTablesKey: PluginKey<{
+  * @public
+  */
+ declare function fixTables(state: EditorState, oldState?: EditorState): Transaction | undefined;
++/**
++ * Repair `table`, at `tablePos` in `state`'s document, adding the steps
++ * to `tr` when given. A row missing cells takes them at its end, except
++ * the last such row, which takes them at its start when it is the
++ * table's first row or follows the first such row. With `wasCut`, only
++ * the rows it answers true for count as such rows, and every other row
++ * takes its missing cells at its end.
++ *
++ * @internal
++ */
++declare function fixTable(state: EditorState, table: Node, tablePos: number, tr: Transaction | undefined, wasCut?: (row: number) => boolean): Transaction | undefined;
++/**
++ * Replace a selection that a table does not hold as it is (a node
++ * selection of a cell or a row, or of a table unless
++ * `allowTableNodeSelection`, and a text selection across cells) with the
++ * selection it stands for, in `tr` when given, else in a new transaction
++ * of `state`.
++ *
++ * @internal
++ */
++declare function normalizeSelection(state: EditorState, tr: Transaction | undefined, allowTableNodeSelection: boolean): Transaction | undefined;
++export { fixTable as __fixTable, normalizeSelection as __normalizeSelection };
+ //#endregion
+ //#region src/input.d.ts
+ /**
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index fa98976a623595a61f07a0e7a2a0c40a5883b521..3285b61fe89f4fcd5858e755d089294a2afeb60b 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -20,6 +20,28 @@ declare const fixTablesKey: PluginKey<{
+  * @public
+  */
+ declare function fixTables(state: EditorState, oldState?: EditorState): Transaction | undefined;
++/**
++ * Repair `table`, at `tablePos` in `state`'s document, adding the steps
++ * to `tr` when given. A row missing cells takes them at its end, except
++ * the last such row, which takes them at its start when it is the
++ * table's first row or follows the first such row. With `wasCut`, only
++ * the rows it answers true for count as such rows, and every other row
++ * takes its missing cells at its end.
++ *
++ * @internal
++ */
++declare function fixTable(state: EditorState, table: Node, tablePos: number, tr: Transaction | undefined, wasCut?: (row: number) => boolean): Transaction | undefined;
++/**
++ * Replace a selection that a table does not hold as it is (a node
++ * selection of a cell or a row, or of a table unless
++ * `allowTableNodeSelection`, and a text selection across cells) with the
++ * selection it stands for, in `tr` when given, else in a new transaction
++ * of `state`.
++ *
++ * @internal
++ */
++declare function normalizeSelection(state: EditorState, tr: Transaction | undefined, allowTableNodeSelection: boolean): Transaction | undefined;
++export { fixTable as __fixTable, normalizeSelection as __normalizeSelection };
+ //#endregion
+ //#region src/input.d.ts
+ /**
 diff --git a/dist/index.js b/dist/index.js
-index 5b4ac25594ba5722409332b1e5c812f108c9bf11..4a61a13e487e3f70f0889c882f686bf387d69375 100644
+index 5b4ac25594ba5722409332b1e5c812f108c9bf11..19da647a711b3d7254849083cff759707bd263bc 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -91,7 +91,7 @@ var TableMap = class {
+ 		for (let row = rect.top; row < rect.bottom; row++) for (let col = rect.left; col < rect.right; col++) {
+ 			const index = row * this.width + col;
+ 			const pos = this.map[index];
+-			if (seen[pos]) continue;
++			if (pos == 0 || seen[pos]) continue;
+ 			seen[pos] = true;
+ 			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
+ 			result.push(pos);
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -790,7 +796,7 @@ function fixTables(state, oldState) {
+ 	else if (oldState.doc != state.doc) changedDescendants(oldState.doc, state.doc, 0, check);
+ 	return tr;
+ }
+-function fixTable(state, table, tablePos, tr) {
++function fixTable(state, table, tablePos, tr, wasCut) {
+ 	const map = TableMap.get(table);
+ 	if (!map.problems) return tr;
+ 	if (!tr) tr = state.tr;
+@@ -825,7 +831,7 @@ function fixTable(state, table, tablePos, tr) {
+ 		}
+ 	}
+ 	let first, last;
+-	for (let i = 0; i < mustAdd.length; i++) if (mustAdd[i]) {
++	for (let i = 0; i < mustAdd.length; i++) if (mustAdd[i] && (!wasCut || wasCut(i))) {
+ 		if (first == null) first = i;
+ 		last = i;
+ 	}
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {
@@ -34,3 +201,22 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..4a61a13e487e3f70f0889c882f686bf3
  				if (node) nodes.push(node);
  			}
  			const side = (i == 0 || first == i - 1) && last == i ? pos + 1 : end - 1;
+@@ -848,6 +853,7 @@ function fixTable(state, table, tablePos, tr) {
+ 	}
+ 	return tr.setMeta(fixTablesKey, { fixTables: true });
+ }
++export { fixTable as __fixTable, normalizeSelection as __normalizeSelection };
+ 
+ //#endregion
+ //#region src/utils/convert.ts
+@@ -2094,6 +2100,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
+ 		map = TableMap.get(table);
+ 		mapFrom = tr.mapping.maps.length;
+ 	}
++	if (map.problems) {
++		fixTable(state, table, tableStart - 1, tr, () => false);
++		recomp();
++	}
+ 	if (growTable(tr, map, table, tableStart, right, bottom, mapFrom)) recomp();
+ 	if (isolateHorizontal(tr, map, table, tableStart, left, right, top, mapFrom)) recomp();
+ 	if (isolateHorizontal(tr, map, table, tableStart, left, right, bottom, mapFrom)) recomp();

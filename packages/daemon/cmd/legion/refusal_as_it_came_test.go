@@ -37,7 +37,7 @@ func TestADaemonRefusalIsReadFromItsWordsAsTheyCame(t *testing.T) {
 	if err != nil && strings.Contains(err.Error(), "docs#controller") {
 		t.Errorf("the refusal prints %q, want the daemon's words as the rule reads them", err)
 	}
-	_, _, err = fetchControllerSecret(context.Background(), daemon.URL, "an-operator-token", 12)
+	_, err = fetchControllerSecret(context.Background(), daemon.URL, "an-operator-token", 12)
 	if err == nil || !strings.Contains(err.Error(), "older than 12") {
 		t.Errorf("the secret refused the unknown field pluginContract beside a URL = %v, want a daemon older than the contract", err)
 	}

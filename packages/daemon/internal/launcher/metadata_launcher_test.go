@@ -70,6 +70,7 @@ func (f *fleet) toldMetadata(generation uint64, env []string) string {
 // environment, over whatever the container's environment carried, so its own Google clients (the
 // session database's proxy) read it too; and the endpoint answers there for the pool it was named.
 func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	newMetadataFleet(t, "169.254.169.254", "127.0.0.1:0")
 	address := servedMetadataAddress(t)
 	if got := os.Getenv(MetadataIPVariable); got != address {
@@ -85,6 +86,7 @@ func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *test
 // variables, over whatever the daemon's start command carried, so a role is told only the address
 // its own launcher serves.
 func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", "127.0.0.1:0")
 	address := servedMetadataAddress(t)
@@ -101,6 +103,7 @@ func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) 
 // A launcher that serves no endpoint, a gVisor pod's, leaves each generation's environment as it
 // is: a value its start command carried reaches it, and none is added.
 func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (holdMetadataVariables).
 	holdMetadataVariables(t, "")
 	none := newSessionRig(t, Config{})
 	const expansion = "${" + MetadataHostVariable + "-unset}|${" + MetadataIPVariable + "-unset}"
@@ -117,6 +120,7 @@ func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *te
 // in one line and names the address nowhere: not in its own environment, and (below) not to any
 // generation.
 func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	f := newMetadataFleet(t, "", takeAPort(t))
 	if !strings.Contains(f.stderr.String(), "launcher: metadata: off reason=") {
 		t.Errorf("the launcher's log holds no off line: %s", f.stderr.String())
@@ -131,6 +135,7 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 // Every generation of a launcher whose endpoint could not listen is told what its start command
 // carried and nothing more, as a launcher that serves none tells it.
 func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", takeAPort(t))
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}

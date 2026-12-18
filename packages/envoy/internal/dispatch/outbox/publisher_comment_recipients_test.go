@@ -95,6 +95,7 @@ type recipientCheck struct {
 // event reached. The claim and the route come from the issue's row, as the outbox reads them. The
 // claimant's copy is #2225's (addClaimantRoute); the thread's sessions are #2366's.
 func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
@@ -238,6 +239,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -302,6 +304,7 @@ func seedSpec(t *testing.T, database *store.Store, issueKey string, creator mode
 // credits session-spec (its creator) and session-editor, and also a person and a session credit
 // with no id, which have no topic.
 func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	specWriter := model.Actor{Kind: "session", ID: "session-spec"}
@@ -317,16 +320,18 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		{
 			// A spec written without a claim: the session that wrote every version of the spec held
 			// no claim.
-			name: "a person's conversation comment and its edit reach the spec's sessions, and a reopening does not",
+			name: "a person's conversation comment, its edit and its delete reach the spec's sessions, and a reopening does not",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 				created := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 				edited := appendCommentEvent(t, database, broker, "comment.edited", sami, model.Comment{ID: comment})
+				deleted := appendCommentEvent(t, database, broker, "comment.deleted", sami, model.Comment{ID: comment})
 				reopened := appendCommentEvent(t, database, broker, "comment.reopened", sami, model.Comment{ID: root})
 				return []recipientCheck{
 					{event: created, want: specSessions},
 					{event: edited, want: specSessions},
+					{event: deleted, want: specSessions},
 					{event: reopened, want: []string{}},
 				}
 			},
@@ -426,6 +431,8 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each row has its own database and broker, and reads the test's actors only.
+			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -437,8 +444,9 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 }
 
 // breakDocumentCredits makes every version of the document artifactID names list its authors as a
-// JSON string, which documentCreditsSQL's jsonb_array_elements refuses: every recipient query that
-// reads the document's credits then fails, as a query failing in the store does.
+// JSON string, which threadreach.DocumentCreditsSQL's jsonb_array_elements refuses: every
+// recipient query that reads the document's credits then fails, as a query failing in the store
+// does.
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -480,11 +488,14 @@ func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Brok
 // published and recorded first, so the issue's subject still gets the event in id order and the
 // retry sends only the rest. The batch's other events publish as they would have.
 func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	commentTopic := "notifications.dispatch.issue.T-1.comment.created"
 	messageTopic := "notifications.dispatch.issue.T-1.message.created"
+	projectCommentTopic := contracts.DispatchIssueSubject("TT", "T-1", "comment.created")
+	projectMessageTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	for _, tc := range []struct {
 		name  string
 		route *string
@@ -500,8 +511,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 				comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 			},
-			wantComment:  []string{commentTopic},
-			wantMessages: []string{messageTopic},
+			wantComment:  []string{commentTopic, projectCommentTopic},
+			wantMessages: []string{messageTopic, projectMessageTopic},
 		},
 		{
 			name:  "a reply's thread sessions, on a routed claimed issue",
@@ -514,11 +525,29 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 				reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 			},
-			wantComment:  []string{commentTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
-			wantMessages: []string{messageTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
+			wantComment:  []string{commentTopic, projectCommentTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
+			wantMessages: []string{messageTopic, projectMessageTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
+		},
+		{
+			// The spec's writers are read apart from the thread's sessions, and who left the
+			// thread is read with no document credit (loadThreadLeaves), so a thread whose
+			// document's credits no read can take still lets the spec's writer get the reply
+			// before the thread's read ends the list.
+			name: "a reply's thread sessions, on an issue nobody routes or claims, after its spec's writers",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
+				seedSpec(t, database, "T-1", model.Actor{Kind: "session", ID: "session-primary"}, []model.Actor{{Kind: "session", ID: "session-primary"}})
+				notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
+				breakDocumentCredits(t, database, notes)
+				root := seedThreadComment(t, database, "T-1", notes, alice, nil)
+				reply := seedThreadComment(t, database, "T-1", "", sami, &root)
+				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
+			},
+			wantComment:  []string{commentTopic, projectCommentTopic, contracts.LegacyAgentSubject("session-primary")},
+			wantMessages: []string{messageTopic, projectMessageTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -550,6 +579,7 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 // the reply is published to its owner topic, its route and its claimant, with no attempt counted,
 // and holds nothing back.
 func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
 	database := storetest.Open(t)
@@ -565,7 +595,7 @@ func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T
 		t.Fatalf("scan batch: %v", err)
 	}
 	got := readEventRow(t, database, replied.ID)
-	want := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, contracts.LegacyAgentSubject(claimant.ID)}
+	want := []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, contracts.LegacyAgentSubject(claimant.ID)}
 	if got.publishedAt == nil || got.attempts != 0 || got.nextAttempt != nil || !slices.Equal(got.destinations, want) {
 		t.Fatalf("the reply to a non-uuid id has published_at %v, attempt_count %d, next_attempt_at %v and published_destinations %v, want it published to %v with no attempt counted",
 			got.publishedAt, got.attempts, got.nextAttempt, got.destinations, want)
@@ -610,6 +640,7 @@ func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 // (addAuthorRoutes, creditOnly), and the hold is the same - a read that failed names no session,
 // so the later event waits for the retry whatever the repaired read would have said.
 func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
@@ -734,6 +765,7 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 // the same statement as the broken document's (loadRecipients runs that statement again in halves,
 // here each id alone, once Postgres refuses it).
 func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
@@ -769,11 +801,11 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 		t.Fatalf("the comment on the broken document has published_at %v, attempt_count %d and next_attempt_at %v, want it backed off",
 			failed.publishedAt, failed.attempts, failed.nextAttempt)
 	}
-	if want := []string{"notifications.dispatch.issue.T-1.comment.created", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(failed.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(failed.destinations, want) {
 		t.Fatalf("the comment on the broken document recorded published_destinations %v, want %v", failed.destinations, want)
 	}
 	held := readEventRow(t, database, resolved.ID)
-	if want := []string{"notifications.dispatch.issue.T-1.comment.resolved", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(held.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.T-1.comment.resolved", "notifications.dispatch.issue.TT.T-1.comment.resolved", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(held.destinations, want) {
 		t.Fatalf("the issue's later event recorded published_destinations %v, want %v: its owner topic and the claimant the failed event listed", held.destinations, want)
 	}
 	if held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil || held.nextAttempt.After(*failed.nextAttempt) {
@@ -793,7 +825,7 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 		}
 	}
 	row := readEventRow(t, database, anchored.ID)
-	if want := []string{"notifications.dispatch.issue.T-2.comment.created", contracts.LegacyAgentSubject(credited.ID)}; row.publishedAt == nil || row.attempts != 0 || !slices.Equal(row.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.T-2.comment.created", "notifications.dispatch.issue.TT.T-2.comment.created", contracts.LegacyAgentSubject(credited.ID)}; row.publishedAt == nil || row.attempts != 0 || !slices.Equal(row.destinations, want) {
 		t.Fatalf("the other issue's comment on a healthy document has published_at %v, attempt_count %d and published_destinations %v, want it published to %v",
 			row.publishedAt, row.attempts, row.destinations, want)
 	}
@@ -806,6 +838,7 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 // publishes, and so does the broken reply's issue's message, bound for the claimant the broken
 // reply names.
 func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	other := model.Actor{Kind: "session", ID: "session-other"}
@@ -873,6 +906,7 @@ func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...
 // later event reaches every other session at once. Each later event replies in a thread of its
 // own, so no due event asks the earlier event's recipient read.
 func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	reached := model.Actor{Kind: "session", ID: "session-reached"}
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
@@ -907,32 +941,33 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
 				breakDocumentCredits(t, database, spec)
 				earlier := reply(t, database, broker, spec, reached)
-				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached)
 			},
-			want: []string{topic, contracts.LegacyAgentSubject(reached.ID)},
+			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
 		},
 		{
 			name: "the earlier event's reads answer and its send to one session failed",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				earlier := reply(t, database, broker, "", reached, stalled)
-				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached, stalled)
 			},
-			want: []string{topic, contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
+			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
 		},
 		{
 			name:  "the earlier event's reads answer and its role route is pending",
 			route: new("role:reviewer"),
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				earlier := reply(t, database, broker, "", reached)
-				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached)
 			},
-			want: []string{topic, contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
+			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
@@ -950,8 +985,11 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 					sent = append(sent, item.Topic)
 				}
 			}
-			if !slices.Equal(sent, tc.want) {
-				t.Fatalf("the later event was sent to %v, want %v", sent, tc.want)
+			// The legacy subject and the session sends are chain heads. The project subject
+			// follows the legacy subject's answer, although the outbox records both first.
+			wantSent := append(slices.Delete(slices.Clone(tc.want), 1, 2), tc.want[1])
+			if !slices.Equal(sent, wantSent) {
+				t.Fatalf("the later event was sent to %v, want %v", sent, wantSent)
 			}
 			got := readEventRow(t, database, later.ID)
 			if !slices.Equal(got.destinations, tc.want) {
@@ -975,6 +1013,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 // held back from the current holder until the earlier event's retry, its role forward included,
 // even though the earlier event's role route is resolved to that same holder in the batch.
 func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	holder := model.Actor{Kind: "session", ID: roleHolder}
 	database := storetest.Open(t)
@@ -987,7 +1026,7 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	earlier := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 	// The earlier event's role route reached the role's holder then, another session than
 	// roleHolder, which holds the role now (withHeldRoles).
-	waitOut(t, database, earlier, "notifications.dispatch.issue.T-1.comment.created", roleTopic)
+	waitOut(t, database, earlier, "notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic)
 	later := appendIssueMessage(t, database, broker)
 	before := readEventRow(t, database, earlier.ID)
 
@@ -996,7 +1035,7 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
-	want := []string{"notifications.dispatch.issue.T-1.message.created"}
+	want := []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}
 	var sent []string
 	for _, item := range publisher.all() {
 		if item.SourceEventID == fmt.Sprint(later.ID) {
@@ -1024,6 +1063,7 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 // failed the query or the query failed in the store and the stop came while the batch's answers
 // were still due.
 func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) {
+	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	assertReleased := func(t *testing.T, database *store.Store, events ...model.Event) {
@@ -1074,8 +1114,8 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 		if _, err := database.Pool.Exec(context.Background(),
-			`update events set published_destinations = array['notifications.dispatch.issue.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
-			t.Fatalf("record the reply's owner topic reached: %v", err)
+			`update events set published_destinations = array['notifications.dispatch.issue.T-1.comment.created', 'notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
+			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
 		}
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
@@ -1105,7 +1145,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		stop := run(t, database, publisher, broker)
 		// The batch's sends to the issue topic go one at a time (planChains), so the comment's,
 		// which is held unanswered, is the one sent.
-		waitFor(t, 5*time.Second, "the comment sent", func() bool {
+		publisher.waitFor(t, "the comment sent", func() bool {
 			return slices.Contains(publisher.sent(), "notifications.dispatch.issue.T-1.comment.created")
 		})
 		stop()

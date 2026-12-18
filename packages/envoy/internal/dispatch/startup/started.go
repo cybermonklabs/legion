@@ -26,25 +26,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Subject is the one subject Dispatch publishes its fleet's build on, mirrored by
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api.ts. A subject of the
-// notification stream (bus.StreamSubjects'
-// notifications.dispatch.>), so the publish is a JetStream publish with an acknowledgement, and the
-// stream's duplicate window recognises a second publish of one announcement.
+// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
+// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// JetStream acknowledges the publish because the notification stream serves this subject
+// (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
 const Subject = "notifications.dispatch.server.started"
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
 
-// Payload is a server.started envelope's payload, mirrored by DispatchServerStartedPayload in
-// packages/contracts/src/dispatch-api.ts: the commit every live server process serves, and when
-// the fleet was found serving it (the announcement's announced_at, on the database's clock), in
-// UTC to the second. The time is named started_at because the TypeScript schema reads that name.
+// Payload holds the commit every live server process serves and when the database clock
+// showed the fleet serving it (announced_at), in UTC to the second. The server.started
+// envelope uses started_at for that time, as DispatchServerStartedPayload defines in
+// packages/contracts/src/dispatch-api-events.ts.
 type Payload struct {
 	Commit    string    `json:"commit"`
 	StartedAt time.Time `json:"started_at"`
@@ -59,13 +59,12 @@ var Interval = 5 * time.Second
 // that has stopped answering costs a pass and not the loop: the next tick tries again.
 const statementTimeout = 3 * time.Second
 
-// publishTimeout bounds one publish: its context, which the bus client gives the reconnect wait,
-// the flush and the acknowledgement alike, and once it ends sends nothing. The bus client bounds
-// its own publish too, but a client that is still dialling or reconnecting must not hold the
+// defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
+// wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
+// bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
 // publishing transaction, and with it every other process's publish, for longer than this: the
-// next pass tries again. A variable rather than a constant only so this package's tests can
-// shorten it; nothing else sets it.
-var publishTimeout = 10 * time.Second
+// next pass tries again.
+const defaultPublishTimeout = 10 * time.Second
 
 // publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
 // publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
@@ -117,11 +116,14 @@ type Deps struct {
 type Announcer struct {
 	deps  Deps
 	fleet atomic.Pointer[string]
+	// publishClock is what each publish's bound (defaultPublishTimeout) is armed on: clock.Real()
+	// (New), or the clocktest.Fake this package's test of the bound moves to it.
+	publishClock clock.Clock
 }
 
 // New returns an Announcer over deps; nothing runs until Run.
 func New(deps Deps) *Announcer {
-	return &Announcer{deps: deps}
+	return &Announcer{deps: deps, publishClock: clock.Real()}
 }
 
 // FleetCommit is the commit of the latest announcement as of this process's last pass, nil when
@@ -299,7 +301,7 @@ func (a *Announcer) publish(ctx context.Context) error {
 			failed = err
 			break
 		}
-		publishCtx, cancelPublish := context.WithTimeout(ctx, publishTimeout)
+		publishCtx, cancelPublish := a.publishClock.WithTimeout(ctx, defaultPublishTimeout)
 		duplicate, err := a.deps.Publisher.PublishReportingDuplicateWithin(publishCtx, item)
 		cancelPublish()
 		if err != nil {

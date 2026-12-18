@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // reportPending says, once, before the exec form's wait, who decides the request — a person, or
@@ -196,7 +197,7 @@ func statusHint(base cipheraddr.Address, requestID redact.RemoteText) string {
 	shown := idWordsOf(base, requestID)
 	switch {
 	case sent && shown == id:
-		return "Check it with: agent-secrets status " + shellWord(id)
+		return "Check it with: agent-secrets status " + shellword.Word(id)
 	case base.Clean():
 		return "Check it with: agent-secrets status " + shown
 	}
@@ -204,16 +205,16 @@ func statusHint(base cipheraddr.Address, requestID redact.RemoteText) string {
 }
 
 // unaskedNames is what a line prints in place of the names a release holds that this run did not
-// ask for (releasedName): a key of the broker's answer, which no record holds.
+// ask for (releasedNameWords): a key of the broker's answer, which no record holds.
 const unaskedNames = "not printed: a name of the broker's answer, which the rule cannot read with the release request's credentials redacted"
 
-// releasedName is name, a name a release holds - a key of its values or of its airlock's names -
+// releasedNameWords is name, a name a release holds - a key of its values or of its airlock's names -
 // as a line names it: as this run asked for it (asked, the names the person typed, which the key
 // equals as it came), and otherwise as a name this run did not ask for, not printed. A key is the
 // broker's text, or the text of whatever answers in its place, which can echo the release's Proof
 // header; encoding/json decodes a key into no redact.RemoteText, so no record of the request holds
 // it and the rule could not read it with that request's credentials redacted.
-func releasedName(name string, asked []string) string {
+func releasedNameWords(name string, asked []string) string {
 	if slices.Contains(asked, name) {
 		return name
 	}

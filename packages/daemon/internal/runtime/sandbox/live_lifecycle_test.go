@@ -33,7 +33,7 @@ import (
 // root-ready: the root claim spawns, provisions its workspace, and registers at generation 1. The
 // root is the run's first issue pod, so its launch is also where the run's repository gets its
 // cache: there is none before (its Sandbox recorded for the teardown first), the launch makes it,
-// and the root's fetch fills its feed from that cache alone, asking GitHub only for the delta.
+// and workspace-init fills the root's clone from that cache, asking GitHub only for the delta.
 func (r *liveRig) checkRootReady() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -86,7 +86,7 @@ func (r *liveRig) checkRootReady() error {
 	if err := r.assertCacheFed(root); err != nil {
 		return err
 	}
-	note("runtime", "the root's launch made the repository cache %s, and the root's feed came from it alone", cache)
+	note("runtime", "the root's launch made the repository cache %s, and workspace-init filled the root's clone from it", cache)
 	return nil
 }
 
@@ -303,9 +303,10 @@ func (r *liveRig) gkeEphemeralStorageClamped() bool {
 
 // isGKEExtendedDurationAffinity reports whether a carries exactly the NodeAffinity GKE Autopilot
 // adds on its own to a pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`
-// (manifest.go's safeToEvictAnnotation, every issue pod's, never the probe's — probeManifest's
-// own doc says why) to protect it from disruption for up to seven days (confirmed live,
-// 2026-10-17: a real root issue pod on the production GKE cluster carried exactly this one
+// (manifest.go's safeToEvictAnnotation: the controller's pod's always, an issue pod's while its
+// reservation is Guaranteed, as every reservation of this harness is, and never the probe's —
+// probeManifest's own doc says why) to protect it from disruption for up to seven days (confirmed
+// live, 2026-10-17: a real root issue pod on the production GKE cluster carried exactly this one
 // required NodeAffinity term, keyed `cloud.google.com/extended-duration-pods`, nothing else —
 // https://docs.cloud.google.com/kubernetes-engine/docs/how-to/extended-duration-pods). It is
 // GKE's own addition, not a pod affinity or anti-affinity the pod spec asks for, and it still
@@ -426,7 +427,7 @@ func (r *liveRig) checkAdoptWorkingCopy() error {
 	if err := r.ensureRunning(root); err != nil {
 		return err
 	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity); err != nil {
+	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
 		return err
 	}
 	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
@@ -478,7 +479,7 @@ func (r *liveRig) checkWorkerSharesIssuePod() error {
 	}) {
 		return fmt.Errorf("starting %s reran issue-pod init containers: before %+v, after %+v", worker.role, init, pod.Status.InitContainerStatuses)
 	}
-	note("runtime", "worker role %s started in root issue pod %s (uid %s), container %s; both init-container identities stayed unchanged", worker.token, pod.Name, pod.UID, worker.loc.Sandbox.Container)
+	note("runtime", "worker role %s started in root issue pod %s (uid %s), container %s; the init container's identity stayed unchanged", worker.token, pod.Name, pod.UID, worker.loc.Sandbox.Container)
 	return nil
 }
 
@@ -693,8 +694,8 @@ func (r *liveRig) checkResume() error {
 	return nil
 }
 
-// stalePluginBlocked reports why stale-plugin-install cannot run: the script packs the two
-// checkout tarballs and names them in these four variables together, so one set or none. Its
+// stalePluginBlocked reports why stale-plugin-install cannot run: it needs the two checkout
+// tarballs named in these four variables together, so one set or none. Its
 // negative control needs no tarball of its own: it names the published pi-legion@9.6.1 by exact
 // version, which the install script resolves through the registry inside the pod.
 func stalePluginBlocked(r *liveRig) string {
@@ -702,7 +703,7 @@ func stalePluginBlocked(r *liveRig) string {
 		r.env.piEnvoyVersion != "" {
 		return ""
 	}
-	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset; an older invocation of scripts/e2e/stage4a-sandbox-runtime.sh packs no plugins"
+	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset"
 }
 
 // pluginPackageInfo reads an installed plugin's package.json through node, as the wrapper's own
@@ -770,7 +771,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 
 	// The worker is suspended, so the tarballs go where it will read them through the container
 	// every role shares: its state home is on the issue's volume.
-	dir := roleStateHome(worker.role) + "/stage4a-plugin-tarballs"
+	dir := roleStateHome(claim.Agent(worker.role)) + "/stage4a-plugin-tarballs"
 	if _, err := r.execPod(worker, "mkdir", "-p", dir); err != nil {
 		return err
 	}
@@ -788,7 +789,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 
 	old := *worker.last
 	since := time.Now()
-	loc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: legionTar, PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion})
+	loc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: legionTar, PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})
 	if err != nil {
 		return err
 	}
@@ -816,14 +817,14 @@ func (r *liveRig) checkStalePluginInstall() error {
 	note("runtime", "Resume(prev %s, Plugins) returned %s in the unchanged issue pod uid %s (created %s), Sandbox Running",
 		short(old.Incarnation), short(loc.Incarnation), after.UID, after.CreationTimestamp)
 
-	genDir := pluginGenDir(roleStateHome(worker.role), installedGen)
+	genDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
 	envoyRoot, legionRoot := pluginRoots(genDir)
 	legionVersion, legionContract, err := r.pluginPackageInfo(worker, legionRoot+"/package.json")
 	if err != nil {
 		return err
 	}
-	if legionVersion != r.env.piLegionVersion || legionContract != strconv.Itoa(api.DaemonAPIVersion) {
-		return fmt.Errorf("%s/package.json: version %q contract %q, want version %q and contract %d", legionRoot, legionVersion, legionContract, r.env.piLegionVersion, api.DaemonAPIVersion)
+	if legionVersion != r.env.piLegionVersion || legionContract != strconv.Itoa(api.DaemonAPIVersion()) {
+		return fmt.Errorf("%s/package.json: version %q contract %q, want version %q and contract %d", legionRoot, legionVersion, legionContract, r.env.piLegionVersion, api.DaemonAPIVersion())
 	}
 	envoyVersion, _, err := r.pluginPackageInfo(worker, envoyRoot+"/package.json")
 	if err != nil {
@@ -862,7 +863,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	// .../g*` has run — but the wrapper's own check ends the child before `exec`, and the runtime
 	// observes it Gone.
 	mark := r.obs.mark()
-	negLoc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: "9.6.1", PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion})
+	negLoc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: "9.6.1", PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})
 	if err != nil {
 		return err
 	}
@@ -872,7 +873,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	if !ok {
 		return fmt.Errorf("no Gone for the negative control's %s within %s", negLoc.Incarnation, liveGoneLimit)
 	}
-	note("runtime", "negative control: Observe gone for %s (the published pi-legion@9.6.1 declares contract 23, not %d) — %s", short(negLoc.Incarnation), api.DaemonAPIVersion, oneLine(firstLine(gone.Detail)))
+	note("runtime", "negative control: Observe gone for %s (the published pi-legion@9.6.1 declares contract 23, not %d) — %s", short(negLoc.Incarnation), api.DaemonAPIVersion(), oneLine(firstLine(gone.Detail)))
 	worker.loc, worker.state = nil, stateDead
 
 	final, err := r.getPod(name)
@@ -884,7 +885,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	}
 	note("operator", "pod %s is still uid %s after the negative control", name, final.UID)
 
-	oldGenDir := pluginGenDir(roleStateHome(worker.role), installedGen)
+	oldGenDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
 	if _, err := r.execPod(worker, "sh", "-c", `test ! -e "$1"`, "sh", oldGenDir); err != nil {
 		return fmt.Errorf("%s still exists after the negative control's own install ran rm -rf .../g* first: %w", oldGenDir, err)
 	}
@@ -1314,10 +1315,10 @@ func (r *liveRig) checkIndependentProvision() error {
 // owner's repository holds a token that writes another owner's. The run's cache set holds both
 // repositories (cacheRepository, here and before the root's launch), so this proves reach across
 // owners and nothing about a repository no live record names.
-// The advertisement is the request a `git push` opens with and writes nothing,
-// where a real push would leave a branch on a repository every run shares and nothing here would
-// delete it. That repository's cache is its own: the issue's launch makes it (its
-// Sandbox recorded for the teardown first), and the issue's feed comes from it alone.
+// The advertisement is the request a `git push` opens with and writes nothing, where a real push
+// would leave a branch on a repository every run shares and nothing here would delete it. That
+// repository's cache is its own: the issue's launch makes it (its Sandbox is recorded for teardown
+// first), and workspace-init fills the issue's clone from it.
 func (r *liveRig) checkSecondOwner() error {
 	c := r.claim("second-owner")
 	cache := CacheSandboxName(r.env.project, c.repo)
@@ -1360,7 +1361,7 @@ func (r *liveRig) checkSecondOwner() error {
 	if err != nil {
 		return err
 	}
-	// The bundle holds one directory per owner account the App is installed on, which GitHub
+	// The bundle holds at most one directory per owner account the App is installed on, which GitHub
 	// decides and this run does not: the run's own two owners must be among them, and another
 	// account the App was installed on is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
@@ -1770,7 +1771,7 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 
 // issue-suspend-resume: the whole of INFRA-80 on an issue of its own. Its role runs, its session is
 // in the table, and the issue is then closed the way the daemon's durable close effect closes one:
-// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the six role
+// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the role
 // Secrets it owned. Nothing of the issue is left — the Sandbox is gone, and the pod's own disk went
 // with the pod — so the resume that follows is a launch from nothing: a new Sandbox, a new pod, and
 // that pod's own disk, under the same name, since Kubernetes derives it from the pod's, with a new
@@ -1854,6 +1855,7 @@ func (r *liveRig) checkIssueSuspendResume() error {
 // operator's own values are GKE's to pick per pod (confirmed live, 2026-10-17: a six-role root pod
 // carried `["2500m", "X"]`, not a fixed literal), so any non-empty value list is tolerated.
 func TestIsGKEExtendedDurationAffinity(t *testing.T) {
+	t.Parallel()
 	key := "cloud.google.com/extended-duration-pods"
 	required := func(exprs ...corev1.NodeSelectorRequirement) *corev1.Affinity {
 		return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
@@ -1898,6 +1900,7 @@ func TestIsGKEExtendedDurationAffinity(t *testing.T) {
 // extendedDurationAffinity parameter must gate on the matcher's real verdict, not merely on
 // whether the pod carries any NodeAffinity at all.
 func TestGuaranteedPodAffinity(t *testing.T) {
+	t.Parallel()
 	extended := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{

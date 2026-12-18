@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -126,11 +128,11 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		t.Fatal(err)
 	}
 	root, child := bootProject+"-1", bootProject+"-2"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -207,7 +209,7 @@ const dispatchValueSequencesMigration = 20261120055717
 //
 // It withholds issueSlotsMigration rather than cutting the series at its version because the two
 // halves of a pre-release store are wanted at once: the schema must take this release's own
-// writers, so a test seeds its records through record.Store.PutIssue and every column that
+// writers, so a test seeds its records through record.Store.PutStanding and every column that
 // writer names is there, while what Store.Migrate is left to find is the issue slots,
 // design_gates.ever_opened and the lifecycle backfill that migration brings. Store.Migrate
 // applies each migration the database has not recorded a row for, per version rather than by
@@ -325,7 +327,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -362,9 +364,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	// Two slots, which the seven the migration left are well above: the boot starts nothing new
 	// and stops nothing that runs.
 	handlers := bootHandlers(t, records, 2)
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...); err != nil {
-		t.Fatalf("apply the first boot on the release: %v", err)
-	}
+	applyFact(t, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...)
 	working := slotHolders(t, pool)
 	if want := []string{spec, building, testing}; !reflect.DeepEqual(working, want) {
 		t.Fatalf("the slots after the first boot = %v, want %v: the spec's root and the two children at work, above the cap of 2, with the root in accepting and the two in merging holding none",
@@ -378,9 +378,9 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	}
 
 	// The count falls as each issue finishes, and nothing new starts while it stands at the cap:
-	// the loop admits while the holders are under the cap, never at it. The two in merging are
-	// finished first, and neither frees a row: merging keeps none, so the first pass above took
-	// the rows the migration granted them back.
+	// the loop admits while the holders are under the cap, never at it. The two unbound issues
+	// in merging finish first. Neither frees a row because the first pass already took back
+	// the rows the migration gave them.
 	finish(t, pool, records, heldReady)
 	finish(t, pool, records, merging)
 	finish(t, pool, records, building)
@@ -435,19 +435,19 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 			return err
 		}
 		// Its work is over, which on this release is the phase the merge leaves: merging is the
-		// merger's own phase, which holds no slot (record.PhaseKeepsSlot), and the merge's close
-		// is what ends the issue.
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
-		return records.PutIssue(ctx, tx, *issue)
+		// merger's own phase, which holds no slot (record.SlotRule.PhaseKeepsSlot), and the merge's
+		// close is what ends the issue.
+		issue.Status, issue.DispatchStatus = "done", "done"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("finish %s: %v", key, err)
 	}
 }
 
-// tick applies the controller's tick, the admission pass that runs on no fact of its own.
+// tick applies the controller's tick, the admission pass that runs on no fact of its own, and
+// answers the rank read the pass asks for, as the daemon's reader does.
 func tick(t *testing.T, pool *store.Pool, handlers []intake.Handler, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", eventID, intake.ControllerTick{}, handlers...); err != nil {
-		t.Fatalf("apply %s: %v", eventID, err)
-	}
+	applyFact(t, pool, "controller", eventID, intake.ControllerTick{}, handlers...)
 }

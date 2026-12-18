@@ -86,19 +86,19 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 			},
 		},
 		{
-			// :271-274 — a chunked agent_end is the one frame big enough to be chunked, and it
-			// arrives as rpc_chunk lines the shim never reassembles. It still ends the turn, so
-			// the replay preserves the idle outcome.
-			name: "a chunked agent_end ends the turn, so the replay still seeds the daemon idle",
+			// The shim shows the dedupe whole frames: it joins an rpc_chunk sequence first. A chunk
+			// is a part of some frame, a get_state answer as likely as an agent_end. So it ends no
+			// turn, and the replay of a turn still running leaves it running.
+			name: "a chunk is no frame, so it ends no turn",
 			steps: []step{
 				{daemon: from("r1", "d1"), wantForward: true},
 				{agent: ack("r1")},
 				{agent: AgentStart{}},
-				{agent: RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 5, ByteLength: 2 << 20, Data: "eA=="}},
+				{agent: RPCChunk{ChunkID: "state-1", Index: 0, Count: 5, ByteLength: 2 << 20, Data: "eA=="}},
 				{
 					daemon:      from("r2", "d1"),
 					wantForward: false,
-					wantOut:     []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}, AgentEnd{}},
+					wantOut:     []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}},
 				},
 			},
 		},
@@ -137,6 +137,114 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 				{agent: AgentEnd{}},
 				{daemon: from("r2", "d2"), wantForward: true},
 				{daemon: from("r3", "d1"), wantForward: true},
+			},
+		},
+		{
+			// OMP took the prompt and its result says no turn ran: nothing will ever start for
+			// it, so the record goes and the daemon's next send of the same id reaches OMP.
+			name: "a result that ran no turn drops the delivery, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: PromptResult{ID: "r1", AgentInvoked: false, Error: &PromptError{Message: "no model"}}},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// A prompt OMP finished locally completes on its response (data.agentInvoked false),
+			// with no prompt_result behind it, so that response drops the record as well, and the
+			// shim writes the prompt's result itself, with no turn run, so the daemon reads the
+			// prompt as it reads every other that ran none.
+			name: "an acknowledgement that says no turn ran drops the delivery, writes its no-turn result, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{
+					agent:   Response{ID: "r1", Command: TypePrompt, Success: true, Data: []byte(`{"agentInvoked":false}`)},
+					wantOut: []Frame{PromptResult{ID: "r1", AgentInvoked: false}},
+				},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// A retry that waited with the prompt gets OMP's local completion as its answer too,
+			// and the prompt still completes once: one result, under the answered request's id.
+			name: "a local completion answers a waiting retry and writes one no-turn result",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{daemon: from("r2", "d1"), wantForward: false},
+				{
+					agent: Response{ID: "r1", Command: TypePrompt, Success: true, Data: []byte(`{"agentInvoked":false}`)},
+					wantOut: []Frame{
+						Response{ID: "r2", Command: TypePrompt, Success: true, Data: []byte(`{"agentInvoked":false}`)},
+						PromptResult{ID: "r1", AgentInvoked: false},
+					},
+				},
+				{daemon: from("r3", "d1"), wantForward: true},
+			},
+		},
+		{
+			// The turn ran and ended in a provider error, and the daemon sends the same task to
+			// this session again: that send reaches OMP.
+			name: "a result of a turn that ended in an error drops the delivery, and the same id starts over",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "error", Error: &PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}},
+				{daemon: from("r2", "d1"), wantForward: true},
+			},
+		},
+		{
+			// A turn that ran to its result is the task's: a later send of the same id is answered
+			// from the record and never reaches OMP, and the record replays the result under the
+			// later send's request id, so a daemon that missed the turn learns how it ended.
+			name: "a result of a turn that ran keeps the delivery, and a retry replays the turn and its result",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "completed"}},
+				{
+					daemon:      from("r2", "d1"),
+					wantForward: false,
+					wantOut: []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}, AgentEnd{},
+						PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+				},
+			},
+		},
+		{
+			// A turn already running when the prompt went out is not the prompt's, so no start is
+			// attributed to it, but its result still says the prompt's work is over: a retry gets
+			// the answer and the result.
+			name: "a result of a prompt whose start was never attributed is replayed with the answer",
+			steps: []step{
+				{agent: AgentStart{}},
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{agent: AgentEnd{}},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "completed"}},
+				{
+					daemon:      from("r2", "d1"),
+					wantForward: false,
+					wantOut:     []Frame{ack("r2"), PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+				},
+			},
+		},
+		{
+			// A result names its prompt by request id. One for a request of another delivery says
+			// nothing of the one the shim carries now.
+			name: "a result of another delivery's prompt keeps the delivery in hand",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d2"), wantForward: true},
+				{agent: ack("r2")},
+				{agent: PromptResult{ID: "r1", AgentInvoked: false}},
+				{daemon: from("r3", "d2"), wantForward: false, wantOut: []Frame{ack("r3")}},
 			},
 		},
 		{

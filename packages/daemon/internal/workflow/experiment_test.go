@@ -91,6 +91,7 @@ func experimentEngine(t *testing.T, declared []config.Experiment, source func(ui
 // beside it is no part of any of it: a tree's answer is drawn once for the whole tree when the
 // tree is opened, so nothing here writes one.
 func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	engine := experimentEngine(t, append([]config.Experiment{planLength}, treeMemory...), scriptedSource(t, 0, 1, 0))
@@ -128,6 +129,7 @@ func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 // when it is read (refusingSource); the fresh child at the end, LEGION-210, recorded through
 // recordChild by a third engine, drawing, which declares the same experiment, is drawn.
 func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	declaring := experimentEngine(t, nil, refusingSource(t))
@@ -139,10 +141,10 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 	}
 	// The operator declares the experiment, and the person moves the recorded child back to todo.
 	declared := experimentEngine(t, []config.Experiment{planLength}, refusingSource(t))
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child", Parent: new("LEGION-208"), Phase: phase.Planning,
-		Generation: 4, Status: "in_progress", Rank: "V", LastDispatchSeq: 2})
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-reopened", intake.DispatchIssue{
+		Generation: 4, Status: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Planning)
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "child-reopened", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "a child", Parent: "LEGION-208", Rank: "V"}, declared, admissionStub{}); err != nil {
 		t.Fatalf("reopen the recorded child: %v", err)
@@ -173,7 +175,7 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 // enters its tree through (recordChildUnderLiveTree).
 func applyChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, intake.DispatchIssue{
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, intake.DispatchIssue{
 		Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 		Title: "a child", Parent: "LEGION-208", Rank: "V"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("record the child %s: %v", key, err)

@@ -21,10 +21,11 @@ import (
 // never move past it. Each applies instead, and the pull request's row holds U+FFFD where each NUL
 // was: in its check runs, its failing checks and its snapshot, and in the push it holds.
 func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -40,7 +41,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 			Failing: []string{"unit\x00tests"}}},
 		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "au\x00thor"}},
 	} {
-		result, err := intake.ApplyFact(ctx, facts, "github", step.id, step.fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(facts), "github", step.id, step.fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Errorf("apply the %s fact = %+v, %v; want it applied", step.id, result.Refusal, err)
 		}
@@ -91,6 +92,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 // architect asked would never hear it. The decline applies instead, and the ask's mirror row holds
 // U+FFFD where each NUL was, in the note and in the words.
 func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedIssue(t, pool, askRoot())

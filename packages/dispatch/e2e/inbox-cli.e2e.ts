@@ -1,3 +1,4 @@
+/** @stack real runs `dispatch inbox` against the server and compares it with the page */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,8 +23,9 @@ import {
 } from "./api";
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { askCard, inboxRow, READING_PANE_WIDTH } from "./inbox-pane";
+import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
+import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -277,8 +279,10 @@ async function seedInbox(): Promise<SeededInbox> {
     {
       approve_url: "https://secrets.internal.example/approve/record-inbox-cli",
       approver: "alice",
+      dispatch_scopes: null,
       identifiers: ["ROLLOUT_API_KEY"],
       kind: "agent_secret",
+      reason: "",
       record_id: "record-inbox-cli",
       requested_at: new Date().toISOString(),
       session: { enrollment: worker.session_id, request: worker.session_id },
@@ -287,8 +291,10 @@ async function seedInbox(): Promise<SeededInbox> {
       {
         approve_url: "https://secrets.internal.example/approve/record-inbox-cli-expired",
         approver: "alice",
+        dispatch_scopes: null,
         identifiers: ["RETIRED_API_KEY"],
         kind: "agent_secret",
+        reason: "",
         record_id: "record-inbox-cli-expired",
         requested_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
         session: { enrollment: worker.session_id, request: worker.session_id },
@@ -330,11 +336,15 @@ async function seedInbox(): Promise<SeededInbox> {
   };
 }
 
+// SLOW(>=2s): it seeds seven issues, six asks, an approval request, a document, two credential
+// requests, a reply thread and an answered message, mints a token on Settings, runs the real
+// `dispatch inbox` in a fresh `bun` process, then makes five writes under the token around eight
+// loads of Settings, the Inbox, the answers page, the Agents page and two issues.
 // @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
 test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
   browser,
 }) => {
-  // Cold `bun` starts for the command, a seeded workspace and a page of its own.
+  // Fresh `bun` processes for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   const seeded = await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-"));
@@ -359,7 +369,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect(token).toMatch(/^dsp_[A-Za-z0-9_-]{43}$/);
 
     // 1. The command, under that token, against the same server the page reads.
-    const inbox = await runDispatch(["inbox"], home, token);
+    const inbox = await runDispatch(["inbox"], home, { token });
     expect(inbox.code, `${inbox.stdout}${inbox.stderr}`).toBe(0);
     const sections = printedSections(inbox.stdout);
     const printedRequests = section(sections, "Credential requests");
@@ -460,16 +470,20 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(card).toContainText(`Answered by ${actingThrough}`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
-    // The answers page says the same of it. Its rows are the person's own list, so no row names
-    // its answerer; the card a row's Change answer opens is the ask's own, and that card names
-    // the person with the agent beside them. The card opens on the form seeded with the answer,
+    // Done says the same of it. The token holds `approve`, so the answered ask's row names the
+    // agent that answered through it (R2 of dispatch://INFRA-8121/spec); the card its Change
+    // answer opens is the ask's own, which names the person with the agent beside them, and the
+    // record under the card holds the answer. The card opens on the form seeded with the answer,
     // and Cancel leaves it on the record it would have replaced.
-    await page.goto("/answers");
-    const answerRow = page.locator(`[data-answer-row="${seeded.ordinaryAsk}"]`);
-    await expect(answerRow).toContainText("Read DISPATCH_INBOX_FLAG.");
-    await answerRow.getByRole("button", { name: "Change answer" }).click();
-    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
+    await page.goto(DONE);
+    await expect(inboxRow(page, seeded.ordinaryAsk).locator("[data-done-token]")).toContainText(
+      "answered through your token"
+    );
+    const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
     await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
 
@@ -557,7 +571,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 test("dispatch inbox lists the reader's unread threads, the page's own thread rows: the thread an agent wrote in and the message a session answered, each with its owner, its replier and its age", async ({
   browser,
 }) => {
-  // A cold `bun` start for the command, a seeded workspace and a page of its own.
+  // A fresh `bun` process for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-threads-"));
@@ -571,7 +585,7 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
     // The reader's own token, as the agent acting for her presents it; the row above mints one
     // on the Settings page, which is where a person makes theirs.
     const token = await mintAgentToken("Thread reader", "alice");
-    const inbox = await runDispatch(["inbox"], home, token);
+    const inbox = await runDispatch(["inbox"], home, { token });
     expect(inbox.code, `${inbox.stdout}${inbox.stderr}`).toBe(0);
     const printed = section(printedSections(inbox.stdout), "Unread threads");
     // The heading's number is the lines under it, as every other band's is.

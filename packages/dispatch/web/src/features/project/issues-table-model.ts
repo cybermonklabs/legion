@@ -1,10 +1,11 @@
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
-import type { ColumnFiltersState, GroupingState, SortingState } from "@tanstack/react-table";
+import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
-import { capSearchQuery } from "../../lib/query-param";
+import type { LayoutColumns } from "../../components/table-layout";
+import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { issuePriority } from "../issue/issue-priority";
 import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
-import type { LayoutColumns } from "./issues-table-layout";
 
 export interface Item {
   readonly issue: IssueSummary;
@@ -18,6 +19,14 @@ export interface Item {
   readonly claimFree: boolean;
   readonly search: string;
 }
+
+/** The attributes the List's own rows carry, which the table core is told to read: its keys
+ *  walk `data-issue-row`, its anchor holds a row's place by it and its groups by
+ *  `data-issue-group`, and opening a row follows the link marked `data-issue-link`. */
+export const ISSUE_ROW_ATTRIBUTE = "data-issue-row";
+export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
+export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
+
 export const AGES = ["Today", "This week", "This month", "Older"] as const;
 export const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 export const PAGE_SIZES = [25, 50, 100, 250, ALL_ROWS];
@@ -31,12 +40,9 @@ export const runningIssueStatuses: readonly IssueStatus[] = [
 /** The Claimed by value that picks the issues nobody is working: no claim at all, or a claim
  *  the server would hand over (`claimIsTakeable`). The `?unclaimed=1` link sets it. */
 export const UNCLAIMED_FACET = "Nobody or lapsed";
-
-/** How many of one action's writes are in flight at once, whether it is sending them for the
- *  first time or Finish is retrying what a refusal left behind. A selection is as large as the
- *  project, and "Select all N matching" is two clicks away, so the table sends a bounded
- *  stream rather than every request at once; each write is still independent in the store. */
-export const WRITES_IN_FLIGHT = 8;
+/** The Claimed by value of an issue no one has claimed, and the heading its group reads under.
+ *  Which issues carry it is read off the issues alone: the agent registry never changes it. */
+export const NOBODY_FACET = "Nobody";
 
 /** How a column filters, and everything a filter of its kind needs: a column that filters by
  *  picking values cannot exist without the values a row files under, nor one that filters by
@@ -157,7 +163,7 @@ export const COLUMNS: readonly ColumnSpec[] = [
     size: 140,
     min: 140,
     pinned: true,
-    filter: one((item) => String(item.issue.priority ?? ""), {
+    filter: one((item) => String(issuePriority(item.issue).level ?? ""), {
       order: ["0", "1", "2", "3", ""],
       show: priorityName,
     }),
@@ -189,8 +195,8 @@ export const COLUMNS: readonly ColumnSpec[] = [
   },
   {
     id: "status",
-    size: 128,
-    min: 132,
+    size: 148,
+    min: 148,
     filter: {
       kind: "picks",
       values: (item) => [item.issue.status],
@@ -304,6 +310,7 @@ const phoneMin = (id: ColumnId): number => COMPACT_COLUMN_MIN[id] ?? COLUMN_MIN[
  */
 export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   ids: COLUMNS.map((column) => column.id),
+  rowAttribute: ISSUE_ROW_ATTRIBUTE,
   hiddenByDefault: { updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
@@ -319,13 +326,10 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   },
 };
 
-export interface View {
-  sorting: SortingState;
-  grouping: GroupingState;
-  filters: ColumnFiltersState;
-  search: string;
-  page: number;
-  pageSize: number;
+/** What this table holds in the address, in the shape every table holds it
+ *  (`lib/page-address.ts`), and the narrowing a link names beside it; `readUrl` and `writeUrl`
+ *  below are this table's own spelling of it. */
+export interface View extends TableAddressView {
   /** The issues the reader picked elsewhere, which the table shows alone; `null` is every row.
    *  It is the address's own narrowing (`readSelection`), not one of the table's controls, so
    *  it takes no `stateKey` prefix: one page shows one selection however many tables it draws. */
@@ -340,6 +344,17 @@ export const defaultView: View = {
   pageSize: 50,
   selection: null,
 };
+/** The sort a table whose listing is read in pages (`readsInPages`) opens with: none,
+ *  so its rows stand in the order the server answers them, lifecycle status and then rank, the
+ *  one order its first page can be drawn in before the rest is in. Queue, the default of every
+ *  other table, orders rows by their place among every queued issue, which only the whole
+ *  listing holds. */
+export const SERVER_ORDER: SortingState = [];
+/** Shared by the table's waiting controls, empty state and Start next action. */
+export const ISSUE_ROWS_WAIT = "once every issue is in";
+/** A sort as the address spells it: each column, `-` before a descending one, comma-separated. */
+const sortText = (sorting: SortingState) =>
+  sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
   (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 /** The server matches a label on `lower(label)`, so the table does too: an issue labelled
@@ -382,7 +397,7 @@ export function buildItems(
     }
     const epic = root && isEpic(root) ? root : undefined;
     const author = issue.created_by ? label(issue.created_by) : "Unknown";
-    const claimedBy = issue.claim ? label(issue.claim.actor) : "Nobody";
+    const claimedBy = issue.claim ? label(issue.claim.actor) : NOBODY_FACET;
     const epicName = epic
       ? `${epic.key} · ${epic.title}`
       : root === undefined || root.parent !== null
@@ -421,7 +436,7 @@ export function mergeMembers(issues: readonly IssueSummary[], source: string): s
       while (parent !== null && parent !== source && !seen.has(parent)) {
         seen.add(parent);
         const intermediate = byKey.get(parent);
-        if (!intermediate || intermediate.status !== "done") return false;
+        if (intermediate?.status !== "done") return false;
         parent = intermediate.parent;
       }
       return parent === source;
@@ -488,7 +503,7 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
 }
 /** The headings that stand for "none of them", wherever a column has one: they read last, after
  *  every named group. */
-const EMPTY_GROUPS: readonly string[] = ["No epic", "Unknown epic", "Nobody", "Unassigned"];
+const EMPTY_GROUPS: readonly string[] = ["No epic", "Unknown epic", NOBODY_FACET, "Unassigned"];
 /** Which of two of column `id`'s groups comes first: the order its filter lists its values in,
  *  and by name where the registry gives none — numbers inside a name counted as numbers, so
  *  `CORE-2` reads before `CORE-10`, and the empty group last. A group's place is its column's,
@@ -534,7 +549,6 @@ const paramFor = (id: string) => {
 const columnForParam: ReadonlyMap<string, string> = new Map(
   COLUMNS.map((column) => [paramFor(column.id), column.id])
 );
-const defaultSort = defaultView.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 /** What a narrowing that names itself in no other way is called. */
 const DEFAULT_SELECTION_LABEL = "Selected issues";
 
@@ -559,7 +573,7 @@ export function selectIssues(
   keys: readonly string[],
   label: string
 ): URLSearchParams {
-  const next = new URLSearchParams(params);
+  const next = copyAddress(params);
   next.set("only", keys.join(","));
   next.set("onlyLabel", label);
   next.delete("status");
@@ -569,7 +583,7 @@ export function selectIssues(
 }
 /** Drops that narrowing, leaving every other control as it is. */
 export function clearPicked(params: URLSearchParams): URLSearchParams {
-  const next = new URLSearchParams(params);
+  const next = copyAddress(params);
   next.delete("only");
   next.delete("onlyLabel");
   next.delete("page");
@@ -590,7 +604,14 @@ const viewName = (key: string, stateKey: string | undefined): string | undefined
       ? key.slice(stateKey.length + 1)
       : undefined;
 
-export function readUrl(params: URLSearchParams, stateKey?: string): View {
+/** The view `params` holds for this table, under its `stateKey`; a table whose address names no
+ *  sort reads `defaultSorting`, the sort it opens with: Queue (`defaultView`), or the server's own
+ *  order for a table whose listing is read in pages (`SERVER_ORDER`). */
+export function readUrl(
+  params: URLSearchParams,
+  stateKey?: string,
+  defaultSorting: SortingState = defaultView.sorting
+): View {
   const key = (name: string) => viewKey(name, stateKey);
   const sorting = (params.get(key("sort")) ?? "")
     .split(",")
@@ -616,7 +637,7 @@ export function readUrl(params: URLSearchParams, stateKey?: string): View {
         ]
       : [];
   });
-  // `?unclaimed=1` is the Board strip's own parameter and what shared List links carry: it picks
+  // `?unclaimed=1` is the Board control row's own parameter and what shared List links carry: it picks
   // the Claimed by filter's "Nobody or lapsed", so both views read one URL.
   if (params.get(key("unclaimed")) === "1") {
     const claim = filters.find((filter) => filter.id === "claim");
@@ -636,24 +657,67 @@ export function readUrl(params: URLSearchParams, stateKey?: string): View {
         ? []
         : sorting.length
           ? sorting
-          : defaultView.sorting,
+          : defaultSorting,
     grouping: canGroupBy(grouping) ? [grouping] : [],
     filters,
-    search: capSearchQuery(params.get(key("q")) ?? ""),
+    // Read whole: the search box cuts what the reader types (`useTableAddress`'s `setSearch`),
+    // and every write below rewrites `q` from this, so a cut here would shorten a longer `?q=`
+    // a link carried as soon as the reader sorted or paged.
+    search: params.get(key("q")) ?? "",
     page: Number.isSafeInteger(page) && page > 0 ? page - 1 : 0,
     pageSize: PAGE_SIZES.includes(size) ? size : defaultView.pageSize,
     selection: readSelection(params),
   };
 }
-/** Whether a status pick is exactly the set the table opens with. */
-function isDefaultStatus(value: unknown): boolean {
+/** Whether a status pick is exactly the set the table opens with: no narrowing of the reader's,
+ *  which a link leaves out and **Clear filters** goes back to. */
+export function isDefaultStatus(value: unknown): boolean {
   const picked = Array.isArray(value) ? value.map(String) : [];
   const fallback = (defaultView.filters[0]?.value ?? []) as string[];
   return picked.length === fallback.length && fallback.every((status) => picked.includes(status));
 }
-export function writeUrl(params: URLSearchParams, state: View, stateKey?: string): URLSearchParams {
+/** Whether `view` narrows the rows by nothing the reader set: no filter but the statuses the
+ *  table opens with (or none, `nofilter=1`), no search and no issues picked (`only=`). */
+export function narrowsNothing(view: View): boolean {
+  return (
+    view.search.trim() === "" &&
+    view.selection === null &&
+    view.filters.every(({ id, value }) => id === "status" && isDefaultStatus(value))
+  );
+}
+/**
+ * Whether `view` of a table read in pages shows exactly the rows its read answers, in the order
+ * the server answers them, so the first page can be drawn before the whole read is in: no
+ * sort of the table's own (`SERVER_ORDER`), no grouping, nothing that narrows the rows
+ * (`narrowsNothing`) but the one filter the read applies itself - the open statuses on the open
+ * read, none on the read of every issue (`everyIssue`) - and a page of the table that starts
+ * within the `rowsIn` rows read so far (`pageStartsIn`). Every other view sorts or narrows the
+ * whole listing, or shows rows not read yet, and waits for the whole read. The flags beside the
+ * view, Needs you and Unread, narrow it too.
+ */
+export function viewAnsweredByRead(view: View, everyIssue: boolean, rowsIn: number): boolean {
+  return (
+    view.sorting.length === 0 &&
+    view.grouping.length === 0 &&
+    narrowsNothing(view) &&
+    view.filters.length === (everyIssue ? 0 : 1) &&
+    pageStartsIn(view, rowsIn)
+  );
+}
+/** Whether the first row of the page of the table `view` shows is among the first `rowsIn` rows:
+ *  a link to the tenth page of a table whose first page of 200 issues alone is in starts past
+ *  them, and would draw an empty page. */
+export function pageStartsIn(view: View, rowsIn: number): boolean {
+  return view.page * view.pageSize < rowsIn;
+}
+export function writeUrl(
+  params: URLSearchParams,
+  state: View,
+  stateKey?: string,
+  defaultSorting: SortingState = defaultView.sorting
+): URLSearchParams {
   const key = (name: string) => viewKey(name, stateKey);
-  const next = new URLSearchParams(params);
+  const next = copyAddress(params);
   for (const param of [...next.keys()]) {
     const name = viewName(param, stateKey);
     if (
@@ -665,8 +729,8 @@ export function writeUrl(params: URLSearchParams, state: View, stateKey?: string
       next.delete(param);
   }
   // A control left at its default says nothing, so a shared link carries only what was changed.
-  const sort = state.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-  if (sort !== defaultSort) next.set(key("sort"), sort);
+  const sort = sortText(state.sorting);
+  if (sort !== sortText(defaultSorting)) next.set(key("sort"), sort);
   if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
   if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
   for (const filter of state.filters) {
@@ -692,17 +756,6 @@ export function writeUrl(params: URLSearchParams, state: View, stateKey?: string
     if (state.selection.label !== DEFAULT_SELECTION_LABEL)
       next.set("onlyLabel", state.selection.label);
   }
-  return next;
-}
-
-/** The column order a drag leaves behind: `dragged` taken out of `current` and put back
- *  immediately before `before`. A drop on itself, or on an id the order does not hold, leaves
- *  the order as it was. */
-export function reorder(current: readonly string[], dragged: string, before: string): string[] {
-  if (dragged === before || !current.includes(dragged) || !current.includes(before))
-    return [...current];
-  const next = current.filter((id) => id !== dragged);
-  next.splice(next.indexOf(before), 0, dragged);
   return next;
 }
 

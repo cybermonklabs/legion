@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { connect, nkeys } from "nats";
 import {
@@ -12,7 +13,11 @@ import {
 } from "../../test/nats-server";
 import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
-import type { BrokerNatsCredential, NatsCredential } from "../nats-credential";
+import type { NatsCredential } from "../nats-credential";
+
+// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
+// is a hang guard, not a verdict, for every row of this file that states none of its own.
+setDefaultTimeout(HANG_GUARD_MS);
 
 interface TestKeyPair {
   getSeed(): Uint8Array;
@@ -37,8 +42,8 @@ function seedFile(contents: string): string {
 }
 
 /** The credential the environment's seed variables name, or none. */
-function seedCredential(env: NodeJS.ProcessEnv): NatsCredential {
-  const seed = natsSeedFromEnvironment(env);
+async function seedCredential(env: NodeJS.ProcessEnv): Promise<NatsCredential> {
+  const seed = await natsSeedFromEnvironment(env);
   return seed === undefined ? { kind: "none" } : { kind: "seed", seed };
 }
 
@@ -48,7 +53,7 @@ async function connectWith(url: string, env: NodeJS.ProcessEnv) {
   const connection = await connect({
     servers: [url],
     name: "nats-auth-test",
-    ...natsAuthOptions(seedCredential(env)),
+    ...natsAuthOptions(await seedCredential(env)),
     reconnect: false,
   });
   await connection.flush();
@@ -66,7 +71,7 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-// Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
+// Docker-backed: this package's Bazel target runs it with LEGION_E2E=1 on the NATS image it loads.
 describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
   const open = natsServer(serverDirectory);
@@ -105,8 +110,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real 
 describe("natsAuthOptions", () => {
   const user = createUser();
 
-  test("is no option for no credential", () => {
-    expect(natsSeedFromEnvironment({})).toBeUndefined();
+  test("is no option for no credential", async () => {
+    expect(await natsSeedFromEnvironment({})).toBeUndefined();
     expect(natsAuthOptions({ kind: "none" })).toEqual({});
   });
 
@@ -120,34 +125,7 @@ describe("natsAuthOptions", () => {
     );
   });
 
-  test("presents the broker credential's own CONNECT credential", () => {
-    const asked: (string | undefined)[] = [];
-    const presented = "example-session-credential";
-    const broker: BrokerNatsCredential = {
-      ready: async () => {},
-      renew: async () => {},
-      expiresAt: () => new Date(0),
-      needsReconnect: () => false,
-      tokenGeneration: () => 0,
-      tokenSession: () => undefined,
-      refused: () => undefined,
-      admitted: () => {},
-      admissions: () => ({ count: 0, dialedAt: undefined }),
-      authenticator: (nonce?: string) => {
-        asked.push(nonce);
-        return { auth_token: presented, sig: "the-proof" };
-      },
-    };
-    const { authenticator } = natsAuthOptions({ kind: "broker", broker });
-    if (typeof authenticator !== "function") throw new Error("no authenticator for the broker");
-    expect(authenticator("server-nonce")).toEqual({
-      auth_token: presented,
-      sig: "the-proof",
-    });
-    expect(asked).toEqual(["server-nonce"]);
-  });
-
-  test("refuses an unusable seed naming its variable, never its path, never falling back", () => {
+  test("refuses an unusable seed naming its variable, never its path, never falling back", async () => {
     const dir = makeDirectory();
     const missing = path.join(dir, "missing");
     const blank = seedFile(" \n");
@@ -174,7 +152,7 @@ describe("natsAuthOptions", () => {
     for (const [env, message] of cases) {
       let thrown: unknown;
       try {
-        natsAuthOptions(seedCredential(env));
+        natsAuthOptions(await seedCredential(env));
       } catch (error) {
         thrown = error;
       }

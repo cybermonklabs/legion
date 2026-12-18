@@ -34,8 +34,7 @@ import (
 // exactly as one the listener kept.
 func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	var copies []contracts.Envelope
 	for seq := uint64(1); ; {
 		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
@@ -62,19 +61,19 @@ func (r *roleRig) publisherOn(publisher Publisher) Deps {
 	return deps
 }
 
-// takenKeeps is a client whose first kept publishes are the test's own and whose every other
-// send is the client's: the nth kept publish the outbox makes is handed to the nth taker, to
-// make or to leave unmade, and that taker answers the outbox in its place, which is how one
-// wrapper drives each of the ways a keep can go. A keep past the takers is made as the client
-// makes it. keeps counts the kept publishes the outbox has made.
+// takenKeeps is a publisher whose first kept publishes are the test's own and whose every other
+// send is the publisher's it wraps: the nth kept publish the outbox makes is handed to the nth
+// taker, to make or to leave unmade, and that taker answers the outbox in its place, which is how
+// one wrapper drives each of the ways a keep can go. A keep past the takers is made as the wrapped
+// publisher makes it. keeps counts the kept publishes the outbox has made.
 type takenKeeps struct {
-	*bus.Client
+	Publisher
 	keeps  atomic.Int32
 	takers []func(publish func() <-chan error) <-chan error
 }
 
 func (p *takenKeeps) WindowUntil(deadline func() time.Time) bus.Sender {
-	return takenKeepsWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
+	return takenKeepsWindow{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
 }
 
 type takenKeepsWindow struct {
@@ -91,12 +90,12 @@ func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Enve
 	return w.publisher.takers[nth-1](publish)
 }
 
-// lostKeepAck is a client whose first kept publish is made and then answered as a lost
+// lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
 // acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
 // what a connection lost between the publish and its acknowledgement leaves behind
 // (bus.ErrNotAcknowledged).
-func lostKeepAck(client *bus.Client) *takenKeeps {
-	return &takenKeeps{Client: client, takers: []func(func() <-chan error) <-chan error{
+func lostKeepAck(publisher Publisher) *takenKeeps {
+	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
 		func(publish func() <-chan error) <-chan error {
 			// The publish is made and its answer dropped, as a lost connection drops it.
 			answer := publish()
@@ -106,22 +105,22 @@ func lostKeepAck(client *bus.Client) *takenKeeps {
 	}}
 }
 
-// failedKeep is a client whose first kept publish sends nothing and fails: the keep that failed
+// failedKeep is a publisher whose first kept publish sends nothing and fails: the keep that failed
 // left the stream holding nothing of the copy.
-func failedKeep(client *bus.Client) *takenKeeps {
-	return &takenKeeps{Client: client, takers: []func(func() <-chan error) <-chan error{
+func failedKeep(publisher Publisher) *takenKeeps {
+	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
 		func(func() <-chan error) <-chan error {
 			return answered(fmt.Errorf("the kept copy was not stored: %w", bus.ErrNotAcknowledged))
 		},
 	}}
 }
 
-// claimedUnderTheKeep is a client that runs the nth of claims before its nth kept publish, so
+// claimedUnderTheKeep is a publisher that runs the nth of claims before its nth kept publish, so
 // each claim lands inside the window that keep's own race leaves open: after the batch resolved
 // the role unheld and before the copy is on its lane (handOverKept). A batch whose keeps of one
 // role sit on one chain makes them in turn, each after the handover behind the one before it, so
 // a second claim named here is one that lands between two handovers.
-func claimedUnderTheKeep(client *bus.Client, claims ...func()) *takenKeeps {
+func claimedUnderTheKeep(publisher Publisher, claims ...func()) *takenKeeps {
 	takers := make([]func(func() <-chan error) <-chan error, 0, len(claims))
 	for _, claim := range claims {
 		takers = append(takers, func(publish func() <-chan error) <-chan error {
@@ -129,7 +128,7 @@ func claimedUnderTheKeep(client *bus.Client, claims ...func()) *takenKeeps {
 			return publish()
 		})
 	}
-	return &takenKeeps{Client: client, takers: takers}
+	return &takenKeeps{Publisher: publisher, takers: takers}
 }
 
 // keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
@@ -174,21 +173,16 @@ func (p *keepRecorder) keeps() []keptPublish {
 // no resolution releases one (dispatch://INFRA-392).
 type roleClaimStub struct {
 	holder string
-	// lastSeen, when it is not zero, is the holder's last registration: a stub that names one
-	// answers that record, so the resolution judges the holder by its own state rather than by
-	// the absence of a record.
-	lastSeen int64
+	// seenAgo dates a record on the clock that judges it, when Holder reads it.
+	// Zero means there is no session record.
+	seenAgo time.Duration
+	windows roles.Windows
 }
 
 const retainedHolder = "ses_restored"
 
-// unresponsiveClaim is the claim of a holder that stopped answering: its record stands and its
-// last registration is past the live window, inside the gone horizon. This build keeps that
-// claim - nothing here releases one, and the listener's role-claim reaper is the one caller that
-// ever does - so nothing is kept for it either.
-var unresponsiveClaim = roleClaimStub{
-	holder:   retainedHolder,
-	lastSeen: time.Now().Add(-(session.LiveWindow + time.Minute)).UnixMilli(),
+func liveClaim(holder string) roleClaimStub {
+	return roleClaimStub{holder: holder, seenAgo: time.Millisecond, windows: roles.Windows{Now: roleRigNow}}
 }
 
 // unclaimedRoles is the store in which no role is claimed.
@@ -199,14 +193,14 @@ func (s roleClaimStub) RoleClaim(context.Context, string) (envoystore.RoleClaim,
 }
 
 func (s roleClaimStub) Holder(context.Context, string) (session.SessionEntry, error) {
-	if s.lastSeen == 0 {
+	if s.seenAgo == 0 {
 		return session.SessionEntry{}, natsgo.ErrKeyNotFound
 	}
-	return session.SessionEntry{MachineID: "test-machine", UpdatedAt: s.lastSeen}, nil
+	return session.SessionEntry{MachineID: "test-machine", UpdatedAt: s.windows.Now().Add(-s.seenAgo).UnixMilli()}, nil
 }
 
-func (roleClaimStub) EntryState(entry session.SessionEntry) session.State {
-	return roles.Windows{}.EntryState(entry)
+func (s roleClaimStub) EntryState(entry session.SessionEntry) session.State {
+	return s.windows.EntryState(entry)
 }
 
 func (roleClaimStub) LastSeen(string) int64 { return 0 }
@@ -234,6 +228,7 @@ func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker
 // agent subject. The copy is the envelope as its sender sent it, on its own role topic and under
 // its own dedupe key, which is what the drain's forward to the next holder reads.
 func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "kept-unclaimed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -267,6 +262,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 // same Nats-Msg-Id (bus.KeptMsgID, the dedupe key and the role), so the stream holds one copy of
 // it however often the outbox retries: the role's next holder is handed the message once.
 func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "kept-retried"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -305,6 +301,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 // role route unrecorded, and the outbox's own retry keeps it: nothing of the message is lost to a
 // keep NATS did not take.
 func TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "kept-failed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -343,10 +340,13 @@ func TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry(t *testing
 // and the stream holds the forward for the session itself (dispatch://INFRA-392). The event
 // stays pending with the error it had before the kept lane, and nothing is kept.
 func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
+	t.Parallel()
 	const role = "kept-unresponsive"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unresponsiveClaim, Sessions: unresponsiveClaim}
+	claim := liveClaim(retainedHolder)
+	claim.seenAgo = session.LiveWindow + time.Minute
+	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: claim, Sessions: claim}
 
 	holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -369,6 +369,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 // begins with the hyphen model.ParseRoute allows and roles.Valid refuses - so the two patterns
 // are not one, and this is the token a route can carry to a role nobody may ever hold.
 func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
+	t.Parallel()
 	const role = "-reviewer"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
@@ -408,6 +409,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 // publishes (cmd/listener/role_keep.go, keepRoleMessage). The two writers' copies of one message
 // therefore carry one id, and the stream stores it once.
 func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing.T) {
+	t.Parallel()
 	const role = "kept-named"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
@@ -447,8 +449,8 @@ func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) er
 	return nil
 }
 
-// handedNow is the forward a scan that has returned handed the holder, waited for with the
-// shared bound (testwait.Eventually). The forward's send returns on the stream's acknowledgement
+// handedNow is the forward a scan that has returned handed the holder, waited for until the test
+// binary's deadline (testwait.Receive). The forward's send returns on the stream's acknowledgement
 // (roleForward.forward, a request whose reply is the stream's PubAck), and the holder's own
 // subscription is handed the same message on its own connection, which can arrive just after
 // that acknowledgement on a busy machine. No listener runs in the tests that read it, so nothing
@@ -456,16 +458,7 @@ func (r *roleRig) claimUnder(role, holder string, entry session.SessionEntry) er
 // scan sent it.
 func handedNow(t *testing.T, recv *receiver, what string) contracts.Envelope {
 	t.Helper()
-	var forward contracts.Envelope
-	testwait.Eventually(t, what+": the holder takes the forward the scan sent", func() bool {
-		select {
-		case forward = <-recv.arrived:
-			return true
-		default:
-			return false
-		}
-	})
-	return forward
+	return testwait.Receive(t, what+": the holder takes the forward the scan sent", recv.arrived)
 }
 
 // A role claimed while the keep was in flight is handed the kept copy by the keep itself, in the
@@ -482,6 +475,7 @@ func handedNow(t *testing.T, recv *receiver, what string) contracts.Envelope {
 // the copy can reach the holder, and the holder takes exactly one copy of it: the forward goes
 // under the id the drain's own forward would carry, which is what collapses the two.
 func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNextEvent(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "kept-claimed-under-the-keep", "ses_claimed_under_the_keep"
 	const key = "T-1"
@@ -492,13 +486,12 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
 	})
-	outbox := holding(t, rig.publisherOn(publisher))
-
-	started := time.Now()
+	deps := rig.publisherOn(publisher)
+	deps.clock = roleRigNow
+	outbox := holding(t, deps)
 	outbox.scan(context.Background(), unfenced{})
-	keptScan := time.Since(started)
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
 	if publishedAt(t, rig.database, kept.ID) == nil {
@@ -514,9 +507,8 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	// The handover's copy carries the time of the keep, as the drain's own forward of a copy
 	// carries the stream's store time of it: every holder is reached through the stream, which keeps
 	// whichever of the two reached its agent subject first, which is this one here.
-	if handed.KeptAt == nil || *handed.KeptAt < started.UnixMilli() || *handed.KeptAt > time.Now().UnixMilli() {
-		t.Fatalf("the holder was handed kept_at %v, want the time the outbox kept the copy, between %d and now",
-			handed.KeptAt, started.UnixMilli())
+	if handed.KeptAt == nil || *handed.KeptAt != fixtureTime.UnixMilli() {
+		t.Fatalf("the holder was handed kept_at %v, want %d", handed.KeptAt, fixtureTime.UnixMilli())
 	}
 	if copies := keptCopies(t, rig.client, role); len(copies) != 1 || copies[0].EventID != keptKey || copies[0].KeptAt != nil {
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept with no kept_at of its own: the lane stays the authority for a later holder, and the time is stamped on the forward", role, len(copies))
@@ -529,9 +521,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "3b2f1a8c-5d44-4e7a-9b61-2c8f0a6d1e52", IssueKey: new(key), Body: "the issue's next event"},
 	})
-	nextStarted := time.Now()
 	outbox.scan(context.Background(), unfenced{})
-	nextScan := time.Since(nextStarted)
 	handedNext := handedNow(t, recv, "the issue's next event")
 
 	nextKey := fmt.Sprintf("dispatch-%d", next.ID)
@@ -553,8 +543,6 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		t.Fatalf("the stream holds %v on %s, want the handover's copy of the kept event and the next event's forward, each under the id the drain's own forward of it would carry: %v",
 			stored, subject, forwards)
 	}
-	t.Logf("the scan that kept the copy and handed it to the holder took %s; the issue's next event was handed to it in the scan that began %s later, which took %s. The copy is on the role's kept lane as well, where nothing but the listener's sweep, minutes apart, would have read it.",
-		keptScan, nextStarted.Sub(started), nextScan)
 }
 
 // A copy kept for a role whose lane already holds older copies is not handed over: the holder
@@ -571,6 +559,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 // read on the lane itself: both copies in the order a drain hands them over, the earlier first,
 // and nothing taken by the holder or stored on its agent subject.
 func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "kept-behind-older-copies", "ses_claimed_behind_older_copies"
 	const key = "T-1"
@@ -597,7 +586,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 
 	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
 	if publishedAt(t, rig.database, later.ID) == nil {
@@ -605,7 +594,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 		t.Fatalf("the later event was not kept: attempt_count %d, publish_error %v", attempts, failure)
 	}
 	earlierKey, laterKey := fmt.Sprintf("dispatch-%d", earlier.ID), fmt.Sprintf("dispatch-%d", later.ID)
-	if taken := recv.received(); len(taken) != 0 {
+	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
 		t.Fatalf("the holder was handed %v in the scan that kept %s, want nothing: %s reaches it first, and only the drain of the role's lane hands either over",
 			eventIDs(taken), laterKey, earlierKey)
 	}
@@ -636,6 +625,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 // Nothing sweeps and nothing drains here - no listener runs in this test - so the two handovers
 // are the only way either copy can reach the holder.
 func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "kept-twice-under-one-claim", "ses_claimed_under_the_first_keep"
 	const key = "T-1"
@@ -651,11 +641,9 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
 	})
 
-	started := time.Now()
 	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
-	scanned := time.Since(started)
 
-	if err := <-claimed; err != nil {
+	if err := testwait.Receive(t, "the claim made under the first keep", claimed); err != nil {
 		t.Fatalf("the claim made under the first keep: %v", err)
 	}
 	firstKey, secondKey := fmt.Sprintf("dispatch-%d", first.ID), fmt.Sprintf("dispatch-%d", second.ID)
@@ -690,7 +678,6 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 		t.Fatalf("the stream holds %v on %s, want both handovers under the ids the drain's own forwards of them would carry: %v",
 			stored, subject, forwards)
 	}
-	t.Logf("the scan that kept both copies of the issue and handed both to the holder took %s; nothing drained the lane and nothing swept it.", scanned)
 }
 
 // Two events of one issue kept in one batch, with the role claimed by one session under the
@@ -710,6 +697,7 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 // left is read on the lane itself: both copies in the order a drain hands them over, and nothing
 // taken by the holder that claimed the role second.
 func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testing.T) {
+	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "kept-twice-across-two-claims"
 	const firstHolder, secondHolder = "ses_claimed_under_the_first_keep", "ses_claimed_under_the_second_keep"
@@ -730,7 +718,7 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
 
 	for range 2 {
-		if err := <-claimed; err != nil {
+		if err := testwait.Receive(t, "a claim made under one of the keeps", claimed); err != nil {
 			t.Fatalf("a claim made under one of the keeps: %v", err)
 		}
 	}
@@ -748,7 +736,7 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 		t.Fatalf("the session that claimed the role under the first keep received %v, want %s alone: the handover behind that keep is the one that reached it",
 			eventIDs(taken), firstKey)
 	}
-	if taken := toSecondHolder.received(); len(taken) != 0 {
+	if taken := toSecondHolder.receivedNow(t, rig.client); len(taken) != 0 {
 		t.Fatalf("the session that claimed the role under the second keep received %v, want nothing: %s is still on the lane in front of %s for its own drain to send",
 			eventIDs(taken), firstKey, secondKey)
 	}

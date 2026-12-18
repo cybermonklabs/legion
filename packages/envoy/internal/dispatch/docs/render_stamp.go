@@ -1,8 +1,5 @@
 package docs
 
-// A version's render stamp: what a version write records of the state its markdown was rendered
-// from, and the text read that serves that markdown rather than rendering the document again.
-
 import (
 	"context"
 	"fmt"
@@ -51,14 +48,15 @@ const RenderStampValues = `(select version from head),
 
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and this
 // build's renderer version. A nil tree, or one holding a value no token encodes (nodeToken), is
-// the empty stamp, which stores neither and reads as an unstamped version does.
-func renderStampOf(artifactID string, tree *pmdoc.Node) RenderStamp {
+// the empty stamp, which stores neither and reads as an unstamped version does; the warning of
+// such a tree goes to logger, the writing service's (logTo).
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
 	token, err := nodeToken(tree)
 	if err != nil {
-		slog.Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
 			"artifact", artifactID, "error", err)
 		return RenderStamp{}
 	}
@@ -66,9 +64,10 @@ func renderStampOf(artifactID string, tree *pmdoc.Node) RenderStamp {
 	return RenderStamp{Token: &token, Renderer: &renderer}
 }
 
-// RenderStampOf is the render stamp of a version row storing markdown, for a caller that writes
-// its version row itself rather than through writeVersionTx: an upload's and an issue's first
-// spec (api/artifacts.go, api/issue_create.go). It stamps the tree this transaction's write of
+// RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
+// queues itself rather than through writeVersionTx (QueueVersion, which stamps its row with it):
+// a document's text written whole (WriteDocumentText, which an upload and CreateDocument call)
+// and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
 // Any other markdown takes the empty stamp.
@@ -77,7 +76,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(artifactID, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered.tree)
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one
@@ -111,12 +110,19 @@ const storedVersionSQL = `
 //     standing at it, a compaction's fold included, so one stamp names one state.
 //   - A room of this process holds the document, standing at that head through its cursor
 //     (roomBehindHead's comparison), and holds no update it has not stored: an update a browser's
-//     keystroke left it is counted from its update observer until the room's persistence has
-//     appended it (hasPendingUpdates, hasDurableAppend), and until then the room's tree is ahead
-//     of everything durable. A document no room holds is read as it always has been, which is
-//     the read that folds its stored history: that fold is where a history that cannot load is
-//     found, and a server that served such a document from its version would never answer
-//     DOCUMENT_UNLOADABLE for it until a write failed (api's
+//     keystroke left it is counted from the moment a drain of the room's update log delivers it
+//     to the room's classifier (classifyDrained, queueUpdateClass) until the room's persistence
+//     has appended it (hasPendingUpdates, hasDurableAppend), and until then the room's tree is
+//     ahead of everything durable. The tree is ahead before the count rises, too, from the
+//     commit itself: the room's commit note gives the commit its class under the document's
+//     write lock and ygo logs it there, so every read of the room answers the edit from then on
+//     (readLive), but ygo runs the room's update observer only once that lock is released, and
+//     the observer's drain takes the commit out of the log before it hands it to the classifier
+//     (drain, takeEntries). So the room's rendering state is weighed too: every commit it has
+//     taken must be classified (roomRendering.allClassified). A document no room holds is read
+//     as it always has been, which is the read that folds its stored history: that fold is
+//     where a history that cannot load is found, and a server that served such a document from
+//     its version would never answer DOCUMENT_UNLOADABLE for it until a write failed (api's
 //     TestAHistoryThatCannotLoadReadsAsDocumentUnloadable,
 //     TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt). Such a read costs the
 //     fold once a stamp all the same: the renderings it makes are cached by that stamp
@@ -126,8 +132,11 @@ const storedVersionSQL = `
 //
 // What the room holds is weighed after the version is read, the narrower order: an update a room
 // took between the two either reached the store, which moved the stamp this read already holds,
-// or is still owed here. That the room is there at all is read first, so a document no room
-// holds costs this read nothing before it goes the way it always went.
+// or is still owed here. The rendering state is weighed before the counts: a drain that delivers
+// a commit meanwhile raises them before it lets go of deliver, where counts read first could be
+// read before the drain raised them and the log after it let go, the commit in neither. That the
+// room is there at all is read first, so a document no room holds costs this read nothing before
+// it goes the way it always went.
 func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return "", "", false, nil
@@ -156,6 +165,15 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	}
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
 		return "", "", false, nil
+	}
+	// A commit no drain has classified is in the room's log, or in the hands of the drain that
+	// holds the room's deliver until it has counted it (takeEntries). deliver is only tried: this
+	// read waits for no drain.
+	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
+		return "", "", false, nil
+	}
+	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
+		(*hook)(artifactID)
 	}
 	// The counts are the room's state's, which outlives the room itself (roomState), so an
 	// update a room that has since been evicted or failed still owes keeps its document off this

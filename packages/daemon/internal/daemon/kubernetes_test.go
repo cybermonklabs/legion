@@ -23,7 +23,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -242,7 +244,7 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer apiServer.Close()
 	cfg := kubernetesConfig(t, apiServer.URL)
 	database := testdb.Database(t, "legion_daemon_late_open")
-	cfg.PostgresDSN = pgProxy(t, database, silentConnection)
+	cfg.PostgresDSN = testdb.Outage(t, database, testdb.Silent).DSN
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -301,8 +303,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	}
 }
 
-// The worker image is proven after the runtime is built and before the boot is recorded; a refusal
-// refuses the boot.
+// The worker image is proven after the runtime is built and before the daemon is ready, so before
+// a daemon without the workflow, as this one is, records its boot; a refusal refuses the boot,
+// which then records none.
 func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -346,7 +349,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 				return
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 				body = []any{}
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGSMOKE-9":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
 			default:
@@ -591,7 +594,7 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 		Issue:      config.Reservation{CPU: "4", CPURequest: "2", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "20Gi", EphemeralStorageRequest: "1Gi"},
 		Controller: config.Reservation{CPU: "1500m", CPURequest: "1500m", Memory: "8Gi", MemoryRequest: "8Gi", EphemeralStorage: "40Gi", EphemeralStorageRequest: "2Gi"},
 	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -650,6 +653,53 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 	}
 }
 
+// Every Oh My Pi resume in a pod carries --resume-in-cwd, so the image probe requires the image's
+// Oh My Pi to take it wherever a role runs on Oh My Pi: under the default backends, and where
+// every phase worker runs on Claude Code, since the architect runs on Oh My Pi alone. A regression
+// that required it for the reviewer alone would let a deployment boot on an image whose resumed
+// architect or worker stops at the flag, and would leave the pods' maker record no evidence that
+// their Oh My Pi takes it.
+func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
+	t.Parallel()
+	claudeWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		claudeWorkers[role] = runtime.BackendClaude
+	}
+	for name, backends := range map[string]map[claim.Role]runtime.Backend{
+		"the default backends":              nil,
+		"every phase worker on Claude Code": claudeWorkers,
+		"the reviewer alone on Claude Code": {claim.RoleReviewer: runtime.BackendClaude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.WorkerBackends = backends
+			probe, err := imageProbe(cfg, promptrefs.New())
+			if err != nil {
+				t.Fatalf("imageProbe: %v", err)
+			}
+			if !probe.RequireResumeInCWD {
+				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
+			}
+		})
+	}
+}
+
+// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// The resume threshold must not move to this release's entry, nor to the floor, and discard those
+// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
+// until the update round its floor drift opens replaces it.
+func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
+		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	}
+	if contracts.ResumeInCWD >= contracts.Floor {
+		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
+	}
+}
+
 // runtime.kubernetes.setup reaches sandbox.Options unchanged: every role's launcher receives this
 // argv, while leaving the setting out keeps the runtime setup-free.
 func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
@@ -661,7 +711,7 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 	}
 	want := []string{"/bin/sh", "-c", "omp plugin install agent-skills"}
 	k.Setup = want
-	opts, err := sandboxOptions(cfg, k, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -670,7 +720,7 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 	}
 
 	k.Setup = nil
-	opts, err = sandboxOptions(cfg, k, "test", "", lookup(nil), quietLogger())
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions without setup: %v", err)
 	}
@@ -680,9 +730,11 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 }
 
 // runtime.kubernetes.sandbox reaches sandbox.Options member for member: the type, the canary list
-// and the microvm block with its ComputeClass, its storage class (the one the loader settled,
-// runtime.kubernetes.storage_class where the file names none), its keep_volume and its metadata
-// endpoint, while leaving the block out runs every pod in gVisor.
+// and the microvm block with its ComputeClass, its RuntimeClass, its guest memory, its storage
+// class (the one the loader settled, runtime.kubernetes.storage_class where the file names none),
+// its keep_volume and its metadata endpoint, while leaving the block out runs every pod in gVisor.
+// The block's runtime class and guest memory are values no default gives, so neither a member
+// dropped on the way nor one put back to its default passes here.
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -692,21 +744,27 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 	k.Sandbox = config.SandboxConfig{
 		Type: config.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
-		MicroVM: &config.MicroVMConfig{ComputeClass: "example-microvm", StorageClass: "gp2", KeepVolume: true, Metadata: &config.MetadataConfig{
-			WorkloadPool:     "example-project.svc.id.goog",
-			IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
-		}},
+		MicroVM: &config.MicroVMConfig{
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2", KeepVolume: true,
+			Metadata: &config.MetadataConfig{
+				WorkloadPool:     "example-project.svc.id.goog",
+				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
+			},
+		},
 	}
-	opts, err := sandboxOptions(cfg, k, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
 	want := sandbox.SandboxConfig{
 		Type: sandbox.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
-		MicroVM: &sandbox.MicroVM{ComputeClass: "example-microvm", StorageClass: "gp2", KeepVolume: true, Metadata: &sandbox.MetadataEndpoint{
-			WorkloadPool:     "example-project.svc.id.goog",
-			IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
-		}},
+		MicroVM: &sandbox.MicroVM{
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2", KeepVolume: true,
+			Metadata: &sandbox.MetadataEndpoint{
+				WorkloadPool:     "example-project.svc.id.goog",
+				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
+			},
+		},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)
@@ -717,7 +775,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 
 	k.Sandbox = config.SandboxConfig{}
-	opts, err = sandboxOptions(cfg, k, "test", "", lookup(nil), quietLogger())
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions without a sandbox block: %v", err)
 	}
@@ -733,7 +791,7 @@ func TestTheRepositoryCacheReachesTheSandboxRuntime(t *testing.T) {
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	reservation := config.Reservation{CPU: "2", CPURequest: "2", Memory: "8Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"}
 	cfg.Runtime.Kubernetes.RepositoryCache = config.RepositoryCacheConfig{Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24, Resources: reservation}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -761,7 +819,7 @@ func TestTheVolumeTrimReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime.Kubernetes.VolumeTrim = config.VolumeTrimConfig{Enabled: true, HighPercent: 90, LowPercent: 60, MinAgeMinutes: 45, IntervalSeconds: 30}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -771,7 +829,7 @@ func TestTheVolumeTrimReachesTheSandboxRuntime(t *testing.T) {
 	}
 
 	cfg.Runtime.Kubernetes.VolumeTrim.Enabled = false
-	opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions with the trimmer off: %v", err)
 	}
@@ -842,7 +900,7 @@ current-context: legion-daemon
 	if err != nil {
 		t.Fatalf("load the liveness checkpoint's configuration: %v", err)
 	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "demo", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "demo", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -867,9 +925,10 @@ current-context: legion-daemon
 }
 
 // A Kubernetes daemon refuses, before its boot, an operator pod that collides with Legion's own —
-// a mount at Legion's launcher token projection (the LEGION-270 plan's negative control), and a provider key
-// or pod variable a launch secret's pointer names (the Envoy bearer's, the NATS nkey seed's) — so
-// no pod is ever built with it.
+// a mount at Legion's launcher token projection, a volume named as a volume of the slot of one of
+// Legion's roles, a provider key or pod variable a launch secret's pointer names (the Envoy
+// bearer's, the NATS nkey seed's), and, under dispatch_token_broker, a provider key named for the
+// Dispatch token — so no pod is ever built with it.
 func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -886,6 +945,13 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 				}
 			},
 			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+		},
+		{
+			name: "a volume of the slot of a role",
+			change: func(cfg *config.Config) {
+				cfg.Runtime.Kubernetes.Pod.Volumes = []corev1.Volume{{Name: "launcher-implementer", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			},
+			want: "runtime.kubernetes.pod.volumes[0].name launcher-implementer is a volume Legion puts in every pod",
 		},
 		{
 			name: "a provider key the Envoy bearer's pointer names",
@@ -914,6 +980,18 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 				cfg.ProviderKeys = []config.ProviderKey{{Env: "FOO", Secret: "NATS_NKEY_SEED"}}
 			},
 			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO",
+		},
+		{
+			// The boot refuses this key with or without dispatch_token_broker, since the runtime
+			// owns its pointer, DISPATCH_TOKEN_FILE. Under the setting it gives the broker's own
+			// reason: each role trades its pod's identity for its own Dispatch token.
+			name: "a provider key for the Dispatch token under dispatch_token_broker",
+			change: func(cfg *config.Config) {
+				cfg.DispatchTokenBroker = true
+				cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpirySeconds: 3600, ExchangeAudience: "legion-broker-exchange"}
+				cfg.ProviderKeys = []config.ProviderKey{{Env: "DISPATCH_TOKEN", Secret: "dispatch"}}
+			},
+			want: "provider_keys names DISPATCH_TOKEN, a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key",
 		},
 		{
 			// Every agent reads it, and the dispatch command turns Dispatch off over a value that is
@@ -972,7 +1050,7 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 		t.Run(name, func(t *testing.T) {
 			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 			cfg.Runtime.Kubernetes.AgentSecrets, cfg.Runtime.Kubernetes.Pod = tc.agentSecrets, pod
-			err := checkOperatorConfig(cfg, lookup(nil))
+			_, err := checkOperatorConfig(cfg, lookup(nil))
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("checkOperatorConfig = %v, want the operator's pod accepted as it was before the key existed", err)
@@ -981,6 +1059,49 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 			}
 		})
 	}
+}
+
+// At its boot the daemon takes an operator's pod volume named as the slot volume of an agent an
+// issue's plan can name beside its role's own, such as state-implementer-2: it logs a warning for
+// each such volume that names the volume, the form and the agent, and says that Kubernetes refuses
+// a pod with two volumes of one name. A volume no agent of a plan can collide with, such as
+// gh-cache, is taken with no warning.
+func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
+	t.Parallel()
+	boot := func(t *testing.T, names ...string) (string, error) {
+		t.Helper()
+		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
+		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		for _, name := range names {
+			cfg.Runtime.Kubernetes.Pod.Volumes = append(cfg.Runtime.Kubernetes.Pod.Volumes,
+				corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		}
+		var logged syncBuffer
+		_, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), overrides{environ: []string{}})
+		return logged.String(), err
+	}
+	t.Run("volumes of the form of a slot's volume", func(t *testing.T) {
+		logged, err := boot(t, "gh-cache", "operator-extra", "state-implementer-2")
+		if err != nil {
+			t.Fatalf("prepare = %v, want the volumes taken with a warning", err)
+		}
+		var warned []string
+		for _, entry := range loggedMessages(t, logged, "runtime.kubernetes.pod.volumes[") {
+			if entry["level"] == "WARN" {
+				warned = append(warned, fmt.Sprint(entry["msg"]))
+			}
+		}
+		want := []string{
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+		}
+		if !slices.Equal(warned, want) {
+			t.Errorf("the boot warned %q, want %q", warned, want)
+		}
+	})
 }
 
 // runtime.kubernetes.pod and provider_keys reach the runtime's Options, each piece of the pod
@@ -998,7 +1119,7 @@ func TestTheOperatorsPodReachesTheSandboxRuntime(t *testing.T) {
 		VolumeMounts:   []corev1.VolumeMount{{Name: "creds", MountPath: "/etc/legion-operator/creds", ReadOnly: true}},
 	}
 	cfg.Runtime.Kubernetes.Pod = pod
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -1032,7 +1153,7 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 			cfg.NatsNkeySeedFile = tc.key
-			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(tc.env), quietLogger())
+			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(tc.env), quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
@@ -1046,11 +1167,15 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 	}
 }
 
-// awaitHealthz returns once the daemon answers /healthz, and fails if it exits first.
+// awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
+// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
+// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
+// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
+// fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		var response *http.Response
 		response, err = pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz")
 		if err == nil {
@@ -1080,11 +1205,11 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	cfg.WorkerStopTimeout, cfg.WorkerBootTimeout, cfg.ProbeInterval, cfg.SlowCommandTimeout = 11*time.Second, 22*time.Second, 33*time.Second, 44*time.Second
 
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger())
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration
@@ -1092,7 +1217,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox TerminationGrace", opts.TerminationGrace, cfg.WorkerStopTimeout},
 		{"sandbox BootTimeout", opts.BootTimeout, cfg.WorkerBootTimeout},
 		{"sandbox ProbeInterval", opts.ProbeInterval, cfg.ProbeInterval},
-		{"sandbox AdoptTimeout", opts.AdoptTimeout, cfg.SlowCommandTimeout},
+		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
 		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
@@ -1112,7 +1237,7 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpirySeconds: 1800, ExchangeAudience: "legion-broker-exchange",
 	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,7 +1249,7 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 		t.Fatalf("Tools.AgentSecrets = %q", opts.Tools.AgentSecrets)
 	}
 	cfg.Runtime.Kubernetes.AgentSecrets = nil
-	opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if opts.AgentSecrets != nil {
 		t.Fatalf("AgentSecrets = %+v without the block", opts.AgentSecrets)
 	}
@@ -1139,7 +1264,7 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	project := cfg.Projects[cfg.Project]
 	project.SlackChannels = []string{"C00000000", "G00000001"}
 	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1148,7 +1273,7 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	}
 	project.SlackChannels = nil
 	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
+	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
 		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
 	}
 }
@@ -1169,7 +1294,7 @@ func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 			t.Fatalf("launch secret %s: no daemon credential material may reach a pod", secret.name)
 		}
 	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", "", lookup(nil), quietLogger())
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

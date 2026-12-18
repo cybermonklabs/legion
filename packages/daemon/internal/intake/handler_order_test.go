@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -27,8 +29,8 @@ const orderProject = "LEGION"
 
 // A person adding or removing a blocked_by link changes nothing else about the issue: Dispatch
 // makes one issue.updated carrying the same status the issue already had, and the engine returns
-// on exactly that (engine.go:185-187, "the engine reacts only to a newer status"). So the engine
-// cannot be what records what an issue waits on, and the mirror must run ahead of it.
+// on exactly that. So the engine cannot be what records what an issue waits on, and the mirror
+// must run ahead of it.
 //
 // This asserts both halves by behaviour. The mirror handler ahead of the engine writes the link
 // the edit carries; a probe standing where admission stands, last in the chain, reads the
@@ -36,6 +38,7 @@ const orderProject = "LEGION"
 // is the whole reason the order is what it is. And the engine alone, over the same event, writes
 // no row at all.
 func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
+	t.Parallel()
 	const issue, blocker = "LEGION-208", "LEGION-300"
 	pool := orderedPool(t)
 	records := record.NewStore()
@@ -53,7 +56,7 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 
 	engine := workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	decider := &mirrorReader{records: records}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "blocked-by-only-edit", edit,
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(pool), "dispatch", "blocked-by-only-edit", edit,
 		blockers.NewMirror(records, orderProject), engine, decider); err != nil {
 		t.Fatalf("apply the blocked-by-only edit: %v", err)
 	}
@@ -79,7 +82,7 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 5,
 	})
-	if _, err := intake.ApplyFact(context.Background(), alone, "dispatch", "blocked-by-only-edit",
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(alone), "dispatch", "blocked-by-only-edit",
 		edit, workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))); err != nil {
 		t.Fatalf("apply the blocked-by-only edit to the engine alone: %v", err)
 	}
@@ -93,6 +96,7 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 // the event's own transaction. The same event through the engine alone leaves the row's claim
 // unseen.
 func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	claimEvent := intake.DispatchClaim{Key: issue, Seq: 6, ClaimedBy: "user:alice"}
 	seed := func(pool *pgxpool.Pool, records record.Store) {
@@ -113,7 +117,7 @@ func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
 	pool := orderedPool(t)
 	seed(pool, records)
 	reader := &claimReader{records: records}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "claimed", claimEvent,
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(pool), "dispatch", "claimed", claimEvent,
 		blockers.NewMirror(records, orderProject), workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil))), reader); err != nil {
 		t.Fatalf("apply the claim event: %v", err)
 	}
@@ -124,7 +128,7 @@ func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
 	alone := orderedPool(t)
 	seed(alone, records)
 	aloneReader := &claimReader{records: records}
-	if _, err := intake.ApplyFact(context.Background(), alone, "dispatch", "claimed", claimEvent,
+	if _, err := intake.ApplyFact(context.Background(), store.NewPool(alone), "dispatch", "claimed", claimEvent,
 		workflow.New(records, workflow.Config{Project: orderProject, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil))), aloneReader); err != nil {
 		t.Fatalf("apply the claim event to the engine alone: %v", err)
 	}
@@ -214,7 +218,7 @@ func orderedIssue(t *testing.T, pool *pgxpool.Pool, records record.Store, key st
 func seedOrderedIssue(t *testing.T, pool *pgxpool.Pool, records record.Store, issue record.Issue) {
 	t.Helper()
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, issue)
+		return recordtest.WriteIssue(context.Background(), tx, records, issue)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", issue.Key, err)
 	}

@@ -15,8 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // previousReleaseCommit is the commit a process of the release before this one registers under,
@@ -64,6 +67,7 @@ const (
 // server reads such an event a tick or two later, once the Horizon has proven an observation that
 // saw it.
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
@@ -208,6 +212,7 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 // new process reads from where its build's cursor stood through the newest event, and the process
 // here is a new Service of the same commit, as the same build returns.
 func TestAVersionThePreviousReleaseWritesWhileThisBuildIsStoppedReachesTheStore(t *testing.T) {
+	t.Parallel()
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, "")
 }
 
@@ -223,6 +228,7 @@ func TestAVersionThePreviousReleaseWritesWhileThisBuildIsStoppedReachesTheStore(
 // before it stopped reading (readEventsAfterCursor), and reads from there through the newest
 // event.
 func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore(t *testing.T) {
+	t.Parallel()
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, nextBuildCommit)
 }
 
@@ -342,6 +348,7 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 // give its node, so its cursor stands above the horizon with those events between the two, and
 // then runs the first tick of a second build, which holds no row.
 func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *testing.T) {
+	t.Parallel()
 	database, first := blockIndexService(t)
 	const slug = "second"
 	document := backfilledDocument(t, database, first, slug)
@@ -396,6 +403,7 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 // rule's backfill is a row of graph_backfill_horizon written as graphcensus's
 // recordBackfillHorizon writes one, since this package cannot run a backfill of another rule.
 func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
+	t.Parallel()
 	database, older := blockIndexService(t)
 	const slug = "newer"
 	document := backfilledDocument(t, database, older, slug)
@@ -436,6 +444,7 @@ func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 // start at the lower rule's horizon and pass over that version (R13). The higher rule's debt and
 // its backfill's horizon stand as in TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon.
 func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) {
+	t.Parallel()
 	database, lower := blockIndexService(t)
 	ctx := context.Background()
 	appendIssueEvent(t, database)
@@ -478,6 +487,7 @@ func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) 
 // this build owes: every event below this build's first horizon is left to the backfill of this
 // build's own rule, which reads every row whatever its age when it runs (R13).
 func TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon(t *testing.T) {
+	t.Parallel()
 	database, lower := blockIndexService(t)
 	ctx := context.Background()
 	appendIssueEvent(t, database)
@@ -647,6 +657,7 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 // TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore, so no tick of this build
 // runs between that release's version and its leaving.
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
@@ -726,13 +737,15 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 }
 
 // registerProcess records a live server process serving commit, as a process registers once it
-// has bound its port (processes.Register), and answers the call that deregisters it, which the
-// test's cleanup makes too where the test has not.
+// has bound its port (processes.Register), with the fixtures' shared key (signingKeyFingerprints),
+// and answers the call that deregisters it, which the test's cleanup makes too where the test has
+// not. It fails the test where Register wrote no row in
+// server_process_excerpts_owed_by_document, the row that marks a process of this build.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
 		Commit:          commit,
-		SigningKeys:     []string{"rolling-update-signing-key"},
+		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
 	})
@@ -744,7 +757,10 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 			t.Errorf("deregister the process serving commit %q: %v", commit, err)
 		}
 	})
-	t.Cleanup(deregister)
+	testcleanup.Add(t, deregister)
+	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
+		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
+	}
 	return deregister
 }
 
@@ -796,7 +812,7 @@ func moveLinkAsThePreviousRelease(t *testing.T, database *store.Store, service *
 // createAsThePreviousRelease has the stand-in for the release before this one create document
 // slug of issue CORE-1, a nestedSpec, as that release's upload does: the artifact, its live text
 // and version 1 (createOwedDocument), then, in one transaction, the artifact.created event, whose
-// payload carries the whole artifact (api's artifactCreatedEventPayload) and whose seq it takes
+// payload carries the whole artifact (ArtifactCreatedEventPayload) and whose seq it takes
 // off the issue's own counter as that release's events.Append does, and that release's index
 // pass of version 1, which writes every block row and the inner paragraph's link row naming no
 // node and states nothing in the store (indexVersionAsThePreviousRelease). The link takes its kind
@@ -973,9 +989,7 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 // (events.Horizon.Await), so the tick reads every event the test wrote before it.
 func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 	return reconcileBlockIndex(t, service, "")

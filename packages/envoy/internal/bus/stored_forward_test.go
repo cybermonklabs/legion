@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A forward counts once the stream stores it: no session subscribes to its agent subject any more
@@ -16,6 +17,7 @@ import (
 // inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
 // subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
+	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -36,7 +38,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	var acks []bus.StoredAck
 	for range 2 {
 		started := time.Now()
-		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo: %v", err)
 		}
@@ -63,7 +65,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond)
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
@@ -77,6 +79,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 // rather than optional. The refusal is an ErrRefused, which the listener answers at once instead
 // of retrying it for the rest of the send's window (forwardRefused).
 func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
+	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -92,7 +95,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 		DedupeKey:      "publish.unnamed",
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "a forward with no Nats-Msg-Id",
-	}, "", 2*time.Second)
+	}, "", 2*time.Second, bus.Keep{})
 	if forward != nil {
 		t.Fatalf("an unnamed forward returned a pending forward; want none, since nothing was sent")
 	}
@@ -113,6 +116,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 // of the outbox's retry, which is what the Nats-Msg-Id exists to stop. The refusal reaches the
 // caller in the request's own channel, before anything is sent.
 func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
+	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -129,13 +133,9 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "a request with no Nats-Msg-Id",
 	}
-	select {
-	case err := <-client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{Timeout: 2 * time.Second}):
-		if !errors.Is(err, bus.ErrNoForwardMsgID) || !errors.Is(err, bus.ErrRefused) {
-			t.Fatalf("an unnamed request answered %v, want ErrNoForwardMsgID and ErrRefused", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("an unnamed request was never answered")
+	answered := client.WindowUntil(nil).Request(subject, item, bus.RequestOptions{Timeout: 2 * time.Second})
+	if err := testwait.Receive(t, "the unnamed request to be answered", answered); !errors.Is(err, bus.ErrNoForwardMsgID) || !errors.Is(err, bus.ErrRefused) {
+		t.Fatalf("an unnamed request answered %v, want ErrNoForwardMsgID and ErrRefused", err)
 	}
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
@@ -153,6 +153,7 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 // for real: the server's traffic is frozen, so the client stays CONNECTED, buffers the publish,
 // and its flush waits for a PONG that cannot come until the window runs out.
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
+	t.Parallel()
 	srv, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -172,7 +173,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		TraceID:        "trace_stalled",
 	}
 	// Control: the same subject and envelope are stored while the server runs.
-	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second)
+	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 	}
@@ -187,7 +188,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 
 	const window = 500 * time.Millisecond
 	started := time.Now()
-	_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+	_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 	elapsed := time.Since(started)
 	if err == nil {
 		t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")

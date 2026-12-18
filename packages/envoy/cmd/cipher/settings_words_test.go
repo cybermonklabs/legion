@@ -17,8 +17,8 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
 // useCredentialedBroker makes AGENT_SECRETS_URL the stand-in broker's address with secret as the
@@ -41,20 +41,21 @@ func useCredentialedBroker(t *testing.T, secret string) {
 // Captures agent-secrets.answer-words/settings-account.
 func TestTheBrokersAccountPrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	const echoed = "731942586015"
-	settings := Settings{SecretsPrefix: policytest.Prefix, KMSKeyARN: strings.Replace(policytest.KeyARN, testAccount, echoed, 1),
-		AWSAccountID: echoed, AWSRegion: "us-east-1"}
+	settings := awsTestSettings()
+	settings.Fields = map[string]string{"kms_key_arn": strings.Replace(awstest.KeyARN, testAccount, echoed, 1), "aws_account_id": echoed, "aws_region": "us-east-1"}
 	for _, clean := range []bool{false, true} {
 		name := "beside a credentialed address"
 		if clean {
 			name = "control: beside a clean address"
 		}
 		t.Run(name, func(t *testing.T) {
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, awstest.NewLocal(), testAccount, adaSignIn)
 			startSecretBrokerWith(t, settings, func(string) rereadReply { return rereadReply{} })
 			if !clean {
 				useCredentialedBroker(t, echoed)
 			}
-			useAWS(t, secrets.NewLocal(), testAccount, adaSignIn)
-			stdout, stderr, code := runSecret("list")
+			stdout, stderr, code := runSecretOn(t, stores, "list")
 			if code == 0 {
 				t.Fatalf("exit 0, stderr %q; want the sign-in in account %s refused", stderr, testAccount)
 			}
@@ -100,16 +101,17 @@ func TestAGCPCreatesSecretPrintsOnlyAsTheBrokersAddressLetsIt(t *testing.T) {
 				name = "control: " + row.capture + " beside a clean address"
 			}
 			t.Run(name, func(t *testing.T) {
-				fake := newFakeSecretManager()
-				fake.refuseMethods, fake.answerAfter = row.refuse, row.after
-				startFakeSecretManager(t, fake)
-				useGCPIdentity(t, "authorized_user", "ada@example.com")
+				fake := gcptest.NewFakeSecretManager()
+				fake.RefuseMethods, fake.AnswerAfter = row.refuse, row.after
+				stores := newTestStores(t)
+				gcptest.UseFake(t, &stores.gcp, fake)
+				gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 				startSecretBrokerWith(t, settings, gcpServedBy(fake, settings))
 				if !clean {
 					useCredentialedBroker(t, echoed)
 				}
 				useStdin(t, "shh")
-				stdout, stderr, code := runSecret("create", "NEW_TEST", "--owner", "me", "--tier", "agent")
+				stdout, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 				if code != 1 {
 					t.Fatalf("exit %d, stdout %q, stderr %q; want 1", code, stdout, stderr)
 				}

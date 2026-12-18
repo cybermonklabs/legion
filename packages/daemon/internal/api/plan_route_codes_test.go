@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The packages that say what register_plan and stop_task answer of their own: this one, whose
@@ -34,7 +36,7 @@ const (
 var historyEntry = regexp.MustCompile(`(?m)^// \d+: `)
 
 // Every refusal code register_plan and stop_task answer of their own is named in an entry of the
-// daemon API contract history (version.go), which is where a plugin's author reads what a route
+// daemon API contract history (version.go's numbered entries and each entry's own file), which is where a plugin's author reads what a route
 // answers. The codes are read from the type-checked source, not copied: each code a function of
 // plan.go reachable from the two routes writes, and each code of a refusal that the workflow's
 // planGiven or taskStopped, or a function of the workflow or of intake they reach, answers the fact
@@ -58,13 +60,29 @@ func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 		t.Fatal("version.go holds no `// <n>: ` entry: the contract history could not be read")
 	}
 	history := string(source[first[0]:])
+	// An entry after the numbered ones is a file of its own, whose text is the rest of the history
+	// (contracts.go).
+	entries, err := filepath.Glob("contract_[0-9]*_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry, "_test.go") {
+			continue
+		}
+		text, err := os.ReadFile(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history += string(text)
+	}
 	codes := slices.Compact(slices.Sorted(slices.Values(append(route, workflow...))))
 	for _, code := range codes {
 		if !regexp.MustCompile(`\b` + code + `\b`).MatchString(history) {
-			t.Errorf("register_plan or stop_task can answer %s, and no entry of version.go's contract history names it", code)
+			t.Errorf("register_plan or stop_task can answer %s, and no entry of the contract history (version.go and the entry files) names it", code)
 		}
 	}
-	t.Logf("codes the two routes answer of their own, each held to the history: %v", codes)
+	t.Logf("codes the two routes answer of their own, each held to the history of version.go and %d entry files: %v", len(entries), codes)
 }
 
 // codeCensus is the type-checked source of this package, the workflow and intake: each function
@@ -82,12 +100,15 @@ type censusFunc struct {
 	info *types.Info
 }
 
-// loadCodeCensus type-checks this package, the workflow and intake from their non-test source.
+// loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
+// go command it runs works in the checkout's directory of this package (testcheckout): under
+// Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
+// refuses.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	config := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  ".",
+		Dir:  testcheckout.Dir(t),
 	}
 	pkgs, err := packages.Load(config, ".", planRouteWorkflow, planRouteIntake)
 	if err != nil {

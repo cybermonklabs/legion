@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -17,16 +18,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
+const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
 
 // workerShimGrace is how long the shim gives a SIGTERMed agent before it kills it:
 // shim.DefaultGrace, half the daemon's default worker_stop_timeout_seconds. It is a variable so
 // that this package's tests can give it their own deadline (programbound): a stand-in agent a
 // loaded machine makes slow to act on its SIGTERM is not killed at 5 s.
 var workerShimGrace = shim.DefaultGrace
+
+func init() {
+	programbound.Register(&workerShimGrace)
+}
 
 // newWorkerShimCommand is `legion worker-shim`, the command a runtime puts in front of every phase
 // worker's OMP: it dials the daemon's worker stream, and bridges OMP to it once acked. Its lines
@@ -46,8 +52,10 @@ var workerShimGrace = shim.DefaultGrace
 // controller, which has no workspace — the shim builds the CodeGraph index of the workspace
 // LEGION_WORKSPACE names in the background once Oh My Pi has started (shim.Config.WarmCodegraph);
 // a build that finishes logs one success line with the build's duration and the time since the
-// role's launch. A stop before the build ends — the launcher's SIGTERM to the role's process
-// group, which ends Oh My Pi and the codegraph child together — ends the warm-up with Oh My Pi:
+// role's launch. A stop before the build ends — role-init's SIGTERM to every process of the role
+// (its kill(-1) as the role's PID 1 in a gVisor pod, and in a microVM pod one SIGTERM through a
+// pidfd to each descendant of its own, internal/launcher's signalDescendants), which ends Oh My Pi
+// and the codegraph build together — ends the warm-up with Oh My Pi:
 // the shim exits only once the build's lease is released, waiting at least shim.MinWarmUpDrain
 // and at most what --stop-grace leaves once the agent's own grace and the stdout drain are spent,
 // so the role's relaunch is never told a live build holds it. From shim.MinStopGrace up the whole
@@ -79,15 +87,23 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.connect, "connect", "", "the daemon's worker stream: unix:///<path> or tcp://<host>:<port>")
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
+	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
+	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
 	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
+	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
-	flags.StringVar(&given.agentSecretsBin, "agent-secrets-bin", "", "the agent-secrets binary that generates the key and renews the lease")
+	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
+	// `legion worker-shim host <op>`, the pane user's helper, which shares this command's name
+	// because the operator's sudo rule names one command of the daemon's binary and no more
+	// (worker_shim_host.go). A pane's own shim names no op, and cobra reads a word before the
+	// `--` that ends this command's flags as a subcommand, of which the shim's own call has none.
+	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr))
 	return cmd
 }
 
@@ -112,6 +128,10 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	set := map[string]bool{}
 	cmd.Flags().Visit(func(f *pflag.Flag) { set[f.Name] = true })
 
+	if err := applyPathAndDir(set, given); err != nil {
+		printRefusal(stderr, "legion worker-shim", err)
+		return 1
+	}
 	argv, err := afterDash(cmd, args)
 	if err != nil {
 		return refuse(cmd, "%v", err)
@@ -159,14 +179,46 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 }
 
 // workerShimFlags are the command's flag values, as parsed, apart from --pod-safety, which
-// runWorkerShim applies to the environment once the configuration holds.
+// runWorkerShim applies to the environment once the configuration holds, and --path and --dir,
+// which it applies to this process before it reads anything (applyPathAndDir).
 type workerShimFlags struct {
-	connect, bootTokenFile, providerEnvDir, keyDir, tokenFile, agentSecretsBin string
-	warmCodegraph                                                              bool
-	stopGrace                                                                  time.Duration
+	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
+	warmCodegraph, reapOrphans                                                            bool
+	stopGrace                                                                             time.Duration
 }
 
-// workerShimConfig is every refusal the command makes, each before anything is dialled or
+// applyPathAndDir is --path and --dir, the two flags the tmux runtime starts a pane's shim with,
+// applied before this command reads a file, dials anything or spawns the agent: the shim's own
+// reads, the environment the agent is given (shim.Config.Env, this process's own) and every
+// child of the agent then hold both. The pane's command exports the same PATH for the pane's
+// shell, and the flag sets it again inside the shim because a switch to the pane's own Unix user
+// replaces it with sudo's secure_path; --dir stands in place of the `cd` that command used to
+// make, so the directory is changed by the process that runs as the pane's user.
+//
+// Both are optional: the Sandbox runtime's launcher passes neither, and a role in a pod keeps
+// the PATH and the working directory its image and its launcher give it.
+func applyPathAndDir(set map[string]bool, given workerShimFlags) error {
+	if set["path"] {
+		if given.path == "" {
+			return errors.New("--path is empty: it is the PATH every process of this shim runs under")
+		}
+		if err := os.Setenv("PATH", given.path); err != nil {
+			return fmt.Errorf("--path could not be set: %w", err)
+		}
+	}
+	if set["dir"] {
+		if !filepath.IsAbs(given.dir) {
+			return fmt.Errorf("--dir %q is not an absolute path: it is the directory this shim runs the agent in", given.dir)
+		}
+		if err := os.Chdir(given.dir); err != nil {
+			return fmt.Errorf("--dir could not be entered: %w", err)
+		}
+	}
+	return nil
+}
+
+// workerShimConfig is every refusal the command makes once --path and --dir have been applied
+// (applyPathAndDir), each before anything is dialled or
 // spawned and each naming the flag or path at fault (worker-shim.ts:630-676). `set` is which
 // flags were given: a flag given an empty value is refused by its reader, not taken as absent.
 // --warm-codegraph is refused without LEGION_WORKSPACE in the environment: a shim told to warm a
@@ -218,6 +270,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		AgentSecrets: agentSecrets,
 		Grace:        programbound.Of(&workerShimGrace),
 		StopGrace:    given.stopGrace,
+		ReapOrphans:  given.reapOrphans,
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

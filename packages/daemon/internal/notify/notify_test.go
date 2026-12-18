@@ -6,17 +6,103 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The controller topic is the one the plugin's controller subscribes to
-// (legionControllerNoticeSubject, packages/contracts/src/subject.ts), byte for byte.
-func TestControllerTopicIsTheControllersNoticeSubject(t *testing.T) {
-	if got := ControllerTopic("legion"); got != "notifications.legion.legion.controller" {
-		t.Fatalf("ControllerTopic = %q, want the controller's notice subject", got)
+// The state topic is the subject the contract builds for a project token (legionStateSubject,
+// packages/contracts/src/subject.ts), byte for byte: every row of the shared fixture that the
+// contract's own test and Envoy's Go test run for that builder is held here too, so the daemon
+// publishes on the subject Dispatch's durable filters on.
+func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "subject-project.json"))
+	if err != nil {
+		t.Fatalf("read the subject fixture: %v", err)
+	}
+	var fixture struct {
+		Builders []struct {
+			Fn   string   `json:"fn"`
+			Args []string `json:"args"`
+			Want string   `json:"want"`
+		} `json:"builders"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the subject fixture: %v", err)
+	}
+	rows := 0
+	for _, row := range fixture.Builders {
+		if row.Fn != "legionStateSubject" {
+			continue
+		}
+		rows++
+		if len(row.Args) != 1 {
+			t.Fatalf("the fixture's legionStateSubject row takes %d arguments %q, want the one project token", len(row.Args), row.Args)
+		}
+		if got := StateTopic(row.Args[0]); got != row.Want {
+			t.Errorf("StateTopic(%q) = %q, want the contract's %q", row.Args[0], got, row.Want)
+		}
+	}
+	if rows == 0 {
+		t.Fatal("the subject fixture has no legionStateSubject row to hold StateTopic to")
+	}
+}
+
+// A publish the listener refuses for the message itself, 400 for a field or a topic it does not
+// take and 413 for a message larger than NATS takes whole, each with its own JSON error
+// (writeJSONError, writeNATSError, packages/envoy/cmd/listener/api.go), is told apart from every
+// other failure: the listener answers the same message the same way however often it is sent. A
+// 400 or a 413 with no such error, as a proxy in front of the listener could write, stays an
+// ordinary failure, and so does every other status.
+func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
+	// messageRefused is the ErrMessageRefused a row wants: its status and its message as the
+	// listener wrote it (ErrMessageRefused.Message, compared as it came).
+	type messageRefused struct {
+		status  int
+		message string
+	}
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		refused *messageRefused
+	}{
+		{"a topic no stream subject captures", http.StatusBadRequest,
+			`{"error":"no stream subject captures notifications.legion.demo.state, so no session would receive it; publish to a notifications.team.<name> topic instead","expected":["topic"]}`,
+			&messageRefused{http.StatusBadRequest, "no stream subject captures notifications.legion.demo.state, so no session would receive it; publish to a notifications.team.<name> topic instead"}},
+		{"a message NATS does not take whole", http.StatusRequestEntityTooLarge,
+			`{"error":"bus: the message is too large: nats: maximum payload exceeded"}`,
+			&messageRefused{http.StatusRequestEntityTooLarge, "bus: the message is too large: nats: maximum payload exceeded"}},
+		{"a 413 that is not JSON", http.StatusRequestEntityTooLarge, `<html>413 Request Entity Too Large</html>`, nil},
+		{"a 400 with no error", http.StatusBadRequest, `{}`, nil},
+		{"the stream is down", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer: nats: timeout"}`, nil},
+		{"a bearer the listener does not take", http.StatusUnauthorized, `{"error":"unauthorized"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			_, err := New(server.URL, "").Publish(context.Background(), StateTopic("demo"), "DEMO state 1-1", map[string]string{"project": "DEMO"}, "legion-outbox:9")
+			if err == nil || !strings.Contains(err.Error(), tc.body) {
+				t.Fatalf("publish error = %v, want the listener's answer %s", err, tc.body)
+			}
+			var refused ErrMessageRefused
+			if got := errors.As(err, &refused); got != (tc.refused != nil) || got && (refused.Status != tc.refused.status || !refused.Message.Equal(tc.refused.message)) {
+				t.Fatalf("errors.As(%v, ErrMessageRefused) = %t with %+v, want %+v", err, got, refused, tc.refused)
+			}
+			var denied ErrPublishDenied
+			if errors.As(err, &denied) || errors.Is(err, ErrNoHolder) {
+				t.Fatalf("publish error = %v, want no denial and no missing holder", err)
+			}
+		})
 	}
 }
 
@@ -59,8 +145,45 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, "envoy-bearer").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "worker-died on LEGION-208", map[string]string{"kind": "worker-died"}, "legion-outbox:42"); err != nil {
+	if _, err := New(server.URL, "envoy-bearer").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "worker-died on LEGION-208", map[string]string{"kind": "worker-died"}, "legion-outbox:42"); err != nil {
 		t.Fatalf("publish: %v", err)
+	}
+}
+
+// A role publish the listener took answers the session it stored the message for: the holder its
+// 200 names (listenerwire.PublishResponse.Holder), which is the one evidence a sender has of who
+// was told at the write (the listener's roleSend.delivered). An answer that names no holder, a
+// 200 with no body, and one whose body is not the listener's JSON are a publish taken for a
+// recipient nobody named: no error, and no holder. A hand-off's recipient
+// (listenerwire.PublishResponse.Recipient) is a stopped session for which the listener queued the
+// hand-off, not a named live holder. The publisher returns no holder for it, including in an answer
+// to a repeat; the daemon's publishes opt out of the hand-off.
+func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		holder string
+	}{
+		{"the listener names the holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`, "ses_fresh"},
+		{"a hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed"}`, ""},
+		{"a repeated hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed","duplicate":true}`, ""},
+		{"the listener names no holder", `{"event_id":"evt-1","topic":"notifications.legion.LEGION.LEGION-208"}`, ""},
+		{"a 200 with no body", ``, ""},
+		{"a 200 whose body is not the listener's JSON", `stored`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			holder, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-tester", "hold on DEMO-1", map[string]string{"step": "hold"}, "legion-outbox:9")
+			if err != nil || holder != tc.holder {
+				t.Fatalf("publish answered by %q = holder %q, %v; want holder %q and no error", tc.body, holder, err, tc.holder)
+			}
+		})
 	}
 }
 
@@ -74,7 +197,7 @@ func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
+	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
 	if err == nil || !strings.Contains(err.Error(), "nats: no response from stream") {
 		t.Fatalf("publish error = %v, want the listener's error body", err)
 	}
@@ -105,7 +228,7 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 			}))
 			defer server.Close()
 
-			err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if err == nil || !strings.Contains(err.Error(), tc.body) {
 				t.Fatalf("publish error = %v, want the listener's refusal %s", err, tc.body)
 			}
@@ -218,7 +341,7 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 			}))
 			defer server.Close()
 
-			err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("publish error = %v, want %v", err, tc.want)
 			}
@@ -276,7 +399,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}))
 			defer server.Close()
 
-			err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-architect", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
+			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-architect", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9")
 			if err == nil || !strings.Contains(err.Error(), tc.body) {
 				t.Fatalf("publish error = %v, want the listener's answer %s", err, tc.body)
 			}
@@ -295,6 +418,165 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}
 			if errors.Is(err, ErrNoHolder) {
 				t.Fatalf("errors.Is(%v, ErrNoHolder) = true, want a holder that exists", err)
+			}
+		})
+	}
+}
+
+// A message in an agent's name goes through the listener's direct-message route with the fields
+// its sendHandler reads (listenerwire.SendRequest, a message body plus target_session): the
+// agent as source_session, the envelope it answers as in_reply_to, and the idempotency key the
+// listener scopes its dedupe key by. It carries no `handoff` field, unlike every publish of the
+// daemon's: a message to a target that is stopped must reach that target's own daemon, and the
+// mark Send's caller puts on each such message is what keeps that daemon from answering the
+// hand-off. A refusal names the listener's error.
+func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
+	refuse := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			t.Fatalf("request = %s %s, want POST /v1/messages/send", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"target_session": "ses_asker", "source": "agent", "source_session": "ses_tester", "message": "Plum.",
+			"in_reply_to": "evt-1", "idempotency_key": "0123456789abcdef0123456789abcdef",
+		}
+		for key, value := range want {
+			if body[key] != value {
+				t.Fatalf("send body %s = %v, want %v (body %v)", key, body[key], value, body)
+			}
+		}
+		if len(body) != len(want) {
+			t.Fatalf("send body = %v, want exactly %v", body, want)
+		}
+		if refuse {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", InReplyTo: "evt-1", IdempotencyKey: "0123456789abcdef0123456789abcdef"}
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	refuse = true
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err == nil || !strings.Contains(err.Error(), "no live session ses_asker") || !errors.Is(err, ErrRefused) {
+		t.Fatalf("refused send = %v, want the listener's refusal, ErrRefused", err)
+	}
+}
+
+// A send's answer that is a 4xx is ErrRefused, a refusal a second send meets again, unless it is an
+// outage (listenerwire.Outage): a 408 or a 429, which a later send may outlast, as RoleHolder reads
+// them. A 5xx is no refusal either. Each is an error naming the status.
+func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status  int
+		refused bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusConflict, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
+			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
+				t.Fatalf("a send answered %d = %v, want an error naming the status", tc.status, err)
+			}
+			if refused := errors.Is(err, ErrRefused); refused != tc.refused {
+				t.Errorf("a send answered %d is ErrRefused %t, want %t: %v", tc.status, refused, tc.refused, err)
+			}
+		})
+	}
+}
+
+// A message for a session that is running now and for nobody else carries `"handoff": false`, so
+// a listener that finds no live session does not hand it to that agent's daemon: the answer loop
+// sends one when the agent it has an answer for started again.
+func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "agent.ses_asker.k9", LiveOnly: true}
+	if err := New(server.URL, "").Send(context.Background(), message); !errors.Is(err, ErrRefused) {
+		t.Fatalf("send = %v, want ErrRefused", err)
+	}
+	if body["handoff"] != false {
+		t.Fatalf("send body = %v, want handoff false", body)
+	}
+}
+
+// Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":
+// false, so the listener hands no notice to a stopped agent's daemon (optedOutOfHandoff,
+// packages/envoy/cmd/listener). A handed-off notice answers 200, and the outbox records an
+// owner-step that a 200 answers as told (ownerStepTold), although no turn of the owner heard it.
+// The daemon's publishers are Publish, which answers the holder the listener stored the message
+// for, and PublishKept. A stand-in listener records each request body as it came, so a body with
+// no handoff field fails as a body with handoff: true does.
+func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
+	const topic = "notifications.role.legion-demo-architect"
+	for _, tc := range []struct {
+		name    string
+		publish func(*HTTPPublisher) error
+	}{
+		{"Publish", func(p *HTTPPublisher) error {
+			_, err := p.Publish(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+		{"PublishKept", func(p *HTTPPublisher) error {
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []map[string]json.RawMessage
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				bodies = append(bodies, body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"event_id":"evt-1","topic":"` + topic + `","holder":"ses_a","holder_state":"live"}`))
+			}))
+			defer server.Close()
+
+			if err := tc.publish(New(server.URL, "")); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(bodies) != 1 {
+				t.Fatalf("%s sent %d requests, want one", tc.name, len(bodies))
+			}
+			handoff, ok := bodies[0]["handoff"]
+			if !ok || string(handoff) != "false" {
+				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
+					tc.name, handoff, ok)
 			}
 		})
 	}

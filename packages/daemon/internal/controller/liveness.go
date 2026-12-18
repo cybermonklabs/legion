@@ -40,6 +40,12 @@ const (
 type ProberOptions struct {
 	// EnvoyURL is the listener's base URL; EnvoyToken its bearer ("" sends none).
 	EnvoyURL, EnvoyToken string
+	// Transport, when set, carries every lookup and presents the daemon's credential itself: its
+	// own broker token, `Authorization: DPoP` beside a proof of the lookup's URL
+	// (cipherclient.NewTokenTransport), where the daemon holds no Envoy bearer
+	// (config.Config.ListenerPresentsBrokerToken). EnvoyToken is then "". The Prober follows no
+	// redirect (NewProber), so the token and its proof reach the listener's URL alone.
+	Transport http.RoundTripper
 	// Project is the project token (claim.ProjectToken): the lookup is its controller token.
 	Project string
 	// Log receives each non-alive verdict's reason; nil is slog.Default().
@@ -55,26 +61,55 @@ type ProberOptions struct {
 // (`ENVOY_SESSION_LIVE_WINDOW`), and names the holder's state in the 404 it answers for any
 // other, so the daemon keeps no staleness window of its own to drift from it.
 type Prober struct {
-	lookup string
-	token  string
-	log    *slog.Logger
-	client *http.Client
+	// lookup is the role lookup's URL without envoy_url's userinfo, the URL the request goes to;
+	// user is that userinfo, sent as Basic auth when no bearer token is (as the HTTP client sends a
+	// URL's own). shown is the lookup as every log line names it, through redact.URL: an envoy_url
+	// with userinfo is its scheme, the mark of a URL with credentials and the lookup's path, since a
+	// password holding an unencoded "@" leaves its tail where the host is read (`http://u:p@ssword`
+	// sends the lookup to `ssword`). host and port are that address when userinfo was there, which
+	// an error's text names in the mark's place too ("" when there was none).
+	lookup, shown, host, port string
+	user                      *url.Userinfo
+	token                     string
+	log                       *slog.Logger
+	client                    *http.Client
 }
 
-// NewProber is a Prober over opts. Its lookup follows no redirect (redirects.Refused): it carries
-// the listener's bearer, which a followed redirect would hand the host the Location names, and a
-// 3xx is the listener's refusal, which the probe reads as Unknown.
+// NewProber is a Prober over opts. An envoy_url that does not parse, which the loader refuses
+// (config.validURL), leaves no lookup, and every probe of it is Unknown. Its lookup follows no
+// redirect (redirects.Refused): the lookup carries its credential in an explicit Authorization
+// header, which Go's client copies to a redirect's target on the same host or a subdomain, and the
+// listener answers the lookup itself, so a redirect is an answer the probe reads as Unknown.
 func NewProber(opts ProberOptions) *Prober {
-	p := &Prober{
-		lookup: strings.TrimRight(opts.EnvoyURL, "/") + "/v1/roles/" + url.PathEscape(string(claim.ControllerToken(opts.Project))),
-		token:  opts.EnvoyToken,
-		log:    opts.Log,
-		client: redirects.Refused(&http.Client{Timeout: probeTimeout}),
+	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: redirects.Refused(&http.Client{
+		Timeout:   probeTimeout,
+		Transport: opts.Transport,
+	})}
+	envoyURL := strings.TrimRight(opts.EnvoyURL, "/")
+	if parsed, err := url.Parse(envoyURL); err == nil {
+		path := "/v1/roles/" + url.PathEscape(string(claim.ControllerToken(opts.Project)))
+		if parsed.User != nil {
+			p.host, p.port = parsed.Hostname(), parsed.Port()
+		}
+		p.user, parsed.User = parsed.User, nil
+		p.lookup = parsed.String() + path
+		p.shown = redact.URL(envoyURL) + path
 	}
 	if p.log == nil {
 		p.log = slog.Default()
 	}
 	return p
+}
+
+// errorShown is err, a lookup that got no answer or whose answer could not be read, as a log line
+// prints it: through redact.Unanswered, which prints none of net/http's own words for it and
+// names the lookup as shown, and, when envoy_url carried userinfo, through redact.HostShown, since
+// a dial or a resolver's error names the host and the port (`lookup ssword: no such host`), a host
+// that is not ASCII is dialed by an ASCII form no replacement finds, and a port that is a
+// password's head is refused by the dialer in words that quote it. request is the lookup, nil
+// where none was built.
+func (p *Prober) errorShown(err error, request *http.Request) string {
+	return redact.HostShown(p.host, p.port, redact.Unanswered(err, request, p.shown))
 }
 
 // The listener's live-holder answer is listenerwire.RoleHolder (roleGetHandler,
@@ -94,17 +129,24 @@ func NewProber(opts ProberOptions) *Prober {
 // both sessions or the holder's state. A lookup that could not be made or got no answer logs its
 // failure through redact.Unanswered, which prints none of net/http's own words for it.
 func (p *Prober) Probe(ctx context.Context, session string) Liveness {
+	if p.lookup == "" {
+		p.log.Warn("controller liveness: envoy_url does not parse as a URL, so the controller role lookup cannot be sent")
+		return Unknown
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.lookup, nil)
 	if err != nil {
-		p.log.Warn("controller liveness: build the role lookup", "url", p.lookup, "error", redact.Unanswered(err, nil, ""))
+		p.log.Warn("controller liveness: build the role lookup", "url", p.shown, "error", p.errorShown(err, nil))
 		return Unknown
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
+	} else if p.user != nil {
+		password, _ := p.user.Password()
+		request.SetBasicAuth(p.user.Username(), password)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		p.log.Warn("controller liveness: the Envoy listener is unreachable", "url", p.lookup, "error", redact.Unanswered(err, request, ""))
+		p.log.Warn("controller liveness: the Envoy listener is unreachable", "url", p.shown, "error", p.errorShown(err, request))
 		return Unknown
 	}
 	defer response.Body.Close()
@@ -115,33 +157,52 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		// controller is gone.
 		if readErr != nil {
 			p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup could not be read to its end",
-				"url", p.lookup, "session", session, "error", readErr)
+				"url", p.shown, "session", session, "error", p.errorShown(readErr, nil))
 			return Unknown
 		}
-		// The reason, the state and the holder are the listener's words, so they are compared as
-		// they came and logged as the rule reads them (listenerwire.RoleRefusalAs).
+		// Only a JSON object with a non-empty error (listenerwire.RoleRefusal) says the role has no
+		// live holder: every listener release writes its role refusal that way, the earliest with no
+		// reason at all. A 404 of anything else — a proxy's page, an empty body, JSON of another
+		// shape — says nothing of the role, so it reads as unknown, as a body this probe cannot read
+		// does (dispatch://INFRA-2045 R5). A path under /v1 that the listener does not serve is no
+		// such 404: the listener's catch-all (registerV1Routes, packages/envoy/cmd/listener/api.go)
+		// answers it `{"error":"not found"}`, which this reads as gone. That body is a JSON object
+		// with an error and no reason, which is all the earliest listener's refusal carries, so
+		// nothing in the body tells the two apart, and reading it as unknown would read every
+		// refusal of that listener as unknown too. The error, the reason, the state and the holder
+		// are the listener's words, so they are compared as they came and logged as the rule reads
+		// them (listenerwire.RoleRefusalAs), and so is the body of a 404 that is no refusal
+		// (oauth2call.Answer.Words).
 		var refusal listenerwire.RoleRefusalAs[oauth2call.RemoteText, oauth2call.RemoteText, oauth2call.RemoteText]
-		_ = read.Decode(&refusal)
+		if err := read.Decode(&refusal); err != nil || refusal.Error.IsEmpty() {
+			p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup is not its role refusal; the controller is left as it is",
+				"url", p.shown, "session", session, "body", read.Words())
+			return Unknown
+		}
 		if refusal.HolderState.Equal(string(notify.StateUnresponsive)) {
 			p.log.Info("controller liveness: the controller role's holder is unresponsive, not gone; the controller is left as it is",
-				"url", p.lookup, "session", session, "reason", refusal.Reason, "lastSeen", refusal.LastSeen)
+				"url", p.shown, "session", session, "reason", refusal.Reason, "lastSeen", refusal.LastSeen)
 			return Unknown
 		}
 		p.log.Info("controller liveness: the controller role has no live holder; the controller is gone",
-			"url", p.lookup, "session", session, "reason", refusal.Reason, "holderState", refusal.HolderState)
+			"url", p.shown, "session", session, "reason", refusal.Reason, "holderState", refusal.HolderState)
 		return Gone
 	}
 	if response.StatusCode != http.StatusOK {
+		// A redirect is an answer the client does not follow (NewProber), never a refusal.
 		reason := "the Envoy listener refused the controller role lookup"
-		if p.token == "" {
+		if response.StatusCode >= 300 && response.StatusCode < 400 {
+			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
+		}
+		if p.token == "" && p.client.Transport == nil {
 			reason += " with no bearer token sent"
 		}
-		p.log.Warn("controller liveness: "+reason, "url", p.lookup, "status", response.StatusCode)
+		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)
 		return Unknown
 	}
 	var answer listenerwire.RoleHolderAs[oauth2call.RemoteText, oauth2call.RemoteText]
 	if readErr != nil || read.Decode(&answer) != nil || answer.Holder.IsEmpty() || answer.LastSeen == nil {
-		p.log.Warn("controller liveness: the Envoy listener answered the controller role lookup with an unreadable body", "url", p.lookup)
+		p.log.Warn("controller liveness: the Envoy listener answered the controller role lookup with an unreadable body", "url", p.shown)
 		return Unknown
 	}
 	if !answer.Holder.Equal(session) {

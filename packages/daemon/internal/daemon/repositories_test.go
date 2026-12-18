@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -126,13 +127,14 @@ func (i *installations) asks() []string {
 
 // repositoryDispatch is a Dispatch whose project listing is listed (counted in listings, its next
 // listFailures reads failing, and the next one holdListing names kept unanswered until released),
-// whose issue detail is issues' entry for a key it names, failing's error for a key it names, and
-// the embedded issue for any other, each key it is asked recorded in detailAsked, and whose webhook
-// App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
+// whose row of an issue (IssueRow) is issues' entry for a key it names, failing's error for a key
+// it names, and the embedded issue for any other, each key it is asked recorded in rowAsked,
+// and whose webhook App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
-// (refreshLive).
+// (refreshLive). It answers the read-back of each event a test shelved before it published it
+// (events), and fails the test for any other, as the embedded Dispatch does.
 type repositoryDispatch struct {
 	outboxDispatch
 	mu             sync.Mutex
@@ -141,13 +143,18 @@ type repositoryDispatch struct {
 	listFailures   int
 	issues         map[string]dispatch.Issue
 	failing        map[string]error
-	detailAsked    []string
+	rowAsked       []string
 	webhookMissing map[string]bool
 	webhookAsked   []string
 	// hold is what the next listing waits on once it has read what it lists, nil for none
 	// (holdListing), and heldListings is how many listings waited on a hold.
 	hold         chan struct{}
 	heldListings int
+	events       shelvedEvents
+}
+
+func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
 func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string) (bool, error) {
@@ -159,8 +166,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 
 // webhookChecks is every repository Dispatch was asked the webhook App check for, sorted.
@@ -223,9 +230,9 @@ func (d *repositoryDispatch) listingCount() int {
 	return d.listings
 }
 
-func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *repositoryDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
-	d.detailAsked = append(d.detailAsked, key)
+	d.rowAsked = append(d.rowAsked, key)
 	issue, named := d.issues[key]
 	failure := d.failing[key]
 	d.mu.Unlock()
@@ -235,15 +242,15 @@ func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch
 	if named {
 		return issue, nil
 	}
-	return d.outboxDispatch.GetIssue(ctx, key)
+	return d.outboxDispatch.IssueRow(ctx, key)
 }
 
-// detailReads is how many times Dispatch was asked the detail of key.
-func (d *repositoryDispatch) detailReads(key string) int {
+// rowReads is how many times Dispatch was asked to read key alone (IssueRow).
+func (d *repositoryDispatch) rowReads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	count := 0
-	for _, asked := range d.detailAsked {
+	for _, asked := range d.rowAsked {
 		if asked == key {
 			count++
 		}
@@ -252,15 +259,13 @@ func (d *repositoryDispatch) detailReads(key string) int {
 }
 
 // The preparation of the repositories the records name bounds each installation read by
-// installReadAttempt and nothing else: ten repositories, twenty slow reads, two rounds of
-// repositoryReads that take longer as a whole than installReadAttempt, are each answered and every
-// repository recorded on, however long the whole preparation takes, and a read longer than
-// installReadAttempt is a read that did not answer, kept as the repository's read error for the
+// its read attempt bound (repositoryReadBounds.attempt) and nothing else: ten repositories, twenty
+// slow reads, two rounds of repositoryReads that take longer as a whole than the bound, are each
+// answered and every repository recorded on, however long the whole preparation takes, and a read
+// longer than the bound is a read that did not answer, kept as the repository's read error for the
 // refresher to read again.
 func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
-	// Not parallel: it writes the package variable installReadAttempt.
-	read := installReadAttempt
-	t.Cleanup(func() { installReadAttempt = read })
+	t.Parallel()
 	var repos []ghrepo.Repository
 	named := map[string]string{}
 	for i := range 10 {
@@ -268,9 +273,11 @@ func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 		repos, named[repo] = append(repos, ghrepo.MustParse(repo)), repo+"@main"
 	}
 	github := newNamedGitHub(t, named)
-	prepare := func(repos []ghrepo.Repository) *workflowRuntime {
+	prepare := func(repos []ghrepo.Repository, attempt time.Duration) *workflowRuntime {
+		reads := productionRepositoryReads()
+		reads.attempt = attempt
 		w := &workflowRuntime{dispatch: &repositoryDispatch{}, installs: &installations{delay: 150 * time.Millisecond},
-			repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
+			repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), readBounds: &reads,
 			defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 		eachRepository(repos, func(repo ghrepo.Repository) {
 			_, _ = w.prepareLive(context.Background(), repo, w.onceRecordedBranches(context.Background()))
@@ -278,34 +285,29 @@ func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 		return w
 	}
 
-	installReadAttempt = 400 * time.Millisecond
-	w := prepare(repos)
+	w := prepare(repos, 400*time.Millisecond)
 	for _, repo := range repos {
 		if _, recorded := w.repositories.lookup(repo.String()); !recorded {
 			t.Fatalf("%s is not recorded on after 20 slow reads (entry %+v), want every one answered", repo, w.repositories.entryOf(repo.String()))
 		}
 	}
 
-	installReadAttempt = 50 * time.Millisecond
-	w = prepare(repos[:1])
+	w = prepare(repos[:1], 50*time.Millisecond)
 	entry := w.repositories.entryOf(repos[0].String())
 	if _, recorded := w.repositories.lookup(repos[0].String()); recorded || entry.answered() || !strings.Contains(entry.readError, context.DeadlineExceeded.Error()) {
-		t.Fatalf("%s after a read longer than installReadAttempt = %+v, want it unanswered for now, its read error the read's deadline", repos[0], entry)
+		t.Fatalf("%s after a read longer than its attempt bound = %+v, want it unanswered for now, its read error the read's deadline", repos[0], entry)
 	}
 }
 
 // A read of a repository's default branch that GitHub never answers is bounded by
-// installReadAttempt, as every other read of a preparation is (prepareName), so it holds up neither
+// its read attempt bound (repositoryReadBounds.attempt), as every other read of a preparation is (prepareName), so it holds up neither
 // the refresher's first job nor any job after it. Here GitHub holds zeta/tools' read open until its
 // reader goes: the first job keeps the read's deadline as zeta/tools' read error and records on
 // acme/widgets, and the refresher's loop then runs its sixth job at the close of zeta/tools'
 // tree, which takes the repository out of the cache set. Control: with prepareName's read made on
 // the caller's context, the first job never returns and zeta/tools keeps no answer.
 func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testing.T) {
-	// Not parallel: it writes the package variable installReadAttempt.
-	attempt := installReadAttempt
-	installReadAttempt = 300 * time.Millisecond
-	t.Cleanup(func() { installReadAttempt = attempt })
+	t.Parallel()
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, r *http.Request) {
 		repo := strings.ToLower(strings.TrimPrefix(r.URL.Path, "/repos/"))
 		if repo == "zeta/tools" {
@@ -314,7 +316,7 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 		}
 		_, _ = rw.Write([]byte(`{"full_name":"` + repo + `","default_branch":"main"}`))
 	}})
-	w, _, _, _ := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
+	w, _, _, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) { reads.attempt = 300 * time.Millisecond }), func(w *workflowRuntime) {
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, silent, defaultBranchTTL, time.Now)
 	})
 	if entry := w.repositories.entryOf("zeta/tools"); !strings.Contains(entry.readError, "the name and default branch of zeta/tools could not be read") ||
@@ -324,19 +326,16 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	if !recordsOn(w, "acme/widgets") {
 		t.Fatalf("acme/widgets is not recorded on (entry %+v), want it prepared beside zeta/tools' unanswered read", w.repositories.entryOf("acme/widgets"))
 	}
-	ctx := context.Background()
 	closed := anchorOn(anchorTools, "zeta/tools")
 	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.records.PutIssue(ctx, tx, closed) }); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, closed)
 	testwait.Eventually(t, "the refresher's sixth job taking zeta/tools out of the cache set at its tree's close", func() bool {
 		return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
 	})
 }
 
 // An admission's read of the name and default branch of a repository no entry records issues on
-// is bounded by installReadAttempt, as the refresher's and a launch's are: all three run the one
+// is bounded by its read attempt bound (repositoryReadBounds.attempt), as the refresher's and a launch's are: all three run the one
 // preparation step (prepareName). Here GitHub holds zeta/tools' read open until its reader goes,
 // and the preparation of a todo issue on it answers within the bound, leaving the repository unread
 // with the read's deadline as its reason, kept once as its entry's read error, for the recovery to
@@ -344,13 +343,12 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 // allowed. Control: with prepareName's read made on the caller's context, the preparation waits
 // until the test's own deadline and names that.
 func TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded(t *testing.T) {
-	// Not parallel: it writes the package variable installReadAttempt.
-	attempt := installReadAttempt
-	installReadAttempt = 300 * time.Millisecond
-	t.Cleanup(func() { installReadAttempt = attempt })
+	t.Parallel()
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }})
+	reads := productionRepositoryReads()
+	reads.attempt = 300 * time.Millisecond
 	w := &workflowRuntime{dispatch: &repositoryDispatch{}, installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
-		defaultBranches: newDefaultBranches(roleTokens{}, nil, silent, defaultBranchTTL, time.Now)}
+		readBounds: &reads, defaultBranches: newDefaultBranches(roleTokens{}, nil, silent, defaultBranchTTL, time.Now)}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -358,7 +356,7 @@ func TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded(t *testing.T) {
 		t.Fatalf("prepare a todo issue on zeta/tools = %v, want it prepared to be applied and acknowledged", err)
 	}
 	if took := time.Since(started); took > 10*time.Second {
-		t.Fatalf("the preparation took %s, want it bounded by installReadAttempt", took)
+		t.Fatalf("the preparation took %s, want it bounded by its read attempt bound", took)
 	}
 	if waiting := strings.Join(w.unreadReasons(), "\n"); !strings.Contains(waiting, "the name and default branch of zeta/tools could not be read") ||
 		!strings.Contains(waiting, context.DeadlineExceeded.Error()) {
@@ -385,7 +383,7 @@ func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []record.Issue{doneOn("LEGION-1", "LEGION", "acme/widgets", "main"), doneOn("LEGION-2", "LEGION", "acme/gadgets", "main")} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Done); err != nil {
 				return err
 			}
 		}
@@ -478,7 +476,7 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 
 // serve is the rig option that has the runtime read Dispatch from d, through the real client.
 func (d *webhookDispatch) serve(w *workflowRuntime) {
-	w.dispatch = dispatch.New(d.url, "dispatch-test-token")
+	w.dispatch = dispatch.New(d.url, dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 // install has the check answer that Dispatch's GitHub App is installed on repo.
@@ -566,10 +564,9 @@ func notInstalledWebhookApp(repo string) string {
 // Control: with the webhook App checked whatever the role Apps answered, Dispatch is asked of
 // zeta/tools.
 func TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
-	// Not parallel: it writes the package variable installReadRetry (quickInstallReads).
-	quickInstallReads(t)
+	t.Parallel()
 	standIn := newWebhookDispatch(t, true, map[string]bool{"acme/widgets": false, "zeta/tools": false})
-	w, _, _, _ := repositoryRigWith(t, &installations{missing: map[string]bool{"review zeta/tools": true}}, standIn.serve)
+	w, _, _, _ := repositoryRigWith(t, &installations{missing: map[string]bool{"review zeta/tools": true}}, quickInstallReads, standIn.serve)
 	if !recordsOn(w, "acme/widgets") || recordsOn(w, "zeta/tools") {
 		t.Fatalf("recorded on acme/widgets %v, zeta/tools %v; want acme/widgets alone", recordsOn(w, "acme/widgets"), recordsOn(w, "zeta/tools"))
 	}
@@ -594,12 +591,11 @@ func TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
 // so the refresher checks again while it stands (rereadBadAnswers, INFRA-4401 D6), and the state
 // names nothing once Dispatch answers.
 func TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked(t *testing.T) {
-	// Not parallel: it writes the package variable installReadRetry (quickInstallReads).
-	quickInstallReads(t)
+	t.Parallel()
 	standIn := newWebhookDispatch(t, true, map[string]bool{"zeta/tools": true, "acme/widgets": true})
 	message := "read the GitHub App's installation on acme/widgets: GET https://api.github.com/repos/acme/widgets/installation: status 500: Server Error"
 	standIn.fail("acme/widgets", `{"code":"GITHUB_UNREADABLE","error":"`+message+`"}`)
-	w, _, _, _ := repositoryRigWith(t, &installations{}, standIn.serve)
+	w, _, _, _ := repositoryRigWith(t, &installations{}, quickInstallReads, standIn.serve)
 	if !recordsOn(w, "acme/widgets") || !recordsOn(w, "zeta/tools") {
 		t.Fatalf("recorded on acme/widgets %v, zeta/tools %v; want both", recordsOn(w, "acme/widgets"), recordsOn(w, "zeta/tools"))
 	}
@@ -645,10 +641,9 @@ func withoutWebhookAppFor(w *workflowRuntime) {
 // which takes an App installed since. The repository is worked throughout and the issue recorded
 // on it: a missing Dispatch App refuses no work.
 func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
-	// Not parallel: it writes the package variable installReadRetry (quickInstallReads).
-	quickInstallReads(t)
+	t.Parallel()
 	const key = "LEGION-951"
-	w, client, _, _ := preparationRig(t, &installations{}, withoutWebhookAppFor)
+	w, client, _, _ := preparationRig(t, &installations{}, quickInstallReads, withoutWebhookAppFor)
 	deliver(t, w, client, issue(key, strangerRepo, "todo", true, "", 1))
 	if got := recordedIssue(t, w, key); got == nil || got.Repo != strangerNamed {
 		t.Fatalf("%s = %+v, want it recorded on %s whatever Dispatch's GitHub App", key, got, strangerNamed)
@@ -673,15 +668,10 @@ func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *test
 // is needed for it, so the gap stands on what the restarted process read itself.
 func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	w, _, installs, _ := preparationRig(t, &installations{}, withoutWebhookAppFor, func(w *workflowRuntime) {
 		// The tree an earlier process recorded, which this one boots over.
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
 	})
 	testwait.Eventually(t, "the state naming "+strangerNamed+" without Dispatch's GitHub App from the first job", func() bool {
 		_, listed := liveEntry(w, strangerNamed)
@@ -707,19 +697,18 @@ func (d *hangingWebhookDispatch) WebhookAppInstalled(ctx context.Context, repo s
 
 // The read again of the live records checks Dispatch's webhook App on each repository it added
 // that no preparation checked (refreshLive, uncheckedLive), each check bounded by
-// installReadAttempt, repositoryReads of them at once, and nothing bounds the whole. A Dispatch
-// that never answers costs each repository installReadAttempt, so more repositories than one
+// reads().attempt, repositoryReads of them at once, and nothing bounds the whole. A Dispatch
+// that never answers costs each repository its read attempt bound (repositoryReadBounds.attempt), so more repositories than one
 // round of repositoryReads are each named with the check's deadline, and a repository a
 // preparation already checked is asked nothing again.
 func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.T) {
-	// Not parallel: it writes the package variable installReadAttempt.
-	read := installReadAttempt
-	t.Cleanup(func() { installReadAttempt = read })
-	installReadAttempt = 50 * time.Millisecond
+	t.Parallel()
 	ctx := context.Background()
 	client := &hangingWebhookDispatch{}
+	reads := productionRepositoryReads()
+	reads.attempt = 50 * time.Millisecond
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client,
-		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), readBounds: &reads}
 	w.repositories.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), "")
 	recorded := []record.Issue{{Key: "LEGION-1", Repo: "acme/widgets"}}
 	var want []string
@@ -732,7 +721,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 		for _, issue := range recorded {
 			issue.Tree, issue.Project, issue.Title, issue.Phase, issue.Generation, issue.Status, issue.Rank = issue.Key, "LEGION", issue.Key, phase.Planning, 1, "in_progress", "A"
 			issue.DefaultBranch, issue.GitHubRepo = "main", issue.Repo
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, issue, phase.Planning); err != nil {
 				return err
 			}
 		}
@@ -860,6 +849,65 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	}
 }
 
+// The repositories block names a record kept on a configured pair's `from` under the pair's `to`
+// exactly where the rename rule serves it there (servesLocked): GitHub answered the `to` served
+// and the `from` not; GitHub answered neither name yet, which serves the pair as the operator
+// configured it; and never where GitHub answered both names served, since each is then a
+// repository of its own. The entry reads its Apps and its read error from the served name's entry,
+// and shows Apps only once GitHub answered both reads.
+func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testing.T) {
+	t.Parallel()
+	renames := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
+	live := liveOf(t, "sjawhar/legion", "Acme/Widgets", "acme/widgets")
+	both := appInstallations{implement: appInstallation{answered: true, installed: true}, review: appInstallation{answered: true, installed: true}}
+	neither := appInstallations{implement: appInstallation{answered: true}, review: appInstallation{answered: true}}
+	installed := &api.AppInstallationsView{Implement: true, Review: true}
+	const widgetsFailed = "the implement App's installation on Acme/Widgets could not be read: GitHub answered 502"
+	type read struct {
+		apps      appInstallations
+		readError string
+	}
+	for _, tc := range []struct {
+		name  string
+		reads map[string]read
+		want  api.LiveRepositoryView
+	}{
+		{
+			name:  "the transfer answered",
+			reads: map[string]read{"sjawhar/legion": {apps: neither}, "cybermonklabs/legion": {apps: both}},
+			want:  api.LiveRepositoryView{Repo: "sjawhar/legion", ServedAs: "cybermonklabs/legion", Apps: installed},
+		},
+		{
+			name: "no read of either name answered",
+			reads: map[string]read{"cybermonklabs/legion": {
+				apps: appInstallations{implement: appInstallation{answered: true, installed: true}}, readError: "GitHub answered 502"}},
+			want: api.LiveRepositoryView{Repo: "sjawhar/legion", ServedAs: "cybermonklabs/legion", ReadError: "GitHub answered 502"},
+		},
+		{
+			name:  "both names served",
+			reads: map[string]read{"sjawhar/legion": {apps: both}, "cybermonklabs/legion": {apps: both}},
+			want:  api.LiveRepositoryView{Repo: "sjawhar/legion", Apps: installed},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repos := newRepositories("LEGION", renames)
+			repos.keepRead(ghrepo.MustParse("Acme/Widgets"), appInstallations{}, widgetsFailed)
+			for name, r := range tc.reads {
+				repos.keepRead(ghrepo.MustParse(name), r.apps, r.readError)
+			}
+			view := repos.view(live, nil)
+			want := []api.LiveRepositoryView{{Repo: "Acme/Widgets", ReadError: widgetsFailed}, tc.want}
+			if !reflect.DeepEqual(view.Live, want) {
+				t.Fatalf("live = %+v\nwant %+v", view.Live, want)
+			}
+			if view.WithoutWebhookApp != nil || view.Caches != nil {
+				t.Fatalf("withoutWebhookApp = %+v, caches = %+v, want neither", view.WithoutWebhookApp, view.Caches)
+			}
+		})
+	}
+}
+
 // One lookup of the entries answers for a repository, and every reader takes it from that lookup:
 // what an issue on it is recorded with (ResolveRepository), whether release_children waits for it
 // (repositoryUnread), and whether the preparation of a todo issue on it reads GitHub itself
@@ -919,14 +967,93 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	}
 }
 
+// Under github_apps.one_app_for_both_roles both roles are the one App, which has one installation
+// covering a repository whichever role works there, so a preparation reads it once, as the
+// implement App's, and answers both roles from that read: installed for both where the App is
+// installed, not installed for both where it is not. With two Apps it reads each App's.
+func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
+	t.Parallel()
+	installed := appInstallation{answered: true, installed: true}
+	missing := appInstallation{answered: true}
+	for _, tc := range []struct {
+		name    string
+		oneApp  bool
+		missing bool
+		asks    []string
+		want    appInstallations
+	}{
+		{name: "two Apps", asks: []string{"implement acme/widgets", "review acme/widgets"}, want: appInstallations{installed, installed}},
+		{name: "one App, installed", oneApp: true, asks: []string{"implement acme/widgets"}, want: appInstallations{installed, installed}},
+		{name: "one App, not installed", oneApp: true, missing: true, asks: []string{"implement acme/widgets"}, want: appInstallations{missing, missing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			installs := &installations{}
+			installs.setMissing(tc.missing, "implement acme/widgets")
+			w := &workflowRuntime{installs: installs, oneApp: tc.oneApp, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"))
+			if apps != tc.want || unread != "" {
+				t.Errorf("readInstallations = %+v, %q; want %+v and every read answered", apps, unread, tc.want)
+			}
+			if got := installs.asks(); !slices.Equal(got, tc.asks) {
+				t.Errorf("the preparation asked GitHub %q, want %q", got, tc.asks)
+			}
+		})
+	}
+}
+
+// An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
+// only its own legion label hands to Legion: admission records nothing of it, so its event is no
+// admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for
+// nothing and leaves no repository unread, after the boot or in its listing, since nothing would
+// ever record it and no recovery would ever let that repository go. An unlabelled todo issue under
+// a parent of its own project is a child its parent's tree records, and its preparation still
+// reads GitHub, here failing, so the repository is left unread for the recovery.
+func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *testing.T) {
+	t.Parallel()
+	const repo = "other/thing"
+	for _, tc := range []struct {
+		name, parent string
+		bound        bool
+	}{
+		{name: "under a parent of another project", parent: "OTHR-4"},
+		{name: "under a parent of its own project", parent: "LEGION-3", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fact := intake.DispatchIssue{Key: "LEGION-7", Seq: 1, Status: "todo", Title: "todo", Rank: "A", Parent: tc.parent, ResolvedRepo: repo}
+			if got := fact.AdmissionBound(); got != tc.bound {
+				t.Errorf("AdmissionBound(%s under %s) = %v, want %v", fact.Key, tc.parent, got, tc.bound)
+			}
+			for _, boot := range []bool{false, true} {
+				installs := &installations{fail: errors.New("GitHub answered 502")}
+				w := &workflowRuntime{installs: installs, repositories: newRepositories("LEGION", ghrepo.Renames{}), dispatch: &repositoryDispatch{}, log: quietLogger()}
+				if _, err := w.prepareUnrecorded(context.Background(), fact, boot); err != nil {
+					t.Fatalf("prepare %s under %s (boot %v): %v", fact.Key, tc.parent, boot, err)
+				}
+				reads := 0
+				if tc.bound && !boot {
+					reads = len(appauth.Roles)
+				}
+				if got := installs.asks(); len(got) != reads {
+					t.Errorf("the preparation of %s under %s (boot %v) asked GitHub %v, want %d installation reads", fact.Key, tc.parent, boot, got, reads)
+				}
+				if got := w.repositoryUnread(repo); got != tc.bound {
+					t.Errorf("after the preparation of %s under %s (boot %v), %s unread = %v, want %v", fact.Key, tc.parent, boot, repo, got, tc.bound)
+				}
+			}
+		})
+	}
+}
+
 // A recovery's pass counts a repository as recovered, and tells its release waits, only where
 // GitHub answered for it, has not failed for it again, and no issue fell silent for it while the
 // pass ran. It lets a repository GitHub does not answer for go only where no preparation will
-// read GitHub for it again: no unrecorded todo issue is left on it, or an entry records issues on
-// it by now, and no issue fell silent for it since the pass began, with why it did. What a release
-// left to that repository's recovery leaves with its marker, for the architects to be told once
-// (tellLetGoWaits), and stays exactly while the marker does. Every listed repository counted as
-// recovered before, and nothing but an answered read ever let one go.
+// read GitHub for it again: no issue fell silent for it since the pass began, a todo issue on it
+// that the pass deferred among them, since the deferral notes it silent (deferUnreadIssues). What
+// a release left to that repository's recovery leaves with its marker, for the architects to be
+// told once (tellLetGoWaits), and stays exactly while the marker does. Every listed repository
+// counted as recovered before, and nothing but an answered read ever let one go.
 //
 // Nothing is settled for a repository a preparation marked while the pass ran, a marker held
 // already or not. An issue a person moves to todo after the pass read the listing is prepared,
@@ -940,34 +1067,26 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// unread and recovering are how the repository stands once the pass's listing has
-		// applied; silent is whether an issue fell silent for it since the pass began, todo
-		// whether the listing holds an unrecorded todo issue on it, and recorded whether an entry
-		// records issues on it by now. failed and answeredNow are what a preparation that ran
-		// while the pass did found: GitHub failing (leaveUnread), or GitHub answering
-		// (readAnswered), after the pass took its set.
-		unread, recovering, silent, todo, recorded, failed, answeredNow bool
+		// applied, and silent is whether an issue fell silent for it since the pass began: the
+		// pass's own deferral of a todo issue on it, or an event's. failed and answeredNow are
+		// what a preparation that ran while the pass did found: GitHub failing (leaveUnread), or
+		// GitHub answering (readAnswered), after the pass took its set.
+		unread, recovering, silent, failed, answeredNow bool
 		// answered is whether the pass recovered it, which is when its release waits are told,
 		// kept whether it is still left unread after the pass, and gone whether the pass took
-		// the release wait on it out with its marker, to tell, for why.
+		// the release wait on it out with its marker, to tell.
 		answered, kept, gone bool
-		why                  letGoWhy
 	}{
 		{name: "GitHub answered and the pass left nothing silent", recovering: true, answered: true},
 		{name: "GitHub answered after an issue of the pass fell silent", recovering: true, silent: true},
-		{name: "GitHub answered once and fails again", recovering: true, unread: true, todo: true, kept: true},
-		{name: "GitHub does not answer for its todo issue", unread: true, todo: true, kept: true},
-		{name: "GitHub does not answer and no todo issue is left on it", unread: true, gone: true, why: letGoNoTodo},
-		{name: "GitHub does not answer and an issue fell silent after the listing", unread: true, silent: true, kept: true},
-		{name: "GitHub does not answer and an entry records issues on it by now", unread: true, todo: true, recorded: true, gone: true, why: letGoAnsweredElsewhere},
-		{name: "GitHub does not answer and an entry records issues on it with no todo issue left", unread: true, recorded: true, gone: true, why: letGoNoTodo},
+		{name: "GitHub answered once and fails again for the todo issue the pass deferred", recovering: true, unread: true, silent: true, kept: true},
+		{name: "GitHub does not answer and no todo issue is left on it", unread: true, gone: true},
+		{name: "GitHub does not answer and an issue fell silent for it: the todo issue the pass deferred, or an event's after the listing", unread: true, silent: true, kept: true},
 		{name: "an issue moved to todo after the listing finds GitHub failing", unread: true, failed: true, kept: true},
 		{name: "GitHub answers an issue of its own while the pass runs", unread: true, answeredNow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &workflowRuntime{repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-			if tc.recorded {
-				w.repositories.fill(ghrepo.MustParse("Stranger/Tools"))
-			}
 			if tc.unread {
 				w.unread = map[string]string{repo: "GitHub answered 502"}
 			}
@@ -986,7 +1105,7 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.answeredNow {
 				w.readAnswered(ghrepo.MustParse(repo))
 			}
-			answered, told, dropped := w.settleRecovery([]string{repo}, waits, map[string]bool{repo: tc.todo}, marks)
+			answered, told, dropped := w.settleRecovery([]string{repo}, waits, marks)
 			if got := slices.Contains(answered, repo); got != tc.answered || (len(told) != 0) != tc.answered {
 				t.Fatalf("the pass recovered %v and tells %v, want %s recovered: %v, with its release wait told exactly then", answered, told, repo, tc.answered)
 			}
@@ -997,9 +1116,6 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if taken != tc.gone {
 				t.Fatalf("the pass took %v out to tell, leaving %d waits on %s; want its release wait taken out with its marker: %v",
 					dropped, len(w.releaseWaits[repo]), repo, tc.gone)
-			}
-			if tc.gone && dropped[0].why != tc.why {
-				t.Fatalf("%s was let go for %d, want %d: its architects are told why", repo, dropped[0].why, tc.why)
 			}
 		})
 	}
@@ -1132,15 +1248,15 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 		workspaceHeld:   func(string, ghrepo.Repository) bool { return held }}
 
-	if repo, branch, err := w.launchRepository(ctx, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "release/v7.1" {
+	if repo, branch, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "release/v7.1" {
 		t.Fatalf("LEGION-9's launch works %s@%s, %v; want its resolved Acme/Widgets@release/v7.1", repo, branch, err)
 	}
-	if repo, _, err := w.launchRepository(ctx, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.detailReads("LEGION-9") != 1 {
-		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.detailReads("LEGION-9"))
+	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.rowReads("LEGION-9") != 1 {
+		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.rowReads("LEGION-9"))
 	}
 	held = false
-	if _, _, err := w.launchRepository(ctx, "LEGION-9"); err != nil || client.detailReads("LEGION-9") != 2 {
-		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.detailReads("LEGION-9"))
+	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.rowReads("LEGION-9") != 2 {
+		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.rowReads("LEGION-9"))
 	}
 
 	for _, tc := range []struct{ key, want string }{
@@ -1149,11 +1265,11 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 		{"LEGION-12", "prepare zeta/tools, the repository Dispatch resolves LEGION-12 to: the review App is not installed on zeta/tools"},
 		{"LEGION-13", "prepare zeta/gadgets, the repository Dispatch resolves LEGION-13 to: the implement App's installation on zeta/gadgets could not be read: GitHub answered 502"},
 	} {
-		if repo, _, err := w.launchRepository(ctx, tc.key); err == nil || err.Error() != tc.want {
+		if repo, _, err := launchedRepository(ctx, w, tc.key); err == nil || err.Error() != tc.want {
 			t.Fatalf("%s's launch works %s, %v; want it refused with %q", tc.key, repo, err, tc.want)
 		}
 	}
-	if repo, _, err := w.launchRepository(ctx, "LEGION-14"); err != nil || repo.String() != "Acme/Widgets" {
+	if repo, _, err := launchedRepository(ctx, w, "LEGION-14"); err != nil || repo.String() != "Acme/Widgets" {
 		t.Fatalf("LEGION-14's launch after the refusals works %s, %v; want Acme/Widgets: one launch's refusal stops nothing else", repo, err)
 	}
 }
@@ -1178,7 +1294,7 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 		workspaceHeld:   func(string, ghrepo.Repository) bool { return true }}
 	cached := func() []string { return repositoryNames(w.cacheRepositories()) }
 
-	if _, _, err := w.launchRepository(ctx, "LEGION-9"); err != nil || !slices.Equal(cached(), []string{"Acme/Widgets"}) {
+	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || !slices.Equal(cached(), []string{"Acme/Widgets"}) {
 		t.Fatalf("LEGION-9's first launch = %v with the cache set %v, want Acme/Widgets in it", err, cached())
 	}
 	if err := w.refreshLive(ctx); err != nil {
@@ -1187,11 +1303,11 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 	if got := cached(); len(got) != 0 {
 		t.Fatalf("the cache set after the read of the live records = %v, want none: no live record names Acme/Widgets", got)
 	}
-	repo, branch, err := w.launchRepository(ctx, "LEGION-9")
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-9")
 	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
 		t.Fatalf("LEGION-9's second launch works %s@%s, %v; want the kept Acme/Widgets@main", repo, branch, err)
 	}
-	if reads, asked := client.detailReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
+	if reads, asked := client.rowReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
 		t.Fatalf("Dispatch was read %d times and GitHub's installation %d times for LEGION-9, want once each: the second launch answers from what is kept", reads, asked)
 	}
 	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {
@@ -1211,12 +1327,8 @@ func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", installs: &installations{},
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
 	issues := map[claim.Token]string{}
 	for _, issue := range []string{"LEGION-2", "LEGION-9"} {
 		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)

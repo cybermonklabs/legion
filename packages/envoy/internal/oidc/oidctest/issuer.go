@@ -29,6 +29,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps
@@ -77,16 +79,21 @@ func NewES256Key(t TB, kid string) *Key {
 type Issuer struct {
 	server *httptest.Server
 	mux    *http.ServeMux
+	// clock is what the issuer reads each of its moments from (NewOn): the wall clock (New), or a
+	// test's fake. It is set before the server serves and never changes.
+	clock clock.Clock
 
 	mu                sync.Mutex
 	issuerClaim       string
 	discoveryStatus   int
 	discoveryDelay    time.Duration
+	discoveryHold     <-chan struct{}
 	discoveryRequests int
 	served            []jose.JSONWebKey
 	jwksRequests      int
 	keysStatus        int
 	keysDelay         time.Duration
+	keysHold          <-chan struct{}
 	omitCodeFlow      bool
 	omitRevocation    bool
 	// tokenAuthMethods is the discovery document's token_endpoint_auth_methods_supported, no such
@@ -95,11 +102,25 @@ type Issuer struct {
 	codeFlow         *codeFlow
 }
 
-// New starts an issuer on a random loopback port, serving no keys yet. The
-// server is closed at cleanup.
+// New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall
+// clock's. The server is closed at cleanup.
 func New(t TB) *Issuer {
 	t.Helper()
-	issuer := &Issuer{mux: http.NewServeMux()}
+	return NewOn(t, clock.Real())
+}
+
+// NewOn is New with every moment the issuer reads taken from c: when a device grant is issued, when
+// it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
+// token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
+// Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
+// (oidc.NewOn) reads no moment of the wall clock. The waits before
+// an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
+// DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
+// DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint
+// back passes that fake to DelayTokenOn.
+func NewOn(t TB, c clock.Clock) *Issuer {
+	t.Helper()
+	issuer := &Issuer{mux: http.NewServeMux(), clock: c}
 	mux := issuer.mux
 	mux.HandleFunc("/.well-known/openid-configuration", issuer.handleDiscovery)
 	mux.HandleFunc("/keys", issuer.handleKeys)
@@ -107,10 +128,15 @@ func New(t TB) *Issuer {
 	mux.HandleFunc("POST /device_authorization", issuer.handleDeviceAuthorization)
 	mux.HandleFunc("POST /token", issuer.handleToken)
 	mux.HandleFunc("POST /revoke", issuer.handleRevoke)
-	issuer.server = httptest.NewServer(mux)
-	t.Cleanup(issuer.server.Close)
-	issuer.issuerClaim = issuer.server.URL
+	// The handlers read issuer.server, issuerClaim and tokenAuthMethods on the server's goroutines,
+	// and a request from a process the test starts orders nothing in this one. So each is set
+	// before the server serves: built unstarted, the claim taken from its listener, then started
+	// (Start sets the server's URL to that address before it serves).
+	issuer.server = httptest.NewUnstartedServer(mux)
+	issuer.issuerClaim = "http://" + issuer.server.Listener.Addr().String()
 	issuer.tokenAuthMethods = slices.Clone(googleTokenAuthMethods)
+	issuer.server.Start()
+	t.Cleanup(issuer.server.Close)
 	return issuer
 }
 
@@ -199,6 +225,44 @@ func (i *Issuer) DelayKeys(d time.Duration) {
 	i.keysDelay = d
 }
 
+// HoldDiscovery makes the discovery document, from now on, wait until the test
+// calls release or the client hangs up: an issuer slow to answer whose answer
+// comes at the moment the test chooses, on a fake clock of its own, rather
+// than once a span of the machine's clock has passed (DelayDiscovery). release
+// lets every held answer go and every later one answer at once; the test's
+// end calls it too, so no held answer outlives the test, and a second call
+// does nothing. Each held read is counted as it arrives (DiscoveryRequests).
+func (i *Issuer) HoldDiscovery(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.discoveryHold = hold
+	return release
+}
+
+// HoldKeys is HoldDiscovery for the key-set endpoint: every read from now on
+// waits until the test calls release or the client hangs up, and is counted
+// as it arrives (JWKSFetches), so a test sees a read under way and lets it
+// land when it chooses.
+func (i *Issuer) HoldKeys(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.keysHold = hold
+	return release
+}
+
+// newHold is a channel an endpoint's answer waits on and release, which closes it once, also
+// when the test ends.
+func newHold(t TB) (<-chan struct{}, func()) {
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	return hold, release
+}
+
 // FailKeys makes the key-set endpoint answer with an HTTP status instead of
 // the set; a status of 0 makes it answer the set again. It is an issuer whose
 // JWKS cannot be read while its discovery document still reads, the outage a
@@ -220,7 +284,7 @@ func (i *Issuer) JWKSFetches() int {
 // Claims is a valid projected service-account token's claim set, for a test to
 // spoil one claim at a time.
 func (i *Issuer) Claims(subject, audience string) map[string]any {
-	now := time.Now()
+	now := i.clock.Now()
 	return map[string]any{
 		"iss": i.URL(),
 		"sub": subject,
@@ -263,9 +327,9 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
-	tokenAuthMethods := i.tokenAuthMethods
+	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) || !held(r, hold) {
 		return
 	}
 	if status != 0 {
@@ -293,27 +357,37 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(document)
 }
 
-// wait holds an answer back for delay, or until the client hangs up, and reports whether the
-// client is still there to answer.
-func wait(r *http.Request, delay time.Duration) bool {
-	if delay <= 0 {
+// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
+// delay passed without cancellation. With no delay, it does not read c.
+func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
+	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
+}
+
+// held holds an answer back until hold closes, or until the client hangs up, and reports whether
+// the client is still there to answer. A nil hold holds nothing.
+func held(r *http.Request, hold <-chan struct{}) bool {
+	if hold == nil {
 		return true
 	}
 	select {
-	case <-time.After(delay):
+	case <-hold:
 		return true
 	case <-r.Context().Done():
 		return false
 	}
 }
-func (i *Issuer) handleKeys(w http.ResponseWriter, _ *http.Request) {
+
+func (i *Issuer) handleKeys(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.jwksRequests++
 	set := jose.JSONWebKeySet{Keys: append([]jose.JSONWebKey(nil), i.served...)}
-	delay, status := i.keysDelay, i.keysStatus
+	delay, status, hold := i.keysDelay, i.keysStatus, i.keysHold
 	i.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+	}
+	if !held(r, hold) {
+		return
 	}
 	if status != 0 {
 		http.Error(w, "key set unavailable", status)

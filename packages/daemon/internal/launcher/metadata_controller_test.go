@@ -26,6 +26,7 @@ import (
 // launcher would serve (Config.servedMetadata) without listening: that one listens on
 // MetadataAddress, which no test holds.
 func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
+	// Not parallel: it unsets environment variables of the whole process (holdMetadataVariables).
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}

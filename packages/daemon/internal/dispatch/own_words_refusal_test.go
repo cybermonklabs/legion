@@ -29,7 +29,7 @@ func refusingDispatch(t *testing.T, status int, code, said string) *HTTPClient {
 		writeJSONStatus(t, w, status, map[string]string{"code": code, "error": said})
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, dispatchToken)
+	return New(server.URL, BearerTransport(dispatchToken, nil))
 }
 
 // offRouteRefusal is the refusal the daemon's client prints (dispatchError) for Dispatch's status
@@ -79,7 +79,7 @@ func requireWords(t *testing.T, got string, prints, redacted []string) {
 // daemon makes as its own session prints the word session where it quotes it, on each write
 // whose every kind is the writer's own (the claim's release, a message, a document upload, the
 // gated-steps, design-gates, role-holder, step, rating and plan writes): the daemon's actor.kind is
-// the constant session (daemonActor), which the public-name table declares public there. The same
+// the constant session (sessionActor), which the public-name table declares public there. The same
 // actor on the issue's PATCH, whose external links' kinds another writer sends back as Dispatch
 // answered them, and on the claim route's POST or a comment, routes the daemon's writes do not
 // take, is a credential, and the word stands redacted.
@@ -90,7 +90,7 @@ func TestTheDaemonsSessionPrintsInDispatchsRefusalOfItsOwnWrites(t *testing.T) {
 		call func(*HTTPClient) error
 	}{
 		{"the claim's release", func(client *HTTPClient) error { return client.ReleaseClaim(ctx, ownWordsKey) }},
-		{"a message", func(client *HTTPClient) error { return client.PostMessage(ctx, ownWordsKey, "posted words") }},
+		{"a message", func(client *HTTPClient) error { return client.PostMessage(ctx, ownWordsKey, "posted words", "") }},
 		{"a document upload", func(client *HTTPClient) error {
 			_, err := client.UploadArtifact(ctx, ownWordsKey, "notes-of-a-run", "a document's text")
 			return err
@@ -120,7 +120,7 @@ func TestTheDaemonsSessionPrintsInDispatchsRefusalOfItsOwnWrites(t *testing.T) {
 			requireWords(t, err.Error(), []string{"another session"}, nil)
 		})
 	}
-	actor := daemonActor(ownWordsKey)
+	actor := sessionActor(DaemonSession(ownWordsKey))
 	for _, c := range []struct {
 		name, method, path string
 		body               any
@@ -184,7 +184,7 @@ func TestTheRolesAndStepKindsPrintInDispatchsRefusalOfRoleHolderAndStepWrites(t 
 			requireWords(t, err.Error(), c.prints, c.redacted)
 		})
 	}
-	actor := daemonActor(ownWordsKey)
+	actor := sessionActor(DaemonSession(ownWordsKey))
 	for _, c := range []struct {
 		name, method, path, said string
 		body                     any

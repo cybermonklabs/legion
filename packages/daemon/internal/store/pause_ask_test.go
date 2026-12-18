@@ -29,6 +29,7 @@ func stopsAsked(stops []PauseStopClaim) []claim.Token {
 // asked again. The boot's pass reads the live claims the store holds itself. A pause that has
 // ended asks nothing.
 func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
@@ -85,6 +86,7 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 // claim already asked; and the resume deletes the row while it has not run. A stop row its builder
 // keys by neither the claim's issue nor the project is refused, and the pause with it.
 func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
@@ -174,6 +176,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 // nothing to stop, owes no launch; one ended taken over is followed by a row of its own when the
 // pause's own stop lands later.
 func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
@@ -246,23 +249,32 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 	}
 }
 
-// A pause's stop arms the backstop of its own claim's issue and role alone: a record that hands it
-// another role's backstop is refused, and its transaction writes nothing.
+// A pause's stop refuses a backstop for another role or claim and writes nothing.
 func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
 	pause, stops := pauseLegion(t, st, pausedAt)
 	implementer := stops[0]
 
-	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-			HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: claim.RoleTester,
-				DueAt: pausedAt.Add(time.Hour)}})
-		return err
-	})
-	if err == nil {
-		t.Fatal("a stop of the implementer armed the tester's backstop, want it refused")
+	for _, tc := range []struct {
+		name  string
+		role  claim.Role
+		token claim.Token
+	}{
+		{"another role", claim.RoleTester, implementer.Claim},
+		{"another claim of the same role", implementer.Role, "legion-legion-legion-208-implementer-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
+					HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: tc.token, Role: tc.role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
+				return err
+			})
+			wantRefusedRow(t, err, supervise.RulePauseStop)
+		})
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,
 		string(implementer.Claim)); got != 0 {

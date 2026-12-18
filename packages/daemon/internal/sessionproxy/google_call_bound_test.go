@@ -96,7 +96,7 @@ func requireTheBoundEndsTheHeldCall(t *testing.T, signer Signer, google googleEn
 	t.Helper()
 	const noPrivateIP = `instance does not have IP of type "PRIVATE"`
 	google.callTimeout = testCallTimeout
-	opts, err := connectorOptions(context.Background(), signer, google)
+	opts, err := connectorOptions(context.Background(), signer, google, nil)
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}

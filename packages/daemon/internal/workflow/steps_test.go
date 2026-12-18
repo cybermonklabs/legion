@@ -15,6 +15,7 @@ import (
 // runs no step (admitted, held, done, awaiting a person) has none. A run with no plan rows reads
 // its step as every run does (placeOnWalk), on the walk of today's steps (todaysWalk).
 func TestStepOfIsTodaysSequence(t *testing.T) {
+	t.Parallel()
 	type step struct {
 		place record.StepPlace
 		role  stepRole
@@ -32,7 +33,7 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	today := todaysWalk()
 	steps := 0
 	for _, p := range phase.Order {
-		place, role, typ, ok := placeOnWalk(today, p)
+		s, ok := placeOnWalk(today, standingIn(p))
 		w, stepPhase := want[p]
 		if ok != stepPhase {
 			t.Fatalf("the step of %s on today's walk: ok = %v, want %v", p, ok, stepPhase)
@@ -41,17 +42,17 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 			continue
 		}
 		steps++
-		if got := (step{place, role, typ}); got != w {
+		if got := (step{s.place, s.role, s.typ}); got != w {
 			t.Errorf("the step of %s on today's walk = %+v, want %+v", p, got, w)
 		}
 		// The settle names the phase of a run the store holds open by its place on the run's walk
 		// (phaseAt): a run with no plan rows walks today's line.
-		if back, found := phaseAt(today, place); !found || back != p {
-			t.Errorf("phaseAt(%+v) = %s, %v, want %s, the phase whose step runs there", place, back, found, p)
+		if back, found := phaseAt(today, s.place); !found || back != p {
+			t.Errorf("phaseAt(%+v) = %s, %v, want %s, the phase whose step runs there", s.place, back, found, p)
 		}
 	}
 	for _, p := range []phase.Phase{phase.Admitted, phase.Held, phase.Done, phase.AwaitingPerson} {
-		if _, _, _, ok := placeOnWalk(today, p); ok {
+		if _, ok := placeOnWalk(today, standingIn(p)); ok {
 			t.Errorf("%s is a step of today's walk; that phase runs none", p)
 		}
 	}
@@ -63,6 +64,7 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 // A move back that a role or a report asked for ends the step failed and names the step the work
 // returned to; every other move ends it passed and returns nowhere.
 func TestEndOfReadsTheTrigger(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		trigger TriggerKind
 		result  StepResult
@@ -93,8 +95,9 @@ func TestEndOfReadsTheTrigger(t *testing.T) {
 // held, so transition returns before it names an end, and the moves out of a hold clear it first
 // (retryPhase, closeMerged).
 func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
+	t.Parallel()
 	review := record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "6f1d2c3b-review"}
-	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, phase.Implementing, review)
+	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, standingIn(phase.Implementing), review)
 	if end.Result != ResultFailed || end.ReturnedTo == nil || *end.ReturnedTo != 2 || end.Report != review.HandoffRecord {
 		t.Errorf("the end of the review = %+v (returned to %v), want failed, returned to place 2, naming report %s",
 			end, end.ReturnedTo, review.HandoffRecord)
@@ -105,6 +108,7 @@ func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
 // other: the issue, its run, the task, the kind, the place and the count of starts of that place.
 // The start and the end of one run compute it apart, so it depends on nothing else.
 func TestAStepIDIsStableAndDistinct(t *testing.T) {
+	t.Parallel()
 	first := StepID("LEG-1", 1, record.StepPlace{Task: "default", Kind: "step", Place: 2}, 1)
 	if again := StepID("LEG-1", 1, record.StepPlace{Task: "default", Kind: "step", Place: 2}, 1); again != first {
 		t.Fatalf("StepID twice = %s then %s; one run of one step has one id", first, again)

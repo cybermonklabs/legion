@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // included is a GraphQL response as `gh api --include` prints it: the status line, the headers,
@@ -34,6 +35,7 @@ func included(status string, remaining int, body string, extra ...string) string
 // the shared check's fresh read of another remote counts as held, so none of these is read as an
 // answer.
 func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
+	t.Parallel()
 	const (
 		ok         = "HTTP/2.0 200 OK"
 		notFound   = `{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '` + theRepo + `'."}`
@@ -147,6 +149,7 @@ func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 // anything else refuses the call, naming the spent core limit, its reset and what GraphQL said,
 // and runs no git.
 func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	for _, tc := range []struct {
@@ -185,6 +188,7 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 			var sources []VisibilitySource
 			visibility, err := New(Options{
 				Clock:        &visibilityTestClock{now: now},
+				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
@@ -243,6 +247,7 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 // output past reading: the REST read and the GraphQL read each run with NO_COLOR=1 and
 // CLICOLOR_FORCE=0, and the call still answers.
 func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	bin, records := t.TempDir(), t.TempDir()
 	rest, reads, graphql := filepath.Join(records, "rest"), filepath.Join(records, "reads"), filepath.Join(records, "graphql")
@@ -250,8 +255,9 @@ func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 		`printf 'nocolor=%s\tclicolor=%s\n' "${NO_COLOR-unset}" "${CLICOLOR_FORCE-unset}" >> `+shQuote(rest)+"\n"+spentRateLimit(now.Add(30*time.Minute), reads),
 		graphQLAnswers(graphql, "PUBLIC")))
 	visibility, err := New(Options{
-		Clock: &visibilityTestClock{now: now},
-		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "CLICOLOR_FORCE=1"),
+		Clock:     &visibilityTestClock{now: now},
+		RoleState: t.TempDir(),
+		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "CLICOLOR_FORCE=1"),
 	}).Visibility(bound(t), theRepo)
 	if err != nil || visibility != Public {
 		t.Fatalf("read %q, %v; want public", visibility, err)
@@ -278,6 +284,7 @@ func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 // included, although GitHub's documentation asks a caller to wait for it before its next API
 // request.
 func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	far := fmt.Sprintf("'X-Ratelimit-Remaining: 21' 'X-Ratelimit-Reset: %d' ", now.Add(30*time.Minute).Unix())
 	spent := func(reset time.Time) string {
@@ -364,8 +371,9 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 				ctx = boundPastAWait(t)
 			}
 			visibility, err := New(Options{
-				Clock: clock,
-				Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+				Clock:     clock,
+				RoleState: t.TempDir(),
+				Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 			}).Visibility(ctx, theRepo)
 			if tc.want != "" && (err != nil || visibility != tc.want) {
 				t.Errorf("read %q, %v; want %s", visibility, err, tc.want)
@@ -391,18 +399,23 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 
 // A wait for a near reset that the caller's bound would cut short is not made: the guard reads the
 // visibility through GraphQL at once, as it does for a caller whose bound is shorter than the wait
-// and the reads after it.
+// and the reads after it. The caller's bound is a second short of the wait and lsRemoteBound, the
+// least room the guard would need to wait (waitFits), and never past what is left of the test
+// binary's deadline (testwait.Remaining): the claim holds for any bound under that sum, and the
+// stand-in gh has the rest of it, minutes, to start on a loaded machine.
 func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(time.Minute)
 	bin, graphql := t.TempDir(), filepath.Join(t.TempDir(), "graphql")
 	writeProgram(t, bin, "gh", graphQLAnswers(graphql, "PRIVATE"))
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), min(reset.Sub(clock.Now())+lsRemoteBound-time.Second, testwait.Remaining(t)))
 	t.Cleanup(cancel)
 	var reads int
 	visibility, err := New(Options{
-		Clock: clock,
-		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock:     clock,
+		RoleState: t.TempDir(),
+		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			reads++
 			return "", &rateLimitError{reset: reset}
@@ -427,6 +440,7 @@ func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 // is the installation's core limit, with its reset. The secondary limit's words in gh's own line,
 // a 404 naming it, and a 403 that says none of these are no limit.
 func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
+	t.Parallel()
 	reset := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	response := func(status string, headers []string, body, ghLine string) string {
 		return strings.Join(append([]string{status, "Content-Type: application/json; charset=utf-8"}, headers...), "\r\n") +
@@ -500,6 +514,7 @@ func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
 // http.proactiveAuth emptied after the package's pins and before ls-remote, and with
 // GIT_TERMINAL_PROMPT=0.
 func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	scanned := func(source VisibilitySource) func(*testing.T, error, []VisibilitySource) {
@@ -589,8 +604,9 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 			guard := New(Options{
 				Check:        leakguardtest.Write(t, t.TempDir(), passes),
 				Clock:        clock,
+				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir())),
 			})
 			// A ref the push deletes, named for a host the rules refuse: its name is the push's one
 			// record, so a scan refuses the push and no scan passes it, and no git reads a commit.
@@ -598,7 +614,7 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 				Dir:     t.TempDir(),
 				Remote:  "origin",
 				URL:     theURL,
-				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + theHost, RemoteSHA: noSHA}},
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + leakguardtest.RulesHost, RemoteSHA: noSHA}},
 			})
 			tc.check(t, err, sources)
 			if got := countLines(t, reads); got != 1 {
@@ -638,6 +654,7 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 // its reset and gh's stop, and does not go on to ls-remote: no bound is left for it. The bound
 // ends only once the stand-in gh has started, so it is a running gh the bound stops.
 func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(30 * time.Minute)
 	bin, records := t.TempDir(), t.TempDir()
@@ -652,8 +669,9 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 		close(ctx.done)
 	})
 	guard := New(Options{
-		Clock: clock,
-		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock:     clock,
+		RoleState: t.TempDir(),
+		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			return "", &rateLimitError{reset: reset}
 		},
@@ -671,8 +689,8 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > 2 {
-		t.Errorf("gh was stopped by a bound of %d s, want the caller's deadline of 2 s", got)
+	if got := stopBound(t, err); got > 2*time.Second {
+		t.Errorf("gh was stopped by a bound of %s, want the caller's deadline of 2 s", spoken(got))
 	}
 	if calls := readCalls(t, record); len(calls) != 0 {
 		t.Errorf("git ran %d times, want none: the caller's bound is spent", len(calls))
@@ -680,10 +698,12 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 }
 
 // An answer read without REST is kept by the rules a gh answer is (Guard.keepVisibility): public
-// for the pod's life, so the next call reads neither gh nor git, and private and internal not at
-// all, so the next call reads them again. That holds for GraphQL's answers and for ls-remote's
-// public. Each call builds a guard of its own, as every call site does.
+// for the pod's life in $XDG_STATE_HOME and private or internal for PrivateVisibilityBound in the
+// role's own state volume, so a second call inside the bound reads neither gh nor git. That holds
+// for GraphQL's answers and for ls-remote's public. Each call builds a guard of its own, as every
+// call site does.
 func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
 	answers := func(visibility string) func(string) string {
@@ -710,15 +730,15 @@ func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 			name:    "GraphQL's private",
 			graphql: answers("PRIVATE"),
 			want:    Private,
-			reads:   2,
-			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromGraphQL},
+			reads:   1,
+			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromCache},
 		},
 		{
 			name:    "GraphQL's internal",
 			graphql: answers("INTERNAL"),
 			want:    Internal,
-			reads:   2,
-			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromGraphQL},
+			reads:   1,
+			sources: []VisibilitySource{VisibilityFromGraphQL, VisibilityFromCache},
 		},
 		{
 			name:    "ls-remote's public",
@@ -730,7 +750,7 @@ func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, state, records := t.TempDir(), t.TempDir(), t.TempDir()
+			bin, state, roleState, records := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 			reads, graphql, record := filepath.Join(records, "reads"), filepath.Join(records, "graphql"), filepath.Join(records, "git")
 			writeProgram(t, bin, "gh", ghStandIn(spentRateLimit(reset, reads), tc.graphql(graphql)))
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
@@ -738,6 +758,7 @@ func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 			for range 2 {
 				visibility, err := New(Options{
 					Clock:        &visibilityTestClock{now: now},
+					RoleState:    roleState,
 					OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 					Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+state),
 				}).Visibility(bound(t), theRepo)

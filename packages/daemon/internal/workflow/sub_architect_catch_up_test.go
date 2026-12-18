@@ -17,8 +17,9 @@ import (
 )
 
 // seedSubArchitectTree records a live tree with root LEGION-1, its child LEGION-2 at generation
-// 2, LEGION-2's own child LEGION-3, and LEGION-2's sibling LEGION-4, each in the workflow. edit
-// changes LEGION-2's record and root the root's before they are written.
+// 2, the child's own child, and the child's sibling, each in the workflow and each
+// standing at its phase (seedAt). edit changes the child's record and root the root's before they
+// are written.
 func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*record.Issue)) {
 	t.Helper()
 	issue := func(key, parent string, at phase.Phase, generation uint64, status, rank string) record.Issue {
@@ -41,7 +42,7 @@ func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*rec
 		issue("LEGION-3", "LEGION-2", phase.Admitted, 2, "todo", "W"),
 		issue("LEGION-4", "LEGION-1", phase.Implementing, 1, "in_progress", "X"),
 	} {
-		seedIssue(t, pool, recorded)
+		seedAt(t, pool, recorded, recorded.Phase)
 	}
 }
 
@@ -83,6 +84,7 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 // so the agent is given one, the current one. A child that is out of the workflow or done, and a
 // child of a lingering tree, is told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
+	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
 	t.Run("a live child", func(t *testing.T) {
 		ctx := context.Background()
@@ -168,6 +170,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 // does name a child directly under it whose architect has failed, retired or been suspended, or
 // never started, since that child's acceptance then walks up to the root's.
 func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
+	t.Parallel()
 	const root = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"
 	const child = "the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
 	awaiting := func(base, keys string) string {

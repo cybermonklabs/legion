@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -28,7 +30,7 @@ const (
 	renameTableLine   = "rename pass: wrote each configured rename's new name over its old one on the stored rows of a table"
 	renameLeftLine    = "rename pass: left a configured rename's stored names as they are, since GitHub does not show its transfer yet; a later boot or pod end writes them once it does"
 	renameKeptLine    = "rename pass: kept an issue's stored repository names as they are, since its workspace may still be under the old name"
-	renameDeletedLine = "rename pass: deleted an issue's pull request row, since another issue's row holds its branch under the new name"
+	renameDeletedLine = "rename pass: deleted an issue's pull request row, since another issue's row holds the same pull request, its repository and number, under the new name"
 	renameFailedLine  = "rename pass: the write of an issue's stored repository names failed; the next boot or pod end writes them again"
 	renameUnreadLine  = "rename pass: the stored rows that name a rename's old name could not be read; the next boot or pod end reads them again"
 )
@@ -72,7 +74,7 @@ type renamePass struct {
 	// the case it is handed).
 	keep renameKeep
 	// written is the hook each write that wrote or deleted a row registers on its commit
-	// (store.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
+	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
 	written func()
@@ -133,9 +135,10 @@ func bootKeep(rt runtime.Runtime, stateDir string) renameKeep {
 // moment, so the pass of a close under keep_volume may leave the write to the next boot, which
 // errs toward keeping.
 //
-// The rule does not ask whether the runtime holds the Sandbox (IssueSandbox): the informer's store
-// can still hold a Sandbox that the teardown has just deleted, and a keep on that Sandbox would
-// hold the write of an ordinary release, with keep_volume off, until the next boot.
+// The rule does not ask whether the runtime holds the Sandbox (IssueSandbox). That answers a
+// Sandbox this runtime's own delete took absent at once, but the informer's store can still hold a
+// Sandbox that another hand deleted outright, which it answers present until the watch delivers
+// the deletion, and a keep on that Sandbox would hold the write until the next boot.
 // IssueKeepsVolume reads the same stored Sandbox, but it is true only for one that owns a kept
 // volume, so such a deleted Sandbox keeps nothing. Under tmux, whose tree cleanup does nothing and
 // which suspends no issue, P2's workspace-directory rule decides (workspaceKeep).
@@ -290,7 +293,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 // candidates is each issue of the project, or of keys, whose rows name from
 // (record.RenameCandidates), read in a read-only transaction of its own bounded by bootTimeout.
 func (p renamePass) candidates(ctx context.Context, from string, keys []string) ([]record.RenameCandidate, error) {
-	read, cancel := context.WithTimeout(ctx, bootTimeout)
+	read, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var candidates []record.RenameCandidate
 	err := store.TransactWith(read, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -302,10 +305,10 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 }
 
 // write writes to over from on issue's rows (record.RenameIssueRepository) in one transaction
-// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of a
+// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
 // pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
-	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
+	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var written record.RenameWrite
 	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
@@ -313,7 +316,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err
 		}
-		wrote := written.Deleted != nil
+		wrote := len(written.Deleted) > 0
 		for _, rows := range written.Rows {
 			wrote = wrote || rows > 0
 		}
@@ -321,8 +324,8 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 			return nil
 		}
 		deleted := written.Deleted
-		store.OnCommit(ctx, func() {
-			if deleted != nil {
+		pg.OnCommit(ctx, func() {
+			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)
 			}
@@ -333,19 +336,26 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 	return written, err
 }
 
-// renamePass is the rename pass over the project's stored records under keep, for the pairs the
-// deployment configures (repositories.renames), each written once GitHub shows its transfer
-// (renameTransfer).
-func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
-	var renames ghrepo.Renames
-	if w.repositories != nil {
-		renames = w.repositories.renames
+// renames is the deployment's repository equivalence (repositories.renames, which is
+// cfg.RepositoryRenames), the zero value, which configures none, for a runtime that holds no
+// repository state, as a test that builds a runtime by hand leaves it: the rename pass's pairs
+// (renamePass), and the renames the reads of the record outside the engine take
+// (workflow.ArchitectStartOf, at the narrowing of a held task, rootTask).
+func (w *workflowRuntime) renames() ghrepo.Renames {
+	if w.repositories == nil {
+		return ghrepo.Renames{}
 	}
+	return w.repositories.renames
+}
+
+// renamePass is the rename pass over the project's stored records under keep, for the pairs the
+// deployment configures (renames), each written once GitHub shows its transfer (renameTransfer).
+func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
 	log := w.log
 	if log == nil {
 		log = slog.Default()
 	}
-	return renamePass{pool: w.pool, project: w.dispatchProject, renames: renames, transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
+	return renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
 }
 
 // renameTransfer is whether GitHub shows that pair's transfer has happened, the rename pass's
@@ -397,7 +407,7 @@ func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename
 	}
 	spelled := to.recorded.Name
 	if !strings.EqualFold(spelled.String(), pair.To.String()) {
-		read, why, _ := w.readName(ctx, pair.To)
+		read, why, _ := w.readName(ctx, pair.To, false)
 		switch {
 		case why != "":
 			return ghrepo.Repository{}, why

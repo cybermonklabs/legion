@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -8,6 +8,7 @@ import {
 import {
   a4,
   answers,
+  controlFailure,
   driverTest,
   failed,
   fullPlan,
@@ -44,8 +45,9 @@ import {
 
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
-const note = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("note");
-const fail = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("fail");
+const lib = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"));
+const note = lib("note");
+const fail = lib("fail");
 const helperGuard = nameMissingHelpers(script);
 const dir = temporaryDirectory("approved-version-news-verdicts-test");
 const scratch = temporaryDirectories("approved-version-news-verdicts-jj");
@@ -111,7 +113,7 @@ const setup = (checks = 5) => [
     .map((check) => `   assert ${a2}: ${check}`),
 ];
 // The one-approval check's own failure on a daemon from before the change, as awaitQueued writes it.
-const ownFailure = `FAIL ${a2}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn; last seen: its claim holds no task`;
+const ownFailure = controlFailure(a2);
 const goFailure = [
   `    approved_version_news_part_one_steps_live_test.go:147: ${a2}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn`,
   `--- FAIL: ${driverTest} (191.40s)`,
@@ -310,9 +312,6 @@ describe("part two's count of each arm", () => {
       );
     });
 
-    // A pick of the retired base arm alone, the command that repeats the measurement: the arm is
-    // counted against the pick's own count of runs, no head run is owed, and a base FAIL still
-    // bites.
     test(`counts a pick of the base arm of ${word} alone against its own count of runs`, () => {
       const outcomes = [passed, failed, failed, setupFailed, passed];
       const runs = [...outcomes, failed, failed, passed, failed, failed];
@@ -454,7 +453,6 @@ describe("part two's deadline", () => {
   }
 });
 
-/** A scratch directory holding a jj that prints SAID for `jj --version`. */
 function fakeJJ(said: string) {
   const bin = scratch();
   writeFileSync(join(bin, "jj"), `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(said)}\n`);
@@ -462,9 +460,9 @@ function fakeJJ(said: string) {
   return bin;
 }
 
-/** check_jj with PATH holding a jj that prints SAID for `jj --version`, or no jj at all for null,
- * and LEGION_JJ_PATH naming a jj that prints OVERRIDE where it is given: its exit status and what
- * it printed on stderr. */
+/** The lib's check_jj, which the script's arguments check calls, with PATH holding a jj that prints
+ * SAID for `jj --version`, or no jj at all for null, and LEGION_JJ_PATH naming a jj that prints
+ * OVERRIDE where it is given: its exit status and what it printed on stderr. */
 function checkJJ(said: string | null, override?: string) {
   const bin = said === null ? scratch() : fakeJJ(said);
   const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin` };
@@ -479,7 +477,7 @@ function checkJJ(said: string | null, override?: string) {
 ${helperGuard}
 check=arguments
 ${fail}
-${fn("check_jj")}
+${lib("check_jj")}
 check_jj`,
     ],
     { env }
@@ -530,6 +528,294 @@ describe("the arguments check's jj", () => {
   });
 });
 
+const keyScratch = temporaryDirectories("approved-version-news-verdicts-key");
+
+/** The lib's key_leaks, which the script's key-leak check calls, over a key file holding KEY, or
+ * no key file for null, and an evidence directory whose daemon.log holds EVIDENCE: its exit status
+ * and what it printed. */
+function keyLeaks(key: string | null, evidence: string) {
+  const run = keyScratch();
+  const keyFile = join(run, "key");
+  if (key !== null) writeFileSync(keyFile, `${key}\n`);
+  mkdirSync(join(run, "evidence"));
+  writeFileSync(join(run, "evidence", "daemon.log"), evidence);
+  const result = Bun.spawnSync([
+    Bun.which("bash") ?? "bash",
+    "-c",
+    `set -euo pipefail
+${helperGuard}
+${lib("key_leaks")}
+key_leaks "$1" "$2"`,
+    "key-leaks",
+    keyFile,
+    join(run, "evidence"),
+  ]);
+  const out = result.stdout.toString();
+  expectNoMissingHelpers(out, result.stderr.toString());
+  return { code: result.exitCode, out: out.trim() };
+}
+
+// The key-leak check counts a key file's key in the evidence directory: a key that is no JWT by
+// its first 8 characters, and a JWT by its header, since every JWT whose header names its
+// algorithm first opens with the same 8 characters, which would count any token the evidence
+// holds. A key file it cannot read, or one that holds nothing, fails it with no count.
+describe("the key-leak check's count", () => {
+  const jwt = (kid: string) =>
+    [{ alg: "RS256", kid, typ: "JWT" }, { aud: "model-gateway.example.com" }]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .concat("fixtureSignature")
+      .join(".");
+  const key = jwt("model-gateway-signing-key");
+  const other = jwt("another-signing-key");
+
+  test("counts a key that is no JWT by its first 8 characters", () => {
+    expect(
+      keyLeaks("Kq81mvXz-a-model-key", "Kq81mvXz once\nand Kq81mvXz-a-model-key again\n")
+    ).toEqual({
+      code: 0,
+      out: "2",
+    });
+  });
+
+  test("counts a key that is a JWT by its header, not by the 8 characters every such JWT opens with", () => {
+    expect(other.slice(0, 8)).toBe(key.slice(0, 8));
+    expect(keyLeaks(key, `a token of another key: ${other}\n`)).toEqual({ code: 0, out: "0" });
+    expect(keyLeaks(key, `its header: ${key.split(".")[0]}\nthe key: ${key}\n`)).toEqual({
+      code: 0,
+      out: "2",
+    });
+  });
+
+  test.each([
+    ["cannot be read", null],
+    ["holds nothing", ""],
+  ])("fails with no count where the key file %s", (_, held) => {
+    expect(keyLeaks(held, `${key}\n`)).toEqual({ code: 1, out: "" });
+  });
+});
+
+const transactSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_transact_live_test.go";
+const taskSeam = "packages/daemon/internal/daemon/approved_version_news_control_task_live_test.go";
+const contractSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_contract_live_test.go";
+const seedSeam = "packages/daemon/internal/daemon/approved_version_news_control_seed_live_test.go";
+const lineRoleSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_line_role_live_test.go";
+const daemonSeams = [
+  [transactSeam, "seedTransact"],
+  [taskSeam, "recordTaskAt"],
+  [contractSeam, "versionNewsPluginContract"],
+  [seedSeam, "seedIssueAt"],
+  [lineRoleSeam, "seedLineRole"],
+];
+// The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
+// control_compat copies.
+const checkout = join(import.meta.dir, "../../..");
+// Part one's three driver files, which the control copies from the checkout into the base tree,
+// each at the path the script names it by.
+const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map((name) =>
+  assignment(name).slice(`${name}=`.length)
+);
+// The head's definition of each seam of another package that control_compat reads the base tree
+// for, by its path in the tree: phase.Verifying, workflow.Engine's PromotedScope, OpenFact and
+// StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating. A tree that
+// holds them all needs no adaptation of the copied part-one files.
+const headSeams: Record<string, string> = {
+  "packages/daemon/internal/phase/phase.go":
+    'package phase\n\nconst (\n\tVerifying Phase = "verifying"\n)\n',
+  "packages/daemon/internal/workflow/engine.go":
+    "package workflow\n\nfunc (e *Engine) PromotedScope() {}\n\nfunc (e *Engine) OpenFact() {}\n\nfunc (e *Engine) StartArchitect() {}\n",
+  "packages/daemon/internal/daemon/shim_test.go": "package daemon\n\nfunc (s *shim) serve() {}\n",
+  "packages/daemon/internal/api/handoff.go":
+    "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
+};
+
+/** Writes FILES, each a path under TREE and its text, into TREE. */
+function writeTree(tree: string, files: Record<string, string>) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(tree, dirname(path)), { recursive: true });
+    writeFileSync(join(tree, path), text);
+  }
+}
+
+/** Runs control_compat, with control_adapt beside it, over the scratch base tree TREE, and answers
+ * the tree, the run's output and its exit. */
+function runControlCompat(tree: string) {
+  const result = Bun.spawnSync([
+    Bun.which("bash") ?? "bash",
+    "-c",
+    `set -euo pipefail
+${helperGuard}
+check=base-tree root=${JSON.stringify(checkout)}
+${assignment("driver_file")}
+${assignment("steps_file")}
+${assignment("seed_file")}
+${note}
+${fail}
+${fn("control_compat")}
+${fn("control_adapt")}
+control_compat ${JSON.stringify(tree)}`,
+  ]);
+  const out = result.stdout.toString();
+  const err = result.stderr.toString();
+  expectNoMissingHelpers(out, err);
+  return { tree, out, err, code: result.exitCode };
+}
+
+/** Runs control_compat over a scratch base tree that holds the head's seams of other packages
+ * (headSeams), the checkout's part-one files and five Go files of package daemon. DEFINED says,
+ * for each seam of daemonSeams in its order, whether those files define it. Answers the tree, its
+ * original daemon files, the run's output and its exit. */
+function controlCompat(...defined: boolean[]) {
+  const tree = scratch();
+  writeTree(tree, headSeams);
+  const files = [
+    "store_test.go",
+    "seed_test.go",
+    "claims_test.go",
+    "seed_at_test.go",
+    "roles_test.go",
+  ];
+  const originals = Object.fromEntries(
+    daemonSeams.map(([, name], place) => [
+      `packages/daemon/internal/daemon/${files[place]}`,
+      `package daemon\n\nfunc ${defined[place] ? name : `not${place}`}() {}\n`,
+    ])
+  );
+  writeTree(tree, originals);
+  writeTree(
+    tree,
+    Object.fromEntries(
+      partOneDriverFiles.map((path) => [path, readFileSync(join(checkout, path), "utf8")])
+    )
+  );
+  return { ...runControlCompat(tree), originals };
+}
+
+// Part one's control builds this checkout's part-one driver in a scratch copy of the base. Its
+// seed calls seedTransact, recordTaskAt, seedIssueAt and seedLineRole; its claims register their
+// contract through versionNewsPluginContract. The control writes each seam an older base lacks as
+// an e2e test file of package daemon, without changing a seam the base already defines.
+describe("the control's seam files", () => {
+  test("are written where the base defines no seam", () => {
+    const run = controlCompat(...daemonSeams.map(() => false));
+    expect(run.code).toBe(0);
+    expect(run.err).toBe("");
+    for (const [path, name] of daemonSeams) {
+      const written = readFileSync(join(run.tree, path), "utf8");
+      expect(written.startsWith("//go:build e2e\n")).toBe(true);
+      expect(written).toContain("\npackage daemon\n");
+      expect(written).toMatch(new RegExp(`^func ${name}\\(`, "m"));
+    }
+  });
+
+  test("are not written where the base defines every seam", () => {
+    const run = controlCompat(...daemonSeams.map(() => true));
+    expect(run.code).toBe(0);
+    expect(run.err).toBe("");
+    for (const [path] of daemonSeams) expect(existsSync(join(run.tree, path))).toBe(false);
+    for (const [path, original] of Object.entries(run.originals)) {
+      expect(readFileSync(join(run.tree, path), "utf8")).toBe(original);
+    }
+  });
+
+  test("are written for the one seam the base lacks", () => {
+    for (const lacking of daemonSeams.keys()) {
+      const run = controlCompat(...daemonSeams.map((_, place) => place !== lacking));
+      expect(run.code).toBe(0);
+      expect(run.err).toBe("");
+      for (const [place, [seam]] of daemonSeams.entries()) {
+        expect(existsSync(join(run.tree, seam))).toBe(place === lacking);
+      }
+      for (const [path, original] of Object.entries(run.originals)) {
+        expect(readFileSync(join(run.tree, path), "utf8")).toBe(original);
+      }
+    }
+  });
+});
+
+/** Runs control_compat over a scratch base tree that defines every seam of package daemon
+ * (daemonSeams) and none of the head's seams of other packages, and that holds part one's driver
+ * files as COPIED gives each by its path. DEFINED overrides the base's files to isolate an
+ * adaptation family. Answers the tree, the run's output and its exit. */
+function controlAdapt(copied: (path: string) => string, defined: Record<string, string> = {}) {
+  const tree = scratch();
+  writeTree(tree, {
+    "packages/daemon/internal/daemon/seams_test.go": `package daemon\n\n${daemonSeams
+      .map(([, name]) => `func ${name}() {}\n`)
+      .join("")}`,
+    ...defined,
+  });
+  writeTree(tree, Object.fromEntries(partOneDriverFiles.map((path) => [path, copied(path)])));
+  return runControlCompat(tree);
+}
+
+// The copied part-one files call seams of other packages, and of the base's own test shim, that
+// an older base lacks and no file of package daemon can add to. Where the base tree lacks one, the
+// control writes a function of its own for it, from its .go.txt file under scripts/e2e/lib, and
+// points every call of the copied files at that function (control_adapt), naming each in its
+// transcript. A call the copied files no longer make fails the run, naming it, since the head then
+// calls that seam in a way the control does not adapt.
+describe("the control's adaptations", () => {
+  const withoutVerifying = {
+    ...headSeams,
+    "packages/daemon/internal/phase/phase.go": "package phase\n",
+  };
+
+  test("point the checkout's part-one files at the control's own functions where the base lacks each seam", () => {
+    const run = controlAdapt((path) => readFileSync(join(checkout, path), "utf8"));
+    expect(run.code).toBe(0);
+    expect(run.err).toBe("");
+    for (const seam of ["verifying", "promoted", "fact", "architect", "serve"]) {
+      const written = join(
+        run.tree,
+        `packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go`
+      );
+      const source = readFileSync(written, "utf8");
+      expect(source.startsWith("//go:build e2e\n")).toBe(true);
+      expect(source).toContain("\npackage daemon\n");
+    }
+    const adapted = partOneDriverFiles
+      .map((path) => readFileSync(join(run.tree, path), "utf8"))
+      .join("\n");
+    expect(adapted).not.toMatch(
+      /phase\.Verifying\b|engine\.(PromotedScope|StartPromotedWorker|OpenFact|SettleFact|StartArchitect)\(|c\.sh\.serve\(|c\.sh\.serving\.|PlanRating: /
+    );
+    for (const call of [
+      "versionNewsVerifying",
+      "versionNewsPromotedScope(engine, ",
+      "versionNewsStartPromotedWorker(engine, ",
+      "versionNewsOpenFact(engine, ",
+      "versionNewsSettleFact(engine, ",
+      "versionNewsStartArchitect(engine, ",
+      "versionNewsServe(c.sh, ",
+      "versionNewsServing(c.sh).",
+    ]) {
+      expect(adapted).toContain(call);
+    }
+  });
+
+  test("leave the copied files as they are where the base holds every seam", () => {
+    const run = controlCompat(...daemonSeams.map(() => true));
+    expect(run.code).toBe(0);
+    expect(run.err).toBe("");
+    const copied = partOneDriverFiles.map((path) => readFileSync(join(run.tree, path), "utf8"));
+    expect(copied.join("\n")).toMatch(/phase\.Verifying\b/);
+    for (const [place, path] of partOneDriverFiles.entries()) {
+      expect(copied[place]).toBe(readFileSync(join(checkout, path), "utf8"));
+    }
+  });
+
+  test("fail the run, naming the call, where the copied files make none the control adapts", () => {
+    // Only phase.Verifying is absent, so the refusal names that call regardless of adapter order.
+    const run = controlAdapt(() => "package daemon\n", withoutVerifying);
+    expect(run.code).toBe(1);
+    expect(run.err).toMatch(/^FAIL base-tree:/);
+    expect(run.err).toContain("phase\\.Verifying\\b");
+  });
+});
+
 /** Runs BODY in a bash whose EXIT trap is the script's finish, with the real lib/run-verdict.sh,
  * over the state finish reads as a run of part one alone leaves it standing in its `driver` check
  * with 3 of its 52 checks counted; VERDICT is the control's, "" for none. BODY calls run_end where
@@ -543,7 +829,7 @@ function finishRun(body: string, verdict = "") {
 ${helperGuard}
 . ${JSON.stringify(join(import.meta.dir, "run-verdict.sh"))}
 ${fn("finish")}
-parts=one base_tree='' prompts_tree='' plan_tree='' counted=3 expected=52 part_two_said=''
+parts=one base_tree='' prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
 verdict=${JSON.stringify(verdict)} version_news_evidence=/evidence version_news_started=$SECONDS check=driver
 trap finish EXIT
 ${body}`,

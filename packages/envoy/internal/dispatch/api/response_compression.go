@@ -46,13 +46,15 @@ const (
 // takes both. Every answer carries `X-Content-Type-Options: nosniff` the same way, compressed or
 // not: these answers are JSON holding text people wrote, and a browser that reads one of them as
 // something other than the type it was given runs that text as a page of Dispatch's own origin.
-// The routes that serve an upload's own bytes set the same header for the same reason
-// (serveFileVersion, artifact_files.go).
+// It is set here for every row of the table, the rows that serve an upload's own bytes included
+// (serveFileVersion, artifact_files.go), so no handler of a row sets it again. The dispatch
+// command sets it around its whole root handler too (refuseContentSniffing), which is what
+// carries it to the answers written outside this table.
 func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if !AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding) {
 			// A caller that sends no Accept-Encoding, or none that names gzip, is written the
 			// bytes it was written before this existed, through a writer that adds one thing:
 			// the media type its handler may not have named. Without it the type would be
@@ -71,10 +73,11 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// acceptsGzip reads an Accept-Encoding header and reports whether the caller takes gzip: `gzip`
-// named with any weight above zero, or `*` with one where gzip is not named. `gzip;q=0` is a
-// refusal and outranks a `*` beside it (RFC 9110 §12.5.3).
-func acceptsGzip(header string) bool {
+// AcceptsEncoding reads an Accept-Encoding header and reports whether the caller takes coding:
+// coding named with any weight above zero, or `*` with one where coding is not named.
+// `coding;q=0` is a refusal and outranks a `*` beside it (RFC 9110 §12.5.3). This layer asks it
+// for gzip, and the static handler for br and gzip (routes.serveAsset).
+func AcceptsEncoding(header, coding string) bool {
 	if header == "" {
 		return false
 	}
@@ -85,7 +88,7 @@ func acceptsGzip(header string) bool {
 		name, parameters, _ := strings.Cut(field, ";")
 		name = strings.TrimSpace(name)
 		switch {
-		case strings.EqualFold(name, compressedEncoding):
+		case strings.EqualFold(name, coding):
 			return !refusedWeight(parameters)
 		case name == "*":
 			wildcard = !refusedWeight(parameters)
@@ -131,19 +134,23 @@ func compressibleAnswer(header http.Header) bool {
 		(len(mediaType) > len("+json") && strings.EqualFold(mediaType[len(mediaType)-len("+json"):], "+json"))
 }
 
-// gzipWriters keeps the compressors between answers: a gzip.Writer carries deflate's whole window
-// and hash tables, which is hundreds of kilobytes an answer would otherwise allocate and drop.
-// Its New makes every writer at one level, so the layer that compresses an answer on its way out
-// and the list answers kept already compressed (list_answers.go) send a caller the same bytes
-// without either of them naming a level of its own.
+// answerCompressionLevel is the level every answer is compressed at: by the layer that compresses
+// an answer on its way out and by the list answers kept already compressed (gzipWriters), and in
+// the pieces of a kept comment list (deflaters, gzipHeader, commentListClose).
 //
 // gzip.BestSpeed, not the default 6: a warm read is dominated by encoding and compressing the
 // answer, and the trees these answers now carry make the body larger. On the 103 KB comment list
 // of BenchmarkCompressingAnAnswer, level 1 takes 284us and sends 7,698 bytes where level 6 takes
 // 861us and sends 6,882 - a third of the time for a ninth more bytes, and the bytes are the side
-// of the trade with room to give. The level is a constant, so NewWriterLevel cannot refuse it.
+// of the trade with room to give.
+const answerCompressionLevel = gzip.BestSpeed
+
+// gzipWriters keeps the compressors between answers: a gzip.Writer carries deflate's whole window
+// and hash tables, which is hundreds of kilobytes an answer would otherwise allocate and drop.
+// Its New makes every writer at answerCompressionLevel, a constant, so NewWriterLevel cannot
+// refuse it.
 var gzipWriters = sync.Pool{New: func() any {
-	writer, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	writer, _ := gzip.NewWriterLevel(io.Discard, answerCompressionLevel)
 	return writer
 }}
 

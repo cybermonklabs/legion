@@ -3,15 +3,16 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A KV call builds its subjects from its key, which nats.go checks only for the characters a key may
@@ -23,6 +24,7 @@ import (
 // subject from its key, and the key outside the alphabet on a get by revision too, which builds none,
 // whether the open created the bucket or found it.
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -57,15 +59,19 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 // takes one and still takes the longest key that fits, the control keys spelled with letter.
 func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string) {
 	t.Helper()
+	// No span of its own: the leader's answer can come late on a loaded machine with nothing wrong.
+	leaderRead := testwait.Context(t)
 
 	calls := map[string]func(key string) error{
 		"Get": func(key string) error { _, err := kv.Get(key); return err },
 		// The leader-answered read builds its own request rather than letting nats.go build one,
 		// so it refuses the keys Get refuses itself, before anything is sent (RefusesRead).
 		"GetFromLeader": func(key string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, err := kv.GetFromLeader(ctx, key)
+			_, err := kv.GetFromLeader(leaderRead, key)
+			return err
+		},
+		"GetRevisionFromLeader": func(key string) error {
+			_, err := kv.GetRevisionFromLeader(leaderRead, key, 1)
 			return err
 		},
 		"Put":       func(key string) error { _, err := kv.Put(key, []byte("v")); return err },
@@ -173,6 +179,7 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 // and the characters it rejects have several, each still reaching natsKeyValid rather than
 // stopping at check.
 func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -275,6 +282,7 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 // character by character; one of them here is what pins that RefusesWrite asks the alphabet at
 // all.
 func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -340,12 +348,87 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
+// A caller counting deletes sent asks RefusesDelete before counting, so it must answer exactly
+// the refusal a real Delete answers before sending: the same ErrRefused classes and text, and nil
+// wherever the delete reaches the bucket. A delete's own bound (putOverhead) is wider than a
+// write's (watchOverhead): keys just inside and at the delete's bound, and one past the write's
+// bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
+func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	const bucket = "kv_refuses_delete"
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	bound := maxSubjectBytes - putOverhead(bucket)
+	writeBound := maxSubjectBytes - watchOverhead(bucket)
+	if writeBound+1 >= bound {
+		t.Fatalf("a write takes keys of up to %d bytes and a delete %d; want a key past the write's bound and inside the delete's", writeBound, bound)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		key     string
+		refused bool
+	}{
+		{"an ordinary key", "fits-d", false},
+		{"a key one byte inside the delete's bound", strings.Repeat("d", bound-1), false},
+		{"a key at the delete's bound", strings.Repeat("e", bound), false},
+		{"a key one byte past the delete's bound", strings.Repeat("f", bound+1), true},
+		{"a key past the write's bound and inside the delete's", strings.Repeat("w", writeBound+1), false},
+		{"a key past the server's protocol line", strings.Repeat("k", 5000), true},
+		{"a key holding an empty token", "sess..x", true},
+		{"a key holding a space", "ses bad", true},
+		{"a key outside nats.go's key alphabet", "ses:bad", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answered := kv.RefusesDelete(tc.key)
+			err := kv.Delete(tc.key)
+			refused := errors.Is(err, ErrRefused)
+			if err != nil && !refused {
+				t.Fatalf("delete of the %d-byte key = %v; want it deleted or refused", len(tc.key), err)
+			}
+			if refused != tc.refused {
+				t.Fatalf("delete of the %d-byte key = %v; want refused %v", len(tc.key), err, tc.refused)
+			}
+			if refused != (answered != nil) {
+				t.Fatalf("RefusesDelete = %v, delete = %v; want RefusesDelete to refuse exactly when the delete does", answered, err)
+			}
+			if !refused {
+				return
+			}
+			for _, class := range []error{ErrRefused, ErrTooLarge, ErrInvalidSubject, ErrInvalidKey, nats.ErrInvalidKey} {
+				if errors.Is(answered, class) != errors.Is(err, class) {
+					t.Fatalf("RefusesDelete = %v and delete = %v disagree on %v", answered, err, class)
+				}
+			}
+			if answered.Error() != err.Error() {
+				t.Fatalf("RefusesDelete says %q, the delete says %q; want the same refusal", answered, err)
+			}
+		})
+	}
+	if !client.Conn.IsConnected() {
+		t.Fatalf("the refusals left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
 // A key already in a bucket stays usable whatever this build would now refuse to write: a listener
 // built before the key check stored keys up to the length its own direct get could read. A write
 // of such a key is refused, since a key written now must stay readable and watchable; a read is
 // refused only where the read's own subject would be too long, and every such key still lists and
 // deletes, so a store can serve it or skip it, and a reaper can remove it, rather than fail.
 func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -412,6 +495,7 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 	}
 	defer func() { _ = watcher.Stop() }()
 	var keys []string
+	waited := testwait.Context(t)
 	for {
 		select {
 		case entry, open := <-watcher.Updates():
@@ -422,8 +506,8 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 				return keys
 			}
 			keys = append(keys, entry.Key())
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the watch of every key delivered %d keys and no nil within 10 s, want the nil that ends its scan", len(keys))
+		case <-waited.Done():
+			t.Fatalf("the watch of every key delivered %d keys and no nil, want the nil that ends its scan", len(keys))
 		}
 	}
 }
@@ -440,13 +524,9 @@ func watchKey(t *testing.T, kv KeyValue, key string) {
 	}
 	defer func() { _ = watcher.Stop() }()
 	for _, want := range []bool{true, false} {
-		select {
-		case entry := <-watcher.Updates():
-			if (entry != nil) != want || (entry != nil && entry.Key() != key) {
-				t.Fatalf("watch of %d-byte key delivered %v, want the key and then the scan's end", len(key), entry)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("watch of %d-byte key delivered nothing within 10 s", len(key))
+		entry := testwait.Receive(t, fmt.Sprintf("a delivery from the watch of %d-byte key", len(key)), watcher.Updates())
+		if (entry != nil) != want || (entry != nil && entry.Key() != key) {
+			t.Fatalf("watch of %d-byte key delivered %v, want the key and then the scan's end", len(key), entry)
 		}
 	}
 }

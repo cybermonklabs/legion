@@ -14,6 +14,7 @@ import (
 // NodeType.create, which documentFromJSON calls): the result must be the tree the read made,
 // attribute for attribute.
 func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
+	t.Parallel()
 	for _, path := range displayEncodingCorpus(t) {
 		markdown, err := os.ReadFile(path)
 		if err != nil {
@@ -48,6 +49,7 @@ func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
 // block id, no list marker the schema already knows and no spread the schema already knows,
 // and keeps the one attribute whose value is not its default (a tight item's `spread`).
 func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(ReadForDisplay("# Title\n\n- one\n- two\n", DisplayLatest).toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,7 @@ func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 // schema can be installed over while a tree stored under it is still served (display_encode.go),
 // so none of it is left for the reader's schema to fill back.
 func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(ReadForDisplay(":::callout{kind=\"note\"}\nBody.\n:::\n", DisplayLatest).toDisplayJSON())
 	if err != nil {
 		t.Fatal(err)
@@ -94,28 +97,18 @@ func displayEncodingCorpus(t *testing.T) []string {
 
 // fillSchemaDefaults gives every node and mark of tree the attributes the encoding left out, as
 // the browser's schema gives them to a node built with none: the declared default of each
-// attribute the object does not name. It fills from the tables the encoding leaves out by, so the
-// two read one list; a typed block is in none of them, being written whole.
+// attribute the object does not name. It fills only fields the encoding may omit.
 func fillSchemaDefaults(tree *Node) {
 	Walk(tree, func(node *Node) bool {
-		node.Attrs = filledAttrs(node.Attrs, displayNodeDefaults[node.Type])
+		if c, ok := nodeAttrCodecs[node.Type]; ok {
+			node.Attrs.Core = c.fill(node.Attrs.Core, node.Attrs.carried)
+		}
 		for index := range node.Marks {
-			node.Marks[index].Attrs = filledAttrs(node.Marks[index].Attrs, displayMarkDefaults[node.Marks[index].Type])
+			mark := &node.Marks[index]
+			if c, ok := markAttrCodecs[mark.Type]; ok {
+				mark.Attrs.Core = c.fill(mark.Attrs.Core, mark.Attrs.carried)
+			}
 		}
 		return true
 	})
-}
-
-// filledAttrs is attrs with every default it does not name written into it.
-func filledAttrs(attrs, defaults Attrs) Attrs {
-	for name, value := range defaults {
-		if _, named := attrs[name]; named {
-			continue
-		}
-		if attrs == nil {
-			attrs = make(Attrs, len(defaults))
-		}
-		attrs[name] = value
-	}
-	return attrs
 }

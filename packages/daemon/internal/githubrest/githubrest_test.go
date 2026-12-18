@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
@@ -51,6 +52,45 @@ func TestPostSendsJSONAndAnswersWithTheStatus(t *testing.T) {
 	var answer *Answer
 	if !errors.As(err, &answer) || answer.Method != http.MethodPost || answer.Path != "/git/refs" || answer.Status != http.StatusUnprocessableEntity {
 		t.Fatalf("Post of a taken ref = %v, want an *Answer for POST /git/refs with 422", err)
+	}
+}
+
+// GetRaw asks for GitHub's raw media type with the installation token and answers the body as
+// GitHub sent it, which is no JSON, and it sends its GET whole even on a client with ETags: a 404,
+// as any answer other than 2xx, is an *Answer naming the path without its query.
+func TestGetRawAnswersTheBodyGitHubSentUnderTheRawMediaType(t *testing.T) {
+	const file = "# Not JSON\n\n{ a brace and a \"quote\"\n"
+	var conditional atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			conditional.Store(true)
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Accept") != rawAccept {
+			http.Error(w, `{"message":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/repos/acme/widgets/contents/held.md" || r.URL.Query().Get("ref") != "release/v7.1" {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"held"`)
+		_, _ = w.Write([]byte(file))
+	}))
+	defer server.Close()
+	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets", Scope: "implement read acme", ETags: NewETags(1 << 20)}
+
+	for range 2 {
+		if got, err := client.GetRaw(context.Background(), "/contents/held.md?ref=release%2Fv7.1"); err != nil || got != file {
+			t.Fatalf("GetRaw = %q, %v; want the file's bytes as GitHub sent them", got, err)
+		}
+	}
+	if conditional.Load() {
+		t.Fatal("GetRaw sent a conditional GET, want every GET whole")
+	}
+	_, err := client.GetRaw(context.Background(), "/contents/missing.md?ref=main")
+	var answer *Answer
+	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound || answer.Path != "/contents/missing.md" {
+		t.Fatalf("GetRaw of a missing file = %v, want an *Answer for /contents/missing.md with 404", err)
 	}
 }
 
@@ -327,6 +367,15 @@ func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 		{name: "a 429 naming the secondary limit with no requests left and no Retry-After", status: http.StatusTooManyRequests,
 			headers: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset, "X-RateLimit-Resource": "core"},
 			body:    secondary, limited: true, budget: BudgetSecondary, wait: 10 * time.Minute},
+		// A Retry-After past what a time.Duration holds in nanoseconds wrapped negative when its
+		// seconds were multiplied whole, and a caller slept the negative wait as none. The seconds
+		// are clamped to a day first (maxRetryAfter).
+		{name: "a Retry-After past what a duration holds", status: http.StatusForbidden,
+			headers: map[string]string{"Retry-After": "9223372037"}, body: `{"message":"invented"}`,
+			limited: true, budget: BudgetSecondary, wait: maxRetryAfter},
+		{name: "a Retry-After past an int64", status: http.StatusForbidden,
+			headers: map[string]string{"Retry-After": "99999999999999999999"}, body: `{"message":"invented"}`,
+			limited: true, budget: BudgetSecondary, wait: time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := &http.Response{StatusCode: tc.status, Header: http.Header{}}
@@ -342,4 +391,57 @@ func TestLimitSaysWhichLimitAnAnswerIs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub's answer that a query ran out of its time is read from the answer's body as it came,
+// however the caller wrapped the answer (NamesTimeout); an error that only quotes the words, and
+// GitHub's other answers, are not it. Answered says which outcomes are GitHub's answers: its data,
+// an answer other than 2xx and GraphQL errors, wrapped or not; a deadline, or any error that
+// carries no answer of GitHub's, is none.
+func TestATimeoutAndAnAnswerAreReadFromGitHubsAnswer(t *testing.T) {
+	timedOut := answerTo(t, http.StatusBadGateway,
+		`{"message":"We couldn't respond to your request in time. Sorry about that. Please try resubmitting your request and contact us if the problem persists."}`)
+	for _, tc := range []struct {
+		name     string
+		err      error
+		timeout  bool
+		answered bool
+	}{
+		{"no error", nil, false, true},
+		{"GitHub's timeout", timedOut, true, true},
+		{"GitHub's timeout, wrapped", fmt.Errorf("read pull requests [86 87] of acme/widgets: %w", timedOut), true, true},
+		{"a 502 of another body", answerTo(t, http.StatusBadGateway, `{"message":"Server Error"}`), false, true},
+		{"GraphQL errors, wrapped", fmt.Errorf("query: %w", GraphQLErrors{{Type: "NOT_FOUND", Message: "Could not resolve to a PullRequest with the number of 87."}}), false, true},
+		{"the words outside an answer", errors.New("we couldn't respond to your request in time"), false, false},
+		{"a deadline", fmt.Errorf("post: %w", context.DeadlineExceeded), false, false},
+	} {
+		if got := NamesTimeout(tc.err); got != tc.timeout {
+			t.Errorf("%s: NamesTimeout = %t, want %t", tc.name, got, tc.timeout)
+		}
+		if got := Answered(tc.err); got != tc.answered {
+			t.Errorf("%s: Answered = %t, want %t", tc.name, got, tc.answered)
+		}
+	}
+}
+
+// readBody is body, GitHub's answer with status, as exchange reads one (oauth2call.ReadAnswer).
+func readBody(t *testing.T, status int, body string) (*http.Response, oauth2call.Answer) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	recorder.WriteHeader(status)
+	_, _ = recorder.WriteString(body)
+	response := recorder.Result()
+	read, err := oauth2call.ReadAnswer(response, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response, read
+}
+
+// answerTo is body, GitHub's answer with status to POST /graphql, as a Client call returns it
+// (AnswerOf).
+func answerTo(t *testing.T, status int, body string) *Answer {
+	t.Helper()
+	response, read := readBody(t, status, body)
+	return AnswerOf(http.MethodPost, "/graphql", response, read)
 }

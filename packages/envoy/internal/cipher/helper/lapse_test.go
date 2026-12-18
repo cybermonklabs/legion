@@ -11,47 +11,56 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lapseRig is a logged-in rig whose one session (this test process) enrolls and then has its
 // first renew refused (the fake's refuseRenewNext: 401 ENROLLMENT_NOT_LIVE, whenever that renew
-// comes). Nothing here races a lease's wall clock. The first enrollment's lease is short (the
-// fake's nextLease) only so that its renew comes soon (at MinRenew, 50 ms), and every later
-// enrollment gets the fake's 900 s default, so the re-enrollment a test waits for can never lapse
-// again underneath it. The fake holds that renew at its renew gate until the register answer is
-// in, so the lapse cannot reach the session before register reads it, however slow the host is.
-// The fake then answers failRevokes revokes of the lapsed id with a 503.
+// comes). The Server's timers run on the rig's fake clock (newRigOn), and the fake broker reads
+// its leases on that clock too (fakeBroker.clock), so no lease ends while the row holds the clock
+// still. The first enrollment's lease is short (the fake's nextLease, 150 ms) only so that its
+// renew comes soon, at MinRenew (50 ms), which the rig fires, and every later enrollment gets the
+// fake's 900 s default, so the re-enrollment a test waits for can never lapse again underneath
+// it. The fake holds that renew at its renew gate until the register answer is in, so the lapse
+// cannot reach the session before register reads it, however slow the host is. The fake then
+// answers failRevokes revokes of the lapsed id with a 503.
 //
-// lapseRig returns once the first of those revokes has been answered. It returns the rig, the
-// enrollment id the session had before the lapse, and the state path its records are saved to.
-// Its register waits until the session has enrolled (startRegister), and it waits for that revoke
-// until it comes, each bounded only by the test binary's deadline.
+// lapseRig returns once the first of those revokes has arrived and, when failRevokes is not 0,
+// once revokeLapsed has armed its retry a second after that try failed: the fake counts a DELETE
+// as it arrives, so only the armed retry says the try has failed. The row fires that retry (the
+// rig's clock a second on) where it wants the next try. It returns the rig, the enrollment id the
+// session had before the lapse, and the state path its records are saved to.
 func lapseRig(t *testing.T, failRevokes int) (*rig, string, string) {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "sessions.json")
-	r := startRig(t, state)
+	r := newRigOn(t, state)
+	r.login(t)
 	gate, release := testGate(t)
 	r.fake.mu.Lock()
+	r.fake.clock = r.clock.Now
 	r.fake.nextLease = 150 * time.Millisecond
 	r.fake.refuseRenewNext = 1
 	r.fake.revokeFailFirst = failRevokes
 	r.fake.renewGate = gate
 	r.fake.mu.Unlock()
 	reg := registerEnrolled(t, r)
+	fireArmedAt(t, r.clock, r.clock.Now().Add(50*time.Millisecond), "the first enrollment's renew, at MinRenew")
 	release() // the refused renew; the gate stays open for every later one
 	testwait.Until(t, "the first revoke of the lapsed id", func() (int, bool) {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.revokeAttempts, r.fake.revokeAttempts >= 1
 	})
+	if failRevokes != 0 {
+		r.clock.AwaitArmedAt(t, "the lapsed id's revoke retry, a second after its first try failed", r.clock.Now().Add(time.Second))
+	}
 	return r, reg.EnrollmentID, state
 }
 
@@ -62,18 +71,21 @@ func revoked(r *rig, id string) bool {
 
 // endSessionThenReleaseRevokes ends sess while every revoke is failing (srv.Registry.Remove, as
 // retire and unregister do), waits until the session's own revoke loop has handed its lapsed id,
-// id, to the bounded revoke, then clears the fake's revoke fault and waits for that revoke to
-// return, and fails t unless it revoked id. The hand-off is read from revokesIdle: goRevoke, which
-// revokeLapsed fires the bounded revoke off through, makes it a new channel when the count of
-// revokes in flight steps from 0 to 1, so a channel other than the one read before the session
-// ended says a revoke was fired off since, a fact that, unlike the count, never goes back. The
-// session's loop tries only before it hands off, and every try before the release fails, so id
-// revoked before the hand-off fails t at once, naming it: then something other than the hand-off
-// landed it. No revoke may be in flight before the session ends, or the hand-off could not be told
-// apart from it; that fails t at once too. A loop that never hands id on fails t at testwait's
-// margin, naming the wait. The bounded revoke makes three tries 2 s apart, so a test held past its
-// last try before the release fails here, naming that revoke, though the hand-off happened.
-func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, sess *Session, id string) {
+// id, to the bounded revoke, and waits for that revoke's retry to be armed on fake, srv's clock,
+// two seconds after its first try failed. Then it clears the fake's revoke fault, fires the
+// retry, waits for the revoke to return, and fails t unless it revoked id. The session's own 1 s
+// retry is never fired by itself: the session ended, so its loop has returned through stop, and
+// the fire reaches its abandoned timer harmlessly. The hand-off is read from revokesIdle:
+// goRevoke, which revokeLapsed fires the bounded revoke off through, makes it a new channel when
+// the count of revokes in flight steps from 0 to 1, so a channel other than the one read before
+// the session ended says a revoke was fired off since, a fact that, unlike the count, never goes
+// back. The session's loop tries only before it hands off, and every try before the release
+// fails, so id revoked before the hand-off fails t at once, naming it: then something other than
+// the hand-off landed it. No revoke may be in flight before the session ends, or the hand-off
+// could not be told apart from it; that fails t at once too. A loop that never hands id on, or a
+// bounded revoke that arms no retry two seconds after its failed try, fails t at testwait's
+// margin, naming the wait.
+func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, fake *clocktest.Fake, sess *Session, id string) {
 	t.Helper()
 	idle := func() (chan struct{}, int) {
 		srv.revokesMu.Lock()
@@ -84,10 +96,8 @@ func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, sess *Sessi
 	if n != 0 {
 		t.Fatalf("%d revokes are in flight before the session ends; the session loop's hand-off could not be told apart from them", n)
 	}
+	// Remove closes the session's stop channel and ends watchExit, which closes the peer.
 	srv.Registry.Remove(sess)
-	if sess.peer != nil {
-		sess.peer.Close()
-	}
 	handedOff := testwait.Until(t, "the ended session's revoke loop to hand its lapsed id to the bounded revoke", func() (chan struct{}, bool) {
 		if revoked(r, id) {
 			t.Fatalf("%s was revoked before the ended session handed it to the bounded revoke, while every revoke was to fail", id)
@@ -95,13 +105,16 @@ func endSessionThenReleaseRevokes(t *testing.T, r *rig, srv *Server, sess *Sessi
 		now, _ := idle()
 		return now, now != before
 	})
+	at := fake.Now().Add(2 * time.Second)
+	fake.AwaitArmedAt(t, "the bounded revoke's retry, two seconds after its first try failed", at)
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0
 	r.fake.mu.Unlock()
+	fake.Set(at)
 	var returned <-chan struct{} = handedOff
 	testwait.Receive(t, "the bounded revoke the session handed its lapsed id to, to return", returned)
 	if _, deletes, _ := r.fake.snapshot(); !slices.Contains(deletes, id) {
-		t.Fatalf("the bounded revoke returned without revoking %s (revoked: %q): its three tries, 2 s apart, all came before the test cleared the fault", id, deletes)
+		t.Fatalf("the bounded revoke returned without revoking %s (revoked: %q) after the test cleared the fault and fired the retry", id, deletes)
 	}
 }
 
@@ -128,6 +141,7 @@ const lapseReason = "the broker refused this session's renew (ENROLLMENT_NOT_LIV
 // session is checked at every poll until the retry has renewed, so a lapse fails the test as soon
 // as it shows rather than when the wait runs out.
 func TestAProofInvalidRenewKeepsTheEnrollment(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, filepath.Join(t.TempDir(), "sessions.json"))
 	gate, release := testGate(t)
 	r.fake.mu.Lock()
@@ -166,6 +180,7 @@ func TestAProofInvalidRenewKeepsTheEnrollment(t *testing.T) {
 // so a helper restart meanwhile revokes it. Once the revoke lands the session enrolls afresh and
 // signs again.
 func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
+	t.Parallel()
 	r, lapsed, state := lapseRig(t, failAlways)
 	sign := Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"}
 	want := "this session is not enrolled with the broker yet; last attempt: " + lapseReason
@@ -195,6 +210,7 @@ func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0
 	r.fake.mu.Unlock()
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	testwait.Until(t, "the session to enroll afresh once its lapsed id is revoked", func() (string, bool) {
 		id := r.srv.Registry.Get(os.Getpid()).identity().EnrollmentID
 		return id, id != "" && id != lapsed
@@ -214,17 +230,19 @@ func TestALapsedEnrollmentStopsSigningWhileItsRevokeRetries(t *testing.T) {
 // can land the id (endSessionThenReleaseRevokes, which fails the row if the id lands before the
 // hand-off, if no hand-off comes, or if the handed-off revoke returns without landing it).
 func TestASessionThatEndsWhileItsLapsedRevokeRetriesStillRevokesIt(t *testing.T) {
+	t.Parallel()
 	r, lapsed, _ := lapseRig(t, failAlways)
-	endSessionThenReleaseRevokes(t, r, r.srv, r.srv.Registry.Get(os.Getpid()), lapsed)
+	endSessionThenReleaseRevokes(t, r, r.srv, r.clock, r.srv.Registry.Get(os.Getpid()), lapsed)
 }
 
 // TestRegisterWaitWaitsForTheReEnrollmentAfterALapse: a lapse reopens the session's ready
 // channel, so `register --wait` from inside a lapsed session waits for its re-enrollment instead
 // of returning at once with the session still enrolling. The re-enrollment is held at the fake's
-// enroll gate until the register call is blocked in registerReply's select on that channel, so the
-// test cannot pass by arriving after the session enrolled again: a register that does not wait
-// answers while the gate is still shut, and the test fails.
+// enroll gate until the register call is blocked in waitForRegister's select on that channel, so
+// the test cannot pass by arriving after the session enrolled again: a register that does not
+// wait answers while the gate is still shut, and the test fails.
 func TestRegisterWaitWaitsForTheReEnrollmentAfterALapse(t *testing.T) {
+	t.Parallel()
 	r, lapsed, _ := lapseRig(t, failAlways)
 	gate, open := testGate(t)
 	r.fake.mu.Lock()
@@ -232,6 +250,7 @@ func TestRegisterWaitWaitsForTheReEnrollmentAfterALapse(t *testing.T) {
 	r.fake.revokeFailFirst = 0 // the lapsed id's next revoke lands; the re-enrollment then waits at the gate
 	r.fake.mu.Unlock()
 	replies := registerWaitBlocked(t, r, nil)
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	open()
 	freshEnrollment(t, replies, lapsed)
 }
@@ -246,6 +265,7 @@ func TestRegisterWaitWaitsForTheReEnrollmentAfterALapse(t *testing.T) {
 // revoked before the next enrollment (the fake answers an unrevoked id's key with that same id),
 // and the session ends under a third id with no lapsed id left on it or on its record.
 func TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs(t *testing.T) {
+	t.Parallel()
 	r, first, state := lapseRig(t, failAlways)
 	renewGate, releaseRenew := testGate(t)
 	r.fake.mu.Lock()
@@ -257,12 +277,14 @@ func TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeFailFirst = 0 // the first lapsed id's revoke lands, and the session enrolls again
 	r.fake.mu.Unlock()
+	r.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
 	second := freshEnrollment(t, replies, first)
 
 	enrollGate, releaseEnroll := testGate(t)
 	r.fake.mu.Lock()
 	r.fake.enrollGate = enrollGate // the third enrollment gets the fake's 900 s default lease
 	r.fake.mu.Unlock()
+	fireArmedAt(t, r.clock, r.clock.Now().Add(50*time.Millisecond), "the second enrollment's renew")
 	releaseRenew() // the second lapse
 	testwait.Until(t, "the second lapsed id's revoke", func() ([]string, bool) {
 		_, deletes, _ := r.fake.snapshot()
@@ -298,6 +320,7 @@ func TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs(t *testing.T) {
 // after it has handled the 503 and before the retry succeeds. The lease the retry gets is twice
 // that span, so the renewed expiry is later than the stored one wherever the test's clock stands.
 func TestARenewThatFailsTransientlyKeepsTheLease(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	first, releaseFirst := testGate(t)
 	r.fake.mu.Lock()
@@ -370,14 +393,16 @@ func registerEnrolled(t *testing.T, r *rig) Response {
 
 // startRegister sends a `register --wait` from this process for sessionID (nil names none) on a
 // goroutine of its own and returns the channel its answer comes on. The wait it asks the helper
-// for and the call's own deadline both run to the test binary's deadline (testwait.Remaining), so
-// no timer of the helper's wait or of Call's whole-call deadline ends the call while the test
-// runs: the helper answers once registerReply's wait ends on a fact (the session enrolls, the
-// broker refuses it, it is retired) or, for a helper with no launcher credential, once the
-// confirmation in flight when it arrived is answered or reaches the helper's own
-// DefaultFirstConfirmBound, which the lapse rows never meet, since their rig holds a credential.
-// The test's own wait for that answer gives up first, at testwait's margin, naming what it waited
-// for. A fixed wait would race the test's own reads: with 10 s asked, a poll the machine held past
+// for runs to the test binary's deadline (testwait.Remaining), and the call's own deadline to the
+// moment the shared wait gives up (sendCall), so no timer of the helper's wait ends the call: the
+// helper answers once registerReply's wait ends on a fact (the session enrolls, the broker refuses
+// it, it is retired) or, for a helper with no launcher credential, once the confirmation in flight
+// when it arrived is answered or reaches the helper's own DefaultFirstConfirmBound, which the
+// lapse rows never meet, since their rig holds a credential. Call's whole-call deadline and the
+// test's own wait for the answer give up at the same moment, testwait's margin, so either can end
+// a call the helper never answers: the test's wait names what it waited for, and the call's
+// deadline comes back as the call's error.
+// A fixed wait would race the test's own reads: with 10 s asked, a poll the machine held past
 // those 10 s read the helper's answer to the wait running out, still enrolling, before it ever saw
 // the call waiting.
 func startRegister(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
@@ -388,15 +413,22 @@ func startRegister(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 
 // registerWaitBlocked starts a `register --wait` (startRegister) from this process for sessionID
 // — nil for a register that names none — against the rig's one session, and returns its answer's
-// channel once the call is blocked in registerReply's select. The call answering first fails the
-// test: a register that waits must not answer before the enrollment it waits for has reached the
-// session.
+// channel once the call is blocked in waitForRegister's select. The call answering first fails
+// the test: a register that waits must not answer before the enrollment it waits for has reached
+// the session.
+//
+// It knows the call is blocked from the rig's own Server (registerWaiting), never from the
+// process: other tests' Servers park registers in registerReply too while the package runs in
+// parallel (TestARegisterWaitIsReadOnTheRigsOwnServer).
 func registerWaitBlocked(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 	t.Helper()
+	waiting := registerWaiting(t, r.srv)
 	replies := startRegister(t, r, sessionID)
 	testwait.Until(t, "the register call to wait on the session's ready channel", func() (bool, bool) {
-		if blockedInRegisterReply() {
+		select {
+		case <-waiting:
 			return true, true
+		default:
 		}
 		select {
 		case got := <-replies:
@@ -406,6 +438,24 @@ func registerWaitBlocked(t *testing.T, r *rig, sessionID *string) <-chan callAns
 		return false, false
 	})
 	return replies
+}
+
+// registerWaiting returns a channel that srv's next register call sends on, once, as it blocks:
+// the call has taken its wait and none of the channels it waits on had fired
+// (Server.testRegisterWaiting). Only srv's own calls send on it; the hook comes off again when t
+// ends.
+func registerWaiting(t *testing.T, srv *Server) <-chan struct{} {
+	t.Helper()
+	waiting := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
+	srv.testRegisterWaiting.Store(&signal)
+	t.Cleanup(func() { srv.testRegisterWaiting.CompareAndSwap(&signal, nil) })
+	return waiting
 }
 
 // freshEnrollment waits for the answer registerWaitBlocked's call gives once the session enrolls
@@ -419,26 +469,57 @@ func freshEnrollment(t *testing.T, replies <-chan callAnswer, stale ...string) s
 	return got.resp.EnrollmentID
 }
 
-// blockedInRegisterReply reports whether some goroutine is blocked in a select inside
-// Server.registerReply, which is where a register call waits for its session to enroll. It finds
-// that goroutine by name in the goroutine dump, a "[select" header over a ").registerReply("
-// frame, so a rename of registerReply must be made here too. A name that no longer matches never
-// lets the test pass: TestRegisterWaitWaitsForTheReEnrollmentAfterALapse then fails at the shared
-// wait's give-up, naming the wait.
-func blockedInRegisterReply() bool {
-	for _, g := range goroutinetest.Traces() {
-		header, _, _ := strings.Cut(g, "\n")
-		if strings.Contains(header, "[select") && strings.Contains(g, ").registerReply(") {
-			return true
+// TestARegisterWaitIsReadOnTheRigsOwnServer: a register is read as waiting on the Server it was
+// sent to, and on no other. Two rigs run at once; rig a's hook is set first and rig b's second, so
+// a hook shared by the Servers would now be b's, and a register is sent to rig a alone, parked in
+// registerReply with its re-enrollment held at a's gate. a's hook must fire and b's must not: a
+// shared hook fires b's for a's register, and a reading of the whole process's goroutines reads
+// a's register as b's too.
+func TestARegisterWaitIsReadOnTheRigsOwnServer(t *testing.T) {
+	t.Parallel()
+	a, lapsed, _ := lapseRig(t, failAlways)
+	gate, open := testGate(t)
+	a.fake.mu.Lock()
+	a.fake.enrollGate = gate
+	a.fake.revokeFailFirst = 0
+	a.fake.mu.Unlock()
+	b := startRig(t, "")
+	aWaiting := registerWaiting(t, a.srv)
+	bWaiting := registerWaiting(t, b.srv)
+
+	replies := startRegister(t, a, nil)
+	bFired := func() {
+		select {
+		case <-bWaiting:
+			t.Fatal("rig b's hook fired for a register sent to rig a alone: the reading is not the rig's own")
+		default:
 		}
 	}
-	return false
+	testwait.Until(t, "rig a's own Server to read its register as waiting", func() (bool, bool) {
+		bFired()
+		select {
+		case <-aWaiting:
+			return true, true
+		default:
+		}
+		select {
+		case got := <-replies:
+			t.Fatalf("register --wait answered before the enrollment it must wait for had reached the session: %+v (%v)", got.resp, got.err)
+		default:
+		}
+		return false, false
+	})
+	bFired()
+	a.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
+	open()
+	freshEnrollment(t, replies, lapsed)
 }
 
 // TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne: a session enrolling with no failure yet
 // (before its first attempt returns) is told only that it is not enrolled; one whose last attempt
 // failed is told why.
 func TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 	if got := r.srv.notEnrolled(sess.snapshot()); got.Code != CodeNotEnrolled || got.Error != "this session is not enrolled with the broker yet" {
@@ -456,6 +537,7 @@ func TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne(t *testing.T) {
 // refusal is final, so the helper must stop retrying it and enroll the session afresh; before,
 // the session stayed NOT_ENROLLED until it was relaunched.
 func TestAPriorEnrollmentOfAnotherOperatorDoesNotStrandTheSession(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	pid := recordPrior(t, state, "enr-other-operator")
 
@@ -478,12 +560,13 @@ func TestAPriorEnrollmentOfAnotherOperatorDoesNotStrandTheSession(t *testing.T) 
 
 // TestAPriorEnrollmentOfAReplacedCredentialDoesNotStrandTheSession: a machine that proves an
 // identity of its own holds one launcher credential, keyed by the key its trade presented
-// (exchange.MachineSubject), and a helper that comes back on another key holds another. Every
+// (google.MachineSubject), and a helper that comes back on another key holds another. Every
 // revoke of the re-pinned session's prior enrollment is then refused 403
 // NOT_ENROLLING_CREDENTIAL (enroll.Service.Revoke: the enrollment is not this credential's),
 // which no retry can change, so the helper must stop retrying it and enroll the session afresh.
 // Before, the session retried that revoke for as long as its process lived and never enrolled.
 func TestAPriorEnrollmentOfAReplacedCredentialDoesNotStrandTheSession(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	pid := recordPrior(t, state, "enr-other-credential")
 
@@ -547,6 +630,7 @@ func recordedID(t *testing.T, state string, pid int) string {
 // until the next login. Until then the saved record must still name it, as a lapsed id; before,
 // Recover's save wrote the re-pinned session with no enrollment id at all.
 func TestARestartWithNoLoginKeepsThePriorEnrollmentOnDisk(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	pid := recordPrior(t, state, "enr-prior")
 	r := newRig(t, state) // Recover re-pins the child and saves; no login
@@ -562,20 +646,21 @@ func TestARestartWithNoLoginKeepsThePriorEnrollmentOnDisk(t *testing.T) {
 // restarts again before anyone logs in. The second start must still find the prior enrollment
 // on disk and, once logged in, revoke it before enrolling the session afresh.
 func TestASecondRestartBeforeTheLoginStillRevokesThePriorEnrollment(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	pid := recordPrior(t, state, "enr-prior")
 
-	// The first restart: Recover re-pins and saves, and the helper exits before any login.
-	first := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New("http://127.0.0.1:1"), OperatorFile: operatorFile(t, "ada@example.com")},
+	// The first restart: Recover re-pins and saves, and the helper exits before any login. Its
+	// broker is a port this test holds that refuses each dial.
+	first := &Server{Registry: NewRegistry(state), Broker: &Broker{URL: cipheraddr.New("http://" + testport.Refused(t)), OperatorFile: operatorFile(t, "ada@example.com")},
 		Hostname: "testhost", PeerOf: PeerOf, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)), MinRenew: time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	first.Recover(ctx)
 	cancel() // the helper process ends: its goroutines stop, and nothing revokes or saves again
+	// Remove closes the session's stop channel, which ends its watchExit; watchExit closes the
+	// session's peer.
 	if sess := first.Registry.Get(pid); sess != nil {
 		first.Registry.Remove(sess)
-		if sess.peer != nil {
-			sess.peer.Close()
-		}
 	}
 
 	// The second restart, then the login.

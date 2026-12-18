@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"math"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
@@ -59,8 +59,36 @@ const (
 
 func init() {
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
-	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv)
+	mainHelpers[issueLiveEnv] = issueLiveHelper
+	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
 }
+
+// The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
+// as the controller pod's live test does. issueLiveAgentKillsEnv set to 0 has the daemon end answer
+// each hello without agentKills, the head's own control; empty or 1 answers with it.
+// issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit, in percent,
+// where it then holds, so a run whose guard ends no agent writes its verdict; empty, the agent
+// grows until something ends it. TestMain's guard would take both out of the test process, so init
+// has it keep them (guardKeep).
+//
+// issueLiveEnv marks the test's two helpers, the test binary run as a role's shim ("shim") and as
+// its agent ("agent"), which TestMain runs (mainHelpers). Role-init, the test binary re-entered
+// (useRoleLayout), which the launcher starts with the generation's environment, must not carry it,
+// or TestMain would run role-init as the shim; so the start's argv sets it for the shim alone,
+// through env(1), which execs the test binary as `worker-shim` in its own process, the role-init's
+// direct child the pod's classifier knows as the shim (issueLiveRun.start). The others carry what
+// the agent needs, in the start's environment: its role's directory, where it writes its word that
+// it holds its memory and its word that it stopped at the cap, and reads the test's word to grow;
+// the bytes it holds; and the cap, in bytes of AnonPages, 0 for none.
+const (
+	issueLiveAgentKillsEnv = "LEGION_ISSUE_LIVE_AGENT_KILLS"
+	issueLiveGrowCapEnv    = "LEGION_ISSUE_LIVE_GROW_CAP_PERCENT"
+	issueLiveScenarioEnv   = "LEGION_ISSUE_LIVE_SCENARIO"
+	issueLiveEnv           = "LEGION_ISSUE_LIVE_TEST"
+	issueLiveDirEnv        = "LEGION_ISSUE_LIVE_DIR"
+	issueLiveHoldEnv       = "LEGION_ISSUE_LIVE_HOLD"
+	issueLiveCapEnv        = "LEGION_ISSUE_LIVE_CAP"
+)
 
 const (
 	controllerLiveProc   = "/proc"
@@ -480,6 +508,8 @@ print("probe: done", flush=True)
 // LEGION_MEMORY_GUARD_LIVE=1 the test fails, and never skips, where it is not PID 1, finds no
 // python3, or cannot read the cgroup's files or meminfo.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
+	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
+	// container's first process.
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
 	}
@@ -703,6 +733,9 @@ func controllerLiveBandStart(limit uint64, act int) uint64 {
 // (controllerLiveWatch), and keeps the guard's trace in a scenario that prints it
 // (controllerLiveTraced).
 func (r *controllerLiveRun) startGeneration() string {
+	if err := helperCopyRefusal(); err != nil {
+		return err.Error()
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err.Error()
@@ -736,22 +769,21 @@ func (r *controllerLiveRun) startGeneration() string {
 		return previous(guard)
 	}
 	r.t.Cleanup(func() { newMemoryGuard = previous })
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err.Error()
-	}
-	r.t.Cleanup(func() { _ = listener.Close() })
+	token := ownToken("launcher-token")
+	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Token: "launcher-token", Sandbox: "legion-legion-controller",
+		Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-controller",
 		Role: "controller", PodUID: "pod-live", PrivateDir: shortTempDir(r.t),
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
 	}
 	go func() {
-		result <- Run(ctx, cfg)
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		result <- err
 	}()
 	r.t.Cleanup(func() {
 		cancel()
@@ -765,7 +797,7 @@ func (r *controllerLiveRun) startGeneration() string {
 		}
 	})
 	conn := acceptRole(r.t, listener)
-	if conn.hello.Role != "controller" || conn.hello.Token != "launcher-token" {
+	if conn.hello.Role != "controller" || conn.hello.Token != token {
 		return fmt.Sprintf("the launcher's hello is %#v, want the controller's", conn.hello)
 	}
 	conn.acknowledgeWith(controllerDefaultsAck())
@@ -815,11 +847,15 @@ func (r *controllerLiveRun) noteLine(line string) {
 }
 
 // controllerLiveEnded is what the guard's ended line says of why it ended a process: rule, the
-// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest), or
-// urgent for a process ended beside the first at a reading at or above the urgent share, and
-// sizes, where the sizes it chose the process by came from (band, reread, search or reading), as
-// memoryguard's lines.go names them.
-type controllerLiveEnded struct{ rule, sizes string }
+// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest),
+// warm-up for a process of the CodeGraph warm-up set a decision ended first, or urgent for a
+// process ended beside the first at a reading at or above the urgent share, and sizes, where the
+// sizes it chose the process by came from (band, reread, search or reading), as memoryguard's
+// lines.go names them. warmUp and first are empty on the main control, which predates them.
+type controllerLiveEnded struct {
+	rule, sizes, warmUp, first string
+	reading                    uint64
+}
 
 // controllerLiveEndedOf is the pid, the rule and the sizes the guard's ended line names, and false
 // for any other line. It reads only the fields before `executable="`: the executable comes last and
@@ -841,6 +877,12 @@ func controllerLiveEndedOf(line string) (int, controllerLiveEnded, bool) {
 			e.rule = value
 		case "sizes":
 			e.sizes = value
+		case "reading":
+			e.reading, _ = strconv.ParseUint(value, 10, 64)
+		case "warm_up":
+			e.warmUp = value
+		case "first":
+			e.first = value
 		}
 	}
 	return pid, e, pid != 0
@@ -2779,4 +2821,1656 @@ func controllerLiveWrite(path, content string) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// issueLiveRoles are the issue pod's two roles in TestIssuePodMemoryGuardLiveSandbox, in the
+// launcher's --role order, and issueLiveGrower the one whose agent grows.
+var issueLiveRoles = []string{"tester", "reviewer"}
+
+const (
+	issueLiveGrower = "tester"
+	// issueLiveAgentHold is what each role's agent holds before the tester's grows: 1 GiB.
+	issueLiveAgentHold = 1 << 30
+	// issueLiveGrowStep is what the tester's agent adds every issueLiveGrowEvery, every page
+	// written, once the test says so.
+	issueLiveGrowStep  = 64 << 20
+	issueLiveGrowEvery = 250 * time.Millisecond
+	// issueLiveHoldFor is how long the run without agentKills holds the tester's agent at the cap
+	// once the guard has given the rise up, and must end no agent in.
+	issueLiveHoldFor = 30 * time.Second
+	// issueLiveAgentName is each role's agent executable, a copy of the test binary in the role's
+	// directory, which the role's start names as its AgentExecutable.
+	issueLiveAgentName = "omp"
+	// The files of a role's directory: the agent's word that it holds its memory, the test's word
+	// that it grows, and its word that it stopped at the cap.
+	issueLiveHeldFile   = "held"
+	issueLiveGrowFile   = "grow"
+	issueLiveCappedFile = "capped"
+	// issueLiveGuardAgentCause is the cause of the report of a role's agent the guard ended, the
+	// head's shimwire.MemoryKillCauseGuardAgent, and issueLiveAgentRule its ended line's rule,
+	// memoryguard's ruleAgent. Neither is in main's package, which the negative control builds this
+	// file in, so the file writes both: TestIssuePodLiveWordsAreTheHeadsOwn holds the cause to the
+	// head's, and TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills
+	// reads the rule in the guard's own ended line.
+	issueLiveGuardAgentCause = "guard-agent"
+	issueLiveAgentRule       = "agent"
+	// issueLiveStoppedNothingToEnd starts the guard's line where it gives a rise up with nothing to
+	// end (memoryguard's stoppedLine and reasonNothingToEnd).
+	issueLiveStoppedNothingToEnd = "launcher: memory guard: stopped for this rise reason=nothing to end "
+	// issueLiveSandbox is the sandbox an issue pod's launcher names in its hellos.
+	issueLiveSandbox = "legion-legion-legion-208"
+)
+
+// TestIssuePodMemoryGuardLiveSandbox runs an issue pod's memory guard for real, in the launcher
+// that is this container's first process, on the container's own /proc and memory cgroup. A
+// builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
+// outside every directory a role's namespace covers with its own, and execs it, so the binary is
+// PID 1 and containerInit holds of it as it holds of a deployed launcher. Its negative control runs
+// the head's file in main's package, which is why the file names nothing main's package lacks: the
+// acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
+// new cause and rule by their text.
+//
+// The test runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
+// reviewer, against a daemon end of its own on a TCP listener. Each role-init is the test binary
+// re-entered (useRoleLayout), in namespaces of the role's own, as the package's role tests run it.
+// The daemon end answers each role's hello with the issue pods' default settings (defaultsAck) and
+// agentKills, or without it where issueLiveAgentKillsEnv is 0, and starts each role's generation:
+// the test binary as `worker-shim`, the shim, the role-init's direct child, whose child is the
+// agent, a copy of the test binary in the role's directory run as Oh My Pi is, which the start
+// names as its AgentExecutable. Each agent holds 1 GiB in anonymous memory, every page written, and
+// runs no command. Once both hold, the tester's agent grows by 64 MiB every 250 ms, up to the cap
+// where issueLiveGrowCapEnv sets one.
+//
+// With agentKills it passes where the guard ends the tester's agent by the agent rule, the tester's
+// connection reads a report of that agent with the guard-agent cause, the reviewer's agent lives
+// and is neither ended nor reported, and PID 1 lives to its verdict. Without agentKills, with the
+// cap set, it passes where the guard gives the rise up with nothing to end and ends no agent over
+// a hold of 30 s at the cap, and both agents live. At main the guard gives the rise up and the
+// agent grows on until the kernel ends the container, which is the control's outcome and writes no
+// verdict.
+//
+// With LEGION_ISSUE_LIVE_SCENARIO=warm-up, the tester's shim also starts a classifier-recognized
+// node/codegraph.js stand-in holding 2.9 GiB and a small child. The agents' measured holds bring
+// AnonPages into the band, about three 90 MiB commands below the mark. After stable band history,
+// the tester starts such a command each second, stopping at the first guard crossing or ended
+// line. Each command holds for 30 seconds and exits 0. The verdict requires the whole warm-up set
+// first, no command kills or warm-up reports, the very next reading below the mark, and surviving
+// agents, shims and PID 1. The same file on main must write a failing verdict, not exhaust memory.
+//
+// Every line goes straight to stdout, one write each, starts `live: ` and ends with its time, as
+// TestControllerPodMemoryGuardLiveSandbox's do: the launcher's own (the guard's among them), each
+// role's generation's, each frame the daemon end reads but the generations' running states, a
+// sample of AnonPages and the counter once a second, each check of the verdict (`live: check …`),
+// and last `live: verdict PASS checks=…` or `live: verdict FAIL …`. Once LEGION_MEMORY_GUARD_LIVE=1
+// the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
+// namespace covers, or role-init cannot make a role's namespaces here.
+func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
+	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
+	// container's first process, and it changes the process's working directory (t.Chdir).
+	if os.Getenv(memoryGuardLiveEnv) != "1" {
+		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
+	}
+	out := &controllerLiveLog{}
+	judged := false
+	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
+	defer func() {
+		if !judged {
+			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
+		}
+	}()
+	r := &issueLiveRun{t: t, out: out}
+	pass, fail := r.run()
+	judged = true
+	if fail != "" {
+		out.printf("verdict FAIL %s", fail)
+		t.Fatal(fail)
+	}
+	out.printf("verdict PASS %s", pass)
+}
+
+// issueLiveRun is one run of TestIssuePodMemoryGuardLiveSandbox, its steps in the order run takes
+// them.
+type issueLiveRun struct {
+	t   *testing.T
+	out *controllerLiveLog
+	ctx context.Context
+
+	// settings are the issue pods' default settings, which the guard starts at and each
+	// acknowledgement carries; agentKills whether the acknowledgements carry agentKills; limit the
+	// container's, mark the guard's mark in it, and capPercent and growCap where the tester's agent
+	// stops growing, in percent of the limit and in bytes of AnonPages, 0 for nowhere.
+	settings   memoryguard.Settings
+	agentKills bool
+	limit      uint64
+	mark       uint64
+	capPercent int
+	growCap    uint64
+	scenario   string
+	// self is the test binary as /proc/self/exe reads it, which runs the launcher and each role's
+	// shim, env env(1)'s path, and dir the directory of each role's own directory.
+	self, env, dir string
+
+	// notify wakes the test's waits at each frame either connection reads and each guard line the
+	// test notes.
+	notify chan struct{}
+	conns  map[string]*roleConn
+	frames map[string]*controllerLiveFrames
+	watch  *controllerLiveWatch
+	// sampler takes the test's own readings; inits, by role, the pid of each role's role-init as
+	// its state names it, and agents each role's agent's pid in the container's /proc.
+	sampler *controllerLiveSampler
+	inits   map[string]int
+	agents  map[string]int
+	shims   map[string]int
+
+	mu sync.Mutex
+	// guardOff is the guard's first line that says it turned off, "" while it has not; stopped
+	// whether it gave a rise up with nothing to end; ended the rule of the guard's first ended line
+	// of each pid it ended (noteLine).
+	guardOff string
+	stopped  bool
+	ended    map[int]string
+	// Warm-up observations come from Observe and ended lines, not the sink: a successful warm-up
+	// kill deliberately sends no report to the sink.
+	guardStarted bool
+	ends         []issueLiveEnd
+	nextReading  controllerLiveReading
+}
+
+// run takes the run's steps and answers why it passes, or why it fails. The launcher, and with it
+// every role's generation, is ended by the test's cleanup, after the verdict line.
+func (r *issueLiveRun) run() (pass, fail string) {
+	ctx, cancel := controllerLiveDeadline(r.t)
+	defer cancel()
+	r.ctx = ctx
+	if reason := r.prepare(); reason != "" {
+		return "", reason
+	}
+	if reason := r.startPod(); reason != "" {
+		return "", reason
+	}
+	r.sampler = startControllerLiveSampler(r.out, r.limit)
+	defer r.finish()
+	if r.scenario == "warm-up" {
+		return r.runWarmUp()
+	}
+	if reason := r.awaitAgents(); reason != "" {
+		return "", reason
+	}
+	if err := controllerLiveWrite(filepath.Join(r.dir, issueLiveGrower, issueLiveGrowFile), "grow\n"); err != nil {
+		return "", err.Error()
+	}
+	r.out.printf("grow role=%s agent_pid=%d step=%d every_ms=%d cap=%d", issueLiveGrower, r.agents[issueLiveGrower],
+		issueLiveGrowStep, issueLiveGrowEvery.Milliseconds(), r.growCap)
+	var held time.Duration
+	if r.agentKills {
+		if reason := r.await(controllerLiveKillBound, "the guard's end of the "+issueLiveGrower+"'s agent", func() bool {
+			return r.agentEnded(r.agents[issueLiveGrower]) || !controllerLiveAlive(r.agents[issueLiveGrower])
+		}, func() string { return r.halted(true) }); reason != "" {
+			return "", reason
+		}
+		// The report goes out once the guard's loop has written the kill's line, and the guard goes
+		// on deciding: a reviewer's agent it ended next would show by then.
+		if reason := r.pause(controllerLiveReportGrace, func() bool { return false }); reason != "" {
+			return "", reason
+		}
+	} else {
+		capped := filepath.Join(r.dir, issueLiveGrower, issueLiveCappedFile)
+		if reason := r.await(controllerLiveKillBound, "the "+issueLiveGrower+"'s agent at the cap after the guard's stopped line", func() bool {
+			_, err := os.Stat(capped)
+			return (err == nil && r.hasStopped()) || r.anyAgentEnded()
+		}, func() string { return r.halted(false) }); reason != "" {
+			return "", reason
+		}
+		start := time.Now()
+		if reason := r.pause(issueLiveHoldFor, r.anyAgentEnded); reason != "" {
+			return "", reason
+		}
+		held = time.Since(start)
+	}
+	r.printKill()
+	f := r.facts(held)
+	for _, role := range issueLiveRoles {
+		r.out.printf("reports role=%s %s", role, issueLiveReports(f.reports[role]))
+	}
+	checks := issueLiveJudge(f)
+	for _, c := range checks {
+		result := "fail"
+		if c.ok {
+			result = "pass"
+		}
+		r.out.printf("check %s=%s %s", c.name, result, c.detail)
+	}
+	return issueLiveVerdict(checks)
+}
+
+// prepare reads what the run needs before it starts anything, checks that this machine can run an
+// issue pod's roles (probeRoleNamespaces), and prints the start line: the roles, whether the
+// acknowledgements carry agentKills, the issue pods' default settings, the limit, its mark and its
+// band's start, the cgroup's counter and AnonPages read once, what each agent holds, the tester's
+// growth and its cap, the test binary, the test's pid and the kernel's version.
+func (r *issueLiveRun) prepare() string {
+	switch r.scenario = os.Getenv(issueLiveScenarioEnv); r.scenario {
+	case "", "warm-up":
+	default:
+		return fmt.Sprintf("%s is %q, want warm-up or empty for the original agent-rule scenario", issueLiveScenarioEnv, r.scenario)
+	}
+	if pid := os.Getpid(); pid != 1 {
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (containerInit)", pid)
+	}
+	switch text := os.Getenv(issueLiveAgentKillsEnv); text {
+	case "", "1":
+		r.agentKills = true
+	case "0":
+	default:
+		return fmt.Sprintf("%s is %q, want 1, 0 or empty", issueLiveAgentKillsEnv, text)
+	}
+	if text := os.Getenv(issueLiveGrowCapEnv); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 1 || n > 99 {
+			return fmt.Sprintf("%s is %q, want a whole percent of the limit from 1 to 99", issueLiveGrowCapEnv, text)
+		}
+		r.capPercent = n
+	}
+	limit, err := controllerLiveCount("memory.limit_in_bytes")
+	switch {
+	case err != nil:
+		return err.Error()
+	case limit == 0 || limit >= controllerLiveNoLimit:
+		return fmt.Sprintf("the container's limit reads %d: the live test needs a memory limit", limit)
+	}
+	counter, err := controllerLiveCount("memory.usage_in_bytes")
+	if err != nil {
+		return err.Error()
+	}
+	anon, err := controllerLiveAnonPages()
+	if err != nil {
+		return err.Error()
+	}
+	version, err := os.ReadFile(filepath.Join(controllerLiveProc, "version"))
+	if err != nil {
+		return err.Error()
+	}
+	r.settings = memoryguard.Defaults()
+	r.limit, r.mark = limit, controllerLiveShare(limit, r.settings.ActPercent)
+	switch {
+	case r.capPercent > 0 && r.capPercent <= r.settings.ActPercent:
+		return fmt.Sprintf("%s is %d, at or below the guard's act share of %d: the reading would stop below the mark", issueLiveGrowCapEnv, r.capPercent, r.settings.ActPercent)
+	case !r.agentKills && r.capPercent == 0:
+		return fmt.Sprintf("%s=0 needs %s: without agentKills the guard ends no agent, so only a cap stops the agent before the kernel ends the container, with no verdict", issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
+	case r.capPercent > 0:
+		r.growCap = controllerLiveShare(limit, r.capPercent)
+	}
+	if r.scenario == "warm-up" && (!r.agentKills || r.capPercent != 0) {
+		return fmt.Sprintf("the warm-up scenario needs the default agentKills acknowledgement and no %s", issueLiveGrowCapEnv)
+	}
+	if r.self, err = os.Readlink("/proc/self/exe"); err != nil {
+		return fmt.Sprintf("read the test binary's own executable: %v", err)
+	}
+	if r.env, err = exec.LookPath("env"); err != nil {
+		return fmt.Sprintf("no env(1) to start each role's shim with its marker: %v", err)
+	}
+	if reason := r.probeRoleNamespaces(); reason != "" {
+		return reason
+	}
+	if r.scenario == "warm-up" {
+		r.out.printf("start scenario=warm-up roles=%s settings=issue_defaults act_percent=%d floor_percent=%d wait_seconds=%d interval_ms=%d limit=%d mark=%d band_start=%d counter=%d anon_pages=%d agent_holds=measured launcher_exe=%s pid=%d version=%q",
+			strings.Join(issueLiveRoles, ","), r.settings.ActPercent, r.settings.FloorPercent, int(r.settings.Wait/time.Second),
+			r.settings.Interval.Milliseconds(), limit, r.mark, controllerLiveBandStart(limit, r.settings.ActPercent), counter, anon,
+			r.self, os.Getpid(), strings.TrimSpace(string(version)))
+		return ""
+	}
+	r.out.printf("start scenario=issue-pod roles=%s grower=%s agent_kills=%t settings=issue_defaults act_percent=%d floor_percent=%d wait_seconds=%d interval_ms=%d limit=%d mark=%d band_start=%d counter=%d anon_pages=%d agent_holds=%d grow_step=%d grow_every_ms=%d grow_cap_percent=%d grow_cap=%d launcher_exe=%s pid=%d version=%q",
+		strings.Join(issueLiveRoles, ","), issueLiveGrower, r.agentKills, r.settings.ActPercent, r.settings.FloorPercent, int(r.settings.Wait/time.Second),
+		r.settings.Interval.Milliseconds(), limit, r.mark, controllerLiveBandStart(limit, r.settings.ActPercent), counter, anon, issueLiveAgentHold,
+		issueLiveGrowStep, issueLiveGrowEvery.Milliseconds(), r.capPercent, r.growCap, r.self, os.Getpid(), strings.TrimSpace(string(version)))
+	return ""
+}
+
+// probeRoleNamespaces answers why this machine cannot make a role's namespaces or mount in them,
+// "" where it can, by the probe requireRoleNamespaces runs (TestRoleNamespaceProbeHelper). Here a
+// refusal fails the run rather than skip it, and its text says why.
+func (r *issueLiveRun) probeRoleNamespaces() string {
+	if err := helperCopyRefusal(); err != nil {
+		return err.Error()
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err.Error()
+	}
+	attr, err := roleNamespaceAttr(false)
+	var output []byte
+	if err == nil {
+		probe := exec.Command(self, reentry(r.t, "TestRoleNamespaceProbeHelper")...)
+		probe.Env = append(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
+		probe.SysProcAttr = attr
+		output, err = probe.CombinedOutput()
+	}
+	if err != nil {
+		return fmt.Sprintf("role-init cannot make a role's namespaces here: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	return ""
+}
+
+// startPod lays out the issue pod's roles (layOutRoles, useRoleLayout), each role's directory with
+// its agent executable, runs the launcher's roles-dir form until the test's end, answers each
+// role's hello (issueLiveAck), starts each role's generation (start), and from there reads each
+// connection on a goroutine of its own (controllerLiveFrames). The guard the launcher builds is
+// handed the run's watch through newMemoryGuard, as the controller pod's live test hands it its
+// own: its Config.Observe and its sink, which goes on to the launcher's. The process works in a
+// directory of the test's own, which the pod's git lock sweep reads as its workspace until a start
+// names one (newGitLockSweep), so no sweep reaches the checkout the Job built the test from; each
+// start names an empty workspace of the test's own, which role-init starts the shim in
+// (roleWorkspace) and the sweep then reads.
+func (r *issueLiveRun) startPod() string {
+	if err := helperCopyRefusal(); err != nil {
+		return err.Error()
+	}
+	rolesDir := namespaceScratch(r.t, filepath.Join("reviewer", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	fixed := namespaceScratch(r.t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	scratch := namespaceScratch(r.t, "")
+	home, homeMounts := filepath.Join(scratch, "home"), filepath.Join(scratch, "home-mounts")
+	workspace := filepath.Join(scratch, "workspace")
+	r.dir = filepath.Join(scratch, "agents")
+	r.notify = make(chan struct{}, 1)
+	tokens := map[string]string{}
+	for _, role := range issueLiveRoles {
+		tokens[role] = ownToken("launcher-token-" + role)
+		if err := os.MkdirAll(filepath.Join(r.dir, role), 0o755); err != nil {
+			return err.Error()
+		}
+		if err := copyExecutable(r.self, filepath.Join(r.dir, role, issueLiveAgentName)); err != nil {
+			return fmt.Sprintf("copy the test binary for role %s's agent: %v", role, err)
+		}
+	}
+	if r.scenario == "warm-up" {
+		if err := copyExecutable(r.self, filepath.Join(r.dir, issueLiveGrower, "node")); err != nil {
+			return fmt.Sprintf("copy the test binary for the warm-up: %v", err)
+		}
+	}
+	for _, dir := range []string{home, homeMounts, workspace} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err.Error()
+		}
+	}
+	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
+		return err.Error()
+	}
+	useRoleLayout(r.t, home, homeMounts, fixed)
+	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
+		return reason
+	}
+	r.t.Chdir(scratch)
+	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
+	previous := newMemoryGuard
+	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+		if r.scenario == "warm-up" {
+			guard.Observe = r.observe
+		} else {
+			guard.Observe = r.watch.observe
+		}
+		sink := guard.Sink
+		guard.Sink = func(k memoryguard.Kill) {
+			r.watch.sink(k)
+			if sink != nil {
+				sink(k)
+			}
+		}
+		return previous(guard)
+	}
+	r.t.Cleanup(func() { newMemoryGuard = previous })
+	listener := listenForLauncher(r.t, slices.Collect(maps.Values(tokens))...)
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	cfg := Config{
+		Connect: "tcp://" + listener.Addr().String(), Sandbox: issueLiveSandbox, PodUID: "pod-live",
+		RolesDir: rolesDir, Roles: issueLiveRoles,
+		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
+		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
+		StopGrace: controllerLiveStopGrace,
+	}
+	go func() {
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		result <- err
+	}()
+	r.t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				r.t.Errorf("the issue pod's launcher returned %v, want its context's end", err)
+			}
+		case <-time.After(controllerLiveStopBound):
+			r.t.Error("the issue pod's launcher did not return after its context ended")
+		}
+	})
+	r.conns, r.frames, r.inits = map[string]*roleConn{}, map[string]*controllerLiveFrames{}, map[string]int{}
+	for range issueLiveRoles {
+		conn := acceptRole(r.t, listener)
+		if token, ok := tokens[conn.hello.Role]; !ok || conn.hello.Token != token || r.conns[conn.hello.Role] != nil {
+			return fmt.Sprintf("the launcher's hello is %#v, want one of each of the roles %v", conn.hello, issueLiveRoles)
+		}
+		r.conns[conn.hello.Role] = conn
+	}
+	line, err := issueLiveAck(r.agentKills)
+	if err != nil {
+		return err.Error()
+	}
+	for _, role := range issueLiveRoles {
+		conn := r.conns[role]
+		r.out.printf("daemon: acknowledge role=%s %s", role, line)
+		if err := conn.writer.WriteLine(line); err != nil {
+			return fmt.Sprintf("acknowledge role %s: %v", role, err)
+		}
+		if state, ok := conn.next().(shimwire.LauncherState); !ok {
+			return fmt.Sprintf("after role %s's acknowledgement the launcher sent %#v, want its state", role, state)
+		}
+		started := conn.start(r.start(role, workspace))
+		if !started.OK || conn.latest.Child == nil {
+			return fmt.Sprintf("role %s's start is answered %+v with the state %+v, want its role-init running", role, started, conn.latest)
+		}
+		r.inits[role] = conn.latest.Child.PID
+		r.frames[role] = &controllerLiveFrames{out: r.out, notify: r.notify}
+		go r.frames[role].read(conn)
+	}
+	return ""
+}
+
+// outsideRoleCover answers why a role could not run its shim or reach its files, "" where it can:
+// each path a role's namespace replaces with one of its own (eachReplaced), the role's /tmp among
+// them, must hold neither the test binary, which runs each role's shim, nor scratch, which holds
+// the roles' own directories and their workspace.
+func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
+	var paths []string
+	for _, p := range []string{r.self, scratch} {
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return err.Error()
+		}
+		paths = append(paths, resolved)
+	}
+	if err := eachReplaced(roleCoverFor(rolesDir), func(_ roleReplacement, replaced string) error {
+		for _, p := range paths {
+			if p == replaced || strings.HasPrefix(p, replaced+"/") {
+				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// start is role's generation: the test binary as `worker-shim`, the role's shim, started through
+// env(1) with issueLiveEnv set for the shim alone, which then runs as the role-init's direct child
+// (issueLiveEnv says why), and the role's agent executable, its copy of the test binary; its
+// environment names the role's directory, what the agent holds, the cap, and a workspace of the
+// test's own for the pod's git lock sweep.
+func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
+	dir := filepath.Join(r.dir, role)
+	start := shimwire.LauncherStart{
+		ID: "start-" + role, Generation: 1,
+		Argv: []string{r.env, issueLiveEnv + "=shim", r.self, shimArgument},
+		Env: []string{
+			issueLiveDirEnv + "=" + dir, issueLiveHoldEnv + "=" + strconv.Itoa(issueLiveAgentHold),
+			issueLiveCapEnv + "=" + strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE=" + workspace,
+		},
+		AgentExecutable: filepath.Join(dir, issueLiveAgentName),
+	}
+	if r.scenario == "warm-up" {
+		start.Env = append(start.Env, issueLiveScenarioEnv+"=warm-up")
+	}
+	return start
+}
+
+// issueLiveAck is the daemon end's answer to each role's hello, as one frame's line: the issue pods'
+// default settings (defaultsAck, memoryguard.Defaults in either build) and, where agentKills is
+// set, the member agentKills, written into the frame's JSON by its name, since main's
+// shimwire.LauncherHelloAck has no such field and the negative control builds this file in main's
+// package. Without it the line is the bytes a daemon built before agentKills writes; main's
+// launcher ignores the member, as Decode refuses no member it does not know.
+func issueLiveAck(agentKills bool) ([]byte, error) {
+	line, err := json.Marshal(defaultsAck())
+	if err != nil || !agentKills {
+		return line, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(line, &members); err != nil {
+		return nil, err
+	}
+	members["agentKills"] = json.RawMessage("true")
+	return json.Marshal(members)
+}
+
+// noteLine keeps the guard's first line that says it turned off, which ends every wait of the run,
+// whether it gave a rise up with nothing to end, and the rule of its first ended line of each pid,
+// and wakes the test's waits.
+func (r *issueLiveRun) noteLine(line string) {
+	off, stopped := strings.HasPrefix(line, controllerLiveOffPrefix), strings.HasPrefix(line, issueLiveStoppedNothingToEnd)
+	started := strings.HasPrefix(line, controllerLiveStartedPrefix)
+	pid, ended, isEnded := controllerLiveEndedOf(line)
+	if !off && !stopped && !isEnded && !started {
+		return
+	}
+	r.mu.Lock()
+	r.guardStarted = r.guardStarted || started
+	if off && r.guardOff == "" {
+		r.guardOff = line
+	}
+	r.stopped = r.stopped || stopped
+	if _, seen := r.ended[pid]; isEnded && !seen {
+		if r.ended == nil {
+			r.ended = map[int]string{}
+		}
+		r.ended[pid] = ended.rule
+		if r.scenario == "warm-up" {
+			r.ends = append(r.ends, issueLiveEnd{pid: pid, fields: ended, at: time.Now(), readingAt: r.watch.snapshot().lastAt})
+		}
+	}
+	r.mu.Unlock()
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+// awaitAgents waits for each role's agent's word that it holds its memory, then finds each agent
+// in the container's /proc by its executable, the role's own copy of the test binary, and checks
+// that it is the pod's classifier's agent: the direct child of the role's shim, the test binary
+// run as `worker-shim`, which is the direct child of the role's role-init.
+func (r *issueLiveRun) awaitAgents() string {
+	if reason := r.await(controllerLiveStartBound, "each agent's word that it holds its memory", func() bool {
+		for _, role := range issueLiveRoles {
+			if _, err := os.Stat(filepath.Join(r.dir, role, issueLiveHeldFile)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, func() string { return r.halted(false) }); reason != "" {
+		return reason
+	}
+	table, err := memoryguard.Scan(controllerLiveProc)
+	if err != nil {
+		return fmt.Sprintf("read the container's processes: %v", err)
+	}
+	processes := table.Processes()
+	r.agents = map[string]int{}
+	for _, role := range issueLiveRoles {
+		exe, err := filepath.EvalSymlinks(filepath.Join(r.dir, role, issueLiveAgentName))
+		if err != nil {
+			return err.Error()
+		}
+		i := slices.IndexFunc(processes, func(p *memoryguard.Process) bool { return p.Exe == exe })
+		if i < 0 {
+			return fmt.Sprintf("no process of the container runs role %s's agent %s", role, exe)
+		}
+		agent := processes[i]
+		shim, ok := table.Get(agent.PPID)
+		switch {
+		case !ok || shim.Exe != r.self || len(shim.Args) < 2 || shim.Args[1] != shimArgument:
+			return fmt.Sprintf("role %s's agent pid=%d is no child of the role's shim, %s run as %s: its parent pid=%d reads %+v", role, agent.PID, r.self, shimArgument, agent.PPID, shim)
+		case shim.PPID != r.inits[role]:
+			return fmt.Sprintf("role %s's shim pid=%d is no child of the role's role-init pid=%d: its parent is pid=%d", role, shim.PID, r.inits[role], shim.PPID)
+		}
+		r.agents[role] = agent.PID
+		r.out.printf("helpers role=%s role_init_pid=%d shim_pid=%d agent_pid=%d agent_exe=%s agent_holds=%d",
+			role, r.inits[role], shim.PID, agent.PID, exe, issueLiveAgentHold)
+	}
+	return ""
+}
+
+// await waits until done holds, asking it at each of the test's readings, at each frame either
+// connection reads and at each guard line the test notes, and answers why it stopped where done
+// never held: bound passed, the run cannot go on (stopped), or the test's deadline came.
+func (r *issueLiveRun) await(bound time.Duration, what string, done func() bool, stopped func() string) string {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	tick := time.NewTicker(controllerLiveSampleEvery)
+	defer tick.Stop()
+	for {
+		if done() {
+			return ""
+		}
+		if reason := stopped(); reason != "" {
+			return fmt.Sprintf("%s before %s", reason, what)
+		}
+		select {
+		case <-r.notify:
+		case <-tick.C:
+		case <-timer.C:
+			if done() {
+				return ""
+			}
+			return fmt.Sprintf("%s did not come within %s", what, bound)
+		case <-r.ctx.Done():
+			return controllerLiveDeadlineReason
+		}
+	}
+}
+
+// pause waits d, or until early holds, asking it at each of the test's readings, and answers that
+// the test's deadline came first where it did.
+func (r *issueLiveRun) pause(d time.Duration, early func() bool) string {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	tick := time.NewTicker(controllerLiveSampleEvery)
+	defer tick.Stop()
+	for !early() {
+		select {
+		case <-timer.C:
+			return ""
+		case <-r.notify:
+		case <-tick.C:
+		case <-r.ctx.Done():
+			return controllerLiveDeadlineReason
+		}
+	}
+	return ""
+}
+
+// halted is why the run cannot go on, "" while it can: the guard turned off, a role's connection or
+// generation ended, the grower's generation aside where growerMayEnd, since the guard's end of its
+// agent ends it, or one of the test's readings failed.
+func (r *issueLiveRun) halted(growerMayEnd bool) string {
+	r.mu.Lock()
+	off := r.guardOff
+	r.mu.Unlock()
+	if off != "" {
+		return fmt.Sprintf("the guard turned off (%s)", off)
+	}
+	for _, role := range issueLiveRoles {
+		if reason := r.frames[role].stopped(); reason != "" && (!growerMayEnd || role != issueLiveGrower) {
+			return fmt.Sprintf("role %s: %s", role, reason)
+		}
+	}
+	if err := r.sampler.failed(); err != nil {
+		return fmt.Sprintf("a reading of the test's failed: %v", err)
+	}
+	return ""
+}
+
+// hasStopped is whether the guard has given a rise up with nothing to end.
+func (r *issueLiveRun) hasStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopped
+}
+
+// agentEnded is whether the guard's ended line or a report on either connection names pid.
+func (r *issueLiveRun) agentEnded(pid int) bool {
+	r.mu.Lock()
+	_, ended := r.ended[pid]
+	r.mu.Unlock()
+	for _, role := range issueLiveRoles {
+		if slices.ContainsFunc(r.frames[role].kills(), func(k shimwire.LauncherMemoryKill) bool { return k.PID == pid }) {
+			return true
+		}
+	}
+	return ended
+}
+
+// anyAgentEnded is whether the guard has ended either role's agent (agentEnded).
+func (r *issueLiveRun) anyAgentEnded() bool {
+	return slices.ContainsFunc(issueLiveRoles, func(role string) bool { return r.agentEnded(r.agents[role]) })
+}
+
+// printKill prints the guard's first kill as its sink took it, with its reading as a share of the
+// limit and the time from the guard's first reading at or above the mark, or that it ended nothing.
+func (r *issueLiveRun) printKill() {
+	seen := r.watch.snapshot()
+	if seen.firstKill == nil {
+		r.out.printf("first kill none first_at_mark=%s", controllerLiveTime(seen.firstAtMark))
+		return
+	}
+	k := seen.firstKill
+	r.out.printf("first kill pid=%d executable=%q size=%d reading=%d share_of_limit=%.2f%% cause=%q mark_to_kill=%s kill_at=%s",
+		k.PID, k.Executable, k.SizeBytes, k.ReadingBytes, controllerLivePercent(k.ReadingBytes, k.LimitBytes), string(k.Cause),
+		k.At.Sub(seen.firstAtMark), controllerLiveTime(k.At))
+}
+
+// facts is what the verdict reads (issueLiveJudge), as the run stands now.
+func (r *issueLiveRun) facts(held time.Duration) issueLiveFacts {
+	f := issueLiveFacts{
+		agentKills: r.agentKills, tester: r.agents[issueLiveGrower], reviewer: r.agents["reviewer"], held: held,
+		reports: map[string][]shimwire.LauncherMemoryKill{}, alive: map[int]bool{},
+	}
+	for _, role := range issueLiveRoles {
+		f.reports[role] = r.frames[role].kills()
+		f.alive[r.agents[role]] = controllerLiveAlive(r.agents[role])
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f.stopped, f.ended, f.guardOff = r.stopped, maps.Clone(r.ended), r.guardOff
+	return f
+}
+
+// finish stops the test's readings and prints the end line: how many it took, and the highest
+// AnonPages and counter among them.
+func (r *issueLiveRun) finish() {
+	samples := r.sampler.end()
+	highest, counter := controllerLiveHighest(samples)
+	r.out.printf("end samples=%d highest_anon_pages=%d highest_anon_share=%.2f%% highest_anon_at=%s highest_counter=%d highest_counter_share=%.2f%%",
+		len(samples), highest.anon, controllerLivePercent(highest.anon, r.limit), controllerLiveTime(highest.at), counter.counter,
+		controllerLivePercent(counter.counter, r.limit))
+}
+
+// issueLiveFacts is what the verdict of TestIssuePodMemoryGuardLiveSandbox reads (issueLiveJudge):
+// whether the daemon end answered with agentKills; the tester's and the reviewer's agents' pids; the
+// rule of the guard's first ended line of each pid it ended; the reports each role's connection
+// read; which agents live at the verdict; whether the guard gave a rise up with nothing to end, and
+// its line that says it turned off, "" where it did not; and, for a run without agentKills, how long
+// it held the tester's agent at the cap after the give-up.
+type issueLiveFacts struct {
+	agentKills       bool
+	tester, reviewer int
+	ended            map[int]string
+	reports          map[string][]shimwire.LauncherMemoryKill
+	alive            map[int]bool
+	stopped          bool
+	guardOff         string
+	held             time.Duration
+}
+
+// issueLiveCheck is one part of the verdict: its name, whether it held, and what it read.
+type issueLiveCheck struct {
+	name   string
+	ok     bool
+	detail string
+}
+
+// issueLiveJudge is the verdict, one check for each part the run must show. With agentKills:
+// agent_rule, the guard ended the tester's agent by the agent rule; report_cause, the tester's
+// connection read that agent's report with the guard-agent cause; reviewer_alive, the reviewer's
+// agent lives, and no line or report names it. Without agentKills: stopped_nothing_to_end, the
+// guard gave the rise up with nothing to end; no_agent_ended, no line or report names either agent
+// over a hold of issueLiveHoldFor; agents_alive, both agents live. And pid1_alive, the container
+// did not restart, since the test, its first process, is alive to judge; and guard_on, the guard
+// never turned off, so what it ended or spared was its rules' doing.
+func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
+	var checks []issueLiveCheck
+	check := func(name string, ok bool, format string, args ...any) {
+		checks = append(checks, issueLiveCheck{name: name, ok: ok, detail: fmt.Sprintf(format, args...)})
+	}
+	named := func(pid int) (ended, reported bool) {
+		_, ended = f.ended[pid]
+		for _, role := range slices.Sorted(maps.Keys(f.reports)) {
+			reported = reported || slices.ContainsFunc(f.reports[role], func(k shimwire.LauncherMemoryKill) bool { return k.PID == pid })
+		}
+		return ended, reported
+	}
+	if f.agentKills {
+		rule, ended := f.ended[f.tester]
+		check("agent_rule", ended && rule == issueLiveAgentRule, "tester_agent=%d ended=%t rule=%q want=%q", f.tester, ended, rule, issueLiveAgentRule)
+		reported := slices.ContainsFunc(f.reports[issueLiveGrower], func(k shimwire.LauncherMemoryKill) bool {
+			return k.PID == f.tester && string(k.Cause) == issueLiveGuardAgentCause
+		})
+		check("report_cause", reported, "tester_reports=[%s] want pid=%d cause=%s", issueLiveReports(f.reports[issueLiveGrower]), f.tester, issueLiveGuardAgentCause)
+		ended, reported = named(f.reviewer)
+		check("reviewer_alive", f.alive[f.reviewer] && !ended && !reported, "reviewer_agent=%d alive=%t ended=%t reported=%t", f.reviewer, f.alive[f.reviewer], ended, reported)
+	} else {
+		check("stopped_nothing_to_end", f.stopped, "stopped_line=%t", f.stopped)
+		testerEnded, testerReported := named(f.tester)
+		reviewerEnded, reviewerReported := named(f.reviewer)
+		check("no_agent_ended", !testerEnded && !testerReported && !reviewerEnded && !reviewerReported && f.held >= issueLiveHoldFor,
+			"held=%s want=%s tester_agent=%d ended=%t reported=%t reviewer_agent=%d ended=%t reported=%t",
+			f.held.Round(time.Millisecond), issueLiveHoldFor, f.tester, testerEnded, testerReported, f.reviewer, reviewerEnded, reviewerReported)
+		check("agents_alive", f.alive[f.tester] && f.alive[f.reviewer], "tester_agent=%d alive=%t reviewer_agent=%d alive=%t",
+			f.tester, f.alive[f.tester], f.reviewer, f.alive[f.reviewer])
+	}
+	check("pid1_alive", true, "the test, the container's first process, is alive to write this verdict")
+	check("guard_on", f.guardOff == "", "off_line=%q", f.guardOff)
+	return checks
+}
+
+// issueLiveVerdict is the verdict from its checks: where each held, pass is `checks=` and their
+// names and fail is ""; else fail is every check that did not hold, each with what it read, then
+// the names of the ones that held.
+func issueLiveVerdict(checks []issueLiveCheck) (pass, fail string) {
+	var passed, failed []string
+	for _, c := range checks {
+		if c.ok {
+			passed = append(passed, c.name)
+		} else {
+			failed = append(failed, c.name+" ("+c.detail+")")
+		}
+	}
+	if len(failed) == 0 {
+		return "checks=" + strings.Join(passed, ","), ""
+	}
+	if len(passed) == 0 {
+		passed = []string{"none"}
+	}
+	return "", "failed checks: " + strings.Join(failed, "; ") + "; passed checks: " + strings.Join(passed, ",")
+}
+
+// issueLiveReports is each report as a line names it, or none.
+func issueLiveReports(kills []shimwire.LauncherMemoryKill) string {
+	if len(kills) == 0 {
+		return "none"
+	}
+	words := make([]string, len(kills))
+	for i, k := range kills {
+		words[i] = fmt.Sprintf("pid=%d cause=%q executable=%q sequence=%d", k.PID, string(k.Cause), k.Executable, k.Sequence)
+	}
+	return strings.Join(words, " ")
+}
+
+// issueLiveHelper is the part of TestIssuePodMemoryGuardLiveSandbox that issueLiveEnv names, which
+// TestMain runs in the test binary's place.
+func issueLiveHelper() {
+	part := os.Getenv(issueLiveEnv)
+	var err error
+	switch part {
+	case "shim":
+		err = issueLiveShim()
+	case "agent":
+		err = issueLiveAgent()
+	case "warmup":
+		err = issueLiveWarmUp()
+	case "warmupchild":
+		err = issueLiveWarmUpChild()
+	case "command":
+		err = issueLiveWarmUpCommand()
+	default:
+		err = fmt.Errorf("no part %q", part)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "issue pod live test %s: %v\n", part, err)
+		os.Exit(1)
+	}
+}
+
+// issueLiveShim starts the agent as the shim's first child and lives as long as it does. In the
+// warm-up scenario the tester's shim also starts node directly, beside the protected agent.
+func issueLiveShim() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	warmUp := os.Getenv(issueLiveScenarioEnv) == "warm-up"
+	if warmUp {
+		if err := issueLiveOwnPID(dir, "shim"); err != nil {
+			return err
+		}
+	}
+	agent := exec.Command(filepath.Join(dir, issueLiveAgentName), "--mode", "rpc")
+	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
+	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
+	if _, err := agent.StdinPipe(); err != nil {
+		return err
+	}
+	if err := agent.Start(); err != nil {
+		return err
+	}
+	if warmUp && filepath.Base(dir) == issueLiveGrower {
+		warm := exec.Command(filepath.Join(dir, "node"), "--liftoff-only", filepath.Join(dir, "lib", "dist", "bin", "codegraph.js"), "index")
+		warm.Env = append(os.Environ(), issueLiveEnv+"=warmup")
+		warm.Stdout, warm.Stderr = os.Stdout, os.Stderr
+		if err := warm.Start(); err != nil {
+			return err
+		}
+		go func() { _ = warm.Wait() }()
+	}
+	_ = agent.Wait()
+	return nil
+}
+
+// issueLiveAgent is a role's agent: it holds the bytes issueLiveHoldEnv names in anonymous memory,
+// every page written, says so in its role's directory, and, once the test's word to grow is there,
+// adds issueLiveGrowStep every issueLiveGrowEvery, every page written, until the pod's AnonPages is
+// at the cap (issueLiveCapEnv), where it says so and holds. It runs no command, and lives until the
+// shim is gone or something ends it.
+func issueLiveAgent() error {
+	if os.Getenv(issueLiveScenarioEnv) == "warm-up" {
+		return issueLiveWarmUpAgent()
+	}
+	dir := os.Getenv(issueLiveDirEnv)
+	hold, err := strconv.Atoi(os.Getenv(issueLiveHoldEnv))
+	if err != nil {
+		return fmt.Errorf("%s: %w", issueLiveHoldEnv, err)
+	}
+	growCap, err := strconv.ParseUint(os.Getenv(issueLiveCapEnv), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s: %w", issueLiveCapEnv, err)
+	}
+	held, err := holdAnonymous(hold)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	fmt.Fprintf(os.Stderr, "issue pod live agent: pid=%d holds %d bytes\n", os.Getpid(), hold)
+	if err := controllerLiveWrite(filepath.Join(dir, issueLiveHeldFile), fmt.Sprintf("%d\n", hold)); err != nil {
+		return err
+	}
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(gone)
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, issueLiveGrowFile)); err == nil {
+			break
+		}
+		select {
+		case <-gone:
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for total := hold; ; {
+		if growCap > 0 {
+			if anon, err := controllerLiveAnonPages(); err == nil && anon >= growCap {
+				fmt.Fprintf(os.Stderr, "issue pod live agent: stops at the cap with AnonPages at %d, holding %d bytes\n", anon, total)
+				if err := controllerLiveWrite(filepath.Join(dir, issueLiveCappedFile), fmt.Sprintf("%d\n", anon)); err != nil {
+					return err
+				}
+				<-gone
+				return nil
+			}
+		}
+		if _, err := holdAnonymous(issueLiveGrowStep); err != nil {
+			return err
+		}
+		total += issueLiveGrowStep
+		fmt.Fprintf(os.Stderr, "issue pod live agent: grew bytes=%d\n", total)
+		select {
+		case <-gone:
+			return nil
+		case <-time.After(issueLiveGrowEvery):
+		}
+	}
+}
+
+const (
+	// Page-aligned 2.9 GiB, beside a 4 MiB child. The mark's remaining memory belongs to the
+	// protected agents, not another endable process that could change the control's first end.
+	issueLiveWarmUpBytes  = (29 * (1 << 30) / 10) / 4096 * 4096
+	issueLiveChildBytes   = 4 << 20
+	issueLiveCommandBytes = 90 << 20
+	issueLiveCommandEvery = time.Second
+	issueLiveCommandFor   = 30 * time.Second
+	issueLiveGrowthWindow = 300 * time.Millisecond
+)
+
+// issueLiveEnd retains line order and the identity of the guard reading, not just its byte
+// value: two different decisions can act on identical readings. at times the line, not the signal.
+type issueLiveEnd struct {
+	pid       int
+	fields    controllerLiveEnded
+	at        time.Time
+	readingAt time.Time
+}
+
+// observe keeps using the existing watch's latched first crossing. The first reading after the
+// first ended line is retained even when it falls below the band, where traced readings stop.
+func (r *issueLiveRun) observe(now time.Time, reading, limit uint64) {
+	r.mu.Lock()
+	r.watch.observe(now, reading, limit)
+	if len(r.ends) > 0 && r.nextReading.at.IsZero() {
+		r.nextReading = controllerLiveReading{at: now, reading: reading, limit: limit}
+	}
+	r.mu.Unlock()
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (r *issueLiveRun) warmUpStoppedLaunching() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ends) > 0 || !r.watch.snapshot().firstAtMark.IsZero()
+}
+
+func (r *issueLiveRun) warmUpSetupHalted() string {
+	if reason := r.halted(false); reason != "" {
+		return reason
+	}
+	seen := r.watch.snapshot()
+	anon, _, _ := r.sampler.highest()
+	if seen.highest >= r.mark || anon.anon >= r.mark {
+		return fmt.Sprintf("setup crossed the mark %d before commands: guard_highest=%d sampled_highest=%d", r.mark, seen.highest, anon.anon)
+	}
+	return ""
+}
+
+// issueLiveChild reconciles a helper's own namespace PID with its container PID by walking only
+// its known parent's tasks' children and matching its executable and unique argument. The file
+// must exist first. Each entry a children file lists is resolved to its thread group by its own
+// status's Tgid (issueLiveThreadGroup), and the helper is the one group that matches: gVisor lists
+// there every thread of a child, not its leader alone as Linux does. Where the leader's status
+// maps its PID through each PID namespace (NStgid, which that gVisor does not write), the last, its
+// own namespace's, must be the helper's own PID. The namespace PID is never read as a container
+// PID, in a /proc path or a kill.
+func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string) (int, error) {
+	body, err := os.ReadFile(pidFile)
+	if err != nil {
+		return 0, err
+	}
+	own, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || own <= 0 {
+		return 0, fmt.Errorf("%s holds %q, want the helper's own positive PID", pidFile, body)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return 0, err
+	}
+	tasks, err := filepath.Glob(filepath.Join(controllerLiveProc, strconv.Itoa(parent), "task", "*", "children"))
+	if err != nil || len(tasks) == 0 {
+		return 0, fmt.Errorf("no task children files for parent pid=%d: %v", parent, err)
+	}
+	groups := map[int][]int{}
+	for _, task := range tasks {
+		children, err := os.ReadFile(task)
+		if err != nil {
+			return 0, err
+		}
+		for _, child := range strings.Fields(string(children)) {
+			id, err := strconv.Atoi(child)
+			if err != nil {
+				return 0, fmt.Errorf("%s holds child %q: %w", task, child, err)
+			}
+			group, _, err := issueLiveThreadGroup(id)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			if !slices.Contains(groups[group], id) {
+				groups[group] = append(groups[group], id)
+			}
+		}
+	}
+	matched := map[int][]int{}
+	for group, ids := range groups {
+		proc := filepath.Join(controllerLiveProc, strconv.Itoa(group))
+		actual, err := os.Readlink(filepath.Join(proc, "exe"))
+		if err != nil || actual != exe {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+		if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
+			matched[group] = ids
+		}
+	}
+	matches := slices.Sorted(maps.Keys(matched))
+	if len(matches) != 1 {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: parent pid=%d has matching container PIDs %v (thread entries %v), want one executable=%s argument=%q", pidFile, own, parent, matches, matched, exe, argument)
+	}
+	pid := matches[0]
+	leader, nested, err := issueLiveThreadGroup(pid)
+	if err != nil {
+		return 0, err
+	}
+	if leader != pid {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads Tgid %d, want its own", pidFile, own, pid, leader)
+	}
+	if len(nested) > 0 && nested[len(nested)-1] != own {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads NStgid %v, want the helper's own PID last", pidFile, own, pid, nested)
+	}
+	r.out.printf("pid helper=%s namespace_pid=%d container_pid=%d parent_pid=%d thread_entries=%v nstgid=%v", filepath.Base(pidFile), own, pid, parent, matched[pid], nested)
+	return pid, nil
+}
+
+// issueLiveThreadGroup is the thread group of the task id of the container's /proc, by the Tgid
+// line of its status, and that group's PID in each PID namespace from the container's down to its
+// own, by the NStgid line: nil where the status holds none, as gVisor's does not.
+func issueLiveThreadGroup(id int) (int, []int, error) {
+	path := filepath.Join(controllerLiveProc, strconv.Itoa(id), "status")
+	status, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	group := 0
+	var nested []int
+	for line := range strings.Lines(string(status)) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		switch key {
+		case "Tgid":
+			if group, err = strconv.Atoi(strings.TrimSpace(value)); err != nil || group <= 0 {
+				return 0, nil, fmt.Errorf("%s holds Tgid %q, want a positive PID", path, value)
+			}
+		case "NStgid":
+			for _, field := range strings.Fields(value) {
+				pid, err := strconv.Atoi(field)
+				if err != nil || pid <= 0 {
+					return 0, nil, fmt.Errorf("%s holds NStgid %q, want positive PIDs", path, value)
+				}
+				nested = append(nested, pid)
+			}
+		}
+	}
+	if group == 0 {
+		return 0, nil, fmt.Errorf("%s holds no Tgid line", path)
+	}
+	return group, nested, nil
+}
+
+func (r *issueLiveRun) warmUpFixture(pid int) error {
+	proc := filepath.Join(controllerLiveProc, strconv.Itoa(pid))
+	cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+	if err != nil {
+		return err
+	}
+	stat, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if err != nil {
+		return err
+	}
+	exe, err := os.Readlink(filepath.Join(proc, "exe"))
+	if err != nil {
+		return err
+	}
+	r.out.printf("classifier_fixture pid=%d cmdline=%q stat=%q exe=%q", pid, strings.ReplaceAll(string(cmdline), "\x00", " "), strings.TrimSpace(string(stat)), exe)
+	return nil
+}
+
+// runWarmUp's agents wait for measured holds, and each command waits for its PID to be reconciled
+// before it allocates, so even a command the control kills immediately remains named in the
+// verdict. No new command is requested after either latch.
+func (r *issueLiveRun) runWarmUp() (pass, fail string) {
+	dir := filepath.Join(r.dir, issueLiveGrower)
+	if reason := r.await(controllerLiveStartBound, "the warm-up and its child's holds and both idle agents", func() bool {
+		for _, role := range issueLiveRoles {
+			for _, name := range []string{"shim.pid", "agent.pid"} {
+				if _, err := os.Stat(filepath.Join(r.dir, role, name)); err != nil {
+					return false
+				}
+			}
+		}
+		for _, name := range []string{"warmup.held", "warmupchild.held"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	r.agents, r.shims = map[string]int{}, map[string]int{}
+	for _, role := range issueLiveRoles {
+		roleDir := filepath.Join(r.dir, role)
+		shim, err := r.issueLiveChild(r.inits[role], r.self, shimArgument, filepath.Join(roleDir, "shim.pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		agent, err := r.issueLiveChild(shim, filepath.Join(roleDir, issueLiveAgentName), "--mode", filepath.Join(roleDir, "agent.pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		r.shims[role], r.agents[role] = shim, agent
+	}
+	node := filepath.Join(dir, "node")
+	leader, err := r.issueLiveChild(r.shims[issueLiveGrower], node, "index", filepath.Join(dir, "warmup.pid"))
+	if err != nil {
+		return "", err.Error()
+	}
+	child, err := r.issueLiveChild(leader, node, "warmupchild", filepath.Join(dir, "warmupchild.pid"))
+	if err != nil {
+		return "", err.Error()
+	}
+	// Keep the measured processes' identities through exit and reap; no later PID reuse can make
+	// a killed warm-up or protected helper appear to survive.
+	pidfds := map[int]int{}
+	defer func() {
+		for _, fd := range pidfds {
+			_ = unix.Close(fd)
+		}
+	}()
+	for _, pid := range []int{leader, child, r.agents["tester"], r.agents["reviewer"], r.shims["tester"], r.shims["reviewer"]} {
+		fd, err := unix.PidfdOpen(pid, 0)
+		if err != nil {
+			return "", fmt.Sprintf("hold helper pid=%d by pidfd: %v", pid, err)
+		}
+		pidfds[pid] = fd
+	}
+	for _, pid := range []int{leader, child} {
+		if err := r.warmUpFixture(pid); err != nil {
+			return "", err.Error()
+		}
+	}
+	baseline, err := controllerLiveAnonPages()
+	if err != nil {
+		return "", err.Error()
+	}
+	target := r.mark - 3*issueLiveCommandBytes
+	if baseline >= target {
+		return "", fmt.Sprintf("baseline %d leaves no protected agent holds below target %d (mark=%d)", baseline, target, r.mark)
+	}
+	page := uint64(os.Getpagesize())
+	hold := (target - baseline) / uint64(len(issueLiveRoles)) / page * page
+	r.out.printf("warm_up baseline=%d target=%d mark=%d band_start=%d leader_pid=%d leader_holds=%d child_pid=%d child_holds=%d each_agent_holds=%d command_bytes=%d command_every=%s command_for=%s",
+		baseline, target, r.mark, controllerLiveBandStart(r.limit, r.settings.ActPercent), leader, issueLiveWarmUpBytes, child, issueLiveChildBytes, hold, issueLiveCommandBytes, issueLiveCommandEvery, issueLiveCommandFor)
+	if reason := r.warmUpSetupHalted(); reason != "" {
+		return "", reason
+	}
+	for _, role := range issueLiveRoles {
+		if err := controllerLiveWrite(filepath.Join(r.dir, role, "agent-hold"), fmt.Sprintf("%d\n", hold)); err != nil {
+			return "", err.Error()
+		}
+	}
+	if reason := r.await(controllerLiveStartBound, "both measured agent holds", func() bool {
+		for _, role := range issueLiveRoles {
+			if _, err := os.Stat(filepath.Join(r.dir, role, issueLiveHeldFile)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	// The fixed mmap is complete before warmup.held. Measure its smaps over an entire growth
+	// window as well as requiring at least two in-band Observe readings after both agents hold.
+	smaps := func() (uint64, error) {
+		var total uint64
+		for _, pid := range []int{leader, child} {
+			body, err := os.ReadFile(filepath.Join(controllerLiveProc, strconv.Itoa(pid), "smaps"))
+			if err != nil {
+				return 0, err
+			}
+			total += controllerLiveAnonymous(body)
+		}
+		return total, nil
+	}
+	before, err := smaps()
+	if err != nil {
+		return "", err.Error()
+	}
+	r.watch.startBand()
+	stableAt := time.Now()
+	var firstBandAt time.Time
+	if reason := r.await(controllerLiveStartBound, "two band readings and a full steady warm-up growth window", func() bool {
+		r.watch.mu.Lock()
+		band := r.watch.band
+		r.watch.mu.Unlock()
+		if band.ticks > 0 && firstBandAt.IsZero() {
+			firstBandAt = band.prevAt
+		}
+		return band.ticks >= 2 && band.prevAt.Sub(firstBandAt) >= issueLiveGrowthWindow
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	band := r.watch.endBand()
+	after, err := smaps()
+	if err != nil {
+		return "", err.Error()
+	}
+	if reason := r.warmUpSetupHalted(); reason != "" {
+		return "", reason
+	}
+	r.out.printf("warm_up stable duration=%s band_readings=%d outside_band=%d low=%d high=%d set_anon_before=%d set_anon_after=%d",
+		time.Since(stableAt), band.ticks, band.outside, band.low, band.high, before, after)
+	if band.outside != 0 || after > before {
+		return "", "setup did not hold steady warm-up memory for a full growth window inside the band"
+	}
+
+	var commands []issueLiveCommand
+	launchDeadline := time.Now().Add(controllerLiveKillBound)
+	for !r.warmUpStoppedLaunching() {
+		if time.Now().After(launchDeadline) {
+			return "", "no guard crossing or ended line before the command-launch bound"
+		}
+		launchAt := time.Now()
+		name := fmt.Sprintf("command-%03d", len(commands)+1)
+		// Serialize the request with Observe and noteLine. The helpers acknowledge the request
+		// before memory is touched, and cannot run a second request of their own.
+		r.mu.Lock()
+		stop := len(r.ends) > 0 || !r.watch.snapshot().firstAtMark.IsZero()
+		if !stop {
+			err = controllerLiveWrite(filepath.Join(dir, "command-request"), name+"\n")
+		}
+		r.mu.Unlock()
+		if stop {
+			break
+		}
+		if err != nil {
+			return "", err.Error()
+		}
+		if reason := r.await(controllerLiveStartBound, name+"'s own PID and the agent's start record", func() bool {
+			for _, suffix := range []string{".pid", ".started"} {
+				if _, err := os.Stat(filepath.Join(dir, name+suffix)); err != nil {
+					return false
+				}
+			}
+			return true
+		}, func() string { return r.halted(false) }); reason != "" {
+			return "", reason
+		}
+		pid, err := r.issueLiveChild(r.agents[issueLiveGrower], filepath.Join(dir, issueLiveAgentName), name, filepath.Join(dir, name+".pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		own, err := os.ReadFile(filepath.Join(dir, name+".pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		started, err := os.ReadFile(filepath.Join(dir, name+".started"))
+		if err != nil || !bytes.Equal(bytes.TrimSpace(own), bytes.TrimSpace(started)) {
+			return "", fmt.Sprintf("%s own namespace PID %q differs from the agent's start record %q: %v", name, own, started, err)
+		}
+		commands = append(commands, issueLiveCommand{pid: pid, name: name})
+		if err := controllerLiveWrite(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
+			return "", err.Error()
+		}
+		r.out.printf("command start name=%s pid=%d bytes=%d hold=%s", name, pid, issueLiveCommandBytes, issueLiveCommandFor)
+		if reason := r.pause(time.Until(launchAt.Add(issueLiveCommandEvery)), r.warmUpStoppedLaunching); reason != "" {
+			return "", reason
+		}
+		if reason := r.halted(false); reason != "" {
+			return "", reason
+		}
+	}
+	seen := r.watch.snapshot()
+	r.mu.Lock()
+	ends := slices.Clone(r.ends)
+	r.mu.Unlock()
+	r.out.printf("commands stopped launched=%d first_crossing_at=%s first_crossing_reading=%d ended_lines=%d",
+		len(commands), controllerLiveTime(seen.firstAtMark), seen.firstAtMarkReading, len(ends))
+	if reason := r.await(controllerLiveKillBound, "the first ended line", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.ends) > 0
+	}, func() string { return r.halted(false) }); reason != "" {
+		return "", reason
+	}
+	r.mu.Lock()
+	first := r.ends[0]
+	r.mu.Unlock()
+	exits := map[int]time.Time{}
+	// Keep reading both daemon connections through every command's wait status and at least
+	// twice the configured wait after the first end, including all stray ended lines.
+	if reason := r.await(controllerLiveStartBound+issueLiveCommandFor+2*r.settings.Wait, "every command status and the post-kill observation window", func() bool {
+		for _, pid := range []int{leader, child} {
+			if exits[pid].IsZero() && controllerLivePidfdExited(pidfds[pid]) {
+				exits[pid] = time.Now()
+				r.out.printf("warm_up exit pid=%d after_first_ended_line=%s", pid, exits[pid].Sub(first.at))
+			}
+		}
+		all := true
+		for i := range commands {
+			c := &commands[i]
+			if !c.exited {
+				body, err := os.ReadFile(filepath.Join(dir, c.name+".exit"))
+				if err == nil {
+					raw, err := strconv.ParseUint(strings.TrimSpace(string(body)), 10, 32)
+					if err == nil {
+						c.status, c.exited = syscall.WaitStatus(raw), true
+						r.out.printf("command status name=%s pid=%d raw=%d status=%q", c.name, c.pid, raw, controllerLiveStatus(c.status))
+					}
+				}
+			}
+			all = all && c.exited
+		}
+		return all && time.Since(first.at) >= 2*r.settings.Wait
+	}, func() string { return r.halted(false) }); reason != "" {
+		return "", reason
+	}
+	f := issueLiveWarmUpFacts{
+		leader: leader, children: []int{child}, commands: commands, mark: r.mark,
+		agents: []int{r.agents["tester"], r.agents["reviewer"]}, shims: []int{r.shims["tester"], r.shims["reviewer"]},
+		alive: map[int]bool{}, reports: map[string][]shimwire.LauncherMemoryKill{}, pid1: os.Getpid() == 1,
+	}
+	for pid, fd := range pidfds {
+		f.alive[pid] = !controllerLivePidfdExited(fd) && controllerLiveAlive(pid)
+	}
+	for _, role := range issueLiveRoles {
+		f.reports[role] = r.frames[role].kills()
+		r.out.printf("reports role=%s %s", role, issueLiveReports(f.reports[role]))
+	}
+	r.mu.Lock()
+	f.ends, f.next, f.guardStarted, f.guardOff = slices.Clone(r.ends), r.nextReading, r.guardStarted, r.guardOff
+	r.mu.Unlock()
+	for i, end := range f.ends {
+		r.out.printf("ended %d pid=%d rule=%s reading=%d reading_at=%s warm_up=%s first=%s", i+1, end.pid, end.fields.rule,
+			end.fields.reading, controllerLiveTime(end.readingAt), end.fields.warmUp, end.fields.first)
+	}
+	r.out.printf("warm_up survivors leader_pid=%d alive=%t child_pid=%d alive=%t", leader, f.alive[leader], child, f.alive[child])
+	if f.next.at.IsZero() || f.next.reading >= f.mark {
+		for _, pid := range []int{leader, child} {
+			latency := "not observed"
+			if !exits[pid].IsZero() {
+				latency = exits[pid].Sub(first.at).String()
+			}
+			r.out.printf("next_reading exit_diagnostic pid=%d exit_at=%s after_first_ended_line=%s alive=%t", pid,
+				controllerLiveTime(exits[pid]), latency, f.alive[pid])
+		}
+	}
+	checks := issueLiveWarmUpJudge(f)
+	for _, c := range checks {
+		result := "fail"
+		if c.ok {
+			result = "pass"
+		}
+		r.out.printf("check %s=%s %s", c.name, result, c.detail)
+	}
+	return issueLiveVerdict(checks)
+}
+
+type issueLiveCommand struct {
+	pid    int
+	name   string
+	status syscall.WaitStatus
+	exited bool
+}
+
+// issueLiveWarmUpFacts contains only measured facts. The judge needs no process, log parser,
+// clock or new guard identifier, so this live file also builds alone in the main control.
+type issueLiveWarmUpFacts struct {
+	leader             int
+	children           []int
+	ends               []issueLiveEnd
+	commands           []issueLiveCommand
+	next               controllerLiveReading
+	mark               uint64
+	reports            map[string][]shimwire.LauncherMemoryKill
+	agents, shims      []int
+	alive              map[int]bool
+	pid1, guardStarted bool
+	guardOff           string
+}
+
+func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
+	var checks []issueLiveCheck
+	check := func(name string, ok bool, format string, args ...any) {
+		checks = append(checks, issueLiveCheck{name: name, ok: ok, detail: fmt.Sprintf(format, args...)})
+	}
+	var first issueLiveEnd
+	if len(f.ends) > 0 {
+		first = f.ends[0]
+	}
+	check("warm_up_first", f.leader > 0 && first.pid == f.leader && first.fields.rule == "warm-up",
+		"first_pid=%d rule=%q want_pid=%d rule=warm-up", first.pid, first.fields.rule, f.leader)
+	leaderIndex := slices.IndexFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == f.leader })
+	whole := leaderIndex == 0 && len(f.children) > 0
+	for _, pid := range f.children {
+		i := slices.IndexFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == pid })
+		if leaderIndex < 0 || i <= leaderIndex {
+			whole = false
+			continue
+		}
+		leader := f.ends[leaderIndex]
+		whole = whole && !leader.readingAt.IsZero() && f.ends[i].readingAt.Equal(leader.readingAt)
+		for _, e := range f.ends[leaderIndex+1 : i] {
+			whole = whole && slices.Contains(f.children, e.pid)
+		}
+	}
+	check("whole_set", whole, "leader=%d children=%v ended=%v", f.leader, f.children, f.ends)
+	noCommand := len(f.commands) > 0
+	for _, c := range f.commands {
+		noCommand = noCommand && c.pid > 0 && c.exited && c.status.Exited() && c.status.ExitStatus() == 0 &&
+			!slices.ContainsFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == c.pid })
+	}
+	check("no_command_ended", noCommand, "commands=%+v ended=%v", f.commands, f.ends)
+	check("next_reading_below_mark", !f.next.at.IsZero() && f.next.reading < f.mark,
+		"next_at=%s reading=%d mark=%d", controllerLiveTime(f.next.at), f.next.reading, f.mark)
+	noReport := true
+	for _, reports := range f.reports {
+		for _, k := range reports {
+			noReport = noReport && k.PID != f.leader && !slices.Contains(f.children, k.PID)
+		}
+	}
+	check("no_warm_up_report", noReport, "leader=%d children=%v reports=%v", f.leader, f.children, f.reports)
+	alive := len(f.agents) == 2 && len(f.shims) == 2
+	for _, pid := range slices.Concat(f.agents, f.shims) {
+		alive = alive && pid > 0 && f.alive[pid]
+	}
+	check("agents_alive", alive, "agents=%v shims=%v alive=%v", f.agents, f.shims, f.alive)
+	check("pid1_alive", f.pid1, "the test is alive to write this verdict; pid1=%t", f.pid1)
+	check("guard_on", f.guardStarted && f.guardOff == "", "started=%t off_line=%q", f.guardStarted, f.guardOff)
+	return checks
+}
+
+// These helpers can only be entered through TestMain. startPod checks helperCopyRefusal before
+// any copy is started or any marker is passed to role-init; calling that refusal inside a helper
+// would reject its legitimate marker. Every helper writes its own namespace PID as its first act.
+func issueLiveOwnPID(dir, name string) error {
+	return controllerLiveWrite(filepath.Join(dir, name+".pid"), strconv.Itoa(os.Getpid())+"\n")
+}
+
+func issueLiveWarmUp() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "warmup"); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	child := exec.Command(self, "warmupchild")
+	child.Env = append(os.Environ(), issueLiveEnv+"=warmupchild")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		return err
+	}
+	held, err := holdAnonymous(issueLiveWarmUpBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	if err := controllerLiveWrite(filepath.Join(dir, "warmup.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
+		return err
+	}
+	return child.Wait()
+}
+
+func issueLiveWarmUpChild() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "warmupchild"); err != nil {
+		return err
+	}
+	held, err := holdAnonymous(issueLiveChildBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	if err := controllerLiveWrite(filepath.Join(dir, "warmupchild.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
+		return err
+	}
+	time.Sleep(controllerLiveKillBound + controllerLiveStartBound)
+	return nil
+}
+
+func issueLiveWarmUpAgent() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "agent"); err != nil {
+		return err
+	}
+	// EOF is the shim's lifetime, as in the original scenario.
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(gone)
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	var hold []byte
+	defer func() {
+		if hold != nil {
+			_ = unix.Munmap(hold)
+		}
+	}()
+	last := ""
+	waitErrors := make(chan error, 1)
+	for {
+		if hold == nil {
+			if body, err := os.ReadFile(filepath.Join(dir, "agent-hold")); err == nil {
+				n, err := strconv.Atoi(strings.TrimSpace(string(body)))
+				if err != nil {
+					return err
+				}
+				hold, err = holdAnonymous(n)
+				if err != nil {
+					return err
+				}
+				if err := controllerLiveWrite(filepath.Join(dir, issueLiveHeldFile), fmt.Sprintf("%d\n", len(hold))); err != nil {
+					return err
+				}
+			}
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, "command-request")); err == nil && string(body) != last {
+			last = string(body)
+			name := strings.TrimSpace(last)
+			command := exec.Command(filepath.Join(dir, issueLiveAgentName), name)
+			command.Env = append(os.Environ(), issueLiveEnv+"=command")
+			command.Stdout, command.Stderr = os.Stdout, os.Stderr
+			command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+			if err := command.Start(); err != nil {
+				return err
+			}
+			// The command's own PID file precedes its hold. The agent also records the PID it
+			// started, and records every wait status, including a guard kill on main.
+			if err := controllerLiveWrite(filepath.Join(dir, name+".started"), strconv.Itoa(command.Process.Pid)+"\n"); err != nil {
+				return err
+			}
+			go func() {
+				_ = command.Wait()
+				if command.ProcessState == nil {
+					select {
+					case waitErrors <- fmt.Errorf("%s has no process state after Wait", name):
+					default:
+					}
+					return
+				}
+				status, ok := command.ProcessState.Sys().(syscall.WaitStatus)
+				var err error
+				if !ok {
+					err = fmt.Errorf("%s has no wait status", name)
+				} else {
+					err = controllerLiveWrite(filepath.Join(dir, name+".exit"), fmt.Sprintf("%d\n", uint32(status)))
+				}
+				if err != nil {
+					select {
+					case waitErrors <- err:
+					default:
+					}
+				}
+			}()
+		}
+		select {
+		case <-gone:
+			return nil
+		case err := <-waitErrors:
+			return err
+		case <-tick.C:
+		}
+	}
+}
+
+func issueLiveWarmUpCommand() error {
+	dir, name := os.Getenv(issueLiveDirEnv), os.Args[1]
+	if err := issueLiveOwnPID(dir, name); err != nil {
+		return err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, name+".go")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	held, err := holdAnonymous(issueLiveCommandBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	time.Sleep(issueLiveCommandFor)
+	return nil
 }

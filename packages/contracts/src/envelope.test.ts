@@ -5,11 +5,14 @@ import {
   dispatchDocumentSubject,
   GHOSTWISPR_TOPIC_PREFIX,
   ghostWisprSubject,
+  githubDefaultBranchWorkflowAction,
+  githubDefaultBranchWorkflowSubject,
   githubJobSubject,
   githubPushSubject,
   githubResourceSubject,
   githubSubject,
   githubWorkflowSubject,
+  isGithubDefaultBranchWorkflowSubject,
   legacyAgentSubject,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
@@ -456,6 +459,128 @@ describe("githubWorkflowSubject", () => {
   });
 });
 
+// A run of a workflow on its repository's default branch, of the repository's own head, is also
+// published under a subject that names its trigger event. Each segment is one, sanitized as the
+// workflow subject's file is; the Go side's GithubDefaultBranchWorkflowSubject builds the same
+// subject from the dotted row below (TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment in
+// packages/envoy/internal/contracts).
+describe("githubDefaultBranchWorkflowSubject", () => {
+  test("names the run's file, action and event after default_branch.workflow", () => {
+    // The type names the subject too, so a caller that builds one holds its literal.
+    const subject: "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule" =
+      githubDefaultBranchWorkflowSubject(
+        "acme",
+        "widgets",
+        "nightly.yaml",
+        "completed",
+        "schedule"
+      );
+    expect(subject).toBe(
+      "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule"
+    );
+  });
+
+  test("writes a dotted owner, repository and file each as one segment", () => {
+    expect(
+      githubDefaultBranchWorkflowSubject(
+        "acme.co",
+        "site.io",
+        "ci.yml",
+        "completed",
+        "workflow_dispatch"
+      )
+    ).toBe(
+      "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"
+    );
+  });
+
+  test("writes whitespace and wildcards in a file or an event as _", () => {
+    expect(
+      githubDefaultBranchWorkflowSubject("acme", "widgets", "my ci*.yml", "completed", "a>b")
+    ).toBe("notifications.github.acme.widgets.default_branch.workflow.my_ci__yml.completed.a_b");
+  });
+
+  test("is consistent with githubSubject prefix", () => {
+    const copy = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "ci.yml",
+      "completed",
+      "push"
+    );
+    expect(copy.startsWith(`${githubSubject("acme", "widgets", "default_branch")}.workflow.`)).toBe(
+      true
+    );
+  });
+
+  test("isGithubDefaultBranchWorkflowSubject holds for what it builds and for nothing else", () => {
+    expect(
+      isGithubDefaultBranchWorkflowSubject(
+        githubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "schedule")
+      )
+    ).toBe(true);
+    for (const subject of [
+      "",
+      githubWorkflowSubject("acme", "widgets", "ci.yml", "completed"),
+      githubJobSubject("acme", "widgets", 500, "completed"),
+      githubSubject("acme", "widgets", "default_branch"),
+      "notifications.github.acme.widgets.default_branch.workflow.ci_yml.completed",
+      "notifications.github.acme.widgets.default_branch.workflow.ci_yml.completed.schedule.extra",
+      "notifications.github.acme.widgets.default_branch.workflow.ci_yml.completed.",
+      "notifications.github.acme..default_branch.workflow.ci_yml.completed.schedule",
+      "notifications.github.acme.widgets.default_branch.push.ci_yml.completed.schedule",
+      "notifications.slack.acme.widgets.default_branch.workflow.ci_yml.completed.schedule",
+      "notifications.slack.T0.C0.mention",
+      "events.github.acme.widgets.default_branch.workflow.ci_yml.completed.schedule",
+      "notifications.github.acme.widgets.branch.workflow.ci_yml.completed.schedule",
+    ]) {
+      expect([subject, isGithubDefaultBranchWorkflowSubject(subject)]).toEqual([subject, false]);
+      expect([subject, githubDefaultBranchWorkflowAction(subject)]).toEqual([subject, undefined]);
+    }
+  });
+
+  test("githubDefaultBranchWorkflowAction reads known and unknown nonempty actions", () => {
+    for (const action of ["requested", "in_progress", "completed"] as const) {
+      const subject = githubDefaultBranchWorkflowSubject(
+        "acme",
+        "widgets",
+        "nightly.yaml",
+        action,
+        "schedule"
+      );
+      expect(githubDefaultBranchWorkflowAction(subject)).toBe(action);
+      expect(isGithubDefaultBranchWorkflowSubject(subject)).toBe(true);
+    }
+    expect(
+      githubDefaultBranchWorkflowAction(
+        githubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "push")
+      )
+    ).toBe("completed");
+
+    const subject =
+      "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.unknown_future_action.schedule";
+    expect(githubDefaultBranchWorkflowAction(subject)).toBe("unknown_future_action");
+    expect(isGithubDefaultBranchWorkflowSubject(subject)).toBe(true);
+  });
+
+  test("githubDefaultBranchWorkflowAction rejects every empty token like the subject guard", () => {
+    const tokens = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "nightly.yaml",
+      "completed",
+      "schedule"
+    ).split(".");
+    for (let index = 0; index < tokens.length; index++) {
+      const invalidTokens = [...tokens];
+      invalidTokens[index] = "";
+      const subject = invalidTokens.join(".");
+      expect([subject, githubDefaultBranchWorkflowAction(subject)]).toEqual([subject, undefined]);
+      expect([subject, isGithubDefaultBranchWorkflowSubject(subject)]).toEqual([subject, false]);
+    }
+  });
+});
+
 describe("githubJobSubject", () => {
   test("names the run whose Actions job finished", () => {
     expect(githubJobSubject("acme", "widgets", 500, "completed")).toBe(
@@ -476,9 +601,10 @@ describe("githubJobSubject", () => {
 // the stream's MsgId and every host's dedupe answer one question, so a key either side misjudges is
 // a repeat one of them drops and the other does not, or a distinct event both lose.
 describe("dedupeKeyNamesItsEvent", () => {
-  test.each(
-    dedupeKeys.keys.map((row) => [row.name, row.envelope, row.names] as const)
-  )("%s", (_name, envelope, names) => {
-    expect(dedupeKeyNamesItsEvent(envelope)).toBe(names);
-  });
+  test.each(dedupeKeys.keys.map((row) => [row.name, row.envelope, row.names] as const))(
+    "%s",
+    (_name, envelope, names) => {
+      expect(dedupeKeyNamesItsEvent(envelope)).toBe(names);
+    }
+  );
 });

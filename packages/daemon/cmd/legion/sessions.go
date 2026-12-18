@@ -12,13 +12,13 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -57,7 +57,7 @@ func addSessionsInput(flags *pflag.FlagSet) sessionsInput {
 // open refuses a positional argument or a missing required flag, its own two, as a usage error,
 // then reads the claims list and connects to the session database. code is the command's exit
 // when conn is nil.
-func (in sessionsInput) open(ctx context.Context, args []string, stderr io.Writer) (claims []importedClaim, conn *pgx.Conn, code int) {
+func (in sessionsInput) open(ctx context.Context, args []string, stderr io.Writer) (claims []importedClaim, conn *ompsessions.Conn, code int) {
 	if len(args) != 0 {
 		fmt.Fprintf(stderr, "legion sessions import: unexpected argument %q\n%s\n", args[0], sessionsImportUsage)
 		return nil, nil, 2
@@ -187,7 +187,7 @@ func (e *sessionFileAmbiguityError) Error() string {
 
 // importClaimSession imports c's recorded file, or finds the one file of its
 // retained session id when issue_close has already cleared the resume path.
-func importClaimSession(ctx context.Context, conn *pgx.Conn, c importedClaim, treeVolume string) (importedSession, string, error) {
+func importClaimSession(ctx context.Context, conn *ompsessions.Conn, c importedClaim, treeVolume string) (importedSession, string, error) {
 	if c.SessionFile != "" {
 		outcome, err := importSession(ctx, conn, c.SessionFile, treeVolume)
 		return outcome, c.SessionFile, err
@@ -209,7 +209,9 @@ func importClaimSession(ctx context.Context, conn *pgx.Conn, c importedClaim, tr
 
 // sessionFileForID finds the session a closed claim recorded, under the mounted
 // tree volume or the default legacy volume root. Oh My Pi writes one session
-// file per working-directory folder as `<timestamp>_<session>.jsonl`.
+// file per working-directory folder as `<timestamp>_<session>.jsonl`. An unreadable
+// directory holds no match, and a matching symlink is listed for the import's no-link
+// checks to refuse.
 func sessionFileForID(session, treeVolume string) (string, error) {
 	if !claudelaunch.IsSessionID(session) {
 		return "", fmt.Errorf("recorded session %q is not a UUID", session)
@@ -219,17 +221,17 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 		root = sandbox.TreeRoot
 	}
 	sessions := filepath.Join(root, sandbox.SessionsSubPath)
-	files, err := filepath.Glob(filepath.Join(sessions, "*", "*_"+session+".jsonl"))
-	if err != nil {
-		return "", fmt.Errorf("find recorded session %s: %w", session, err)
-	}
-	for i, file := range files {
-		cleaned := filepath.Clean(file)
-		relative, err := filepath.Rel(sessions, cleaned)
-		if err != nil || !filepath.IsLocal(relative) {
-			return "", fmt.Errorf("found recorded session %s outside %s", session, sessions)
+	suffix := "_" + session + ".jsonl"
+	var files []string
+	folders, _ := os.ReadDir(sessions)
+	for _, folder := range folders {
+		dir := filepath.Join(sessions, folder.Name())
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if name := entry.Name(); strings.HasSuffix(name, suffix) {
+				files = append(files, filepath.Join(dir, name))
+			}
 		}
-		files[i] = cleaned
 	}
 	switch len(files) {
 	case 0:
@@ -243,7 +245,7 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 
 // missingSessions are the claims of the list, every tree's, that record a session the table does
 // not hold: under SQL storage each would fail every launch until it is copied or marked lost.
-func missingSessions(ctx context.Context, conn *pgx.Conn, claims []importedClaim) ([]importedClaim, error) {
+func missingSessions(ctx context.Context, conn *ompsessions.Conn, claims []importedClaim) ([]importedClaim, error) {
 	var missing []importedClaim
 	for _, c := range claims {
 		if c.SessionFile == "" {
@@ -295,7 +297,7 @@ type importedSession struct {
 
 // importSession copies the session recorded at file into the table: read at file itself, or from
 // the tree volume mounted at treeVolume when one is given, with the file's modification time.
-func importSession(ctx context.Context, conn *pgx.Conn, file, treeVolume string) (importedSession, error) {
+func importSession(ctx context.Context, conn *ompsessions.Conn, file, treeVolume string) (importedSession, error) {
 	source, root := file, ""
 	if treeVolume != "" {
 		onVolume, err := sandbox.SessionOnVolume(file, treeVolume)
@@ -352,18 +354,24 @@ func openNoFollow(parent int, name string) (int, error) {
 // be a link an agent left pointing off the volume; each is therefore opened from the descriptor
 // of the one before it with O_NOFOLLOW and refused when it is a link.
 //
-// The flag set is O_RDONLY|O_NOFOLLOW rather than O_PATH, which is Linux's alone while legion is
-// released for darwin/amd64 and darwin/arm64. Measured on 2026-11-08 under gVisor 4.19.0, the
-// kernel every Legion pod runs: openat of a link to a directory with
-// O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC answers ELOOP, as it does under an ordinary Linux
-// kernel, while Go's rooted-directory API follows that link out of its root. O_NONBLOCK stops the
-// open of a named pipe from waiting for a writer: measured in this pod on 2026-11-08, a FIFO at
-// the leaf is refused in 0.47 s with the flag, and the same open blocks without end without it.
+// Every directory of the walk is opened as every walk of this tree that follows no symlink opens
+// one (rolefile.OpenAncestor), with the ancestor flag 0: a descriptor opened for reading, since
+// O_PATH is Linux's alone while legion is released for darwin/amd64 and darwin/arm64, and the
+// walk needs no more of these directories than a read. A component's kind comes from fstat of
+// the handle just opened rather than from a second reading of the name, so a rename between the
+// check and the open cannot change what was opened, and the refusals are worded here, from the
+// error each names the component with: a link, a component that is not on the volume, and one
+// that is no directory. Measured on 2026-11-08 under gVisor 4.19.0, the kernel every Legion pod
+// runs: openat of a link to a directory with O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC answers
+// ELOOP, as it does under an ordinary Linux kernel, while Go's rooted-directory API follows that
+// link out of its root. O_NONBLOCK stops the open of a named pipe from waiting for a writer:
+// measured in this pod on 2026-11-08, a FIFO at the leaf is refused in 0.47 s with the flag, and
+// the same open blocks without end without it.
 //
-// A component's kind comes from fstat of the handle just opened rather than from a second reading
-// of the name, so a rename between the check and the open cannot change what was opened. Every
-// open and every fstat runs through ignoringEINTR, keeping the behaviour of the loop Go's
-// rooted-directory API wraps each of its own opens in (src/os/root_unix.go).
+// The leaf is opened through openNoFollow, which is no directory open, and every open of the
+// walk and of the leaf runs through the retry of the EINTR an open may answer, keeping the
+// behaviour of the loop Go's rooted-directory API wraps each of its own opens in
+// (src/os/root_unix.go).
 func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 	sessions := filepath.Join(volume, sandbox.SessionsSubPath)
 	if !filepath.IsLocal(relative) {
@@ -387,7 +395,7 @@ func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 	walked := volume
 	for _, name := range components[:len(components)-1] {
 		walked = filepath.Join(walked, name)
-		directory, err := openNoFollow(parent, name)
+		directory, err := rolefile.OpenAncestor(parent, name, walked, 0)
 		unix.Close(parent)
 		if err != nil {
 			switch {
@@ -395,17 +403,10 @@ func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 				return nil, fmt.Errorf("%s is a symbolic link", walked)
 			case errors.Is(err, unix.ENOENT):
 				return nil, fmt.Errorf("%s is not on the tree volume", walked)
+			case errors.Is(err, unix.ENOTDIR):
+				return nil, fmt.Errorf("%s is not a directory", walked)
 			}
 			return nil, fmt.Errorf("%s cannot be opened: %w", walked, err)
-		}
-		var st unix.Stat_t
-		if err := ignoringEINTR(func() error { return unix.Fstat(directory, &st) }); err != nil {
-			unix.Close(directory)
-			return nil, fmt.Errorf("%s cannot be opened: %w", walked, err)
-		}
-		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-			unix.Close(directory)
-			return nil, fmt.Errorf("%s is not a directory", walked)
 		}
 		parent = directory
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // wantHandshake holds the handshake the machine keeps and the one the store holds to want, so a
@@ -38,6 +39,7 @@ func sameHandshake(a, b EntryHandshake) bool {
 // entry keeps the moment the first was queued (dispatch://INFRA-2614, k5 of the Verification
 // document at version 10).
 func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 
@@ -103,6 +105,7 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 // delivery of it recorded the number (EntryGiven). The handshake is written with the number, from
 // the task the claim holds: its queued moment and the moment a turn confirmed it.
 func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateWorking)
 	restored.GivenEntry = 3
 	restored.Handshake = EntryHandshake{Entry: 3, Generation: 3, QueuedAt: epoch.Add(-time.Hour), ConfirmedAt: epoch.Add(-time.Hour)}
@@ -110,7 +113,7 @@ func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 	restored.Pending.QueuedAt = epoch.Add(-time.Minute)
 	h := newHarnessOf(t, restored)
 
-	if err := h.m.EntryGiven(h.ctx, 4); err != nil {
+	if err := h.m.EntryGiven(h.ctx, "", 4); err != nil {
 		t.Fatalf("record entry 4 as given: %v", err)
 	}
 	h.wantHandshake("once entry 4 was recorded as given,",
@@ -140,6 +143,7 @@ func confirmedEntryOne(h *harness) (queued, confirmed time.Time) {
 // task's real confirmation, by the turn its re-send starts, is then the one recorded. A death in
 // the turn is TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt's.
 func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
+	t.Parallel()
 	t.Run("a busy answer after the turn started", func(t *testing.T) {
 		h := newHarness(t)
 		queued, _ := confirmedEntryOne(h)
@@ -186,6 +190,7 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 // confirmation whose prompt's result has come is one a turn of the task did take, and the
 // handshake keeps it across the relaunch.
 func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing.T) {
+	t.Parallel()
 	// tookBack holds the claim to the death's take-back: the task waits for the relaunch,
 	// interrupted and unconfirmed, whatever the handshake keeps.
 	tookBack := func(t *testing.T, h *harness) {
@@ -263,5 +268,49 @@ func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing
 		h.restart()
 		h.wantHandshake("after a restart read the claim back,",
 			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
+	})
+
+	// The result can be read before the outcome of the prompt's send, which reaches the machine
+	// on the send's own goroutine. The send is still in flight then, and its answer has come all
+	// the same (sendUnanswered): the result says a turn ran the prompt, so the death takes nothing
+	// of the confirmation back.
+	t.Run("once the prompt's result came, its send still in flight", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		gated := newGatedConn()
+		h.conns.Register(testToken, gated)
+		// Handle, not must: must waits for the send, which the gate is holding.
+		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
+			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
+			t.Fatal(err)
+		}
+		inFlight := testwait.Receive(t, "the send", gated.entered)
+		for _, ev := range []Event{
+			StreamTurnStart{Claim: testToken},
+			StreamPromptResult{Claim: testToken, DeliveryID: inFlight, AgentInvoked: true},
+		} {
+			if err := h.m.Handle(h.ctx, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		p := h.claim().Pending
+		if p == nil || p.ID != inFlight || p.ConfirmedAt.IsZero() || h.state() != StateWorking {
+			t.Fatalf("after the prompt's result in its turn the claim is %s holding %+v, want it working with the delivery %s confirmed: this test proves nothing",
+				h.state(), p, inFlight)
+		}
+		kept := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: p.QueuedAt, ConfirmedAt: p.ConfirmedAt}
+
+		gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {
+			t.Fatal(err)
+		}
+
+		tookBack(t, h)
+		h.wantHandshake("after the death took the task back once its prompt's result had come, its send still in flight,", kept)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.wantHandshake("after the send of the dead process answered,", kept)
+		h.restart()
+		h.wantHandshake("after a restart read the claim back,", kept)
 	})
 }

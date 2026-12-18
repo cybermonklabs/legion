@@ -1,0 +1,20 @@
+-- 20261130131131_pull_request_reads_owed_linked.up.sql
+--
+-- Which owed read a link by hand alone made.
+--
+--   pull_request_reads_owed.linked_revision  the revision of the row when a link by hand of an
+--                                            issue to the pull request owed the read and no
+--                                            other owe was on the row. Null on each other row,
+--                                            and on every row stored before this migration.
+--
+-- A link says nothing of the head, so a row whose linked_revision is its revision is an owe that
+-- says nothing of the stored head either. Each other owe, whether a writer's or a trigger's of
+-- pull_request_heads (20261130131124), sets the row's revision to a new value of its sequence
+-- (20261130131123), and a value of a sequence never comes back, so after it the two columns differ.
+-- That holds whichever of the two owes comes first.
+--
+-- No stored row can fail the statement: the column is nullable with no default, so the statement
+-- writes the catalog alone, and the census answers 0. The release before this migration names
+-- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
+-- image rollback alone.
+alter table pull_request_reads_owed add column linked_revision bigint;

@@ -38,7 +38,10 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/sjawhar/envoy/oauth2call"
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // Google's security token service exchanges a projected ServiceAccount token for a federated
@@ -90,6 +93,12 @@ type Config struct {
 	// it dials the instance's private IP with automatic IAM database authentication, and signs in
 	// as the signer's account, or as the pod itself when the signer names no account.
 	NewDialer func(ctx context.Context, signer Signer) (Dialer, error)
+	// StartCurl starts the curl of the record of a TLS handshake timeout that the writer token's
+	// clients write (impersonationClient, tlstimeout.Recorder.Start). The proxy runs in the
+	// launcher's process, its container's PID 1, which reaps every exited child it does not hold, so
+	// the launcher passes its pidGuard's, which holds curl out of that reaper until curl's wait has
+	// read its exit. Nil runs no curl. A NewDialer of the caller's is not handed it.
+	StartCurl procgroup.Starter
 	// DialTimeout bounds every upstream dial: Start's proof dial, the one upstream connection that
 	// proves the credential path before Start returns, and the dial serve makes for each accepted
 	// connection after it. It must be positive: an instance that never answers, an unreachable
@@ -230,7 +239,9 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 
 	newDialer := cfg.NewDialer
 	if newDialer == nil {
-		newDialer = newConnectorDialer
+		newDialer = func(ctx context.Context, signer Signer) (Dialer, error) {
+			return newConnectorDialer(ctx, signer, cfg.StartCurl)
+		}
 	}
 	// The serving context outlives ctx: it carries ctx's values and nothing of its cancellation, and
 	// only Close ends it.
@@ -511,9 +522,10 @@ func (c connectorDialer) Close() error {
 }
 
 // newConnectorDialer builds the dialer a pod uses, with connectorOptions and Google's own
-// endpoints. It signs in as the signer's account, or as the pod itself when the signer names none.
-func newConnectorDialer(ctx context.Context, signer Signer) (Dialer, error) {
-	opts, err := connectorOptions(ctx, signer, googleEndpoints{})
+// endpoints, its record's curl started through startCurl (Config.StartCurl). It signs in as the
+// signer's account, or as the pod itself when the signer names none.
+func newConnectorDialer(ctx context.Context, signer Signer, startCurl procgroup.Starter) (Dialer, error) {
+	opts, err := connectorOptions(ctx, signer, googleEndpoints{}, startCurl)
 	if err != nil {
 		return nil, err
 	}
@@ -567,6 +579,10 @@ type googleEndpoints struct {
 	// callTimeout bounds one request to Google (googleCallTimeout says which). 0 is
 	// googleCallTimeout.
 	callTimeout time.Duration
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the writer token's record of a
+	// TLS handshake timeout (impersonationClient): its Client is always legion, its Start always
+	// startCurl, and its Stderr, where unset, the proxy's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 // timeout is the bound of one request to Google: callTimeout, or googleCallTimeout where it is 0.
@@ -606,8 +622,9 @@ func (e googleEndpoints) timeout() time.Duration { return cmp.Or(e.callTimeout, 
 // serves; never Start's own context, which ends once the proof dial is over. Each source refreshes
 // its one-hour token by itself when the connector next asks for one. endpoints is where Google's
 // token services are and how long one request to Google may take: production passes the zero
-// value, and a test its fakes.
-func connectorOptions(ctx context.Context, signer Signer, endpoints googleEndpoints) ([]cloudsqlconn.Option, error) {
+// value, and a test its fakes. startCurl starts the curl of the writer token's record of a TLS
+// handshake timeout (impersonationClient; Config.StartCurl, nil for none).
+func connectorOptions(ctx context.Context, signer Signer, endpoints googleEndpoints, startCurl procgroup.Starter) ([]cloudsqlconn.Option, error) {
 	opts := []cloudsqlconn.Option{
 		cloudsqlconn.WithIAMAuthN(),
 		cloudsqlconn.WithDefaultDialOptions(cloudsqlconn.WithPrivateIP()),
@@ -627,7 +644,7 @@ func connectorOptions(ctx context.Context, signer Signer, endpoints googleEndpoi
 			return nil, err
 		}
 	} else {
-		iam, err := impersonationClient(ctx, signer, endpoints)
+		iam, err := impersonationClient(ctx, signer, endpoints, startCurl)
 		if err != nil {
 			return nil, fmt.Errorf("impersonate %s: %w", account, err)
 		}
@@ -681,7 +698,16 @@ func podTokenSource(ctx context.Context, timeout time.Duration, scopes ...string
 // in the source's scope and the boundary reads impersonate's text with it redacted. endpoints.iam
 // is the transport beneath (nil is http.DefaultTransport), and endpoints.stsURL the exchange's
 // token URL ("" is STSTokenURL).
-func impersonationClient(ctx context.Context, signer Signer, endpoints googleEndpoints) (*http.Client, error) {
+//
+// The writer token's two clients, the exchange's and the IAM Credentials client's, each send over
+// http.DefaultTransport (or endpoints.iam) with a record of each TLS handshake timeout they meet,
+// which hands the call the transport's own error. The record writes to the proxy's standard error:
+// the host, the phases of a fresh Go handshake and a curl handshake to it, this process's CPU and
+// the cgroup's, at most once a minute (tlstimeout.Recorder.Record), its curl started through
+// startCurl (Config.StartCurl, nil for none). One record serves both clients, so both share its
+// rate limit. The client built from the pod's own credentials for an account alone records
+// nothing.
+func impersonationClient(ctx context.Context, signer Signer, endpoints googleEndpoints, startCurl procgroup.Starter) (*http.Client, error) {
 	if signer.WriterAudience == "" {
 		source, err := podTokenSource(ctx, endpoints.timeout(), cloudPlatformScope)
 		if err != nil {
@@ -693,10 +719,15 @@ func impersonationClient(ctx context.Context, signer Signer, endpoints googleEnd
 			oauth2call.TokenSource(source),
 		)), nil
 	}
+	tlsTimeouts := endpoints.tlsTimeouts
+	tlsTimeouts.Client, tlsTimeouts.Start = "legion", startCurl
+	if tlsTimeouts.Stderr == nil {
+		tlsTimeouts.Stderr = os.Stderr
+	}
 	s := oauth2call.Scope[oauth2.TokenSource](ctx)
 	// The exchange takes its HTTP client from the context (oauth2.HTTPClient), as the metadata
 	// endpoint's does, so the bound and the record reach it there.
-	exchange := context.WithValue(s.Context(), oauth2.HTTPClient, s.Client(&http.Client{Timeout: endpoints.timeout()}))
+	exchange := context.WithValue(s.Context(), oauth2.HTTPClient, s.Client(&http.Client{Timeout: endpoints.timeout(), Transport: tlstimeout.Transport(http.DefaultTransport, &tlsTimeouts)}))
 	federated, err := oauth2call.Call(s.Read(externalaccount.NewTokenSource(exchange, externalaccount.Config{
 		Audience:         signer.WriterAudience,
 		SubjectTokenType: JWTTokenType,
@@ -707,9 +738,10 @@ func impersonationClient(ctx context.Context, signer Signer, endpoints googleEnd
 	if err != nil {
 		return nil, fmt.Errorf("exchange the writer token: %w", err)
 	}
-	// oauth2.Transport sends over http.DefaultTransport when Base is nil, which is a pod's case.
+	// tlstimeout.Transport sends over http.DefaultTransport where endpoints.iam is nil, a pod's
+	// case, as oauth2.Transport does where its own Base is nil.
 	return oauth2call.RefusalClient(&http.Client{Timeout: endpoints.timeout(), Transport: &oauth2.Transport{
 		Source: oauth2call.TokenSource(oauth2.ReuseTokenSourceWithExpiry(nil, oauth2call.TokenSource(federated), writerTokenEarlyRefresh)),
-		Base:   oauth2call.RefusalClient(&http.Client{Transport: endpoints.iam}).Transport,
+		Base:   oauth2call.RefusalClient(&http.Client{Transport: tlstimeout.Transport(endpoints.iam, &tlsTimeouts)}).Transport,
 	}}), nil
 }

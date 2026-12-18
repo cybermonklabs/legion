@@ -18,14 +18,17 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote: a refusal's line, a call's line, a joined
@@ -61,12 +64,15 @@ import (
 //     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
-// the inner server (serveBound, through the clock the rig hands the proxy), which net/http
-// recovers and logs with the stack of the goroutine that panicked. That line is the one record of
-// where the panic happened, so it holds the first line of net/http's text as its error, cut as
-// every other error is, and the stack after it whole in its stack field, which must name the
-// handler that panicked; net/http bounds the stack it writes, so the line still fits the entry.
-// No other row's line holds a stack.
+// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
+// panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
+// panicked. That line is the one record of where the panic happened, so it holds the first line
+// of net/http's text as its error, cut as every other error is, and the stack after it whole in
+// its stack field, which must name the handler that panicked; net/http bounds the stack it
+// writes, so the line still fits the entry. No other row's line holds a stack. That reading is
+// the one the read of the grant's values takes before it locks the proxy's held values
+// (valuesFor), so the row then makes a second call to the bound host, which must be answered: a
+// clock that panicked under that lock would leave it held, and every later call behind it.
 //
 // Each row writes its line through the broker's own JSON handler (logging.NewCloudHandler), reads
 // its length, and reads the field back as the first answer.FieldBytes bytes of the text it held,
@@ -93,12 +99,9 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// which the port refuses before it reads any credential.
 	notAProxyRequest := func(t *testing.T, r *rig, edit func(*http.Request)) *http.Response {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, "http://"+r.addr+"/healthz", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		request := r.healthzRequest(t)
 		edit(request)
-		response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatalf("a request to the proxy port: %v", err)
 		}
@@ -117,23 +120,26 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		}
 	}
 	// join upgrades to the service at that method and path, joins the two connections, and then
-	// ends the grant behind them, which is what makes the watcher write the join's own line
+	// ends the grant behind them and moves the rig's clock one watch on (watchTick), which is what
+	// makes the watcher write the join's own line
 	// (TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt drives the same close).
 	join := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			_, conn, reader, upgraded := joinedThroughPath(t, r, method, path)
 			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			r.watchTick(t)
 			waitClosed(t, conn, reader)
 			return upgraded
 		}
 	}
 	// cut streams the service's answer to a call at that method and path, and then ends the grant
-	// behind it, which is what makes the watcher write the cut's own line
-	// (TestACarriedStreamEndsWhenItsGrantStopsCarryingIt drives the same cut).
+	// behind it and moves the rig's clock one watch on (watchTick), which is what makes the watcher
+	// write the cut's own line (TestACarriedStreamEndsWhenItsGrantStopsCarryingIt drives the same
+	// cut).
 	cut := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			streamStandIn(r)
-			request, err := http.NewRequest(method, "https://"+boundHost+path, nil)
+			request, err := http.NewRequestWithContext(testwait.Context(t), method, "https://"+boundHost+path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,16 +154,18 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				t.Fatalf("the stream's first line: %v", err)
 			}
 			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-			_, _ = io.Copy(io.Discard, reader)
+			r.watchTick(t)
+			_ = streamEnd(t, "the stream to end once the watcher read its ended grant", reader)
 			return response
 		}
 	}
-	// anyMethod is the rules file of the join's method row: an entry with no allow list, which
-	// the airlock reads as any method and path (proxyrules.SecretRule.Allow), so the upgrade the row
+	// anyMethod is the airlock's rules of the join's method row: a kind with no allow list, which
+	// the airlock reads as any method and path (proxyrules.Kind.Allow), so the upgrade the row
 	// sends is carried rather than refused and its method reaches the join's line.
-	anyMethod := proxyrules.Rules{Secrets: []proxyrules.SecretRule{{
-		Name: workerName, Hosts: []string{boundHost}, Headers: []string{"authorization"},
-	}}}
+	anyMethod := proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
+	}
 	// suites is a ClientHello's cipher suites, none of which crypto/tls's server speaks: 4,000 ids
 	// from 0x2000 on, where no cipher suite is registered. crypto/tls refuses such a ClientHello
 	// listing every suite the client offered in hex, with no quotation mark (pickCipherSuite), so
@@ -199,8 +207,10 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		// panicked. A row that sets none writes a line with no stack.
 		frame  string
 		status int
-		// options is the rig's; the zero value is the plain rig every other row drives.
+		// options is the rig's; the zero value is the plain rig every other row drives. rules is
+		// the rig's airlock rules, and the zero value is testRules.
 		options Options
+		rules   proxyrules.Rules
 		send    func(t *testing.T, r *rig) *http.Response
 	}{
 		{name: "a refusal's method", message: answer.RefusalMessage, field: "method", held: sent, status: http.StatusBadRequest,
@@ -239,13 +249,13 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				return bound(r, http.MethodGet, "/v1/"+sent)
 			}},
 		{name: "a joined connection's method", message: joinMessage, field: "method", held: sent, status: http.StatusSwitchingProtocols,
-			options: Options{Watch: watchFast, Rules: anyMethod}, send: join(sent, upgradePath)},
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: join(sent, upgradePath)},
 		{name: "a joined connection's path", message: joinMessage, field: "path", held: "/v1/" + sent, status: http.StatusSwitchingProtocols,
-			options: Options{Watch: watchFast}, send: join(http.MethodGet, "/v1/"+sent)},
+			options: Options{Clock: fakeClock()}, send: join(http.MethodGet, "/v1/"+sent)},
 		{name: "a cut call's method", message: cutMessage, field: "method", held: sent, status: http.StatusOK,
-			options: Options{Watch: watchFast, Rules: anyMethod}, send: cut(sent, "/v1/stream")},
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: cut(sent, "/v1/stream")},
 		{name: "a cut call's path", message: cutMessage, field: "path", held: "/v1/" + sent, status: http.StatusOK,
-			options: Options{Watch: watchFast}, send: cut(http.MethodGet, "/v1/"+sent)},
+			options: Options{Clock: fakeClock()}, send: cut(http.MethodGet, "/v1/"+sent)},
 		{name: "a tunnel's host: a CONNECT to a name the proxy may dial that a service answers", message: tunnelMessage, field: "host",
 			held: sent, status: http.StatusOK,
 			send: func(_ *testing.T, r *rig) *http.Response {
@@ -292,7 +302,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				// connection, and crypto/tls lists every cipher suite the client offered.
 				handshakeError = fmt.Sprintf("http: TLS handshake error from %s: tls: no cipher suite supported by both client and server; client offered: %x",
 					conn.LocalAddr(), suites)
-				conn.SetDeadline(time.Now().Add(20 * time.Second))
+				conn.SetDeadline(readDeadline(t))
 				if _, err := conn.Write(clientHelloOffering(suites)); err != nil {
 					t.Fatalf("write the ClientHello: %v", err)
 				}
@@ -302,7 +312,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}},
 		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
 			heldBy: func() string { return panicError }, frame: "github.com/sjawhar/envoy/internal/cipher/proxy.(*Server).serveBound(",
-			status: http.StatusOK, options: Options{Now: func() time.Time { panic(panicked) }},
+			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
 				// net/http names the client as the handshake row's line does, and the value the
@@ -318,13 +328,22 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				if answered, err := http.ReadResponse(bufio.NewReader(client), nil); err == nil {
 					t.Fatalf("the call whose handler panicked was answered %d; want the connection closed with no answer", answered.StatusCode)
 				}
+				// The panic left no lock of the proxy's held: the next call, whose read of the
+				// clock answers, reads the grant's values and is answered.
+				if again := bound(r, http.MethodGet, "/v1/things"); again.StatusCode != http.StatusOK {
+					t.Fatalf("the call after the panic was answered %d; want 200: a clock that panicked left the proxy's held values locked", again.StatusCode)
+				}
 				return response
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
 			drove[row.message+" "+row.field] = true
-			r := newRig(t, row.options)
+			rules := row.rules
+			if rules.Kinds == nil {
+				rules = testRules()
+			}
+			r := newRuledRig(t, rules, row.options)
 			response := row.send(t, r)
 			id := response.Header.Get(answer.Header)
 			if response.StatusCode != row.status || id == "" {
@@ -335,8 +354,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			// handshake has failed or the handler has panicked. The upstream failure's line and
 			// net/http's name no answer id, so each is read by its message alone: each row has a
 			// rig of its own.
-			var lines []string
-			for deadline := time.Now().Add(10 * time.Second); len(lines) == 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			lines := testwait.Until(t, fmt.Sprintf("the answer's %q line naming its answer id", row.message), func() ([]string, bool) {
+				var lines []string
 				for _, record := range r.logs.Records() {
 					named, carries := false, false
 					record.Attrs(func(a slog.Attr) bool {
@@ -353,7 +372,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 					}
 					lines = append(lines, out.String())
 				}
-			}
+				return lines, len(lines) != 0
+			})
 			if len(lines) != 1 {
 				t.Fatalf("the answer wrote %d lines under %q naming its answer id, or none, want 1", len(lines), row.message)
 			}
@@ -418,4 +438,21 @@ func clientHelloOffering(suites []uint16) []byte {
 	record := []byte{22, 3, 1} // a handshake record, TLS 1.0 on the wire as clients write it
 	record = binary.BigEndian.AppendUint16(record, uint16(len(message)))
 	return append(record, message...)
+}
+
+// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
+// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
+// before it locks the proxy's held values, so it is a handler of the inner server that panics,
+// and every later reading, a second call's among them, is the clock's own.
+type panicsOnce struct {
+	clock.Clock
+	value    any
+	panicked atomic.Bool
+}
+
+func (c *panicsOnce) Now() time.Time {
+	if c.panicked.CompareAndSwap(false, true) {
+		panic(c.value)
+	}
+	return c.Clock.Now()
 }

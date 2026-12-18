@@ -1,6 +1,8 @@
 package supervise
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +23,7 @@ import (
 // no run would be credited with a task nobody read. The third expiry of the turn's wait retires
 // and relaunches in one handler, and lands the refusal in the same state.
 func TestARefusalLandingWhileTheClaimRelaunchesClearsTheMark(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		expires int
@@ -71,14 +74,15 @@ func TestARefusalLandingWhileTheClaimRelaunchesClearsTheMark(t *testing.T) {
 // OMP gave while the daemon was down reaches the restarted daemon, and it must still be judged
 // against the prompt that set the mark.
 func TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID == first.DeliveryID {
-		t.Fatalf("pending after the wait ran out = %+v, want it marked under a new id", p)
+	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID != first.DeliveryID {
+		t.Fatalf("pending after the wait ran out = %+v, want it marked under its id %s", p, first.DeliveryID)
 	}
 
 	h.restart()
@@ -101,6 +105,7 @@ func TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark(t *testing.T) {
 // the task is prompted once, its acknowledgement marks the task again, and the turn it starts
 // serves the task's run.
 func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
@@ -115,7 +120,7 @@ func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
 	waitFor(t, "the re-send", gated.entered)
 	// The backlog is read before the re-send is answered.
 	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.", Replayed: true,
+		Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true,
 		ConnSequence: gated.Sequence()}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +144,7 @@ func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
 // was lost in transit, which the shim replays. The re-send's refusal charges the prompt; the
 // replayed copy of the same answer charges nothing more.
 func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.conn.FailPrompt(errBoom)
@@ -159,41 +165,15 @@ func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
 	}
 }
 
-// A replayed refusal is judged only against the prompt that set the mark, never against the
-// pending id: the wait for a turn re-queued the task under a new id, keeping the mark the first
-// prompt's acknowledgement set, and the new id's first send was lost in transit. A refusal of that
-// lost send, replayed on the next connection, says nothing about the first prompt, so the mark
-// stands.
-func TestAReplayedRefusalOfTheReSentDeliveryLeavesTheEarlierMark(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	first := h.wantPrompts(1)[0]
-	h.advance(2 * testRPC)
-	h.conn.FailPrompt(errBoom)
-	h.observe(runtime.Alive)
-	resent := h.wantPrompts(2)[1]
-	if p := h.pending(); p.ID != resent.DeliveryID || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the lost re-send = %+v, want %s pending under %s's mark", p, resent.DeliveryID, first.DeliveryID)
-	}
-
-	next := fake.NewConn()
-	h.conns.Register(testToken, next)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
-		ConnSequence: next.Sequence()})
-
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the replayed refusal = %+v, want the first prompt's mark standing", p)
-	}
-}
-
 // A turn that is not the task's can confirm it: an agent_start the stream reports before the
 // prompt's acknowledgement, a turn already running when the prompt lands, or a restart whose ask
 // finds a turn running. When the replayed refusal of that prompt then arrives, it says the prompt
 // never ran, so the confirmation was the other turn's: the task goes back unread, charged nothing,
-// and is sent again when that turn ends - never retired as served by it. A confirmed delivery is
-// never being re-sent, so this is not the re-send the replayed-refusal fence protects.
+// and is sent again when that turn ends - never retired as served by it, and that turn's end line
+// names no delivery (disownTurn). A confirmed delivery is never being re-sent, so this is not the
+// re-send the replayed-refusal fence protects.
 func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
 		name string
@@ -252,12 +232,13 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 			charged := h.claim().Budgets
 			sent := len(conn.Prompts())
 
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busy, Replayed: true, ConnSequence: conn.Sequence()})
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: conn.Sequence()})
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want it taken back unread", p)
 			}
 			conn.SetStreaming(false)
 			h.must(StreamTurnEnd{Claim: testToken})
+			wantTurnLine(t, h, endedLine, h.generation(), "")
 
 			if c := h.claim(); c.Pending == nil || c.ServingGeneration != 0 || c.Budgets != charged {
 				t.Fatalf("after the foreign turn: pending %+v serving %d budgets %+v, want the task kept, no run served, nothing charged",
@@ -269,60 +250,78 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 }
 
 // A refusal can land after settle retired the task it names: the suspension's retire, or the
-// turn end's, failed and left the task held, so the fence let the refusal through, and the settle
-// before the row retired it. The row then finds no pending task, and it must have nothing to do
-// rather than end the daemon.
+// turn end's, failed, so the fence let the refusal through. A retire the rule refuses left the task
+// held, and the settle before the row retired it, the refusal coming past the window in which no
+// claim write of the refused claim reaches the store; one whose write the rule owes retired it in
+// memory at once and owed the write (retirePending), which the row's own decision makes first
+// (repair). Either way the row finds no pending task, and it must have nothing to do rather than
+// end the daemon.
 func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		replayed bool
-		hold     func(h *harness) string
+		hold     func(h *harness, failure error) string
 	}{
-		{name: "suspended", hold: func(h *harness) string {
+		{name: "suspended", hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
-			h.store.fail("RetireDelivery", errBoom)
+			h.store.fail("RetireDelivery", failure)
 			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 			return id
 		}},
-		{name: "suspended, replayed", replayed: true, hold: func(h *harness) string {
+		{name: "suspended, replayed", replayed: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
-			h.store.fail("RetireDelivery", errBoom)
+			h.store.fail("RetireDelivery", failure)
 			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 			return id
 		}},
-		{name: "idle", hold: func(h *harness) string {
+		{name: "idle", hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			id := h.pending().ID
 			h.must(StreamTurnStart{Claim: testToken})
-			h.store.fail("RetireDelivery", errBoom)
+			h.store.fail("RetireDelivery", failure)
 			_ = h.handle(StreamTurnEnd{Claim: testToken})
 			return id
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			id := tc.hold(h)
-			if h.claim().Pending == nil {
-				t.Fatal("the failed retire left no task held")
-			}
-			h.store.fail("RetireDelivery", nil)
+		for _, failure := range claimWriteFailures() {
+			t.Run(tc.name+", "+failure.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.reach(StateReady)
+				id := tc.hold(h, failure.err)
+				if held := h.claim().Pending != nil; held == failure.owed {
+					t.Fatalf("the failed retire left a task held = %t, want %t: a refused retire leaves the task as the row holds it, an owed one retires it in memory and owes the write",
+						held, !failure.owed)
+				}
+				h.store.fail("RetireDelivery", nil)
+				if !failure.owed {
+					// The next event comes a probe interval on, past the window in which no claim
+					// write of the refused claim reaches the store.
+					h.advance(testProbe)
+				}
 
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.replayed})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.replayed})
 
-			if p := h.claim().Pending; p != nil {
-				t.Fatalf("pending after the refusal = %+v, want the task retired", p)
-			}
-		})
+				if p := h.claim().Pending; p != nil {
+					t.Fatalf("pending after the refusal = %+v, want the task retired", p)
+				}
+				if d, stored := h.store.delivery(testToken); stored {
+					t.Fatalf("the row still holds delivery %+v after the refusal's decision, want the retirement made", d)
+				}
+			})
+		}
 	}
 }
 
 // While a send is in flight, a turn that starts may be that send's own, and a replayed refusal
 // naming the same delivery answers an earlier connection's prompt of it. It must not take the task
-// from under the turn working it, and it clears only a mark its own prompt set.
+// from under the turn working it. It names the prompt that set the mark (the task keeps one id, and
+// the refusal carries that prompt's request), so it clears the mark: that prompt never ran, and the
+// send in flight marks the task anew when it is acknowledged.
 func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// start delivers the task and returns the gated connection the next send is held on and the
@@ -340,7 +339,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			}
 			return gated, first
 		}},
-		{name: "a re-send under a new id, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
+		{name: "the sweep's re-send after the wait for the turn ran out, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(2 * testRPC)
@@ -360,12 +359,13 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marking {
-				t.Fatalf("pending once the turn started = %+v, want %s confirmed under %s's mark", p, resent, marking)
+			marked := h.prompts()[0].Request
+			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
+				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's request %s", p, resent, marking, marked)
 			}
 
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
-				ConnSequence: gated.Sequence()}); err != nil {
+				ConnSequence: gated.Sequence(), Request: marked}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -373,12 +373,63 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if p.ID != resent || p.ConfirmedAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want %s still confirmed by the turn working it", p, resent)
 			}
-			if named := resent == marking; !named && p.MarkedBy != marking {
-				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark kept: the refusal names another prompt", p, marking)
+			if !p.DeliveredAt.IsZero() || p.MarkedBy != "" {
+				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark cleared: the refusal names the prompt that set it", p, marking)
 			}
 			gated.release <- struct{}{}
 			h.m.Wait()
 		})
+	}
+}
+
+// A replayed refusal is an earlier connection's, of a prompt sent before the send in flight under
+// the same id, so it answers nothing of that send (lateRefused): a restart re-sends the task under
+// the id the earlier daemon's prompt was acknowledged under, a turn starts while the re-send is in
+// flight, and the shim replays Oh My Pi's refusal of the earlier prompt. The re-send's own answer
+// is still to come, so the turn's end, read before the re-send's acknowledgement, retires nothing
+// (resultPending's send window), and that acknowledgement, read after it, is the re-send's: the
+// prompt waits on its result (Machine.outstanding), and the result that says its turn ran settles
+// the task. Taken for the re-send's answer, the refusal would have closed the send window, so the
+// turn's end retired the task, and the fence dropped the acknowledgement as moot (fenceOutcome).
+func TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.restart()
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	// Handle, not must: must waits for the send, which the gate is holding.
+	handle := func(ev Event) {
+		t.Helper()
+		if err := h.m.Handle(h.ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	handle(StreamHello{Claim: testToken, Generation: h.generation()})
+	if resent := testwait.Receive(t, "the re-send", gated.entered); resent != first {
+		t.Fatalf("the restart re-sent %s, want %s, the id the earlier prompt was acknowledged under: this test proves nothing", resent, first)
+	}
+	handle(StreamTurnStart{Claim: testToken})
+	if p := h.pending(); p.ID != first || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending once the turn started = %+v, want %s confirmed by it: this test proves nothing", p, first)
+	}
+
+	handle(StreamLateRefusal{Claim: testToken, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: gated.Sequence()})
+	handle(StreamTurnEnd{Claim: testToken})
+	if c := h.claim(); c.Pending == nil || c.Pending.ID != first || c.ServingGeneration == 7 {
+		t.Fatalf("after the turn's end, read before the re-send's acknowledgement: pending %+v serving %d, want %s kept for the re-send's answer: the replayed refusal answered the earlier connection's prompt", c.Pending, c.ServingGeneration, first)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if outstanding := h.outstanding(); !slices.Contains(outstanding, first) {
+		t.Fatalf("after the re-send's acknowledgement the prompts waiting on a result are %v, want %s: the acknowledgement is the re-send's", outstanding, first)
+	}
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the re-send's result: pending %+v serving %d, want the task settled, run 7 served", c.Pending, c.ServingGeneration)
 	}
 }
 
@@ -392,6 +443,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 // So too when yet another connection's hello comes while the re-send is out: a send in flight may
 // be the prompt whose turn confirmed the task, whichever connection carried it.
 func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, ack := range []string{
 		"before the turn starts", "between the start and the refusal", "after the refusal",
@@ -434,13 +486,13 @@ func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
 			if ack == "after another connection's hello and the refusal" {
 				replay(StreamHello{Claim: testToken, Generation: h.generation()})
 			}
-			replay(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: gated.Sequence()})
+			replay(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: gated.Sequence()})
 			if strings.HasPrefix(ack, "after") {
 				acknowledge()
 			}
 
 			// From here on Oh My Pi is in the task's own turn, so any further prompt is refused busy.
-			gated.Conn.RefusePrompt(busy)
+			gated.Conn.FailPrompt(busyRefusal())
 			go func() {
 				for range gated.entered {
 					gated.release <- struct{}{}
@@ -464,10 +516,14 @@ func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
 	}
 }
 
-// A send's outcome can arrive after settle retired its task: the turn end's retire failed and
-// left the task held, and the next event's settle retires it. The acknowledgement then has no
-// task to mark, and it must record nothing rather than end the daemon.
-func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
+// A send's acknowledgement can arrive after the turn it started has already ended: the turn's
+// start confirmed the task while the send was in flight. That end retires nothing, since only the
+// send's outcome says whether the prompt went out (settle). The late acknowledgement records the
+// prompt, which waits on its result, and the result retires the task and serves its run. Before
+// the send counted, the turn's end retired the task, and a refusal of the send arriving after it
+// found nothing to take back.
+func TestALateAcknowledgementOfATaskWhoseTurnRanWaitsForItsResult(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -476,66 +532,160 @@ func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := waitFor(t, "the send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
-		t.Fatal(err)
+	for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken}} {
+		if err := h.m.Handle(h.ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
 	}
-	h.store.fail("RetireDelivery", errBoom)
-	if err := h.m.Handle(h.ctx, StreamTurnEnd{Claim: testToken}); err == nil {
-		t.Fatal("the turn end's retire succeeded, want it to fail and leave the task held")
-	}
-	h.store.fail("RetireDelivery", nil)
-	if h.claim().Pending == nil {
-		t.Fatal("the task was retired, want it held after the failed retire")
+	if p := h.claim().Pending; p == nil || p.ID != id || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the turn's end the claim holds %+v, want %s confirmed and held while its send is in flight", p, id)
 	}
 
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Fatalf("the late acknowledgement panicked: %v", r)
-			}
-		}()
-		if err := h.m.Handle(h.ctx, PromptAcked{Claim: testToken, Generation: h.generation(), DeliveryID: id}); err != nil {
-			t.Fatalf("the late acknowledgement: %v", err)
-		}
-	}()
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the late acknowledgement: pending %+v serving %d, want run 7 served", c.Pending, c.ServingGeneration)
-	}
 	gated.release <- struct{}{}
 	h.m.Wait()
+	if p := h.claim().Pending; p == nil || p.ID != id {
+		t.Fatalf("after the late acknowledgement the claim holds %+v, want %s held for its prompt's result", p, id)
+	}
+	charged := h.claim().Budgets
+	h.advance(2 * testRPC) // no wait for a turn is armed for the turn that has already run
+	if got := h.claim().Budgets; got != charged {
+		t.Fatalf("the claim's budgets are %+v after the wait, want %+v: the prompt's turn ran", got, charged)
+	}
+
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
+
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the prompt's result: pending %+v serving %d, want run 7 served", c.Pending, c.ServingGeneration)
+	}
+	// Nothing of the finished task's prompt is left to hold the next one.
+	go func() {
+		for range gated.entered {
+			gated.release <- struct{}{}
+		}
+	}()
+	h.must(RequestDeliver{Claim: testToken, Task: "the next task", Generation: 8})
+	if prompts := gated.Prompts(); len(prompts) != 2 || prompts[1].Message != "the next task" {
+		t.Fatalf("the prompts are %+v, want the task once and then the next task", prompts)
+	}
+}
+
+// A send's outcome can arrive after settle retired its task: the prompt's turn and its result were
+// decided before the send's acknowledgement (sending), and the result's retire failed. A retire the
+// rule refuses left the task held, and the settle of the next event, past the window in which no
+// claim write of the refused claim reaches the store, retires it; one whose write the rule owes
+// retired it in memory at once and owed the write (retirePending), which the next event's repair
+// makes. The acknowledgement then has no task to mark, and it must record nothing rather than end
+// the daemon.
+func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
+	t.Parallel()
+	for _, failure := range claimWriteFailures() {
+		t.Run(failure.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			gated := newGatedConn()
+			h.conns.Register(testToken, gated)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+				t.Fatal(err)
+			}
+			id := waitFor(t, "the send", gated.entered)
+			for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken}} {
+				if err := h.m.Handle(h.ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.store.fail("RetireDelivery", failure.err)
+			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true}); !errors.Is(err, failure.err) {
+				t.Fatalf("the result's retire = %v, want it to fail with the store's error", err)
+			}
+			h.store.fail("RetireDelivery", nil)
+			if !failure.owed {
+				// The acknowledgement comes a probe interval on, past the window in which no claim
+				// write of the refused claim reaches the store. The clock alone moves: the send it
+				// acknowledges is held until the end.
+				h.clock.Advance(testProbe)
+			}
+			if held := h.claim().Pending != nil; held == failure.owed {
+				t.Fatalf("the failed retire left a task held = %t, want %t: a refused retire leaves the task as the row holds it, an owed one retires it in memory and owes the write",
+					held, !failure.owed)
+			}
+
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("the late acknowledgement panicked: %v", r)
+					}
+				}()
+				if err := h.m.Handle(h.ctx, PromptAcked{Claim: testToken, Generation: h.generation(), DeliveryID: id}); err != nil {
+					t.Fatalf("the late acknowledgement: %v", err)
+				}
+			}()
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the late acknowledgement: pending %+v serving %d, want run 7 served", c.Pending, c.ServingGeneration)
+			}
+			if d, stored := h.store.delivery(testToken); stored {
+				t.Fatalf("the row still holds delivery %+v after the acknowledgement's decision, want the retirement made", d)
+			}
+			gated.release <- struct{}{}
+			h.m.Wait()
+		})
+	}
 }
 
 // A replayed refusal of a prompt no turn confirmed takes nothing back, even from a connection that
 // has not prompted the task: the prompt was acknowledged, so its turn wait is armed and keeps the
 // hello from re-sending, and the refusal clears the mark it set. The task keeps its id and its
-// wait, and the prompt is charged when that wait runs out, as any acknowledged prompt that started
-// no turn is.
+// wait. When that wait runs out, the prompt is charged as any acknowledged prompt that started no
+// turn is (OutcomeNoTurnStarted) — unless the replayed refusal was the agent's answer that it is
+// in a turn of its own, which is the one thing a wait that carries no words can learn of the
+// agent's turn (noTurn, answeredBusy): that wait ended on the agent's turn, and is charged
+// nothing. The answer is read by the one rule of the refusal paths (agentRefusalOutcome), so the
+// earlier pin's busy refusal, which carries no code, is that answer too when the agent says it is
+// streaming when asked.
 func TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait(t *testing.T) {
-	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	d := h.wantPrompts(1)[0].DeliveryID
-	charged := h.claim().Budgets
-	replacement := reconnect(h, false)
-	if prompts := replacement.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the hello re-sent %+v, want the armed turn wait to hold it", prompts)
-	}
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal string
+		outcome runtime.Outcome
+		// streaming is what the agent answers get_state with when the refusal arrives.
+		streaming bool
+		charged   int
+	}{
+		{name: "the agent refused the work", refusal: "the model provider refused the request", outcome: runtime.OutcomePromptRefused, charged: 1},
+		{name: "the agent is in a turn of its own", refusal: busyWords, outcome: runtime.OutcomeAgentBusy, charged: 0},
+		{name: "the agent is in a turn of its own, its refusal carrying no code and the agent streaming when asked",
+			refusal: busyWords, outcome: runtime.OutcomeUnrecognised, streaming: true, charged: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
+			d := h.wantPrompts(1)[0].DeliveryID
+			charged := h.claim().Budgets
+			replacement := reconnect(h, false)
+			if prompts := replacement.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the hello re-sent %+v, want the armed turn wait to hold it", prompts)
+			}
+			replacement.SetStreaming(tc.streaming)
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: replacement.Sequence()})
-	if p := h.pending(); p.ID != d || !p.DeliveredAt.IsZero() || h.claim().Budgets != charged {
-		t.Fatalf("after the replayed refusal: pending %+v budgets %+v, want %s kept, its mark cleared, nothing charged",
-			p, h.claim().Budgets, d)
-	}
-	h.advance(2 * testRPC)
-	if got := h.claim().Budgets.PromptFailures; got != charged.PromptFailures+1 {
-		t.Fatalf("after the turn wait: %d prompt failures, want %d", got, charged.PromptFailures+1)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: tc.refusal, Outcome: tc.outcome, Replayed: true,
+				ConnSequence: replacement.Sequence()})
+			if p := h.pending(); p.ID != d || !p.DeliveredAt.IsZero() || h.claim().Budgets != charged {
+				t.Fatalf("after the replayed refusal: pending %+v budgets %+v, want %s kept, its mark cleared, nothing charged",
+					p, h.claim().Budgets, d)
+			}
+			h.advance(2 * testRPC)
+			if got := h.claim().Budgets.PromptFailures; got != charged.PromptFailures+tc.charged {
+				t.Fatalf("after the turn wait: %d prompt failures, want %d", got, charged.PromptFailures+tc.charged)
+			}
+		})
 	}
 }
 
 // A replayed refusal takes back a task a turn not its own confirmed only when it names that task's
 // prompt: one naming any other delivery says nothing about the prompt that confirmed it.
 func TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
@@ -559,6 +709,7 @@ func TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask(t *testing.T) {
 // lost first send, arrives on the connection that sent the re-send, so it takes nothing back
 // whichever came first, on a live daemon or a restarted one.
 func TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, restart := range []bool{false, true} {
 		name := "a live daemon"
@@ -596,9 +747,9 @@ func TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello(t *testing.T
 			handle(StreamTurnStart{Claim: testToken}) // the agent's own turn, replayed
 			replacement.release <- struct{}{}
 			h.m.Wait()
-			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: replacement.Sequence()})
+			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 
-			replacement.Conn.RefusePrompt(busy)
+			replacement.Conn.FailPrompt(busyRefusal())
 			go func() {
 				for range replacement.entered {
 					replacement.release <- struct{}{}
@@ -637,6 +788,7 @@ func reconnect(h *harness, streaming bool) *fake.Conn {
 // the refusal left it: a task taken back is not retired as served by the turn that confirmed it,
 // and a mark that was cleared does not come back.
 func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	t.Run("a task taken back from a foreign turn", func(t *testing.T) {
 		h := newHarness(t)
@@ -646,7 +798,7 @@ func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
 		h.must(StreamTurnStart{Claim: testToken})
 		replacement := reconnect(h, true)
 		h.store.fail("PutDelivery", errBoom)
-		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: replacement.Sequence()})
+		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
 
@@ -663,7 +815,7 @@ func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
 		d := h.wantPrompts(1)[0].DeliveryID
 		replacement := reconnect(h, false)
 		h.store.fail("PutDelivery", errBoom)
-		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: replacement.Sequence()})
+		_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
 
@@ -681,6 +833,7 @@ func TestARefusalWhoseWriteFailedIsWrittenBeforeARestartReadsIt(t *testing.T) {
 // The refusal arrived on C2, but the task was sent through a newer connection since, so whichever
 // sent it and whenever C3's acknowledgement is handled, the refusal takes nothing back.
 func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct{ send, ack string }{
 		{"C2's hello", "before the turn starts"}, {"C2's hello", "between the start and the refusal"}, {"C2's hello", "after the refusal"},
@@ -727,12 +880,12 @@ func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
 			if ack == "between the start and the refusal" {
 				acknowledge()
 			}
-			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: backlog.Sequence()})
+			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: backlog.Sequence()})
 			if ack == "after the refusal" {
 				acknowledge()
 			}
 
-			newest.Conn.RefusePrompt(busy)
+			newest.Conn.FailPrompt(busyRefusal())
 			go func() {
 				for range newest.entered {
 					newest.release <- struct{}{}
@@ -760,6 +913,7 @@ func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
 // the task as served while the turn still runs - the task's own, or one whose refusal then finds
 // no task.
 func TestAFailedConfirmIsWrittenAgainWholeBeforeARestartReadsIt(t *testing.T) {
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, foreign := range []bool{false, true} {
 		name := "the task's own turn"
@@ -784,7 +938,7 @@ func TestAFailedConfirmIsWrittenAgainWholeBeforeARestartReadsIt(t *testing.T) {
 			if !foreign {
 				return
 			}
-			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Replayed: true, ConnSequence: replacement.Sequence()})
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want it taken back unread", p)
 			}

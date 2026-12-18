@@ -53,7 +53,7 @@ func TestACLIReadOfTheDaemonFollowsNoRedirectAndNamesNoLocation(t *testing.T) {
 		return nil
 	}
 	stateRead := func(base string) error {
-		_, err := get(context.Background(), base+"/legion/v1/state")
+		_, err := get(context.Background(), base+"/legion/v1/state", "")
 		return err
 	}
 	for _, c := range []struct {

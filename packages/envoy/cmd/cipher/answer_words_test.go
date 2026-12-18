@@ -23,13 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
-
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -393,15 +390,11 @@ func keptText(t *testing.T, dir string) string {
 // - print each as the rule reads it, the proof redacted (Reread holds them as redact.RemoteText,
 // decoded with the answer's record). Captures agent-secrets.answer-words/<case>.
 func TestARereadAnswerPrintsNoProofItEchoes(t *testing.T) {
-	held := func() *secrets.Local {
-		return secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	}
-	login := func() *secrets.Local {
-		return secrets.NewLocal(policytest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policytest.TypeValue(policy.TypeGoogleLogin)))
-	}
+	held := policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1")
+	login := policytest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policytest.TypeValue(policy.TypeGoogleLogin))
 	for _, row := range []struct {
 		name   string
-		local  func() *secrets.Local
+		held   memory.Secret
 		answer func(proof string) map[string]any
 		args   []string
 		shown  []string
@@ -422,7 +415,7 @@ func TestARereadAnswerPrintsNoProofItEchoes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var proofs []string
-			settings := Settings{SecretsPrefix: policytest.Prefix, KMSKeyARN: policytest.KeyARN, AWSAccountID: testAccount, AWSRegion: "us-east-1", SecretTypeTag: true}
+			settings := awsTestSettings()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch proof := r.Header.Get("Proof"); {
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/settings":
@@ -443,9 +436,10 @@ func TestARereadAnswerPrintsNoProofItEchoes(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv("AGENT_SECRETS_URL", srv.URL)
 			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
-			useAWS(t, row.local(), testAccount, adaSignIn)
+			rig := storeRigs["aws"](t)
+			putSecret(t, rig.store, row.held)
 			useStdin(t, "v2")
-			stdout, stderr, code := runSecret(row.args...)
+			stdout, stderr, code := runSecretOn(t, rig.store.stores(), row.args...)
 			mu.Lock()
 			carried := append([]string(nil), proofs...)
 			mu.Unlock()
@@ -453,48 +447,6 @@ func TestARereadAnswerPrintsNoProofItEchoes(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit %d, want 1: stdout %q, stderr %q", code, stdout, stderr)
 			}
-		})
-	}
-}
-
-// TestTheUserinfoEmailPrintsNoTokenItsReadCarried: --owner me reads the person's email from Google's
-// userinfo endpoint with the sign-in's bearer (gcpUserinfo), and whatever answers in Google's place
-// echoes that bearer as the email, shaped as a service account's. personEmail's refusal prints
-// none of it: the email is held as redact.RemoteText, decoded with the read's record, and taken as
-// an email only where the rule prints it as it came (RemoteText.SendBack). Control: a person's
-// email is still answered, lowercased. Captures agent-secrets.answer-words/userinfo-email.
-func TestTheUserinfoEmailPrintsNoTokenItsReadCarried(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		email func(bearer string) string
-		want  string
-	}{
-		{"an email that echoes the bearer", func(bearer string) string { return bearer + "@demo.iam.gserviceaccount.com" }, ""},
-		{"control: a person's email", func(string) string { return "Ada@Example.com" }, "ada@example.com"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			answer := answering(func(r *http.Request) *http.Response {
-				bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-				body, _ := json.Marshal(map[string]string{"email": row.email(bearer)})
-				return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}},
-					Body: io.NopCloser(bytes.NewReader(body)), Request: r}
-			})
-			ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: answer})
-			b := &gcpBackend{
-				creds:        &google.Credentials{TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: redacttest.Token, TokenType: "Bearer"})},
-				sourcePhrase: "the sign-in under test",
-			}
-			email, err := b.personEmail(ctx)
-			if row.want != "" {
-				if err != nil || email != row.want {
-					t.Fatalf("personEmail = %q, %v; want %q", email, err, row.want)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("personEmail took %q, an email that echoes the bearer its read carried", email)
-			}
-			requireNoneEchoed(t, "userinfo-email", err.Error(), []string{redacttest.Token}, "not printed")
 		})
 	}
 }

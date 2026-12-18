@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,34 +10,41 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// reviewerAppID is DISPATCH_REVIEWER_APP_ID as a reconcile pass takes it: the text of the number
-// GitHub's own check run objects carry under app.id, which the pass compares a verdict check's
-// App against (contracts.ReviewerVerdictDecision). Unset it is empty, and the pass then records
-// no `tester` or `architect` check run at all. Anything but a positive decimal number refuses
-// startup naming the variable, as DISPATCH_APP_ID's own reader does (auth.LoadAppFromEnv).
-func reviewerAppID(env settingValues) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_REVIEWER_APP_ID"))
+// verdictAppID reads DISPATCH_VERDICT_APP_ID or, when it is blank, the former
+// DISPATCH_REVIEWER_APP_ID. Dispatch normalizes positive decimal IDs, including
+// leading zeros, which the listener rejects. A malformed current value refuses
+// startup. A malformed former value warns and matches no App, so deployments
+// with that value can still start during an upgrade. Set or empty, the pass records
+// only the completed suites whose App can hold a head, GitHub Actions' or one naming
+// no App (contracts.GithubSuiteCanHold).
+func verdictAppID(env settingValues) (string, error) {
+	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
+	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return "", nil
 	}
-	id, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || id == 0 {
-		return "", fmt.Errorf("DISPATCH_REVIEWER_APP_ID=%q (expected the review App's numeric ID)", raw)
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
+		return strconv.FormatUint(id, 10), nil
 	}
-	// The number as GitHub spells it, so a value written with a leading zero still matches the
-	// app.id of the checks the review App posted.
-	return strconv.FormatUint(id, 10), nil
+	if name == "DISPATCH_REVIEWER_APP_ID" {
+		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
 }
 
 // registeredInstance carries this process's row in the registry of live server processes from
@@ -72,25 +80,29 @@ func (r *registeredInstance) get() string {
 // since GitHub budgets the App rather than a process.
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
-// for one interval ends on it, logs its line and leaves the next pass the cursor it reached, so
-// the loop's lease is never held past the pass that is due next. It is also what the pass spreads
-// its requests over: the gap it leaves between two of them is a share of this interval divided by
-// the requests the work it knows of will take (cireconcile.RequestPace is the slowest it will
-// read, cireconcile.FastestRequestPace the fastest).
+// for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
+// next, so the loop's lease is never held past the pass that is due next, unless a test process
+// sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
+// pass leaves cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it.
+// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
+// the pass's client counts on for the rate reading (nil counts none).
 //
-// renames is the rename pairs the boot read, which each pass names its repositories by
-// (cireconcile.Reconciler.Renames).
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer string,
-	interval time.Duration, instance *registeredInstance, renames refs.Renames) (*cireconcile.Reconciler, error) {
+// requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
+// writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
+// the shutdown (endCIVerifyWatch).
+//
+// After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
+// runs (delivery.NewCIResults) built here on the pass's own App client.
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -106,22 +118,84 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err
 		}
 		return writer, nil
 	}
 	return &cireconcile.Reconciler{
-		Pool:          database.Pool,
-		Renames:       renames,
-		GitHub:        github,
-		Limits:        limits,
-		Open:          open,
-		ReviewerAppID: reviewer,
-		Logger:        slog.Default(),
-		Pace:          cireconcile.RequestPace,
-		PassTimeout:   interval,
-		Instance:      instance.get,
+		Pool:         database.Pool,
+		GitHub:       github,
+		Limits:       limits,
+		Open:         open,
+		VerdictAppID: verdict,
+		Logger:       slog.Default(),
+		Pace:         cireconcile.RequestPace,
+		PassTimeout:  interval,
+		Instance:     instance.get,
+		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
+}
+
+// ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
+// one each, so neither's lookup reaches the other. window is the merge window reconcile's
+// (delivery.NewWindowReconcile) and the CI verification read's (api.Deps.CIStamps, through
+// ciRecordStamps): it reads the one key a head's identity builds, as it always has. settler is the
+// check states settler's (api.Deps.CIRecords): it reads every key of the head under any case of the
+// repository's name (cistore.WithSettlerLookup), since the listener keys a record by the name as
+// each webhook spells it.
+func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
+	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
+}
+
+// ciRecordStamps is the CI verification read's view of a reader of the listener's CI record bucket
+// (api.CIStamps). A bus that is down answers an error, which the read answers as a failed read, and
+// does not stop the boot.
+type ciRecordStamps struct{ records *cistore.ClientReader }
+
+// Stamp is the verification stamp of the head's record: the API's own type, so Dispatch's API
+// reaches the listener's record through this composition alone.
+func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
+	if err != nil || !found {
+		return api.CIStamp{}, false, err
+	}
+	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
+}
+
+// ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests
+// (endCIVerifyWatch): one consumer delete, which a server that answers at all answers in
+// milliseconds.
+const ciVerifyWatchEnd = 5 * time.Second
+
+// newCIVerifyWatch is the process's one watch of the CI verify requests (cistore.VerifyWatch),
+// which the first verify pass that lists them makes and which follows the bucket from then on. Its
+// watcher logs as the reconcile's writers do.
+func newCIVerifyWatch() *cistore.VerifyWatch {
+	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+}
+
+// endCIVerifyWatch waits for the watch's consumer delete before the publisher closes.
+// Bound the whole wait: even taking the watch's lock can wait behind a stalled publisher.
+// A boot exit has no shared exit deadline and keeps the 5 s cap.
+func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
+	now := time.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
+	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
+		deadline = exitDeadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
+		end(ctx)
+		return struct{}{}, nil
+	})
+	if !answered {
+		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
+	}
 }

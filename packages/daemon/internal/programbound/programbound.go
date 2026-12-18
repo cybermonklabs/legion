@@ -1,7 +1,7 @@
-// Package programbound is where a wait of legion's on a program it starts takes its bound: a git
-// read of `legion gh`, its read of gh's help, the leak guard's gh read, the worker shim's grace for
-// its agent and its wait for a CodeGraph warm-up. Each bound is a variable its package registers
-// with the value the product means (Register), and each wait asks for it when it starts (Of).
+// Package programbound is where a wait of legion's on something outside it, a program it starts or
+// a service it calls, takes its bound. Each bound is a variable its package registers beside its
+// declaration with the value the product means (Register), and each wait asks for it when it
+// starts (Of).
 //
 // In a legion binary that is all: Of answers the variable. A test binary of this module that runs
 // these waits on stand-ins gives them its own deadline instead (SetDeadline), because each product
@@ -26,9 +26,10 @@ import (
 const margin = 30 * time.Second
 
 // linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, linked in by cmd/legion's tests alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`, its legionBuild);
-// empty in every other build, release and image builds included.
+// nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
+// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
+// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); empty in every
+// other build, release and image builds included.
 var linkedDeadline string
 
 var (

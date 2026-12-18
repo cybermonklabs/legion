@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/oauth2call"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -90,7 +89,7 @@ func (t *githubText) UnmarshalJSON(data []byte) error {
 // the pull request built (readPullRequest). applyMergeability calls it for a read GitHub answered
 // `mergeable: false`, and the answer rides on that read's fact (intake.PullRequestMergeability.Rules),
 // which R0 decides a confirmed conflict on (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge).
-// These are the two reads the reviewer's prompt makes of the same rules (prompts/go/reviewer.md):
+// These are the two reads of the same rules that skills/legion-pr-state has a role make:
 //
 //   - GET /rules/branches/{base}, every page (githubrest.GetPages): each `required_status_checks`
 //     rule of the rulesets that apply to the branch gives its contexts, and Strict holds when one
@@ -100,7 +99,7 @@ func (t *githubText) UnmarshalJSON(data []byte) error {
 //     carries no `strict`, so a classic rule is read as not strict (departure 5 of the plan of
 //     dispatch://INFRA-4374).
 //
-// base is path-escaped with its slashes kept (ghbranch.RefPath), so a branch whose name holds a
+// base is path-escaped with its slashes kept (githubrest.RefPath), so a branch whose name holds a
 // `#`, a `?` or a `%` reads that branch and no other. Required holds each context once, sorted.
 // base is GitHub's base.ref, or the record's base where GitHub's answer named none
 // (applyMergeability), and the line and Unread name it as shownBase does.
@@ -112,8 +111,13 @@ func (t *githubText) UnmarshalJSON(data []byte) error {
 // it bounds the per-issue read's - is a read whose rules the daemon does not know: Unread says why,
 // R0 acts on it at once (record.ConflictRulesUnread), and nothing else fails. Each call logs one
 // line with what it read, the base and the contexts as the rule reads GitHub's words.
+//
+// Both reads are conditional, every page of the rulesets too (githubrest.Client.ETags, the
+// runtime's etags): a base's rules change seldom and every conflicting read of every pull request
+// on it reads them, so GitHub's 304, which costs the installation's rate limit nothing, answers
+// most of them with the rules read before.
 func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.Client, pr record.PullRequest, base githubText) record.BaseRules {
-	rules, said := baseRules(ctx, github, base)
+	rules, said := baseRules(ctx, github.WithETags(w.etags), base)
 	attributes := []any{"repo", pr.Repo, "pullRequest", pr.Number, "base", shownBase(base),
 		"required", said, "strict", rules.Strict, "unread", rules.Unread}
 	if rules.Unread != "" {
@@ -127,7 +131,7 @@ func (w *workflowRuntime) readBaseRules(ctx context.Context, github githubrest.C
 // baseRules is readBaseRules' two reads and what they come to, without its log line, with each
 // required context as GitHub's words (said), in the order of Required.
 func baseRules(ctx context.Context, github githubrest.Client, base githubText) (rules record.BaseRules, said []oauth2call.RemoteText) {
-	path, shown := ghbranch.RefPath(base.Name), shownBase(base)
+	path, shown := githubrest.RefPath(base.Name), shownBase(base)
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	rulesets, err := githubrest.GetPages[githubBranchRule](read, github, "/rules/branches/"+path, "/rules/branches/"+shown)
 	cancel()

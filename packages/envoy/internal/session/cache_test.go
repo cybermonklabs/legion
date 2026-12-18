@@ -16,6 +16,7 @@ import (
 // --- Unit tests (no NATS — operate on a pre-populated cache) ---
 
 func TestExpiryFor_PrefersCreated(t *testing.T) {
+	t.Parallel()
 	r := &SessionRegistry{ttl: 5 * time.Minute}
 	created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	got := r.expiryFor(created, time.Now().UnixMilli())
@@ -26,6 +27,7 @@ func TestExpiryFor_PrefersCreated(t *testing.T) {
 }
 
 func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
+	t.Parallel()
 	r := &SessionRegistry{ttl: 5 * time.Minute}
 	updated := time.Date(2021, 6, 1, 12, 0, 0, 0, time.UTC)
 	got := r.expiryFor(time.Time{}, updated.UnixMilli())
@@ -36,6 +38,7 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 }
 
 func TestExpiryFor_ZeroTTLNeverExpires(t *testing.T) {
+	t.Parallel()
 	r := &SessionRegistry{ttl: 0}
 	got := r.expiryFor(time.Now(), time.Now().UnixMilli())
 	if !got.IsZero() {
@@ -45,11 +48,12 @@ func TestExpiryFor_ZeroTTLNeverExpires(t *testing.T) {
 
 // followingRegistry opens a registry on the test's own session bucket and waits for its first read
 // to complete, so the copy follows the bucket and its rows expire at their deadlines (expireDue).
-// The bucket is empty, so a test puts rows in the cache itself.
-func followingRegistry(t *testing.T) *SessionRegistry {
+// The bucket is empty, so a test puts rows in the cache itself. options are added to the
+// registry's own (a test's clock, WithSessionClock).
+func followingRegistry(t *testing.T, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	client := setupNATS(t)
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(5*time.Minute))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(5 * time.Minute)}, options...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -99,6 +103,7 @@ func hold(t *testing.T, r *SessionRegistry, rows map[string]cachedSession) {
 }
 
 func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	updated := now.Add(-6 * time.Minute).UnixMilli()
 	r := newTestRegistry(5 * time.Minute)
@@ -134,6 +139,7 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 // lines. The expiry timer measures its wait on that clock too (armExpiryLocked), so the row leaves
 // once the test moves the clock past its deadline.
 func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	const ttl = 300 * time.Millisecond
 	clock := &heldClock{now: time.Now()}
 	r := newTestRegistry(ttl)
@@ -165,11 +171,17 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	}
 }
 
+// The registry reads a clock the test holds (heldClock), so the row the test puts in its cache is
+// before its deadline however long the machine takes to open the registry and complete its first
+// read. On the machine's clock a row due a minute after the test began was past due by the Get
+// when those took longer than a minute: "Get failed: nats: key not found" after 65.48 s, in a
+// -race run at a load of 1,100 to 2,100.
 func TestGet_ValidReturnsEntry(t *testing.T) {
-	now := time.Now()
-	r := followingRegistry(t)
+	t.Parallel()
+	clock := &heldClock{now: time.Now()}
+	r := followingRegistry(t, WithSessionClock(clock.Now))
 	hold(t, r, map[string]cachedSession{
-		"ses_ok": {entry: SessionEntry{Port: 99, MachineID: "m1"}, expiresAt: now.Add(time.Minute)},
+		"ses_ok": {entry: SessionEntry{Port: 99, MachineID: "m1"}, expiresAt: clock.Now().Add(time.Minute)},
 	})
 	got, err := r.Get("ses_ok")
 	if err != nil {
@@ -184,6 +196,7 @@ func TestGet_ValidReturnsEntry(t *testing.T) {
 // its retention until the test moves the clock past it, however long the machine takes between
 // two lines.
 func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	const ttl = 200 * time.Millisecond
 	clock := &heldClock{now: time.Now()}
 	r := newTestRegistry(ttl)
@@ -215,6 +228,7 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 }
 
 func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	r := followingRegistry(t)
 	r.mu.Lock()
@@ -265,6 +279,7 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 }
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	// Pre-populate via a first registry, then open a second to simulate a
 	// listener restart against existing KV state.
@@ -292,6 +307,7 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 }
 
 func TestSessionWatch_PropagatesExternalPut(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -312,6 +328,7 @@ func TestSessionWatch_PropagatesExternalPut(t *testing.T) {
 }
 
 func TestSessionWatch_PropagatesDelete(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -331,6 +348,7 @@ func TestSessionWatch_PropagatesDelete(t *testing.T) {
 }
 
 func TestSessionWatch_PropagatesPurge(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -348,6 +366,7 @@ func TestSessionWatch_PropagatesPurge(t *testing.T) {
 }
 
 func TestSessionPut_WriteThroughVisibleImmediately(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -375,6 +394,7 @@ func TestSessionPut_WriteThroughVisibleImmediately(t *testing.T) {
 }
 
 func TestSessionDelete_WriteThroughRemovesImmediately(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -393,6 +413,7 @@ func TestSessionDelete_WriteThroughRemovesImmediately(t *testing.T) {
 }
 
 func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
+	t.Parallel()
 	// After WaitForCacheReady, List must serve from cache even when NATS is gone
 	// — no per-key Get() round-trips that would hang on a dead/slow link. This
 	// is the core regression: the old List() did Keys()+per-key Get() and timed
@@ -428,13 +449,14 @@ func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
 }
 
 func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	// Create the bucket with a 2-minute TTL — deliberately different from the
-	// 5-minute hardcoded default in OpenSessionRegistry.
+	// BucketMaxAge default in OpenSessionRegistry.
 	if _, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Minute)); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
-	// Open a second registry WITHOUT a TTL option, so opts.ttl is the 5-minute
+	// Open a second registry WITHOUT a TTL option, so opts.ttl is the BucketMaxAge
 	// default. It must adopt the bucket's real 2-minute TTL via Status(), not
 	// the default — otherwise pruning is computed against the wrong window.
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
@@ -447,7 +469,7 @@ func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
 	// Rows are pruned for their age only once the copy follows the bucket (pruneLocked).
 	waitFollowing(t, reg)
 	// An entry created 3 minutes ago is past the real 2-minute TTL but still
-	// within the 5-minute default. Pruning against the bucket TTL drops it;
+	// within the BucketMaxAge default. Pruning against the bucket TTL drops it;
 	// pruning against the default would wrongly keep it live.
 	created := time.Now().Add(-3 * time.Minute)
 	reg.mu.RLock()
@@ -466,6 +488,7 @@ func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
 }
 
 func TestSessionWatch_DeadWatcherFailsPing(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {

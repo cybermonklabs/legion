@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type turnAskRow struct {
@@ -305,7 +307,7 @@ func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 	return mux, pid
 }
 
@@ -384,7 +386,7 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 			callHandler, callPID := oneConnectionHandler(t, deps)
 			replied := make(chan *httptest.ResponseRecorder, 1)
 			go func() { replied <- agentReply(callHandler) }()
-			if response, early := storetest.WaitForQueuedBehind(t, hold, callPID, replied, 10*time.Second); early {
+			if response, early := storetest.WaitForQueuedBehind(t, hold, callPID, replied); early {
 				t.Fatalf("the agent's reply answered %d before it queued behind the owner row: %s", response.Code, response.Body.String())
 			}
 			var humanReplyID string
@@ -466,7 +468,7 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Moved approval comment", "A spec")

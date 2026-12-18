@@ -1,17 +1,23 @@
-import { actorActText } from "@legion/contracts";
-import type { ReactNode } from "react";
+import { actorActText } from "@legion/contracts/actor-label";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { linkText, textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
-import { AskOptionList } from "../inbox/AskOptionList";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
+import { AskOptionList } from "../ask-body/AskOptionList";
 import { eventDescription } from "../issue/event-description";
-import { AgentParts, AskResolutionLine } from "../refs/AgentName";
+import { AskResolutionLine } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildIssuePath, buildReferencePath, itemRoute } from "../refs/routes";
+import { PostBody } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
+import { buildReferencePath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { eventTextScope, SentenceParts } from "./SentenceParts";
 
 type AskEvent = Extract<DispatchEvent, { type: "ask.opened" | "ask.answered" | "ask.resolved" }>;
 
@@ -37,12 +43,14 @@ function AskEventBody({
   event: AskEvent;
   onRendered?: () => void;
 }): ReactNode {
-  const source = textSourceOf("ask", event.payload.id);
+  const source = textSourceOf("ask", event.payload.id, event.issue_key);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);
   // A changed answer names the one it replaced; the first answer's event carries none. An event
   // written before answers stored an empty list holds null for either's selected: no option.
   const previous = event.type === "ask.answered" ? event.payload.previous_answer : undefined;
+  const wasSelected = previous?.selected ?? [];
+  const wasText = previous?.text ?? "";
   // An option's two texts are keyed by its place in the payload's own list, so the trees pair
   // with the options by index, never by label.
   const optionsWithTrees = options.map((option, index) => ({
@@ -56,12 +64,15 @@ function AskEventBody({
         {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
       </p>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={question}
         onRendered={onRendered}
         source={source}
+        surface="activity-event-body"
         tree={payloadTree(event, "payload.question")}
+        wholeText
       />
-      <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} />
+      <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
         Opened <Timestamp at={created_at} />
       </p>
@@ -73,10 +84,13 @@ function AskEventBody({
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={answer.text}
                 onRendered={onRendered}
                 source={source}
+                surface="activity-event-body"
                 tree={payloadTree(event, "payload.answer.text")}
+                wholeText
               />
             </div>
           )}
@@ -84,9 +98,39 @@ function AskEventBody({
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <s>
                 was:{" "}
-                {[(previous.selected ?? []).join(", "), previous.text ?? ""]
-                  .filter((part) => part !== "")
-                  .join(" - ")}
+                {wasSelected.map((label, index) => (
+                  <Fragment key={label}>
+                    {index === 0 ? null : ", "}
+                    {/* A label the replaced answer chose is drawn from its own tree, which the
+                        event carries by the label's place in that answer's list: it can name an
+                        option the ask no longer holds. Only a server older than those trees
+                        sends a label with none, and the renderer then parses it, as it parses
+                        every stored text of that server's events. */}
+                    <MarkdownBody
+                      taskComments={WHOLE_TEXT}
+                      markdown={label}
+                      onRendered={onRendered}
+                      source={source}
+                      surface="earlier-chosen-option"
+                      tree={payloadTree(event, `payload.previous_answer.selected.${index}`)}
+                      variant="inline"
+                      wholeText
+                    />
+                  </Fragment>
+                ))}
+                {wasSelected.length === 0 || wasText === "" ? null : " - "}
+                {wasText === "" ? null : (
+                  <MarkdownBody
+                    taskComments={WHOLE_TEXT}
+                    markdown={wasText}
+                    onRendered={onRendered}
+                    source={source}
+                    surface="activity-event-body"
+                    tree={payloadTree(event, "payload.previous_answer.text")}
+                    variant="inline"
+                    wholeText
+                  />
+                )}
               </s>
             </p>
           )}
@@ -100,11 +144,14 @@ function AskEventBody({
               {" "}
               -{" "}
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={resolutionReason}
                 onRendered={onRendered}
                 source={source}
+                surface="activity-event-body"
                 tree={payloadTree(event, "payload.resolution.reason")}
                 variant="inline"
+                wholeText
               />
             </>
           )}{" "}
@@ -120,6 +167,28 @@ type BodyEvent = Extract<
   DispatchEvent,
   { type: "comment.answered" | "comment.created" | "message.answered" | "message.created" }
 >;
+
+function isBodyEvent(event: DispatchEvent): event is BodyEvent {
+  return (
+    event.type === "message.created" ||
+    event.type === "message.answered" ||
+    event.type === "comment.created" ||
+    event.type === "comment.answered"
+  );
+}
+
+/**
+ * The ` · edited` for the byline under an event whose body `EventBody` prints, where the post's
+ * author has replaced that body since. The event keeps the body as it stood when the event was
+ * written, and the read of the event gives it the post's own `edited_at` (`attachPostMarks` in
+ * `api/events.go`), as it gives a deleted post's event the mark `EventBody` draws in place of the
+ * body. Nothing for any other event, for a post nobody edited, and for a deleted one.
+ */
+export function EventEditedMark({ event }: { event: DispatchEvent }): ReactNode {
+  return isBodyEvent(event) ? (
+    <EditedMark at={event.payload.edited_at} deleted={postDeletion(event.payload)} />
+  ) : null;
+}
 
 /** The page that reads the whole body of the item an event carried the first part of: the item's
  *  own page under its issue, and for a comment on a project document, which belongs to no issue,
@@ -152,24 +221,26 @@ export function EventBody({
   if (isAskEvent(event)) {
     return <AskEventBody event={event} onRendered={onRendered} />;
   }
-  if (
-    event.type === "message.created" ||
-    event.type === "message.answered" ||
-    event.type === "comment.created" ||
-    event.type === "comment.answered"
-  ) {
+  if (isBodyEvent(event)) {
     const message = event.type.startsWith("message.");
+    const deleted = postDeletion(event.payload);
     // A body is bounded block by block, so one event carries its first part alone and says so
     // (`body_truncated`). The reader is given the text the event holds and the page that reads
-    // the stored body whole.
-    const whole = event.payload.body_truncated === true ? wholeItemPath(event) : undefined;
+    // the stored body whole. A deleted post's event carries neither field: the read of the
+    // event took them out, so the deleted line stands there and no "whole" link follows it.
+    const whole =
+      deleted === null && event.payload.body_truncated === true ? wholeItemPath(event) : undefined;
     return (
       <>
-        <MarkdownBody
-          markdown={event.payload.body}
+        <PostBody
+          taskComments={eventTextScope(event, "payload.body")}
+          deleted={deleted}
+          markdown={event.payload.body ?? ""}
           onRendered={onRendered}
-          source={textSourceOf(message ? "message" : "comment", event.payload.id)}
+          source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
+          surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
+          wholeText
         />
         {whole === undefined ? null : (
           <p className="mt-1 text-xs">
@@ -183,7 +254,7 @@ export function EventBody({
   }
   return (
     <p className={`font-medium ${textPrimaryOnSurface}`}>
-      <AgentParts parts={eventDescription(event)} />
+      <SentenceParts oneLine parts={eventDescription(event)} />
     </p>
   );
 }

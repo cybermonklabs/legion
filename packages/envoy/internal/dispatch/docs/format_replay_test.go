@@ -23,13 +23,14 @@ import (
 // them. It must not be zero sized, since ygo compares origins by interface equality.
 type browserOrigin struct{ _ byte }
 
-// Each copy of a room replays the room's own commits to the room's markdown: the replica its reads
-// walk, the fold of its stored history, and the room that loads that history again. A copy applies
+// Each copy of a room replays the room's own commits to the room's markdown: the fold of its
+// stored history and the room that loads that history again. A copy applies
 // each of those commits with format cleanup off (newDocumentCopy), so it makes no cleanup commit of
 // its own. A browser now cleans the markers its local delete leaves before it sends the update, as
 // Yjs does (#350), so the room receives no formatting cleanup to make after these browser updates.
 // The room's stored history therefore contains only the commits its browser and its own Apply made.
 func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "seed")
@@ -116,7 +117,7 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 
 	want := roomMarkdown(t, service, artifactID)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != want {
-		t.Fatalf("the replica reads %q (%v), want the room's %q", got, err, want)
+		t.Fatalf("the live read returns %q (%v), want the room's %q", got, err, want)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("evict the room: %v", err)
@@ -157,6 +158,7 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 // never sees, so the room held a state its history and every copy of it lack; the markdown is the
 // same either way, so only the state shows it.
 func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "seed")
@@ -226,6 +228,7 @@ func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
 // markers of those gaps, and the cold read renders a marked run where the room rendered a plain
 // one.
 func TestAColdReadReplaysAChurnOfFormattingToTheRoomsMarkdown(t *testing.T) {
+	t.Parallel()
 	for _, seed := range []uint64{1, 2, 3} {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) { formattingChurnRound(t, seed) })
 	}
@@ -235,6 +238,7 @@ func formattingChurnRound(t *testing.T, seed uint64) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, formattingChurnDocument())
 	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
 	rng := rand.New(rand.NewPCG(644, seed))
@@ -455,7 +459,7 @@ func encodedRoom(t *testing.T, service *Service, artifactID string) []byte {
 	return state
 }
 
-// roomMarkdown renders the room's own tree, not the replica its reads walk. Nothing else writes
+// roomMarkdown renders the room's own tree directly. Nothing else writes
 // the room while this test reads it.
 func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
@@ -483,6 +487,7 @@ func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 // would store formatting the room never had, *xy* for the room's *x*y, under a client the room
 // never saw, for every later load to read.
 func TestACompactionStoresTheRoomsFormattedStateAsTheRoomHoldsIt(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "seed")

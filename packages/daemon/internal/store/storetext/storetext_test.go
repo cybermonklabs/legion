@@ -216,9 +216,10 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 			want: "dial tcp 127.0.0.1:9: connect: connection refused",
 		},
 		{
+			// The URL rule's own text of the URL, read from the rule, never written out here.
 			name: "a short text loses its URL credentials",
 			text: `Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`,
-			want: `Get "https://h.example/x": EOF`,
+			want: redact.URLCredentials(`Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,8 +234,67 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 			if strings.Contains(got, "token") || strings.Contains(got, planted) {
 				t.Fatalf("FarSideError(%.80q…) holds a part of the URL's credentials", tc.text)
 			}
+			// The planted URLs' user name is u: neither it nor its "@" may stay.
+			if strings.Contains(got, "://u:") || strings.Contains(got, "://u@") {
+				t.Fatalf("FarSideError(%.80q…) holds the URL's user name", tc.text)
+			}
 			if again := FarSideError(got); again != got {
 				t.Fatalf("FarSideError of its own result gave %.80q…, want the result kept", again)
+			}
+		})
+	}
+}
+
+// FarSideErrorEnds keeps a long text's start and its end around one "…", the whole at most
+// FarSideErrorRunes runes, cut at runes and never inside a character, after the URL rule has read
+// the whole text; a text of at most the bound is kept whole.
+func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
+	keep := FarSideErrorRunes / 2
+	middle := strings.Repeat("m", 1<<20)
+	start := redact.URLCredentials("start https://u:" + planted + "@h.example/x ")
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{
+			name: "a megabyte between a start and a note at the end",
+			text: "Command failed (exit 1)" + middle + "the git lock is removed in 16 minutes",
+			want: "Command failed (exit 1)" + middle[:keep-1-len("Command failed (exit 1)")] + "…" +
+				middle[:keep-len("the git lock is removed in 16 minutes")] + "the git lock is removed in 16 minutes",
+		},
+		{
+			name: "multi-byte characters at both cuts",
+			text: strings.Repeat("é", FarSideErrorRunes+5),
+			want: strings.Repeat("é", keep-1) + "…" + strings.Repeat("é", keep),
+		},
+		{
+			// The start as the URL rule writes it, read from the rule, never written out here.
+			name: "a URL's credentials in the part the cut drops",
+			text: "start https://u:" + planted + "@h.example/x " + middle + " end",
+			want: start + middle[:keep-1-len(start)] + "…" + middle[:keep-len(" end")] + " end",
+		},
+		{
+			name: "a text of exactly the bound kept whole",
+			text: strings.Repeat("é", FarSideErrorRunes),
+			want: strings.Repeat("é", FarSideErrorRunes),
+		},
+		{
+			name: "a short text kept whole",
+			text: "dial tcp 127.0.0.1:9: connect: connection refused",
+			want: "dial tcp 127.0.0.1:9: connect: connection refused",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FarSideErrorEnds(tc.text)
+			if got != tc.want {
+				t.Fatalf("FarSideErrorEnds(%.80q…) = %.80q…%.80q of %d runes, want %.80q…%.80q of %d runes",
+					tc.text, got, got[max(0, len(got)-80):], utf8.RuneCountInString(got),
+					tc.want, tc.want[max(0, len(tc.want)-80):], utf8.RuneCountInString(tc.want))
+			}
+			if !utf8.ValidString(got) || utf8.RuneCountInString(got) > FarSideErrorRunes || strings.Contains(got, planted) {
+				t.Fatalf("FarSideErrorEnds gave %d runes, want valid UTF-8 of at most %d runes with no credential", utf8.RuneCountInString(got), FarSideErrorRunes)
+			}
+			if strings.Contains(got, "://u:") || strings.Contains(got, "://u@") {
+				t.Fatalf("FarSideErrorEnds(%.80q…) holds the URL's user name", tc.text)
 			}
 		})
 	}
@@ -277,7 +337,7 @@ func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T)
 	}
 	lines := logged(t, &buf)
 	var whole strings.Builder
-	movedBack := 0 // parts before the last that a character at the bound made shorter
+	movedBack := 0
 	for i, line := range lines {
 		if line.Level != "INFO" || line.Msg != "outbox: the row's error" || line.Row != 7 || line.Part != i+1 || line.Parts != len(lines) {
 			t.Fatalf("line %d is %s %q row %d part %d of %d, want INFO, the message, row 7 and part %d of %d",
@@ -335,6 +395,49 @@ type sampleInner struct {
 }
 
 type sampleKind string
+
+type errorWithText struct {
+	Text  string
+	cause error
+}
+
+func (e *errorWithText) Error() string { return e.Text }
+func (e *errorWithText) Unwrap() error { return e.cause }
+
+type valueError struct{ Text string }
+
+func (e valueError) Error() string { return e.Text }
+
+func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("cause")
+	original := &errorWithText{Text: "bad\x00", cause: cause}
+	valueOriginal := valueError{Text: "value\x00"}
+	value := struct {
+		Err      error
+		Any      any
+		ValueErr error
+		ValueAny any
+		Other    string
+	}{Err: original, Any: original, ValueErr: valueOriginal, ValueAny: valueOriginal, Other: "bad\x00"}
+	got := Strings(value)
+	if got.Other != "bad\ufffd" {
+		t.Errorf("other = %q, want cleaned text", got.Other)
+	}
+	if got.Err != original || !errors.Is(got.Err, original) || !errors.Is(got.Err, cause) {
+		t.Errorf("error = %v, want original error and its cause", got.Err)
+	}
+	if got.Any != original {
+		t.Errorf("error held in any = %v, want original", got.Any)
+	}
+	if got.ValueErr != valueOriginal || !errors.Is(got.ValueErr, valueOriginal) || got.ValueAny != valueOriginal {
+		t.Errorf("value error = %v / %v, want original value", got.ValueErr, got.ValueAny)
+	}
+	var direct error = valueOriginal
+	if got := Strings(direct); got.Error() != "value\ufffd" {
+		t.Errorf("direct error = %q, want cleaned text", got.Error())
+	}
+}
 
 // dirtySample is a sample holding a NUL or an invalid byte in every string Strings reaches, and
 // in its bytes and its unexported field, which it leaves as they are. Each call makes a new one,

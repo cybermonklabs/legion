@@ -1,3 +1,5 @@
+/** @stack real live session settings frames, switch round trips through fake Envoy, `page.reload()`
+ *  after writes */
 import {
   type FakeSession,
   getSentMessages,
@@ -45,15 +47,13 @@ const UNREPORTED_NOTICE =
   "This session's Oh My Pi does not tell Dispatch its model and thinking level.";
 const TERMINAL_ONLY_NOTICE =
   "This session switches its model and thinking level only at its own terminal.";
-const PENDING_PLACEHOLDER = "Waiting for the session to answer the switch…";
+const PENDING_HINT = "Waiting for the session to answer the switch…";
 
 /** A switch Dispatch has stored is there in milliseconds; Playwright's default
  *  100/250/500/1000 ladder would first see it a quarter-second late, and these rows probe for
  *  one eight times over. */
 const PROBE = { intervals: [50, 50, 100, 100, 250] };
 
-/** A live session of the row's own: the relay's replay and responder are process-global, so a
- *  session another row seeded would carry that row's frames into this one. */
 function liveSession(row: number): FakeSession {
   return {
     capabilities: ["aside", "btw", "steer"],
@@ -156,9 +156,9 @@ const SETTINGS_FORMS: Readonly<Record<string, readonly string[]>> = {
 
 /** On a phone, the session's settings never push the page sideways: the document is no wider
  *  than the 390 px screen, and every piece of them is whole on that screen once the reader has
- *  it in view. The row under the message box scrolls sideways itself (INFRA-812, R6), so a
- *  picker can start beyond the right edge until that row is scrolled to it; what must never
- *  happen is the page scrolling, or a piece that cannot be brought onto the screen at all.
+ *  it in view. The row under the message box wraps its facts as groups (INFRA-5200), so every
+ *  picker sits inside the screen; what must never happen is the page scrolling, or a piece that
+ *  cannot be brought onto the screen at all.
  *
  *  The model and the thinking level are each measured in the form the header settled on. The
  *  switch's status line under the row comes and goes with the session's answers and has no
@@ -195,7 +195,7 @@ async function expectNoSidewaysScroll(
     expect(box?.x ?? -1, name).toBeGreaterThanOrEqual(0);
     expect((box?.x ?? 0) + (box?.width ?? 0), name).toBeLessThanOrEqual(widths.clientWidth);
   }
-  // Bringing each piece into view scrolled the row it sits in, never the page.
+  // Bringing each piece into view never scrolled the page sideways.
   expect(await pageWidths()).toEqual(widths);
 }
 
@@ -459,7 +459,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect(send).toBeDisabled();
-    await expect(input).toHaveAttribute("placeholder", PENDING_PLACEHOLDER);
+    await expect(input).toHaveAccessibleName(PENDING_HINT);
     await expect(model).toBeDisabled();
     await expect(thinking).toBeDisabled();
     // Nothing the session has not reported: the picker stays on the model it runs.

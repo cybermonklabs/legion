@@ -1,0 +1,5 @@
+kind: Changed
+body: 'GET /api/v1/references/questions answers Cache-Control: private, max-age=60 and Vary: Cookie for the question map of an ask, a comment or a message, so a browser answers repeats of one within a minute from its cache, and a person who signs in after another on the same browser reads the map again rather than the other person''s. A tab loaded before #6273 reads every source map it holds again on each document version and ask event, and its repeats now stay in the browser. In such a tab, in the text of a comment, an ask or a message, a new, moved or removed question block shows stale for up to 60 s plus the time to the next event or focus: a new block''s `#id` stays plain text, a removed block keeps its link, and a moved block points at the old ask. The text of a document stays fresh. The map of a document (kind=artifact), which a later tab refreshes on its document''s events, and every refusal carry no cache header.'
+time: 2026-11-30T07:17:34.564787639Z
+custom:
+    Issue: pr6397

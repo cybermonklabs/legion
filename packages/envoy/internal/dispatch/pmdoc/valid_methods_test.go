@@ -57,6 +57,7 @@ func quoteProbes(tree *Node) []string {
 // answers: the same range for a quote that matches, and the same refusal, with its candidates and
 // its nearest blocks, for one that does not.
 func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
+	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			tree, err := Parse(document.markdown)
@@ -78,6 +79,7 @@ func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
 // The zero ValidDocument holds no tree, so every read of it refuses with the words a read of a
 // tree that is no document gives, and none of them reaches a nil dereference.
 func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
+	t.Parallel()
 	zero := ValidDocument{}
 	for _, test := range []struct {
 		name string
@@ -106,6 +108,9 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	// shape's, not wantsDocument's.
 	if _, err := zero.Splice(Range{}, &Node{Type: "doc"}); err == nil || !isSchemaRefusal(err, "invalid splice") {
 		t.Fatalf("the zero ValidDocument's Splice = %v, want the invalid-splice refusal", err)
+	}
+	if out, cut, err := zero.SpliceCut(Range{}, &Node{Type: "doc"}); out != nil || cut != (CutRows{}) || !isSchemaRefusal(err, "invalid splice") {
+		t.Fatalf("the zero ValidDocument's SpliceCut = %v, %v, %v, want no tree or rows and the invalid-splice refusal", out, cut, err)
 	}
 	// The zero value's quote finder answers FindQuote's refusal for a nil document.
 	_, wantErr := FindQuote(nil, "x", nil, nil)

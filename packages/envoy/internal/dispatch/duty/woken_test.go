@@ -2,13 +2,18 @@ package duty_test
 
 import (
 	"context"
+	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Most rows below run inside a synctest bubble, so the loop's timers run on a fake clock: an hour
@@ -35,10 +40,17 @@ func runLoop(loop duty.WokenLoop, exclusive duty.ExclusiveFunc) (cancel context.
 	return cancel, finished
 }
 
-// stop cancels the loop and waits for it to return.
-func stop(cancel context.CancelFunc, done <-chan struct{}) {
+// stop checks that the loop returns after cancellation without another wake or tick.
+// A blocking receive would let a loop that ignored its cancel keep ticking until go test's alarm.
+func stop(t *testing.T, loop string, cancel context.CancelFunc, done <-chan struct{}) {
+	t.Helper()
 	cancel()
-	<-done
+	synctest.Wait()
+	select {
+	case <-done:
+	default:
+		t.Fatalf("%s had not returned once its context ended", loop)
+	}
 }
 
 // wantPassesAt fails unless the passes started exactly offsets after start, and no other pass did.
@@ -61,7 +73,7 @@ func wantPassesAt(t *testing.T, passes *passClock, start time.Time, offsets ...t
 
 // noLease is an exclusive the rows without a lease never call.
 func noLease(t *testing.T) duty.ExclusiveFunc {
-	return func(context.Context, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
+	return func(context.Context, *slog.Logger, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
 		t.Error("a loop with no lease asked for one")
 		return false
 	}
@@ -70,6 +82,7 @@ func noLease(t *testing.T) duty.ExclusiveFunc {
 // After its boot pass a loop with no wake and no due time does nothing at all - no pass in an hour,
 // so no timer is armed either, since an armed timer would have fired one.
 func TestAWokenLoopRunsOnceAtStartAndThenNothingWhileIdle(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		booted := time.Now()
@@ -78,9 +91,47 @@ func TestAWokenLoopRunsOnceAtStartAndThenNothingWhileIdle(t *testing.T) {
 			MinGap: 5 * time.Second,
 			Pass:   func(context.Context) time.Time { passes.record(); return time.Time{} },
 		}, noLease(t))
-		time.Sleep(time.Hour)
-		stop(cancel, done)
+		testwait.Idle(t, time.Hour, "the loop's one timer, which a loop with no wake and no due time leaves unarmed after its boot pass: the timers it arms are MinGap's 5 s gap and a pass's due time, so one armed by mistake would have fired a pass inside the hour")
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0)
+	})
+}
+
+// Idle is called each time the loop is about to wait with nothing owed and nothing due, and not
+// while a pass's due time is armed: here the boot pass asks to run again 10 s on, so the loop is
+// first idle after that pass, and again after the pass a later wake earns.
+func TestAWokenLoopReportsIdleOnlyWithNothingOwedOrDue(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var passes, idles passClock
+		wake := make(chan struct{}, 1)
+		booted := time.Now()
+		first := true
+		cancel, done := runLoop(duty.WokenLoop{
+			Wake:   wake,
+			MinGap: 5 * time.Second,
+			Pass: func(context.Context) time.Time {
+				passes.record()
+				if first {
+					first = false
+					return booted.Add(10 * time.Second)
+				}
+				return time.Time{}
+			},
+			Idle: idles.record,
+		}, noLease(t))
+		synctest.Sleep(time.Minute)
+		signal(wake)
+		testwait.Idle(t, time.Minute, "MinGap's 5 s gap after the woken pass at a minute, the one timer the loop could arm with nothing owed or due: a pass or an idle report that timer brought would come inside the minute")
+		stop(t, "WokenLoop", cancel, done)
+		wantPassesAt(t, &passes, booted, 0, 10*time.Second, time.Minute)
+		var reported []time.Duration
+		for _, at := range idles.times() {
+			reported = append(reported, at.Sub(booted))
+		}
+		if want := []time.Duration{10 * time.Second, time.Minute}; !slices.Equal(reported, want) {
+			t.Fatalf("idle reported at %v after boot, want %v", reported, want)
+		}
 	})
 }
 
@@ -88,6 +139,7 @@ func TestAWokenLoopRunsOnceAtStartAndThenNothingWhileIdle(t *testing.T) {
 // so a loop under load runs no more often than the timer it replaced; a wake after the gap runs at
 // once.
 func TestWakesInsideTheMinimumGapCollapseIntoOnePass(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		wake := make(chan struct{}, 1)
@@ -98,15 +150,15 @@ func TestWakesInsideTheMinimumGapCollapseIntoOnePass(t *testing.T) {
 			Pass:   func(context.Context) time.Time { passes.record(); return time.Time{} },
 		}, noLease(t))
 		for range 3 {
-			time.Sleep(time.Second)
+			synctest.Sleep(time.Second)
 			signal(wake)
 		}
-		time.Sleep(17 * time.Second)
+		testwait.Idle(t, 17*time.Second, "MinGap's 5 s gap after the pass at 5 s: a second pass the collapsed wakes still owed would start by 10 s, inside the span")
 		wantPassesAt(t, &passes, booted, 0, 5*time.Second)
 
 		signal(wake)
 		synctest.Wait()
-		stop(cancel, done)
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 5*time.Second, 20*time.Second)
 	})
 }
@@ -114,6 +166,7 @@ func TestWakesInsideTheMinimumGapCollapseIntoOnePass(t *testing.T) {
 // A change that lands while a pass runs may have been read too early by it, so its wake earns one
 // more pass after the gap.
 func TestAWakeDuringAPassEarnsAPassAfterIt(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		wake := make(chan struct{}, 1)
@@ -133,17 +186,54 @@ func TestAWakeDuringAPassEarnsAPassAfterIt(t *testing.T) {
 				return time.Time{}
 			},
 		}, noLease(t))
-		<-inside
+		defer cancel()
+		synctest.Wait()
+		select {
+		case <-inside:
+		default:
+			t.Fatal("WokenLoop had not entered its first pass")
+		}
 		signal(wake)
 		close(release)
-		time.Sleep(time.Minute)
-		stop(cancel, done)
+		testwait.Idle(t, time.Minute, "MinGap's 5 s gap, which holds the pass the wake earned to 5 s: a further pass that wake, or anything else, owed would start by 10 s, inside the minute")
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 5*time.Second)
+	})
+}
+
+// A wake already in the channel when the loop starts (a pglisten.Hub signals its wake after its
+// LISTEN, so one usually is) earns a pass after the boot pass: the boot pass takes no wake, so it
+// never serves one in place of the pass the wake is owed. The loop then rests, with no timer.
+func TestAWakeWaitingAtBootEarnsAPassAfterTheBootPass(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var passes passClock
+		wake := make(chan struct{}, 1)
+		signal(wake)
+		// rests holds, for each time the loop reported a rest, how many passes it had run.
+		var rests []int
+		booted := time.Now()
+		cancel, done := runLoop(duty.WokenLoop{
+			Wake: wake,
+			Pass: func(context.Context) time.Time { passes.record(); return time.Time{} },
+			Waiting: func(_ time.Time, ok bool) {
+				if !ok {
+					rests = append(rests, len(passes.times()))
+				}
+			},
+		}, noLease(t))
+		time.Sleep(time.Hour)
+		stop(t, "WokenLoop", cancel, done)
+		wantPassesAt(t, &passes, booted, 0, 0)
+		if want := []int{2}; !slices.Equal(rests, want) {
+			t.Fatalf("the loop reported a rest after %v passes, want once, after the boot pass and the wake's", rests)
+		}
 	})
 }
 
 // A due time a pass returns fires one pass, and only one: the next pass returns none.
 func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		calls := 0
@@ -159,8 +249,8 @@ func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 				return time.Time{}
 			},
 		}, noLease(t))
-		time.Sleep(time.Hour)
-		stop(cancel, done)
+		testwait.Idle(t, time.Hour, "the 30 s due time the boot pass returns, and MinGap's 5 s gap after the pass it fires: a due timer that fired again would do so inside the hour")
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 30*time.Second)
 	})
 }
@@ -168,6 +258,7 @@ func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 // Each pass's due time replaces the one before: a pass woken before the first due time that
 // returns a later one moves the timer there, and nothing fires at the first.
 func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		wake := make(chan struct{}, 1)
@@ -188,10 +279,10 @@ func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {
 				return time.Time{}
 			},
 		}, noLease(t))
-		time.Sleep(10 * time.Second)
+		synctest.Sleep(10 * time.Second)
 		signal(wake)
-		time.Sleep(2 * time.Hour)
-		stop(cancel, done)
+		testwait.Idle(t, 2*time.Hour, "the boot pass's due time at 30 s, which the woken pass's at 70 s replaces, and MinGap's 1 s gap: a timer left at 30 s, or one armed again after the pass at 70 s, would fire inside the two hours")
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 10*time.Second, 70*time.Second)
 	})
 }
@@ -199,6 +290,7 @@ func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {
 // A due time sooner than MinGap after the pass that returned it waits out the gap: a pass asking
 // to run again at once cannot make the loop poll faster than its gap.
 func TestADueTimeWaitsOutTheMinimumGap(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		calls := 0
@@ -214,10 +306,64 @@ func TestADueTimeWaitsOutTheMinimumGap(t *testing.T) {
 				return time.Time{}
 			},
 		}, noLease(t))
-		time.Sleep(time.Hour)
-		stop(cancel, done)
+		testwait.Idle(t, time.Hour, "the due times 1 s after each of the first two passes, which MinGap's 5 s gap holds back to 5 s and 10 s: a due timer that fired inside its gap, or a fourth pass, would start inside the hour")
+		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 5*time.Second, 10*time.Second)
 	})
+}
+
+// With no MinGap a leased loop runs at most one pass at a time and owes at most one: five wakes
+// during a pass of one second earn one pass, which starts as that pass ends, and a wake after both
+// passes runs a pass at once. A lease no other process holds makes no retry, so Retry, ten seconds
+// here, holds nothing, and a leased loop with no MinGap runs.
+func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var passes passClock
+		wake := make(chan struct{}, 1)
+		lease := &fakeLease{}
+		booted := time.Now()
+		cancel, done := runLoop(duty.WokenLoop{
+			Lease: "legion-facts",
+			Wake:  wake,
+			Retry: 10 * time.Second,
+			Pass: func(ctx context.Context) time.Time {
+				passes.record()
+				// The pass's own time on the bubble's clock, the row's subject, not a wait.
+				_ = clock.Real().Sleep(ctx, time.Second)
+				return time.Time{}
+			},
+		}, lease.exclusive)
+		for range 5 {
+			synctest.Sleep(150 * time.Millisecond)
+			signal(wake)
+		}
+		synctest.Sleep(2500*time.Millisecond - time.Since(booted))
+		signal(wake)
+		testwait.Idle(t, time.Hour, "an owed pass's immediate timer (MinGap is zero) and Retry's 10 s plus up to a tenth, the timers the loop could arm with no due time: a fourth pass would start inside the hour")
+		stop(t, "WokenLoop", cancel, done)
+		wantPassesAt(t, &passes, booted, 0, time.Second, 2500*time.Millisecond)
+	})
+}
+
+// A Backoff's waits begin at First and double up to Max, and Reset begins them again at First:
+// 250 ms doubling to the 10 s the Legion facts consumer retries a held-back event by at most.
+func TestABackoffDoublesFromItsFirstWaitToItsMaxUntilReset(t *testing.T) {
+	t.Parallel()
+	b := duty.Backoff{First: 250 * time.Millisecond, Max: 10 * time.Second}
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second,
+		4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second}
+	got := make([]time.Duration, len(want))
+	for i := range got {
+		got[i] = b.Next()
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the waits are %v, want %v", got, want)
+	}
+	b.Reset()
+	if first := b.Next(); first != want[0] {
+		t.Errorf("after Reset the wait is %v, want %v", first, want[0])
+	}
 }
 
 // fakeLease is Exclusive's shape over a lease the test controls: it refuses the first refusals
@@ -232,7 +378,7 @@ type fakeLease struct {
 	periods  []time.Duration
 }
 
-func (f *fakeLease) exclusive(ctx context.Context, _ duty.Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+func (f *fakeLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
 	f.mu.Lock()
 	f.attempts = append(f.attempts, time.Now())
 	f.names = append(f.names, name)
@@ -247,25 +393,27 @@ func (f *fakeLease) exclusive(ctx context.Context, _ duty.Leases, name string, d
 	return true
 }
 
-// A pass refused its lease is retried every MinGap, plus up to a tenth again, until a pass of
-// its own runs, with no wake: the process holding the lease may have read before the change that
-// woke this loop. Once it has run, the loop is idle again. Every attempt goes through the lease
-// named for the loop, with no period and no due time.
+// A pass refused its lease is retried every Retry, plus up to a tenth again, until a pass of its
+// own runs, with no wake: the process holding the lease may have read before the change that woke
+// this loop. Once it has run, the loop is idle again. Every attempt goes through the lease named
+// for the loop, with no period and no due time.
 func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
-	const minGap = 2 * time.Second
+	// Not parallel: it fixes duty.JitterN (fixJitter), the package variable every jittered wait
+	// reads.
+	const retry = 2 * time.Second
 	fixJitter(t, func(n time.Duration) time.Duration { return n - 1 })
 	synctest.Test(t, func(t *testing.T) {
 		var passes passClock
 		lease := &fakeLease{refusals: 3}
 		booted := time.Now()
 		cancel, done := runLoop(duty.WokenLoop{
-			Lease:  "suggestion-outcomes",
-			Wake:   make(chan struct{}, 1),
-			MinGap: minGap,
-			Pass:   func(context.Context) time.Time { passes.record(); return time.Time{} },
+			Lease: "suggestion-outcomes",
+			Wake:  make(chan struct{}, 1),
+			Retry: retry,
+			Pass:  func(context.Context) time.Time { passes.record(); return time.Time{} },
 		}, lease.exclusive)
-		time.Sleep(time.Hour)
-		stop(cancel, done)
+		testwait.Idle(t, time.Hour, "the retry timer, Retry's 2 s plus up to a tenth after each refused attempt: a retry the loop armed after the pass that ran would attempt again inside the hour")
+		stop(t, "WokenLoop", cancel, done)
 
 		lease.mu.Lock()
 		defer lease.mu.Unlock()
@@ -273,8 +421,8 @@ func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
 			t.Fatalf("attempts = %d, want 3 refused and the one that ran", len(lease.attempts))
 		}
 		for i := 1; i < len(lease.attempts); i++ {
-			if gap := lease.attempts[i].Sub(lease.attempts[i-1]); gap < minGap || gap >= minGap+minGap/10 {
-				t.Errorf("retry %d came %v after the refusal, want within [%v, %v)", i, gap, minGap, minGap+minGap/10)
+			if gap := lease.attempts[i].Sub(lease.attempts[i-1]); gap < retry || gap >= retry+retry/10 {
+				t.Errorf("retry %d came %v after the refusal, want within [%v, %v)", i, gap, retry, retry+retry/10)
 			}
 		}
 		for i := range lease.attempts {
@@ -290,33 +438,31 @@ func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
 // wait. A pass shutdown cut short reports it did not run, and the loop returns rather than
 // retrying it.
 func TestAWokenLoopReturnsAtOnceWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
 	returnsAtOnce := func(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
 		t.Helper()
 		synctest.Wait()
-		cancel()
-		synctest.Wait()
-		select {
-		case <-done:
-		default:
-			t.Fatal("the loop had not returned once its context ended")
-		}
+		stop(t, "WokenLoop", cancel, done)
 	}
 	idlePass := func(context.Context) time.Time { return time.Time{} }
 
 	t.Run("idle", func(t *testing.T) {
+		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			cancel, done := runLoop(duty.WokenLoop{Wake: make(chan struct{}, 1), Pass: idlePass}, noLease(t))
 			returnsAtOnce(t, cancel, done)
 		})
 	})
 	t.Run("waiting to retry a refused lease", func(t *testing.T) {
+		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			lease := &fakeLease{refusals: 1 << 30}
-			cancel, done := runLoop(duty.WokenLoop{Lease: "l", MinGap: time.Hour, Pass: idlePass}, lease.exclusive)
+			cancel, done := runLoop(duty.WokenLoop{Lease: "l", Retry: time.Hour, Pass: idlePass}, lease.exclusive)
 			returnsAtOnce(t, cancel, done)
 		})
 	})
 	t.Run("waiting out the gap", func(t *testing.T) {
+		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			wake := make(chan struct{}, 1)
 			cancel, done := runLoop(duty.WokenLoop{Wake: wake, MinGap: time.Hour, Pass: idlePass}, noLease(t))
@@ -326,15 +472,16 @@ func TestAWokenLoopReturnsAtOnceWhenItsContextEnds(t *testing.T) {
 		})
 	})
 	t.Run("a pass cut short", func(t *testing.T) {
+		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			attempts := 0
-			cutShort := func(context.Context, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
+			cutShort := func(context.Context, *slog.Logger, duty.Leases, string, time.Time, time.Duration, func(context.Context)) bool {
 				attempts++
 				cancel()
 				return false
 			}
-			loop := duty.WokenLoop{Lease: "l", MinGap: time.Second, Pass: idlePass}
+			loop := duty.WokenLoop{Lease: "l", Retry: time.Second, Pass: idlePass}
 			loop.Run(ctx, cutShort)
 			if attempts != 1 {
 				t.Errorf("attempts = %d, want the one shutdown cut short", attempts)
@@ -343,12 +490,13 @@ func TestAWokenLoopReturnsAtOnceWhenItsContextEnds(t *testing.T) {
 	})
 }
 
-// Against Postgres: a lease another session holds keeps the pass from running, and the retry runs
-// it once that session lets go, with no wake in between.
+// A lease another session holds keeps both the boot attempt and a retry from running the pass.
+// After that session gives the lease back, the next retry runs the pass without a wake.
 func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const name = "reference-excerpts"
 
 	holder, err := database.Pool.Acquire(ctx)
@@ -362,6 +510,7 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	}
 
 	ran := make(chan struct{}, 8)
+	fake := clocktest.New(tickDue)
 	loopCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -370,27 +519,33 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 			Lease:  name,
 			Leases: leases,
 			Wake:   make(chan struct{}, 1),
-			MinGap: 50 * time.Millisecond,
+			Retry:  50 * time.Millisecond,
+			Clock:  fake,
 			Pass:   func(context.Context) time.Time { ran <- struct{}{}; return time.Time{} },
 		})
 	}()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
-		<-done
-	}()
+		testwait.Receive(t, "the woken loop to return after cancellation", done)
+	})
 
+	retry := fake.AwaitArmed(t, "a retry after the held lease refused the boot attempt", 1)[0]
 	select {
 	case <-ran:
-		t.Fatal("the pass ran while another session held its lease")
-	case <-time.After(500 * time.Millisecond):
+		t.Fatal("the boot attempt ran its pass while another session held the lease")
+	default:
+	}
+	fake.Set(retry)
+	retry = fake.AwaitArmed(t, "a second retry after the held lease refused the first retry", 1)[0]
+	select {
+	case <-ran:
+		t.Fatal("the first retry ran its pass while another session held the lease")
+	default:
 	}
 	var freed bool
 	if err := holder.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the lease go: %v (%t)", err, freed)
 	}
-	select {
-	case <-ran:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pass did not run within 5s of the lease being let go")
-	}
+	fake.Set(retry)
+	testwait.Receive(t, "the woken pass after the lease was released", ran)
 }

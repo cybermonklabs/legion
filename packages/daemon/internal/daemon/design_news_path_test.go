@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,7 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -70,8 +71,8 @@ type pathRow struct {
 // newsPathRig is one tree on a database of its own, gated on its spec, with the daemon's path from
 // a fact to a confirmation wired as production wires it (openSupervision, newOutbox): the engine and
 // admission that apply each fact, the outbox that runs each row, and a supervisor whose machines
-// write to the daemon's store and ask the workflow runtime whether a task's phase holds, whether a
-// root hears, and what a task's news says at its send (PhaseHolds, RootHears, RootTask,
+// write to the daemon's store and ask the workflow runtime whether a task's step stands, whether a
+// root hears, and what a task's news says at its send (StepStands, RootHears, RootTask,
 // DesignNews). Each member holds an open pull request at a head of its own, the phases row of the
 // role its phase names, and the admission slot its work runs under.
 //
@@ -102,13 +103,21 @@ type newsPathRig struct {
 }
 
 // newNewsPathRig records members, the first being the tree's root, with the root's spec gate
-// approved at version approved and open.
+// approved at version approved and open, on an engine whose default steps are this release's.
 func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPathRig {
+	t.Helper()
+	return newNewsPathRigOn(t, nil, approved, members...)
+}
+
+// newNewsPathRigOn is newNewsPathRig on an engine whose default steps are defaults (nil for this
+// release's, workflow.Config.DefaultSteps), the steps each run its first step stores walks where no
+// owner's plan names its own.
+func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, members ...pathMember) *newsPathRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger())
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
 		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
@@ -127,17 +136,18 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
 	r.sup.deps.Store = st
-	r.sup.deps.PhaseHolds, r.sup.deps.RootHears = answers.phaseHolds, answers.rootHears
+	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
 		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	return r
 }
@@ -170,7 +180,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
-		role := phase.RoleFor(m.at)
+		role := recordtest.LineRole(m.at)
 		if role == "" || role == claim.RoleArchitect {
 			return nil
 		}
@@ -182,11 +192,14 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	})
 }
 
-// told raises issue's audience row to version of the spec, writing the row where there is none.
+// told raises issue's audience row to version of the spec, writing the row where there is none. A
+// holder row it writes is the issue's own record (record.DesignTold.Agent ""), which each agent's
+// entry starts its own record from where its task ran no step of another agent before it
+// (record.Store.BaselineAgentTold).
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.RaiseTold(r.ctx, tx, issue, audience, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, issue, audience, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
 	})
 }
 
@@ -200,20 +213,31 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
+// holderAgent is the agent of issue's running step (record.Issue.Running, under the name of the
+// step's claim, RunningStep.RunsAsAgent), held or not, the first in task id order, and "" where it
+// runs none: the agent whose record says what issue's holder took.
+func (r *newsPathRig) holderAgent(issue string) claim.Agent {
+	r.t.Helper()
+	stands := readIssue(r.t, r.pool, issue)
+	if stands == nil || len(stands.Running) == 0 {
+		return ""
+	}
+	return stands.Running[0].RunsAsAgent
+}
+
+// toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
+// holder audience the record of the agent of issue's running step (holderAgent), which is the
+// issue's own record where that agent has none of its own (record.ToldRow).
 func (r *newsPathRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
+	agent := r.holderAgent(issue)
+	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, r.root)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, r.root)
 		return err
 	})
-	return found
+	return record.ToldRow(rows, issue, audience, agent)
 }
 
 // wantTold fails the test unless issue's audience took version of the spec and is owed the opening
@@ -246,7 +270,7 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	role := phase.RoleFor(issue.Phase)
+	role := recordtest.LineRole(issue.Phase)
 	word, _, _ := phase.Handoff(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
 		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
@@ -870,7 +894,7 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 // oneDeliveryOfTheOpening is the condition of one delivery of the opening (workflow's
 // openingDelivery), for the holder of role on the rig's root, which is between turns on its
 // phase's task: a version that changes nothing of the work closed the gate, so the holder was told
-// "closed" by the role message, and a person then approved it. The version changes decision blocks
+// "closed" by the role message, and a person then approved it. The version changes ask blocks
 // alone, or, where unchanged, holds the same text as the one before it. The holder is owed the
 // opening and, of the work, nothing: so it gets exactly one delivery of the opening, the news task
 // leading with the opening sentence and saying that nothing its issue holds changed, and why, with
@@ -890,7 +914,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
 
-	// A writer saves version 5, which changes decision blocks alone or nothing at all, and the gate
+	// A writer saves version 5, which changes ask blocks alone or nothing at all, and the gate
 	// closes: the holder is told so by its role message.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
@@ -926,7 +950,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
-	why := "Version 5 of its spec document (artifact-800) differs from it only in decision blocks."
+	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
 	if unchanged {
 		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
 	}
@@ -947,7 +971,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 }
 
 // The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the decision-only opening once, as the news task, and no role message.
+// gate closed, gets the ask-only opening once, as the news task, and no role message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -958,7 +982,7 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 }
 
 // The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the decision-only opening that releases its merge once, by its news-only start, and
+// closed, gets the ask-only opening that releases its merge once, by its news-only start, and
 // no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()

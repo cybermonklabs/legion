@@ -24,7 +24,7 @@ func runIssue(seed string) string {
 // itself. cache-lost-volume pushes the issue's branch onto the run's repository.
 func cacheRunIssue(project string) string { return runIssue(project) }
 
-// staleRunBranchAge is longer than any Stage 4a run lives: the script stops its harness at
+// staleRunBranchAge is longer than any Stage 4a run lives: the caller stops its harness at
 // `-test.timeout 150m`, and a run that long skips its teardown, so its cache-b branch stays.
 const staleRunBranchAge = 4 * time.Hour
 

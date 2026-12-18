@@ -1,6 +1,7 @@
 // Package notify is the daemon's client for the Envoy listener: it publishes persisted workflow
-// notices through its publish route, reads a role's holder through its role route, and ends a
-// session's registration through its session route.
+// notices through its publish route, sends the answer loop's direct messages in a stopped agent's
+// name (Send), reads a role's holder through its role route, and ends a session's registration
+// through its session route.
 package notify
 
 import (
@@ -48,13 +49,16 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 // ReasonHolderLapsed is the listener's 404 reason for a role whose holder is past its live window,
 // and StateUnresponsive the `holder_state` it carries while that holder is inside the gone horizon
 // (writeRoleHolderError, packages/envoy/cmd/listener/api.go). A 404 that names no `holder_state` is
-// an older listener's, whose lapsed holder is no holder at all. ReasonHolderLapsed is the shared
-// reason itself (roleholder.HolderLapsed), so the daemon's reading of the wire word and the
-// listener's writing of it cannot drift; StateUnresponsive is declared here, with the rest of the
-// listener's wire words this daemon reads, so the publisher and the controller's liveness probe
-// read one copy of them.
+// an older listener's, whose lapsed holder is no holder at all. StateLive is the `holder_state` of
+// the 200 a live holder gets (listenerwire.RoleHolder), which RoleHolder also answers for a 200 of
+// an older listener that names no state. ReasonHolderLapsed is the shared reason itself
+// (roleholder.HolderLapsed), so the daemon's reading of the wire word and the listener's writing of
+// it cannot drift; the states are declared here, with the rest of the listener's wire words this
+// daemon reads, so the publisher, the outbox's controller notice and the controller's liveness
+// probe read one copy of them.
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
+	StateLive          = "live"
 	StateUnresponsive  = "unresponsive"
 )
 
@@ -128,55 +132,55 @@ func (e ErrPublishDenied) Error() string {
 	return fmt.Sprintf("the listener's NATS grant denied the forward (%s)", e.Message)
 }
 
+// ErrMessageRefused is a publish the listener answered 400 or 413 with an error of its own
+// ({"error": ...}, writeJSONError and writeNATSError, packages/envoy/cmd/listener/api.go): it
+// refused the message itself before it stored anything, a field or a topic it does not take (400)
+// or a message larger than NATS takes whole (413), and it answers the same message the same way
+// however often it is sent. Status is the answer's status and Message its error, the listener's
+// words as they came, which print only as the rule reads them; it is bounded by refusalBodyLimit
+// as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in front of the
+// listener could write, stays a plain refusal, retried.
+type ErrMessageRefused struct {
+	Status  int
+	Message oauth2call.RemoteText
+}
+
+func (e ErrMessageRefused) Error() string {
+	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
+}
+
 // RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
-// packages/contracts/src/subject.ts): a notice goes to its architect's, and a review-stuck notice
-// names its reviewer's, so the architect need not build it.
+// packages/contracts/src/subject.ts): a notice goes to its architect's, a review-stuck notice names
+// its reviewer's, so the architect need not build it, and every controller notice goes to the
+// project's controller's (claim.ControllerToken), once the registered controller session holds
+// that role live (the daemon's outbox, controllerNotice, lists what it carries). The listener
+// resolves a role at the publish itself: a publish without keep is stored for the role's live
+// holder alone, on that session's own agent subject, so a notice reaches whichever session holds
+// the role and never one that has stopped following a topic.
 const RoleTopicPrefix = "notifications.role."
 
-// ControllerTopic is the topic of project's controller, the one notice topic the daemon publishes
-// to; a workflow notice goes to the role topic of the architect that owns its issue instead (the
-// daemon's notice executor), since every issue's topic is a subject its phase workers subscribe
-// to. It carries the controller notices (record.ControllerNotice), each an outbox row of its own:
-// every hold and a tree architect's own failed claim (workflow's noticeWithController), a root in
-// triage handed to Legion (admission), a root that keeps its admission slot while its architect
-// waits on a person (`awaiting-person`, workflow's enterAwaiting), a root admission took out of
-// the workflow because no tree of it runs and nothing would ever start it (`unslotted`, admit's
-// releaseUnslotted), a person's decision on a tree Legion is not running (`parked-decision`, the
-// outbox's parkDecision and workflow's relayParkedDecision), an issue whose pod an update round
-// cannot replace (`update-stalled`, the daemon's reconcilePodUpdates), a claim whose turns keep
-// ending in a provider error (`provider-errors`, supervise's tellControllerOfProviderErrors), a
-// tree of the project that has stopped (`tree-stalled`, admit's tellStalledTrees, once for each
-// stall), a root whose own architect is not taking the work the daemon states it is owed
-// (`architect-stalled`, admit's wakeStalledArchitects, once for each arm and run of its tree), one
-// of the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
-// controllerMemoryGuardKill, once for each kill), and
-// the slot wakes admission sends through wakeController, `slot-free`, `todo` and `tick`
-// (admit.Admission.wakeController and its callers say when; the tick alone carries
-// `openCapabilities`, the deployment capabilities with no decision,
-// admit.Admission.ReportCapabilities). The controller takes no issue for `slot-free`,
-// `todo` or `awaiting-person`: it names the free slots in its summary and report, and work reaches
-// Legion only when a person hands it over or a role reports a clear defect the controller files
-// (skill://legion-controller, "Free slots"). It sits among the issue topics, where no
-// issue key (`[A-Z][A-Z0-9]*-[0-9]+`) can be `controller`, and the plugin's controller registers it
-// as an interest while it holds the controller role (legionControllerNoticeSubject,
-// packages/contracts/src/subject.ts). project is the project token panes are told as LEGION_PROJECT
-// (packages/pi-legion/src/controller-session.ts), never the Dispatch project key. The stream
-// retains it and the controller's session receives it from its own JetStream consumer, whose
-// filter that registration carries the lane into (Envoy's bus.ReachesPrivateStreamSubject lets
-// the project's controller role holder register it, and no other session), so a notice published
-// while that session was away is delivered when it registers again, its consumer keeping the
-// place it acknowledged. A session new to the lane is given a consumer at the stream's end, so a
-// freshly started controller is handed none of what came before it and learns that from `legion
-// state` and Dispatch.
-func ControllerTopic(project string) string {
-	return "notifications.legion." + project + ".controller"
+// StateTopic is the topic of the project's state events (legionStateSubject,
+// packages/contracts/src/subject.ts). The daemon publishes there the events of each transaction it
+// committed that queued state events, in sequence order, in one message or, past the message bound,
+// in several (legionStateMessage, packages/contracts/src/legion-api.ts; the outbox's stateEvents
+// executor splits them): each change of what Dispatch observes of an issue (its phase, tree, slot,
+// waitingOn, stepRole or a role's claim; a move from one step of the deployment to another moves
+// stepRole and no phase), each change of the admission block, and the boot event that opens
+// each run. Dispatch reads it from a durable of its own and writes its observations from it. token
+// is the project token panes are told as LEGION_PROJECT
+// (packages/pi-legion/src/controller-session.ts), never the Dispatch project key, which each
+// message carries itself.
+func StateTopic(token string) string {
+	return "notifications.legion." + token + ".state"
 }
 
 // Publisher delivers a notice to one listener topic. Publish asks the listener to keep nothing
-// for a role no live session holds, and PublishKept asks it to keep the message for the role's
-// next holder and says whether it did.
+// for a role no live session holds, and answers the session the listener stored the message for:
+// the holder its 200 names (listenerwire.PublishResponse.Holder), "" where the answer names none -
+// a topic that is no role's, or a listener that names no holder. PublishKept asks it to keep the
+// message for the role's next holder and says whether it did.
 type Publisher interface {
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) error
+	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (holder string, err error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
 }
 
@@ -196,14 +200,28 @@ func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: redirects.Refused(&http.Client{Timeout: requestTimeout})}
 }
 
+// NewWithTransport creates a publisher for one Envoy listener whose every request goes through
+// transport, which presents the daemon's credential: its own broker token, `Authorization: DPoP`
+// beside a proof of the request's URL (cipherclient.NewTokenTransport), where the daemon holds no
+// Envoy bearer (config.Config.ListenerPresentsBrokerToken). The publisher sets no Authorization of
+// its own. It follows no redirect (redirects.Refused): a 3xx is the listener's answer, read as
+// every other answer that is not the route's is, so the token and a proof of it are sent to the
+// listener's URL and to no URL a redirect names.
+func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: redirects.Refused(&http.Client{
+		Timeout: requestTimeout, Transport: transport,
+	})}
+}
+
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
 //
 // It sends keep: false, so the listener keeps nothing for a role no live session holds, and its
 // 404 for a role nobody holds is ErrNoHolder. PublishKept is the other choice: it asks the
-// listener to keep the message for the role's next live holder.
-func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) error {
-	_, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
-	return err
+// listener to keep the message for the role's next live holder. It answers the session the
+// listener's 200 names as the holder it stored the message for (storedFor).
+func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
+	return answer.holder, err
 }
 
 // PublishKept posts the envelope as Publish does, but with keep: true: a role message that no
@@ -220,6 +238,11 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 //     — the claim a released role leaves standing until the listener's reaper frees it — keeping
 //     nothing, as it answers keep: false: ErrHolderUnresponsive for a holder_state of
 //     unresponsive, and ErrNoHolder for any other state, gone among them.
+//   - 404 unclaimed or holder_lapsed is also what a listener that keeps nothing for a publish
+//     naming no source session answers a role no live session holds, since no notice of an expired
+//     copy could reach the sender; this publisher names none, so against such a listener this is
+//     the answer for every role with no live holder, read as above (ErrNoHolder or
+//     ErrHolderUnresponsive), and the caller is the message's keeper.
 //   - Every other answer is the error Publish makes of it.
 //
 // A repeat of the same dedupe key while its copy is still on the lane inside its hour is answered
@@ -227,32 +250,44 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 // holder, a repeat — a caller's retry after a 202 it never read — is forwarded again, so a kept
 // publish reaches its holder at least once, and can reach it twice.
 func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	return p.publish(ctx, topic, message, payload, dedupeKey, true)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
+	return answer.kept, err
+}
+
+// published is what a publish the listener accepted says (HTTPPublisher.publish): whether the
+// listener kept the message rather than delivering it, and the holder it stored a delivered one for.
+type published struct {
+	kept   bool
+	holder string
 }
 
 // publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
-// request's keep field, and answers whether the listener kept the message rather than
-// delivering it. Only a publish that asked to keep reads a 202 as kept; every other answer that
-// is not a 200 is the refusal it maps to (publishRefusal).
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (bool, error) {
+// request's keep field, and answers what the listener's acceptance said (published). Only a publish
+// that asked to keep reads a 202 as kept; every other answer that is not a 200 is the refusal it
+// maps to (publishRefusal). Each publish sends handoff: false (listenerwire.MessageBody.Handoff),
+// so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
+// packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
+// owner's own turn never heard would then read as told (the outbox's ownerStepTold).
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return false, fmt.Errorf("encode notice payload for %s: %w", topic, err)
+		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
 	if err != nil {
-		return false, fmt.Errorf("encode notice for %s: %w", topic, err)
+		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/messages/publish", bytes.NewReader(body))
+	route := p.baseURL + "/v1/messages/publish"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return false, fmt.Errorf("build notice publish request for %s: %w", topic, redact.Unanswered(err, nil, ""))
+		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.Unanswered(err, nil, ""))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
@@ -260,23 +295,43 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return false, fmt.Errorf("publish notice to %s: %w", topic, redact.Unanswered(err, request, ""))
+		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusOK {
-		return false, nil
+		return published{holder: storedFor(response)}, nil
 	}
 	if keep && response.StatusCode == http.StatusAccepted {
-		return true, nil
+		return published{kept: true}, nil
 	}
 	answer, cut, readErr := listenerAnswer(response, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
 		// is unknown, so it is the failure a request that never got its answer is.
-		return false, unreadAnswer("publish notice to "+topic, oauth2call.StatusLine(response.StatusCode), readErr)
+		return published{}, unreadAnswer("publish notice to "+topic, oauth2call.StatusLine(response.StatusCode), readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
-	return false, publishRefusal(response.StatusCode, answer, refusal)
+	return published{}, publishRefusal(response.StatusCode, answer, refusal)
+}
+
+// storedFor is the session a publish's 200 names as the holder the listener stored the message
+// for (listenerwire.PublishResponse.Holder, the listener's roleSend.delivered), read within
+// answerBodyLimit through listenerAnswer and decoded as it came (Answer.Decode). It is "" for an
+// answer that names none - a topic that is no role's, and a listener that does not say - and for a
+// body that cannot be read whole or does not decode: the 200 itself says the listener took the
+// message, so only its recipient is unknown, and no caller sends a message again for that.
+func storedFor(response *http.Response) string {
+	answer, cut, err := listenerAnswer(response, answerBodyLimit)
+	if err != nil || cut {
+		return ""
+	}
+	var stored struct {
+		Holder string `json:"holder"`
+	}
+	if answer.Decode(&stored) != nil {
+		return ""
+	}
+	return stored.Holder
 }
 
 // publishRefusal is the error a refused publish reads as: refusal, wrapping the error its body
@@ -285,16 +340,18 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 // ErrHolderUnresponsive for a lapsed holder that is only unresponsive. A 504 is
 // listenerwire.RoleSendFailure: ErrNotDelivered for either of its reasons. A 403 is
 // listenerwire.CapabilityRefusal, ErrRefusedByHolder for reason capability, or else the
-// listenerwire.APIError of a forward the listener's own NATS grant denied, ErrPublishDenied. A
-// listener of an earlier release leaves some members out, which decodes as their zero values; a
-// body that is not that JSON, as a proxy in front of the listener could write, and every other
-// status, is the plain refusal. Which refusal it is, is decided on the body as it came (the
-// listener's own shape, decoded from answer), never on the rule's reading of it, which is not
-// readable whole where an error names a URL beside the JSON quote that ends it; what an error
-// names of the body - a holder, an event id, the listener's error - is held as it came, each
-// shape read through its listenerwire form with its words held as oauth2call.RemoteText
-// (RoleSendFailureAs, CapabilityRefusalAs, APIErrorAs), so a caller decides on it as it came
-// (RemoteText.Equal, HasPrefix) and it prints as the rule reads it.
+// listenerwire.APIError of a forward the listener's own NATS grant denied, ErrPublishDenied. A 400
+// or a 413 is the listenerwire.APIError of a message the listener refused for itself,
+// ErrMessageRefused, which no retry of the same message cures. A listener of an earlier release
+// leaves some members out, which decodes as their zero values; a body that is not that JSON, as a
+// proxy in front of the listener could write, and every other status, is the plain refusal. Which
+// refusal it is, is decided on the body as it came (the listener's own shape, decoded from
+// answer), never on the rule's reading of it, which is not readable whole where an error names a
+// URL beside the JSON quote that ends it; what an error names of the body - a holder, an event id,
+// the listener's error - is held as it came, each shape read through its listenerwire form with
+// its words held as oauth2call.RemoteText (RoleSendFailureAs, CapabilityRefusalAs, APIErrorAs), so
+// a caller decides on it as it came (RemoteText.Equal, HasPrefix) and it prints as the rule reads
+// it.
 func publishRefusal(status int, answer oauth2call.Answer, refusal error) error {
 	switch status {
 	case http.StatusNotFound:
@@ -325,6 +382,11 @@ func publishRefusal(status int, answer oauth2call.Answer, refusal error) error {
 		var denied listenerwire.APIErrorAs[oauth2call.RemoteText]
 		if answer.Decode(&denied) == nil && denied.Error.HasPrefix(publishDeniedPrefix) {
 			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: denied.Error})
+		}
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		var refused listenerwire.APIErrorAs[oauth2call.RemoteText]
+		if answer.Decode(&refused) == nil && !refused.Error.IsEmpty() {
+			return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: refused.Error})
 		}
 	}
 	return refusal
@@ -359,7 +421,8 @@ type SessionRegistration struct {
 }
 
 // answerBodyLimit bounds the body of a listener's answer this client decodes (a 200):
-// ReadSessionRegistration's entry, and RoleHolder's live holder. It is deliberately not
+// ReadSessionRegistration's entry, RoleHolder's live holder, and the session a publish's 200 says
+// it stored the message for (storedFor). It is deliberately not
 // refusalBodyLimit, which bounds an error body. A listener that predates the registration view
 // selector ignores it and answers the whole session row — its topics, its roles, its
 // capabilities — and a role lookup's 200 carries the holder's title, dir and capabilities; nothing
@@ -391,7 +454,7 @@ const answerBodyLimit = 1 << 20
 // A 404 is no failure and no error: there is no registration for the stop to name, which is the
 // outcome the stop wanted, and Registered is false. Every other status is an error naming what
 // the listener said, as a refused delete is, and the caller then sends nothing (sessionStop.send
-// in packages/daemon/internal/daemon/daemon.go says why).
+// in packages/daemon/internal/daemon/daemon_sessions.go says why).
 func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session string) (SessionRegistration, error) {
 	target := fmt.Sprintf("%s/v1/registry/%s?include=unresponsive&view=registration", p.baseURL, url.PathEscape(session))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -443,14 +506,16 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // an answer it does not have: the daemon's forget of a session its claim does not hold refuses on
 // one, and on every holder it names that is that session (supervise.Deps.RoleHolder). An answer
 // the listener gives the same way however often it is asked — a body read whole that does not
-// decode, a 404 naming no holder under any reason but unclaimed, and any status but 200, 404 and
-// the transient ones — is a *RoleLookupRefused, a fault an operator fixes; a listener it cannot
-// reach, an answer whose body could not be read to its end (unreadAnswer), and a 429, 502, 503
-// or 504 (writeBusUnavailable's 503 among them) are plain errors that asking again can clear. The
-// listener answers from a direct get of its role-claim bucket, which a lagging copy of the bucket
-// can answer for the milliseconds after a claim write: the race any read of the bucket has, and
-// a forget made on such an answer is no worse than one made a moment earlier (review round 16 of
-// #4220, #64).
+// decode, a 404 naming no holder under any reason but unclaimed, its own 500
+// (listenerwire.FaultStatus, a claim record it cannot decode on this route), and any status but
+// 200, 404 and an outage — is a *RoleLookupRefused, a fault an operator fixes. A listener it
+// cannot reach and an answer whose body could not be read to its end (unreadAnswer) are plain
+// errors, and every listener outage status (listenerwire.Outage, which says where each comes
+// from) is a *RoleLookupOutage, which carries the status: asking again can clear each of them, and
+// a caller that waits on one bounds the wait itself. The listener answers from a direct get of
+// its role-claim bucket, which a lagging copy of the bucket can answer for the milliseconds after
+// a claim write: the race any read of the bucket has, and a forget made on such an answer is no
+// worse than one made a moment earlier.
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder oauth2call.RemoteText, state string, err error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -480,8 +545,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder oau
 		return live.Holder, roleHolderState(live.HolderState, StateLive), nil
 	}
 	answer, cut, readErr := listenerAnswer(response, refusalBodyLimit)
-	switch response.StatusCode {
-	case http.StatusNotFound:
+	if response.StatusCode == http.StatusNotFound {
 		if readErr != nil {
 			return holder, "", unreadAnswer("look up the holder of role "+role, oauth2call.StatusLine(response.StatusCode), readErr)
 		}
@@ -496,8 +560,9 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder oau
 			return holder, "", nil
 		}
 		return holder, "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(answer, cut)))
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return holder, "", fmt.Errorf("look up the holder of role %s: listener returned %s: %s", role, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
+	}
+	if listenerwire.Outage(response.StatusCode) {
+		return holder, "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: oauth2call.StatusLine(response.StatusCode) + ": " + excerpt(answer, cut)})
 	}
 	return holder, "", refused(fmt.Sprintf("listener returned %s: %s", oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut)))
 }
@@ -506,7 +571,6 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder oau
 // unresponsive and gone (listenerwire.SessionState), and lapsed, which an older listener's 404
 // gives by naming its lapsed holder with no state.
 const (
-	StateLive   = "live"
 	StateGone   = "gone"
 	StateLapsed = "lapsed"
 )
@@ -528,10 +592,11 @@ func roleHolderState(said oauth2call.RemoteText, absent string) string {
 
 // RoleLookupRefused is a role lookup the listener answered the same way however often it is
 // asked (RoleHolder): a wrong bearer (401, 403), a claim record it cannot decode (500), a body read
-// whole that does not decode, or a 404 naming no holder under a reason it does not know. Status is
-// the answer's HTTP status and Reason what was wrong with it. Asking again changes nothing until
-// an operator fixes the listener or the daemon's bearer, so a caller that retries on a backoff
-// logs it as the fault it is rather than as a wait.
+// whole that does not decode, a 404 naming no holder under a reason it does not know, or any other
+// status that is neither an answer it reads nor an outage. Status is the answer's HTTP status and
+// Reason what was wrong with it. Asking again changes nothing until an operator fixes the listener
+// or the daemon's bearer, so a caller that retries on a backoff logs it as the fault it is rather
+// than as a wait.
 type RoleLookupRefused struct {
 	Status int
 	Reason string
@@ -540,6 +605,18 @@ type RoleLookupRefused struct {
 func (e *RoleLookupRefused) Error() string {
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s", e.Status, e.Reason)
 }
+
+// RoleLookupOutage is a role lookup the listener, or a server in front of it, answered with an
+// outage status (listenerwire.Outage, which says where each comes from), which asking again a
+// little later can clear (RoleHolder). Status is the answer's HTTP status, so a caller that waits
+// out only some of those statuses can tell which one it got, and Answer is the answer's status
+// line and an excerpt of its body (excerpt), which the error names.
+type RoleLookupOutage struct {
+	Status int
+	Answer string
+}
+
+func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
 // excerpt is answer's words as an error names them, where cut says whether its read was cut
 // (listenerAnswer): as the rule prints them, with the bearer the call carried redacted, since
@@ -675,3 +752,80 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	answer, cut, _ := listenerAnswer(response, refusalBodyLimit)
 	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
 }
+
+// Message is a direct message sent in an agent's name: to Target's session, from SourceSession,
+// in reply to the envelope InReplyTo names, with IdempotencyKey the listener scopes its dedupe key
+// by (`agent.<target>.<key>`), so a re-send of the same message is a repeat the stream keeps once.
+//
+// LiveOnly is a message for a session that is running now and for nobody else: it carries
+// `"handoff": false`, so a listener that finds no live session does not hand it to that agent's
+// daemon. The answer loop sends one when it has an answer for an agent whose claim started since
+// the listener handed that answer back, so the running agent gets it live and a race that stopped
+// it again never ends in a message handed round again.
+type Message struct {
+	Target         string
+	SourceSession  string
+	Text           string
+	InReplyTo      string
+	IdempotencyKey string
+	LiveOnly       bool
+}
+
+// Send posts m through the listener's direct-message route (POST /v1/messages/send, sendHandler in
+// packages/envoy/cmd/listener/api.go) as source `agent`. A 4xx answer, such as the listener's 404,
+// is ErrRefused: sending it again is refused again. A 408 and a 429 are not: each is an outage
+// (listenerwire.Outage), which a later send may outlast, as RoleHolder reads them.
+//
+// Unlike Publish it carries no `"handoff": false`, unless m is LiveOnly, so the listener hands a
+// message to a stopped target to that target's own daemon (handOffToLegion). That daemon may be
+// the caller's own, which would read the message as one from an agent to answer. So a caller must
+// mark each message it sends this way, and its daemon must read that mark before it answers
+// anything: a marked message is never answered and reaches the target agent's conversation
+// instead. The mark is relied on rather than the field, because the message must reach a stopped
+// target.
+func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	send := listenerwire.SendRequest{
+		MessageBody: listenerwire.MessageBody{
+			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
+		},
+		TargetSession: m.Target,
+	}
+	if m.InReplyTo != "" {
+		send.InReplyTo = &m.InReplyTo
+	}
+	if m.LiveOnly {
+		send.Handoff = new(false)
+	}
+	body, err := json.Marshal(send)
+	if err != nil {
+		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
+	}
+	route := p.baseURL + "/v1/messages/send"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build the message to %s: %w", m.Target, redact.Unanswered(err, nil, ""))
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send the message to %s: %w", m.Target, redact.Unanswered(err, request, ""))
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		refusal, cut, _ := listenerAnswer(response, refusalBodyLimit)
+		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, oauth2call.StatusLine(response.StatusCode), excerpt(refusal, cut))
+		if response.StatusCode >= 400 && response.StatusCode < 500 && !listenerwire.Outage(response.StatusCode) {
+			return fmt.Errorf("%w: %w", err, ErrRefused)
+		}
+		return err
+	}
+	// The answer is read within answerBodyLimit and dropped, so the connection is reused.
+	_, _, _ = listenerAnswer(response, answerBodyLimit)
+	return nil
+}
+
+// ErrRefused is a message the listener refused for good (Send's 4xx that is no outage).
+var ErrRefused = errors.New("the listener refused the message")

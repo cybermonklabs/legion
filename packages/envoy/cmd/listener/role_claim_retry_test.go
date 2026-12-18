@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -52,6 +53,7 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -73,7 +75,8 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
 	waitForRegistry(t, outside)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,
@@ -136,6 +139,7 @@ func (r *roleClaimRetryRig) standingClaim(role string) store.RoleClaim {
 // the new revision would be refused the role as held; one that never tried again would answer the
 // revision mismatch. This claim lands, and the role ends up with the claimant.
 func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStands(t *testing.T) {
+	t.Parallel()
 	const (
 		claimant = "ses_retry_claimant"
 		lapsed   = "ses_retry_lapsed"
@@ -167,6 +171,7 @@ func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStan
 // again would take the role, since nothing is live under the session the winning claim names -
 // which is exactly the answer this caller did not ask for.
 func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDecidedAgain(t *testing.T) {
+	t.Parallel()
 	const (
 		claimant = "ses_conditional_claimant"
 		seeded   = "ses_conditional_seeded"

@@ -29,6 +29,7 @@ func testMachineFile(t *testing.T, id, refreshToken string) *MachineFile {
 // user, sits in a directory only its user can enter, and a save that fails partway leaves the
 // file it was replacing intact and no partial file behind.
 func TestTheMachineFileRoundTripsAndIsPrivate(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "agent-secrets", "machine.json")
 	if _, err := LoadMachineFile(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("loading a machine file that does not exist: %v; want os.ErrNotExist", err)
@@ -104,6 +105,7 @@ func tempFiles(t *testing.T, dir string) []string {
 // written: the save goes through a fresh, exclusively created temporary file, the link's target
 // and the stale file are untouched, and the saved file is 0600.
 func TestASaveNeverUsesAPathAlreadyThere(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "agent-secrets")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -140,6 +142,7 @@ func TestASaveNeverUsesAPathAlreadyThere(t *testing.T) {
 // TestASaveRefusesWhatALoadWouldRefuse: Save checks the login as LoadMachineFile does, so the
 // helper never writes a file its next start refuses, and writes nothing for one it refuses.
 func TestASaveRefusesWhatALoadWouldRefuse(t *testing.T) {
+	t.Parallel()
 	good := testMachineFile(t, "cred-1", "refresh-1")
 	for name, f := range map[string]*MachineFile{
 		"no credential id": {Key: good.Key, ExpiresAt: good.ExpiresAt, RefreshToken: "r"},
@@ -161,6 +164,7 @@ func TestASaveRefusesWhatALoadWouldRefuse(t *testing.T) {
 // login is an error that names it by AGENT_SECRETS_MACHINE_FILE, never by its path, and never a
 // login the helper silently goes without.
 func TestAMachineFileThatDoesNotParseIsAnErrorNamingIt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	good := testMachineFile(t, "cred-1", "refresh-1")
 	goodPath := filepath.Join(dir, "good.json")
@@ -193,6 +197,7 @@ func TestAMachineFileThatDoesNotParseIsAnErrorNamingIt(t *testing.T) {
 // so rolling back after that release still starts on the file it wrote, while the fields this
 // release needs are still required.
 func TestAMachineFileWithAFieldThisReleaseDoesNotKnowLoads(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "machine.json")
 	if err := testMachineFile(t, "cred-1", "refresh-1").Save(path); err != nil {
 		t.Fatal(err)
@@ -218,6 +223,7 @@ func TestAMachineFileWithAFieldThisReleaseDoesNotKnowLoads(t *testing.T) {
 // its group or anyone else any access, naming AGENT_SECRETS_MACHINE_FILE (never the path) and the
 // fix, and loads it once it is 0600.
 func TestAMachineFileOthersCanReadIsRefused(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "machine.json")
 	if err := testMachineFile(t, "cred-1", "refresh-1").Save(path); err != nil {
 		t.Fatal(err)
@@ -238,33 +244,75 @@ func TestAMachineFileOthersCanReadIsRefused(t *testing.T) {
 	}
 }
 
+var literalRootCases = []struct{ name, root, sibling string }{
+	{"unmatched bracket", "r[case", ""},
+	{"backslash character", `r\case`, ""},
+	{"bracket beside sibling", "r[x]", "rx"},
+	{"backslash beside sibling", `r\case`, "rcase"},
+	{"ordinary", "root", ""},
+}
+
 // TestRemoveLeftoverMachineTempsRemovesOnlyTheSavesTemps: the temporary files an interrupted save
 // leaves beside the machine file (.machine-*.json.tmp, holding a key and a refresh token) are
 // removed; the machine file and anything else in the directory are left alone.
 func TestRemoveLeftoverMachineTempsRemovesOnlyTheSavesTemps(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "machine.json")
-	if err := testMachineFile(t, "cred-1", "refresh-1").Save(path); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{".machine-123.json.tmp", ".machine-abc.json.tmp", "operator", "machine.json.lock"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := RemoveLeftoverMachineTemps(path); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	if strings.Join(names, ",") != "machine.json,machine.json.lock,operator" {
-		t.Fatalf("directory after the cleanup: %v; want the machine file, its lock and the operator file", names)
+	t.Parallel()
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, tc.root)
+			path := filepath.Join(dir, "machine.json")
+			if err := testMachineFile(t, "cred-1", "refresh-1").Save(path); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{".machine-123.json.tmp", ".machine-abc.json.tmp", "operator", "machine.json.lock"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outside := filepath.Join(parent, "outside")
+			if err := os.WriteFile(outside, []byte("outside\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, ".machine-link.json.tmp")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, ".machine-directory.json.tmp"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			sibling := ""
+			if tc.sibling != "" {
+				sibling = filepath.Join(parent, tc.sibling, ".machine-sibling.json.tmp")
+				if err := os.MkdirAll(filepath.Dir(sibling), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(sibling, []byte("sibling\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := RemoveLeftoverMachineTemps(path); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if strings.Join(names, ",") != "machine.json,machine.json.lock,operator" {
+				t.Fatalf("directory after the cleanup: %v; want the machine file, its lock and the operator file", names)
+			}
+			if body, err := os.ReadFile(outside); err != nil || string(body) != "outside\n" {
+				t.Errorf("the linked file outside = %q (%v), want it unchanged", body, err)
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "sibling\n" {
+					t.Errorf("the sibling's temporary file = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 	if err := RemoveLeftoverMachineTemps(filepath.Join(t.TempDir(), "absent", "machine.json")); err != nil {
 		t.Fatalf("a directory that is not there: %v; want nothing to do", err)

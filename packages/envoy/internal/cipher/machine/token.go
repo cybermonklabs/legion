@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -38,7 +38,8 @@ var (
 	// expirationSeconds, or `kubectl create token --duration`, must be at most an hour.
 	ErrTokenTooLongLived = errors.New("the ServiceAccount token lives longer than an hour from its issue")
 	// ErrAccountNotListed is the refusal of a verified token whose ServiceAccount
-	// BROKER_SERVICE_LOGINS does not name, or names for another service than the request asks.
+	// BROKER_SERVICE_LOGINS does not name, names for another service than the request asks, or
+	// names with issuers that do not hold the one that signed the token.
 	ErrAccountNotListed = errors.New("this ServiceAccount does not log in as this service")
 )
 
@@ -46,7 +47,7 @@ var (
 // token's claims, the service it logs in as, the host its credential names, and the person it
 // acts for.
 type ServiceAccount struct {
-	enroll.AccountClaims
+	identity.AccountClaims
 	Service string
 	// Host is the account's <namespace>/<name>.
 	Host string
@@ -70,15 +71,20 @@ type TokenCredential struct {
 }
 
 // VerifyServiceToken verifies a service's projected Kubernetes ServiceAccount token and maps it
-// to the service it logs in as: the token goes to the cluster's verifier (s.Enroll.Pod, the one
-// pod enrollment uses) and its subject must be in BROKER_SERVICE_LOGINS. It is held to
+// to the service it logs in as: the token goes to the clusters' verifier (s.Enroll.Pod, the one
+// pod enrollment uses), which checks it against the issuer it names, and its subject must be in
+// BROKER_SERVICE_LOGINS with an entry that names that issuer. It is held to
 // MaxTokenLoginLifetime from its issue, and AuthenticateLauncher reads the same setting for
 // every credential a login issues. It is both the check a token login makes and the check the
 // routes whose callers are a deployment's daemons make (api's serviceAuth class,
 // POST /v1/oauth/exchange/pod-sessions and POST /v1/oauth/exchange/pod-sessions/release), so
 // they refuse the same accounts for the same reasons. With no Kubernetes issuer it is
 // ErrTokenLoginsOff. The other refusals are ErrTokenExpired, ErrTokenInvalid,
-// ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token.
+// ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token. A token whose check
+// reached no verdict because the issuer's discovery document or key set could not be read is
+// none of them: its error is the verifier's, matching oidc.ErrIssuerUnavailable and carrying the
+// key set's wait where a read of the key set failed (oidc.RetryAfter), since the token may be
+// sound and its caller sends it again.
 //
 // The answer also names the person that BROKER_POD_OPERATORS maps the account to
 // (ServiceAccount.Person), as the setting is at this call. It names no person for an account that
@@ -97,9 +103,15 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 }
 
 // tokenRefusal is a ServiceAccount token that did not verify: ErrTokenExpired for one past its
-// expiry, else ErrTokenInvalid, each naming why.
+// expiry, else ErrTokenInvalid, each naming why. A check that reached no verdict because the
+// issuer's discovery document or key set could not be read (oidc.ErrIssuerUnavailable) is no
+// refusal: err comes back as it came, with the key set's wait where it carries one, never as
+// ErrTokenInvalid.
 func tokenRefusal(err error) error {
-	if errors.Is(err, oidc.ErrExpired) {
+	switch {
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		return err
+	case errors.Is(err, oidc.ErrExpired):
 		return fmt.Errorf("%w (%v)", ErrTokenExpired, err)
 	}
 	return fmt.Errorf("%w (%v)", ErrTokenInvalid, err)
@@ -107,7 +119,7 @@ func tokenRefusal(err error) error {
 
 // lifetimeProblem says why a verified token is ErrTokenTooLongLived: it names no issue time, or
 // lives longer than MaxTokenLoginLifetime from it. "" is a token that is not.
-func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
+func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 	if claims.IssuedAt.IsZero() {
 		return "names no issue time (iat)"
 	}
@@ -119,19 +131,25 @@ func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
 
 // verifyKubernetes maps a verified ServiceAccount token through BROKER_SERVICE_LOGINS to the
 // service it logs in as, and through BROKER_POD_OPERATORS to the person it acts for
-// (ServiceAccount.Person, "" for an account that the setting does not map). It reads both settings
-// at each login, so a removed or moved entry takes effect at the pod's next login.
-func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount, error) {
+// (ServiceAccount.Person, "" for an account that the setting does not map). A listed subject's
+// token is taken only from an issuer its entry names (oidc.NamesIssuer): the same account name in
+// another cluster is another ServiceAccount, which the entry does not list, so it is
+// ErrAccountNotListed as an unlisted subject is, mapped account or not. It reads both settings at
+// each login, so a removed or moved entry takes effect at the pod's next login.
+func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccount, error) {
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
 	}
-	service, listed := s.Enroll.ServiceLogins[claims.Subject]
+	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
 		return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS", ErrAccountNotListed, claims.Subject)
 	}
+	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
+		return ServiceAccount{}, fmt.Errorf("%w: %s's BROKER_SERVICE_LOGINS entry does not name the issuer %q, which signed this token", ErrAccountNotListed, claims.Subject, claims.Issuer)
+	}
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, "system:serviceaccount:"), ":")
 	return ServiceAccount{
-		AccountClaims: claims, Service: service, Host: namespace + "/" + name,
+		AccountClaims: claims, Service: login.Service, Host: namespace + "/" + name,
 		Person: s.Enroll.PodOperator(&claims.Subject),
 	}, nil
 }
@@ -144,7 +162,7 @@ func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount,
 //
 // A pod-bound token (account.PodUID) of an account that BROKER_POD_OPERATORS maps logs in with
 // that person (account.Person) as the credential's operator. The credential is then a person's
-// pod login (enroll.PersonPodLogin), which makes that pod's enrollment act as the person on the
+// pod login (enroll.Service.PersonPodLogin), which makes that pod's enrollment act as the person on the
 // terms of the person's dev box. A token bound to no pod, such as one `kubectl create token`
 // mints, logs in with no operator, also for a mapped account. An account that the setting does
 // not map logs in with no operator. Each login writes the operator again, from the setting as
@@ -154,8 +172,15 @@ func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount,
 //
 // Refusals: record.ErrRequestInvalid (a request object that does not verify, names no single
 // launcher_credential detail, or repeats a jti), ErrAccountNotListed (it names another service),
-// and ErrKeyHoldsLiveCredential (a key another live credential holds).
+// ErrKeyHoldsLiveCredential (a key another live credential holds), and ErrKeyBindsReadToken (a
+// key a live read token is bound to, enroll.ErrKeyBindsReadToken). An account whose token is of an
+// issuer enroll.Service.Issuers does not name is an internal error, before the request object is
+// read and with nothing written, since its credential could record no issuer (IssuerURL).
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
+	issuer, ok := s.Enroll.IssuerURL(account.Issuer)
+	if !ok {
+		return TokenCredential{}, fmt.Errorf("machine: %s's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its credential cannot record its issuer", account.Subject, account.Issuer)
+	}
 	now := time.Now()
 	obj, err := s.verifyLauncherRequest(ctx, compactRequest, now, func(obj record.RequestObject) error {
 		if obj.Service() != account.Service {
@@ -176,15 +201,19 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 	}
 	expires = expires.UTC().Truncate(time.Microsecond)
 	login := enroll.TokenLogin{
-		Subject: account.Subject, Service: account.Service, Host: account.Host, PodUID: account.PodUID, TokenExpires: account.Expiry,
+		Subject: account.Subject, Service: account.Service, Host: account.Host, PodUID: account.PodUID,
+		Issuer: issuer, TokenExpires: account.Expiry,
 		Thumbprint: obj.Thumbprint, JWK: jwk, Expires: expires,
 	}
 	if account.PodUID != "" {
 		login.Operator = account.Person
 	}
 	id, err := s.Enroll.IssueTokenLogin(ctx, login)
-	if store.IsUniqueViolation(err) {
+	if enroll.KeyHeld(err) {
 		return TokenCredential{}, ErrKeyHoldsLiveCredential
+	}
+	if errors.Is(err, enroll.ErrKeyBindsReadToken) {
+		return TokenCredential{}, ErrKeyBindsReadToken
 	}
 	if err != nil {
 		return TokenCredential{}, err

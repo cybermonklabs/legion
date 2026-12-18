@@ -81,6 +81,7 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 // settlement it does not apply, so no row finds its line, and the wake reads no head, so the
 // replaced head's settlement wakes the implementer.
 func TestADroppedSettlementLogsWhy(t *testing.T) {
+	t.Parallel()
 	const dev = "legion-implementer[bot]"
 	// replacedHead is the head the pull request held until a push replaced it with nextHead, and
 	// earlyHead a head whose synchronize has not arrived.
@@ -104,7 +105,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 		line    string
 		names   []string
 	}{
-		{name: "a settlement of a pull request no record holds", at: "head1", deliver: ofAnother, line: intake.NoRecordedPullRequestLine,
+		{name: "a settlement of a pull request no record holds", at: "head1", deliver: ofAnother, line: NoRecordedPullRequestLine,
 			names: []string{" repo=sjawhar/legion", " number=99", " head=head1", " generation=1", " snapshot=head1-1"}},
 		{name: "a settlement of a replaced head with no head run open", before: replacedNoRun, at: nextHead, deliver: settledAt(replacedHead, 1),
 			line: standsForNoHeadLine, names: []string{" repo=sjawhar/legion", " number=42", " head=" + replacedHead, " generation=1", " snapshot=" + replacedHead + "-1",
@@ -178,14 +179,14 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 
 	t.Run("a drop whose transaction rolls back", func(t *testing.T) {
 		rig := newWakeRig(t)
-		if _, err := intake.ApplyFact(context.Background(), rig.pool, "api", "rolled-back", ofAnother, rig.engine, laterHandlerFails{}); err == nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "api", "rolled-back", ofAnother, rig.engine, laterHandlerFails{}); err == nil {
 			t.Fatal("the fact applied, want the later handler's failure to roll it back")
 		}
 		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 0 {
 			t.Fatalf("the rolled-back fact logged %q, want nothing", lines)
 		}
 		rig.apply("retried", ofAnother)
-		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 1 || !strings.Contains(lines[0], intake.NoRecordedPullRequestLine) {
+		if lines := droppedSettlementLines(rig.logged.String()); len(lines) != 1 || !strings.Contains(lines[0], NoRecordedPullRequestLine) {
 			t.Fatalf("the retry logged %q, want the one line the rolled-back fact did not write", lines)
 		}
 	})

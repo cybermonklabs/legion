@@ -33,6 +33,7 @@ type tradeID string
 // caller's fmt.Errorf that names a typed id, and in none of them the id. The sentence is the one
 // Error answers, built from the broker's answer.
 func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
+	t.Parallel()
 	const (
 		base = "http://127.0.0.1:1"
 		id   = tradeID("trade-5d1e8b-demo-not-a-secret")
@@ -77,6 +78,7 @@ func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 // description as the rule for remote text reads it, on one line (redact.Field, Go-quoted where it
 // holds a control character), so the words are all there on one line, and so is the sentence.
 func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
+	t.Parallel()
 	const base = "http://127.0.0.1:1"
 	for _, description := range []string{
 		"no entry lists this account\nagent-secrets: FORGED from the broker",
@@ -111,6 +113,7 @@ const refusalBody = "the fleet example-fleet is listed with no session of its ow
 // answered HTTP refusal it is, so redact prints it whole beside a broker URL that carries no
 // credential — a caller reads why its trade was refused without attaching a debugger.
 func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_request", "error_description": refusalBody}
 	})
@@ -133,6 +136,7 @@ func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
 // the broker answered and with what status — not merely that the request failed — and no byte of
 // that URL, of the identity traded, or of the proof is in the message.
 func TestARefusalBesideABrokerURLThatCarriesACredentialNamesTheStatus(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 403, map[string]any{"error": "access_denied", "error_description": refusalBody}
 	})

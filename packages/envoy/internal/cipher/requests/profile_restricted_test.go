@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // restrictedProfileFixture is newProfileFixture with Dispatch answering memberKind for the
@@ -40,6 +40,7 @@ func restrictedProfileFixture(t *testing.T, memberKind string) *profileFixture {
 // of the same fixture, whose request for the profile is pending after one check mint and whose
 // request for the refused profile is PROFILE_REFUSED.
 func TestARestrictedMembersProfileRequestIsDeniedBeforeAnyCheckMintOrProfileAnswer(t *testing.T) {
+	t.Parallel()
 	t.Run("the control: a full member", func(t *testing.T) {
 		f := restrictedProfileFixture(t, projectaccess.MemberFull)
 		if req, err := f.create(t, "APP_KEY"); err != nil || req.State != "pending" || req.RecordID == nil {
@@ -80,13 +81,13 @@ const guestApprover = "guest@outside.example"
 func approverProfileFixture(t *testing.T, approver, approverKind string) (*profileFixture, *projectaccesstest.Server) {
 	t.Helper()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)
-	local := secrets.NewLocal(policytest.TypeSecret("APP_KEY", approver, policy.TierHuman, policy.TypeGitHubApp, standInAppValue(t)))
+	local := memory.New(policytest.TypeSecret("APP_KEY", approver, policy.TierHuman, policy.TypeGitHubApp, standInAppValue(t)))
 	const block = `{"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}`
 	f.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "github": `+block+`}`,
 		`{"name": "APP_READ", "source": "APP_KEY", "github": `+block+`}`,
 	))
-	f.Secrets = policytest.Store(local)
+	f.Secrets = local
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{checkOperator: projectaccess.MemberFull, approver: approverKind})
 	f.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 	return f, dispatch
@@ -102,6 +103,7 @@ func approverProfileFixture(t *testing.T, approver, approverKind string) (*profi
 // member in the same place, whose list holds the request, whose approval grants it, and whose
 // grant list and revoke reach the grant.
 func TestARestrictedMemberIsNoApproverOfAProfilesRequest(t *testing.T) {
+	t.Parallel()
 	for _, profile := range []string{"APP_KEY", "APP_READ"} {
 		for _, who := range []struct {
 			name, person string

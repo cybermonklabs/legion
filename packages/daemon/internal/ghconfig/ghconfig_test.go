@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +54,7 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				_, err := Write(dir, rendered)
+				_, err := Write(dir, rendered, paneuser.Modes{})
 				done <- err
 			}()
 			if err := testwait.Receive(t, "Write with "+tc.name, done); err != nil {
@@ -92,7 +94,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
 			dir, side := t.TempDir(), t.TempDir()
-			if _, err := Write(dir, rendered); err != nil {
+			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, file)
@@ -124,7 +126,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 			for round := range 2000 {
 				done := make(chan error, 1)
 				go func() {
-					_, err := Write(dir, rendered)
+					_, err := Write(dir, rendered, paneuser.Modes{})
 					done <- err
 				}()
 				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
@@ -196,6 +198,35 @@ func TestTokenFromHostsNamesTheMissingKey(t *testing.T) {
 	}
 }
 
+// A hosts.yml yaml.v3 cannot decode is refused naming the file and the line, with no part of the
+// token: one where the token stands in place of github.com's mapping (yaml.v3's TypeError quotes
+// the scalar's head), one whose token is written after a "*" (its error names the unknown anchor),
+// and one that does not parse. The token is made up.
+func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
+	const token = "ghs_madeUpHostsToken0123456789"
+	for name, tc := range map[string]struct{ data, want string }{
+		"the token where the mapping goes": {"github.com: " + token + "\n",
+			"parse hosts.yml: the YAML holds a value of another kind than the file takes at line 1"},
+		"the token after a star": {"github.com:\n    oauth_token: *" + token + "\n",
+			"parse hosts.yml: the YAML does not parse"},
+		"a file that does not parse": {"github.com:\n    oauth_token: [" + token + "\n",
+			"parse hosts.yml: the YAML does not parse at line 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := TokenFromHosts([]byte(tc.data))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("TokenFromHosts = %v, want %q", err, tc.want)
+			}
+			// Seven characters: the head of a scalar yaml.v3's TypeError quotes.
+			for i := 0; i+7 <= len(token); i++ {
+				if strings.Contains(err.Error(), token[i:i+7]) {
+					t.Fatalf("the refusal %q holds %q of the token", err, token[i:i+7])
+				}
+			}
+		})
+	}
+}
+
 // Render is the two files plus what the daemon's log line needs: the App label and the expiry,
 // carried through untouched.
 func TestRenderCarriesTheLeaseThrough(t *testing.T) {
@@ -230,20 +261,14 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 	assertNoStrayTemp := func(t *testing.T, dir string) {
 		t.Helper()
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), "."+HostsFile+"-") {
-				t.Errorf("ReadDir(%q) left a stray temp file %q", dir, entry.Name())
-			}
+		if got, want := entryNames(t, dir), []string{ConfigFile, HostsFile}; !slices.Equal(got, want) {
+			t.Errorf("the directory holds %q, want %q with no temporary files", got, want)
 		}
 	}
 
 	dir := t.TempDir()
 	rendered := Render("ghs_first_token", "implement", time.Time{})
-	changed, err := Write(dir, rendered)
+	changed, err := Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +287,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 		t.Fatalf("ReadFile(config.yml) = %q, %v; want %q, nil", config, err, rendered.Config)
 	}
 
-	changed, err = Write(dir, rendered)
+	changed, err = Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +300,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 
 	other := Render("ghs_second_token", "implement", time.Time{})
-	changed, err = Write(dir, other)
+	changed, err = Write(dir, other, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +318,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	if err := os.Mkdir(looseDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Write(looseDir, rendered); err != nil {
+	if _, err := Write(looseDir, rendered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	assertMode(t, looseDir)

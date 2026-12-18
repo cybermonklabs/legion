@@ -25,6 +25,8 @@ func (stillClock) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, t
 
 func (stillClock) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
 
+func (stillClock) At(time.Time, func()) supervise.Cancel { return stopped{} }
+
 func (stillClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 type stopped struct{}
@@ -45,6 +47,7 @@ func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec
 // agent's (claim.SameAgentRefusal), which would leave the claim's own agent unable to say it is
 // ready from the first restart on.
 func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st := testpg.CloneStore(t, "legion_supervise_test")
@@ -121,7 +124,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 // readBack is token's claim as the store reads it back, as a daemon's boot reads every claim.
 func readBack(t *testing.T, ctx context.Context, st *store.Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}

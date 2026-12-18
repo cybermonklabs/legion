@@ -55,8 +55,9 @@ var ErrAnswerTooLarge = errors.New("redact: the answer's body is longer than its
 // ReadAnswer reads resp's body, at most limit bytes, as an Answer, with the record of the
 // requests that led to resp (Carried). It does not close the body; its caller does. A body that
 // holds more than limit bytes is the Answer of its first limit bytes and an error that wraps
-// ErrAnswerTooLarge; a read that fails is an Answer with the status and no body, and the read's own
-// error, a transport failure, which quotes nothing the answer wrote.
+// ErrAnswerTooLarge; a read that fails is an Answer with the status and the bytes read before the
+// failure, held as any body is, and the read's own error, a transport failure, which quotes
+// nothing the answer wrote.
 func ReadAnswer(resp *http.Response, limit int64) (Answer, error) {
 	a := &answer{status: resp.StatusCode, rec: answerRecord(resp)}
 	if resp.Body == nil || resp.Body == http.NoBody {
@@ -64,6 +65,10 @@ func ReadAnswer(resp *http.Response, limit int64) (Answer, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
+		if int64(len(data)) > limit {
+			data = data[:limit]
+		}
+		a.data = &data
 		return Answer{a}, err
 	}
 	if int64(len(data)) > limit {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { InboxRow } from "../../api/types";
+import type { CredentialPendingRow, InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
  *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
@@ -14,10 +14,11 @@ export interface InboxApiMocks {
   getCredentialPending: Mock<typeof api.getCredentialPending>;
 }
 
-/** Installs the shared fixtures `Inbox.test.tsx` and `InboxDrawer.test.tsx` both build on: call
- *  once at module scope. The returned object is stable across the file's `beforeEach` cycles even
- *  though what it holds is replaced each time, so a test may still override one mock's resolution
- *  in place (`mocks.getCredentialPending.mockResolvedValue(...)`). */
+/** Installs the shared fixtures `Inbox.test.tsx`, `Inbox.reading-view.test.tsx` and
+ *  `InboxDrawer.test.tsx` all build on: call once at module scope. The returned object is stable
+ *  across the file's `beforeEach` cycles even though what it holds is replaced each time, so a
+ *  test may still override one mock's resolution in place
+ *  (`mocks.getCredentialPending.mockResolvedValue(...)`). */
 export function installInboxApiMocks(): InboxApiMocks {
   const mocks = {} as InboxApiMocks;
   beforeEach(() => {
@@ -47,13 +48,27 @@ export function installInboxApiMocks(): InboxApiMocks {
   return mocks;
 }
 
+export function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
+  return {
+    approve_url: "https://secrets.example.com/approve/record-1",
+    dispatch_scopes: null,
+    identifiers: ["DEMO_API_KEY"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: "record-1",
+    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    session: { enrollment: null, request: null },
+    ...overrides,
+  };
+}
+
 /** The default assignee of the project every fixture row belongs to: the third and last step the
  *  server resolves a question's person through. Nobody's own login, so a row that falls to it is
  *  nobody else's. */
 export const FIXTURE_PROJECT_DEFAULT = "carol";
 
 /** Resolves a fixture row's `waiting_on_person` the way the server resolves it
- *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): whoever the ask was handed to, else
+ *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): the explicit recipient, else
  *  the assignee of its issue, else `projectDefault`, the default assignee of the project the ask
  *  belongs to - its issue's, or for a question on a project document that document's. A row that
  *  names the field itself is left alone, so a test can say who waits on it outright. Every Inbox
@@ -76,9 +91,9 @@ export function withWaitingOnPerson(
 
 /** A single open ask on an issue, overridable per test. The person the row waits on is resolved
  *  as the server resolves it (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an
- *  override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it, and an issue nobody holds falls to `projectDefault` as the server's third step does;
- *  an override naming `waiting_on_person` itself wins. */
+ *  override that names an explicit recipient moves that person. An assignee override moves it
+ *  only without an explicit recipient; an issue nobody holds falls to `projectDefault` then.
+ *  An override naming `waiting_on_person` itself wins. */
 export function issueAsk(
   overrides: Partial<InboxRow> = {},
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT
@@ -117,6 +132,8 @@ export function issueAsk(
     state: "open",
     waiting_on: "human",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     snoozed_until: null,
     urgency: "med",
     ...overrides,
@@ -142,4 +159,30 @@ export function mockAskReads(rows: readonly InboxRow[]) {
       route_status_reason: null,
     };
   });
+}
+
+/** Selects every word of the first element `selector` names under `root`, as a drag of the mouse
+ *  across them would, leaving the focus where it is (`selectWordsOf`). */
+export function selectWords(root: HTMLElement, selector: string): void {
+  const element = root.querySelector(selector);
+  if (element === null) throw new Error(`nothing matches ${selector}`);
+  selectWordsOf(element);
+}
+
+/** Selects every word under `element`, as a drag of the mouse across them would, leaving the
+ *  focus where it is. */
+export function selectWordsOf(element: Element): void {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+/** happy-dom computes no style from a stylesheet, so an ask card's padding and border would read
+ *  as no number and Define's popover would place itself at none (`selectedWordsIn`): the card
+ *  states its own, as a browser computes them. */
+export function stateCardBox(card: HTMLElement): void {
+  card.style.padding = "0px";
+  card.style.borderWidth = "0px";
 }

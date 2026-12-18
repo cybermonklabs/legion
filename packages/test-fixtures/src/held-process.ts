@@ -1,6 +1,3 @@
-// The read a test makes of what a process it started ignores, for the tests that require a command
-// to have left in place an ignore it was started with (`ignoresSignal`), and the skip of those
-// tests on a machine where that cannot be read (`skipWithoutIgnoreMasks`).
 import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 

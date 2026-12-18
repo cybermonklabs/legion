@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
+
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // Unanswered is err, the failure of an HTTP request that got no answer (http.Client.Do's error,
@@ -25,7 +27,10 @@ import (
 // line comes back quoted too. Whoever answers in the server's place can write the request's
 // credential there. For a client that follows a redirect (one redirects.Refused did not make),
 // net/http's error names the host the Location named, its URL and its transport failure alike, so
-// a failure on another host than request's prints as the redirect's class alone.
+// a failure on another host than request's prints as the redirect's class alone. Where request's
+// URL holds a user name, a password or an "@" past its host, the failure's transport words go
+// through HostShown, since a dial's or a resolver's error names the host and the port, which are
+// part of the credential when it holds an unencoded "@" or a "/" (RequestError says how).
 //
 // It unwraps to err, so errors.Is and errors.As still find the failure: a caller decides on it,
 // and prints only this.
@@ -51,6 +56,8 @@ func Unanswered(err error, request *http.Request, shown string) error {
 		text = classNotAURL
 	case request != nil && redirectedElsewhere(failed.URL, request.URL):
 		text = classRedirected
+	case request != nil && (request.URL.User != nil || natsurl.UserinfoPastHost(request.URL)):
+		text = HostShown(request.URL.Hostname(), request.URL.Port(), &unanswered{text, failed.Err})
 	}
 	return &unanswered{fmt.Sprintf("%s %q: %s", failed.Op, name, text), err}
 }

@@ -63,7 +63,6 @@ test("a role record carries the process that wrote it, and one written before it
       client_instance_id: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
     })
 
-    // What a build before the field wrote: it loads, and names no process.
     const older = roleStateFile(stateDirectory, "ses_b")
     await mkdir(dirname(older), { recursive: true })
     await writeFile(older, `${JSON.stringify({ session_id: "ses_b", role: "tester" })}\n`)
@@ -86,7 +85,11 @@ test("pruning removes handoff directories whose Claude process is gone and keeps
   const stateDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-prune-"))
   try {
     const live = sessionHandoffDirectory(stateDirectory, process.pid)
-    const dead = sessionHandoffDirectory(stateDirectory, 2 ** 22 - 1)
+    // The id of a process that is gone: a child this test started and waited for. The machine
+    // answers that id gone (ESRCH) until it hands the id to another process, which it does only
+    // once its ids have wrapped around. The id is below pid_max, as every id the machine hands out
+    // is, so a sweep that calls an id gone by its range and not by asking the machine keeps it.
+    const dead = sessionHandoffDirectory(stateDirectory, Bun.spawnSync(["true"]).pid)
     const junk = join(stateDirectory, "sessions", "not-a-pid")
     for (const directory of [live, dead, junk]) await mkdir(directory, { recursive: true })
     await writeFile(join(dead, "session-id"), "ses_dead")

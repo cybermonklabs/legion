@@ -13,6 +13,7 @@ import "testing"
 // and so stores the third as a document the browser draws otherwise; a reader that answers spread
 // for the first stores one the browser draws otherwise in its place (#2507).
 func TestATabFillInsideAQuotedItemFollowsTheBrowser(t *testing.T) {
+	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"
 	for _, test := range []struct {
 		name     string
@@ -49,7 +50,7 @@ func TestATabFillInsideAQuotedItemFollowsTheBrowser(t *testing.T) {
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) holds no list inside its typed block", test.markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads the typed block's list spread=%t, want %t, as the browser editor's parser reads it",
 					test.markdown, spread, test.spread)
 			}

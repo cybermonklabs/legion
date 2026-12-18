@@ -1,9 +1,10 @@
-/** The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
+/** @stack stub
+ *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
  *  Each reads what the browser does over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that creates an issue and the one that moves a card between statuses stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that creates an issue and the one that moves a card between statuses stayed in
  *  `keyboard.e2e.ts`: both are writes read back from the server.
  */
 import { expect } from "@playwright/test";
@@ -11,6 +12,7 @@ import { expect } from "@playwright/test";
 import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
 import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
+import { modKey } from "./keyboard-palette";
 import { stubbed } from "./stub/stub-test";
 
 /** Nothing seeded: the two chord rows need a page with the keymap bound, which the Agents page
@@ -101,7 +103,8 @@ inboxTest(
       path: testInfo.outputPath(`shortcut-help-${testInfo.project.name}.png`),
     });
 
-    await filter.fill("agents");
+    // "agents" alone also names `n`'s "Write a message to one or more agents".
+    await filter.fill("go to agents");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
     await expect(dialog.getByRole("listitem")).toContainText("Go to Agents");
 
@@ -154,7 +157,7 @@ inboxTest(
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
     // The search toggle is the one shortcut that still works while typing.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const search = page.getByRole("dialog", { name: "Search" });
     await expect(search).toBeVisible();
     await page.keyboard.press("Escape");
@@ -270,6 +273,21 @@ boardTest(
       "Global",
       "Project",
       "Board",
+      "Writing",
     ]);
+    // Writing, after the page's scopes, names the keys that move a list item and the two ways out
+    // of a list; they are no keymap bindings, so each always applies.
+    const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
+    await expect(writing.getByRole("listitem")).toHaveCount(4);
+    for (const [label, keys] of [
+      ["Indent a list item", ["Tab"]],
+      ["Outdent a list item", ["Shift+Tab"]],
+      ["Leave a list to the next control", ["Control+M", "Tab"]],
+      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+    ] as const) {
+      const row = writing.getByRole("listitem").filter({ hasText: label });
+      await expect(row.locator("kbd"), label).toHaveText([...keys]);
+      await expect(row, label).toHaveAttribute("data-enabled", "true");
+    }
   }
 );

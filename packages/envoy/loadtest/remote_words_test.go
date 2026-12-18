@@ -74,7 +74,7 @@ func TestTheReportsPrintDispatchsCodeAsTheRuleReadsIt(t *testing.T) {
 	if !res.errorCode().Equal(redacttest.Words) || !resultOf(409, `{"code":"KEY_IN_FLIGHT"}`).errorCode().Equal("KEY_IN_FLIGHT") {
 		t.Fatal("a code is no longer compared as it came")
 	}
-	routes := summarizeRequests([]reqRec{{route: "r", status: 400, code: res.errorCode()}}, 0, 0, 1)
+	routes := summarizeRequests([]reqRec{{route: "r", status: 400, code: res.errorCode()}}, 0, nil, 0, 1)
 	w := &writer{reqs: map[string]*loopRequests{}, lat: map[string][]float64{}}
 	w.record("c", res)
 	reports := map[string]string{"a route's codes": fmtJSON(t, routes.Routes["r"].Codes), "a loop class's codes": fmtJSON(t, w.reqs["c"].Codes), "a loop refusal's code": loopAnswerCode(res)}

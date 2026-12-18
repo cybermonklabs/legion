@@ -66,7 +66,7 @@ func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredO
 		before = after
 	}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", since, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	return report
@@ -91,6 +91,7 @@ func mergeStoredOrder(t *testing.T, updates ...[]byte) []byte {
 }
 
 func TestStoredOrderPendingRows(t *testing.T) {
+	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
 	seed.Transact(typeParagraph(seed, "base"))
 	base := crdt.EncodeStateAsUpdateV1(seed, nil)
@@ -163,6 +164,7 @@ func TestStoredOrderPendingRows(t *testing.T) {
 }
 
 func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
+	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
 	seed.Transact(typeParagraph(seed, "base"))
 	updates := [][]byte{
@@ -180,7 +182,7 @@ func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 	updates = append(append([][]byte{updates[0]}, slices.Repeat([][]byte{{0, 0}}, prefix)...), updates[1:]...)
 	tx := &storedOrderReplayTx{updates: updates, classes: make([]bool, len(updates))}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", time.Time{}, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, "replay", time.Time{}, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	if tx.scanned > 2*len(updates)+16 {
@@ -192,6 +194,7 @@ func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 }
 
 func TestStoredOrderComparesParkedContent(t *testing.T) {
+	t.Parallel()
 	full, without := newDocumentCopy(), newDocumentCopy()
 	delete1 := storedOrderHex(t, "000114010101")
 	delete2 := storedOrderHex(t, "000114010201")

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // What one event carries of an item is bounded in UTF-16 units and sent in bytes, so every
@@ -44,26 +45,21 @@ func capBody(t *testing.T) string {
 }
 
 // eventPayload is the payload of the one event that arrived on topic, decoded out of its
-// envelope. It fails the test when nothing arrives within ten seconds.
+// envelope. It fails the test when nothing arrives before the test binary's deadline.
 func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (contracts.Envelope, map[string]any) {
 	t.Helper()
-	select {
-	case message := <-received:
-		var envelope contracts.Envelope
-		if err := json.Unmarshal(message.Data, &envelope); err != nil {
-			t.Fatalf("decode the envelope on %s: %v", topic, err)
-		}
-		var delivered struct {
-			Payload map[string]any `json:"payload"`
-		}
-		if err := json.Unmarshal([]byte(envelope.Payload), &delivered); err != nil {
-			t.Fatalf("decode the event the envelope on %s carries: %v", topic, err)
-		}
-		return envelope, delivered.Payload
-	case <-time.After(10 * time.Second):
-		t.Fatalf("nothing arrived on %s", topic)
-		return contracts.Envelope{}, nil
+	message := testwait.Receive(t, "an event on "+topic, received)
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(message.Data, &envelope); err != nil {
+		t.Fatalf("decode the envelope on %s: %v", topic, err)
 	}
+	var delivered struct {
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &delivered); err != nil {
+		t.Fatalf("decode the event the envelope on %s carries: %v", topic, err)
+	}
+	return envelope, delivered.Payload
 }
 
 // A comment body of exactly the share an event carries reaches a subscriber through a real NATS
@@ -73,6 +69,7 @@ func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (cont
 // session at all, silently. The share is counted in UTF-16 units and the payload in bytes, so
 // this holds the widest body the share allows (capBody) against the server's 1 MiB default.
 func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
@@ -89,7 +86,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	stop := run(t, database, client, broker)
 	defer stop()
 
-	waitFor(t, 10*time.Second, "the event marked published", func() bool {
+	waitFor(t, "the event marked published", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	_, payload := eventPayload(t, received, issueTopic)
@@ -109,6 +106,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 // (asks.go's validateAskWording, ask_transitions.go's text). At their worst case in bytes they
 // still reach a subscriber whole.
 func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.T-1.ask.answered"
@@ -131,7 +129,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	stop := run(t, database, client, broker)
 	defer stop()
 
-	waitFor(t, 10*time.Second, "the event marked published", func() bool {
+	waitFor(t, "the event marked published", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	_, payload := eventPayload(t, received, issueTopic)
@@ -156,6 +154,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 // payload_summary, with the payload's short top-level fields kept, its long one gone, and
 // payload_omitted saying so. A reader then knows which comment to read.
 func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
@@ -178,7 +177,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	stop := run(t, database, client, broker)
 	defer stop()
 
-	waitFor(t, 10*time.Second, "the event marked published", func() bool {
+	waitFor(t, "the event marked published", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	envelope, payload := eventPayload(t, received, issueTopic)
@@ -214,6 +213,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 // them. Without them each owner's card, the asker's among them, would read the reply as a comment
 // on an issue, with no command that answers the ask and no turn.
 func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
@@ -247,7 +247,7 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	stop := run(t, database, client, broker)
 	defer stop()
 
-	waitFor(t, 10*time.Second, "the event marked published", func() bool {
+	waitFor(t, "the event marked published", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	_, payload := eventPayload(t, received, issueTopic)
@@ -279,6 +279,7 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 // of any other field, so the stand-in NATS carries in place of the refused event keeps both whole,
 // beside ask_sessions. Without them the owner's card would carry no command that answers the ask.
 func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	broker := events.NewBroker()
@@ -312,7 +313,7 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	stop := run(t, database, client, broker)
 	defer stop()
 
-	waitFor(t, 10*time.Second, "the event marked published", func() bool {
+	waitFor(t, "the event marked published", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	_, payload := eventPayload(t, received, documentTopic)
@@ -332,5 +333,84 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	if listed, _ := payload["ask_sessions"].([]any); payload["ask_id"] != askID || !slices.Equal(listed, []any{owner}) {
 		t.Fatalf("the stand-in names ask %v and its sessions %v, want ask %s and [%s]",
 			payload["ask_id"], payload["ask_sessions"], askID, owner)
+	}
+}
+
+// An answer whose text names many parties records each of them in named_targets, and the outbox
+// sends the answer to each (addAnswerParties): a named session on its own topic. A named Legion
+// controller's plugin reads named_targets to know the answer is addressed to it, and takes the
+// answer only then. Here the answer's text is past the server's maximum payload, so NATS refuses
+// the event and a stand-in goes to each named party in its place, and named_targets encodes past
+// the standInPayloadFieldBytes a stand-in keeps of any other field. The stand-in a named session
+// receives keeps named_targets whole and in order, with the session among them, and leaves out
+// the answer. A session the answer does not name receives nothing.
+func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	client, subscriber, _ := grantedNATS(t,
+		"notifications.dispatch.>", "notifications.agent.>", "_INBOX.>", "$JS.API.>")
+	const controller = "01a1e182-0be0-7786-b3f7-a997f855c04b"
+	const unnamed = "01a1e182-0be0-7786-b3f7-a997f855c0ff"
+	named := []string{"session:" + controller}
+	for i := range 7 {
+		named = append(named, fmt.Sprintf("session:01a1e182-0be0-7786-b3f7-%012d", i+1))
+	}
+	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= standInPayloadFieldBytes {
+		t.Fatalf("the answer's %d named parties encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
+			len(named), len(encoded), err, standInPayloadFieldBytes)
+	}
+	controllerTopic := contracts.LegacyAgentSubject(controller)
+	unnamedTopic := contracts.LegacyAgentSubject(unnamed)
+	received := subscribe(t, subscriber, controllerTopic)
+	unaddressed := subscribe(t, subscriber, unnamedTopic)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
+	text := strings.Repeat("a", 1_200_000)
+	if int64(len(text)) <= subscriber.MaxPayload() {
+		t.Fatalf("an answer of %d bytes fits the server's maximum payload of %d, so it is not refused",
+			len(text), subscriber.MaxPayload())
+	}
+	ask := model.Ask{
+		ID: askID, IssueKey: new("T-1"), Question: "Which region goes first?", State: "answered",
+		Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()},
+	}
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "session-answerer"},
+		Payload: model.AskAnsweredEventPayload{
+			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
+			NamedTargets:    named,
+		},
+	})
+	stop := run(t, database, client, broker)
+	defer stop()
+
+	waitFor(t, "the event marked published", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	_, payload := eventPayload(t, received, controllerTopic)
+	if payload["payload_omitted"] != true {
+		t.Fatalf("the copy does not say its payload was left out, so it is no stand-in: %v", payload["payload_omitted"])
+	}
+	if _, kept := payload["answer"]; kept {
+		t.Fatalf("the stand-in kept the answer NATS refused, so it is refused too")
+	}
+	listed, _ := payload["named_targets"].([]any)
+	kept := make([]string, 0, len(listed))
+	for _, target := range listed {
+		route, _ := target.(string)
+		kept = append(kept, route)
+	}
+	if !slices.Equal(kept, named) {
+		t.Fatalf("the stand-in's named_targets is %v, want the answer's %d parties whole and in order: %v",
+			payload["named_targets"], len(named), named)
+	}
+	// Everything the outbox published was answered before the event was marked published, so the
+	// server has queued it to the subscriber ahead of the PONG this flush waits for.
+	flushSubscriber(t, subscriber)
+	select {
+	case message := <-unaddressed:
+		t.Fatalf("a session the answer does not name received %q", message.Data)
+	default:
 	}
 }

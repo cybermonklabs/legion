@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // defaultMuxSentinel is a route on http.DefaultServeMux that the pprof listener must not serve.
@@ -22,6 +25,7 @@ var registerDefaultMuxSentinel = sync.OnceFunc(func() {
 
 // Unset or empty, DISPATCH_PPROF_PORT names no address, and startPprof listens on nothing.
 func TestPprofUnsetStartsNoListener(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"", "  "} {
 		addr, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value}))
 		if err != nil || addr != "" {
@@ -37,6 +41,7 @@ func TestPprofUnsetStartsNoListener(t *testing.T) {
 // A valid port binds 127.0.0.1 alone, and nothing else: the address it names is the loopback
 // one, whatever the port. 0 is the port the kernel chooses at the bind.
 func TestPprofAddressIsLoopbackOnly(t *testing.T) {
+	t.Parallel()
 	for _, port := range []string{"0", " 0 ", "1", "6060", "65535", " 6060 "} {
 		addr, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": port}))
 		want := "127.0.0.1:" + strings.TrimSpace(port)
@@ -48,6 +53,7 @@ func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 
 // A value that is neither 0 nor a port 1-65535 refuses startup, naming the variable.
 func TestPprofInvalidPortRefusesStartup(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"00", "65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
 		if _, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value})); err == nil || !strings.Contains(err.Error(), "DISPATCH_PPROF_PORT") {
 			t.Errorf("DISPATCH_PPROF_PORT=%q: err = %v; want a refusal naming DISPATCH_PPROF_PORT", value, err)
@@ -61,6 +67,7 @@ func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 // holds, and the address startPprof reports is the one it bound; the address DISPATCH_PPROF_PORT
 // builds is TestPprofAddressIsLoopbackOnly's.
 func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
+	// Not parallel: it registers a handler on http.DefaultServeMux.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bound, err := startPprof(ctx, "127.0.0.1:0")
@@ -92,22 +99,24 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	}
 
 	cancel()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		conn, err := net.DialTimeout("tcp", bound.String(), 100*time.Millisecond)
-		if err != nil {
-			break
+	// Each dial waits under the shared wait's context, so a dial a loaded machine answers late is
+	// waited for, and only a refusal reads as a listener that has stopped: any other answer, an
+	// accepted connection included, is the reading the wait prints.
+	dialing := testwait.Context(t)
+	var dialer net.Dialer
+	testwait.Until(t, "the pprof listener to refuse connections once the shutdown context ended", func() (string, bool) {
+		conn, err := dialer.DialContext(dialing, "tcp", bound.String())
+		if err == nil {
+			_ = conn.Close()
+			return "a dial was accepted", false
 		}
-		conn.Close()
-		if time.Now().After(deadline) {
-			t.Fatal("the pprof listener still accepts connections after the shutdown context ended")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return err.Error(), errors.Is(err, syscall.ECONNREFUSED)
+	})
 }
 
 // A port another process holds is a startup error naming the variable, never a silent skip.
 func TestPprofPortInUseIsAnError(t *testing.T) {
+	t.Parallel()
 	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

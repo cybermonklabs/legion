@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -33,7 +34,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	st := storetest.Open(t)
 	app := policytest.TypeSecret("PRIV_APP_KEY", checkOperator, policy.TierHuman, policy.TypeGitHubApp, standInAppValue(t))
 	app.Tags[policy.TagProject] = privateAppProject
-	local := secrets.NewLocal(app)
+	local := memory.New(app)
 	loader := policytest.Loader(local)
 	loader.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
@@ -59,7 +60,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	machine := &requests.Machine{
 		Store:      st,
 		Policy:     current,
-		Secrets:    policytest.Store(local),
+		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
 		Skew:       time.Minute,
@@ -67,7 +68,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
-	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Airlock)
+	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)
 	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}
 }
 
@@ -78,6 +79,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 // not checked and not sent to a person. Without the facts the check could not evaluate a tagged
 // name, would skip, and the first request would spend an approval on a profile nobody can mint.
 func TestTheProfileCheckBeforeApprovalReadsTheProjectFacts(t *testing.T) {
+	t.Parallel()
 	named := newPrivateProfileCheckFixture(t, privateAppProject)
 	request, err := named.create(t, "PRIV_APP_READ")
 	if !errors.Is(err, secrets.ErrMintNoInstallation) {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/provider"
@@ -181,24 +183,45 @@ type prodRenderShape struct {
 // prodRenderShapes are the production calls, in the document's order: gcp:Dispatch as production
 // calls it, and again with oidcAudience, Dispatch's service-token verifier, which a consumer sets
 // once its pin carries the input; gcp:ClusteredNatsHub without its tailnet block, as production
-// runs it before the hub's cutover, and with the block and its listener, as the cutover writes it;
-// and gcp:NatsHub, the VM hub.
+// runs it before the hub's cutover, and with the block, its listener and an auth key, as the
+// cutover writes it; gcp:NatsHub, the VM hub; then the tailnet hub and the first Dispatch call
+// again, each with a federated identity in place of its auth key.
 func prodRenderShapes() []prodRenderShape {
 	withAudience := prodRenderDispatchInputs()
 	withAudience["oidcAudience"] = prodRenderString("example-dispatch-audience")
+	hubKey := prodRenderShape{
+		shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
+		inputs: prodRenderClusteredTailnetInputs(),
+		// The cutover's update waits for the window that frees the hub's tailnet name.
+		dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
+	}
+	hubIdentity := hubKey
+	hubIdentity.shape = "clustered-hub-with-tailnet-identity"
+	hubIdentity.inputs = maps.Clone(hubKey.inputs)
+	delete(hubIdentity.inputs, "tailnetAuthKey")
+	hubIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(clusteredTailnetClientID),
+		"audience":             prodRenderString(clusteredTailnetAudience),
+		"googleServiceAccount": prodRenderString(clusteredTailnetGoogleAccount),
+	})
+	dispatchKey := prodRenderDispatch("dispatch", prodRenderDispatchInputs())
+	dispatchIdentity := dispatchKey
+	dispatchIdentity.shape = "dispatch-with-tailnet-identity"
+	dispatchIdentity.inputs = maps.Clone(dispatchKey.inputs)
+	delete(dispatchIdentity.inputs, "tailnetAuthKey")
+	dispatchIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(dispatchTailnetClientID),
+		"audience":             prodRenderString(dispatchTailnetAudience),
+		"googleServiceAccount": prodRenderString(dispatchTailnetGoogleAccount),
+	})
 	return []prodRenderShape{
-		prodRenderDispatch("dispatch", prodRenderDispatchInputs()),
+		dispatchKey,
 		prodRenderDispatch("dispatch-with-oidc-audience", withAudience),
 		{
 			shape: "clustered-hub", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
 			inputs: prodRenderClusteredInputs(),
 		},
-		{
-			shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
-			inputs: prodRenderClusteredTailnetInputs(),
-			// The cutover's update waits for the window that frees the hub's tailnet name.
-			dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
-		},
+		hubKey,
 		{
 			shape: "vm-hub", typ: "envoy-infra:gcp:NatsHub", name: "example-hub",
 			inputs:    prodRenderVMHubInputs(),
@@ -206,12 +229,15 @@ func prodRenderShapes() []prodRenderShape {
 			// The listener's seed secret exists before the hub boots.
 			dependsOn: []resource.URN{prodRenderFromConsumer("gcp:secretmanager/secret:Secret", "example-nats-seed-example-hub")},
 		},
+		hubIdentity,
+		dispatchIdentity,
 	}
 }
 
 // prodRenderDispatch is a gcp:Dispatch call with the three providers production's program gives
-// it, and the resources its DependsOn names: the migration census Job and the GKE Secret Syncs
-// of the GitHub App's key and of the decision model's key.
+// it, and example resources in DependsOn: a Job and the GKE Secret Syncs of the GitHub App's key
+// and of the decision model's key. The render holds only that a DependsOn reaches the component;
+// it runs no Job.
 func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRenderShape {
 	return prodRenderShape{
 		shape: shape, typ: "envoy-infra:gcp:Dispatch", name: "example-dispatch",
@@ -462,8 +488,8 @@ func (e *prodRenderEngine) call(args pulumi.MockCallArgs) (resource.PropertyMap,
 
 // prodRenderComputed answers what a provider computes: an account's email and member, a network's
 // and a health check's self link, a template's unique self link, a group's name, a cluster's
-// endpoint and CA, a database instance's connection name, a password's result and a Kubernetes
-// Secret's resourceVersion.
+// endpoint and CA, a database instance's connection name, a password's result, a Kubernetes
+// Secret's resourceVersion and a Kubernetes ServiceAccount's uid.
 func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 	out := resource.PropertyMap{}
 	switch args.TypeToken {
@@ -490,14 +516,9 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
 	case "kubernetes:core/v1:Secret":
-		metadata := resource.PropertyMap{}
-		if registered, ok := args.Inputs["metadata"]; ok && registered.IsObject() {
-			for key, value := range registered.ObjectValue() {
-				metadata[key] = value
-			}
-		}
-		metadata["resourceVersion"] = resource.NewProperty(args.Name + "-resource-version")
-		out["metadata"] = resource.NewProperty(metadata)
+		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
+	case "kubernetes:core/v1:ServiceAccount":
+		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "uid", mockServiceAccountUID(args.Name)))
 	}
 	return "", out
 }
@@ -687,15 +708,16 @@ func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, 
 	return string(resource.NewURN(stack, project, parentType, tokens.Type(typ), name))
 }
 
-// prodRenderRegistration renders one registration's whole request, with four fields cleared, each
-// shown to vary while the render does not, and none diffed by the engine:
+// prodRenderRegistration renders one registration without metadata or inputs that vary by run:
 //   - stackTrace, the Go call stack of the registration: its frames hold this test's own call
 //     lines, which differ between two renders in one process, and the build machine's paths;
 //   - sourcePosition, the plugin source file and line that registered the resource: it names the
 //     checkout's path, and moves whenever a line is added above the call;
 //   - each transform callback's target and token, the address of the callback server a run
 //     starts and the random id it gives the callback, both new on every run. The callback itself
-//     stays, so the document still shows how many transforms a registration carries.
+//     stays, so the document still shows how many transforms a registration carries;
+//   - the temporary directory for the bundled Helm chart, which varies between runs.
+//     The archive's file name stays.
 //
 // The request's dependencies and each property's are sorted, since the engine reads them as sets.
 func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.PackageName,
@@ -708,6 +730,12 @@ func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.Pac
 		request.SourcePosition, request.StackTrace = nil, nil
 		for _, callback := range request.GetTransforms() {
 			callback.Target, callback.Token = "", ""
+		}
+		if request.GetType() == chartType {
+			fields := request.GetObject().GetFields()
+			if archive := fields["chart"].GetStringValue(); archive != "" {
+				fields["chart"] = structpb.NewStringValue(filepath.Base(archive))
+			}
 		}
 		slices.Sort(request.Dependencies)
 		for _, deps := range request.GetPropertyDependencies() {
@@ -835,6 +863,7 @@ func prodRenderKey(t *testing.T, v any) string {
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
 // that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
+	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
 	require.Equal(t, string(got), string(prodRenderDocument(t, prodRenderShapes())), "two renders in one process differ, so the render is not deterministic")
 	if out := os.Getenv(prodRenderOutEnv); out != "" {
@@ -871,6 +900,7 @@ func (r *prodRenderReport) Errorf(format string, args ...any) {
 // the comparison TestProductionRender runs (prodRenderCompare) must fail, report the replica
 // count's lines, and name the command that regenerates the golden.
 func TestProductionRenderSeesAOneInputChange(t *testing.T) {
+	t.Parallel()
 	base := prodRenderDocument(t, prodRenderShapes())
 	shapes := prodRenderShapes()
 	require.Equal(t, "dispatch", shapes[0].shape)
@@ -891,6 +921,7 @@ func TestProductionRenderSeesAOneInputChange(t *testing.T) {
 // every shape, with its priorityClassName taken away so that it reads nothing, renders the same
 // bytes through both, so the one thing prodRenderConstruct adds is the read.
 func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
+	t.Parallel()
 	shapes := prodRenderShapes()
 	for _, shape := range shapes {
 		delete(shape.inputs, "priorityClassName")

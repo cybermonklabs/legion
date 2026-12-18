@@ -1,9 +1,10 @@
 /** `bun e2e/stub/static-server.ts`: the one server the stubbed layer runs, which
  *  e2e/playwright.config.ts starts as the `stub` project's `webServer`.
  *
- *  It serves `packages/dispatch/web/dist` - the build under test, freshly built by the command
- *  that runs the suite - the way the Go router serves it (`packages/envoy/internal/dispatch/
- *  routes/router.go`, `servePage`): a file that exists is answered verbatim, and every other
+ *  It serves this tree's web dist (`webDistOf("a")`, e2e/harness-processes.ts) - the build under
+ *  test, built fresh by Bazel (`//packages/dispatch:web_dist`) or by the command that runs the
+ *  suite - the way the Go router serves it (`packages/envoy/internal/dispatch/routes/router.go`,
+ *  `servePage`): a file that exists is answered verbatim, and every other
  *  path is answered with `index.html`, which is the SPA fallback every route of the dashboard
  *  relies on. It sends no `ETag`, and the comment at the answer below says why.
  *
@@ -11,17 +12,18 @@
  *  keeps the entry chunk's hash distinct for every build, so a recording that answered `/assets`
  *  would serve for ever the build it was recorded from, and a pull request's own front-end change
  *  would never be loaded. The layer would then prove nothing about the code under test. The
- *  recordings answer `/api/v1/**` and `/auth/whoami` and nothing else (e2e/stub/stub-test.ts).
+ *  recordings answer `/api/v1/**`, `/api/github/**` and `/auth/whoami` and nothing else
+ *  (e2e/stub/stub-test.ts).
  *
  *  It serves no API route at all: a stub row's API answers come from its recording, and a request
  *  the recording has none of is aborted by the fixture rather than answered here. */
 import { existsSync, statSync } from "node:fs";
-import { basename, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, extname, join, normalize } from "node:path";
 
+import { webDistOf } from "../harness-processes";
 import { stubPort } from "./origin";
 
-const dist = resolve(fileURLToPath(new URL("../../web/dist", import.meta.url)));
+const dist = webDistOf("a");
 
 /** The content types the built SPA holds. A file whose extension is none of these is answered as
  *  bytes. */
@@ -94,12 +96,11 @@ const server = Bun.serve({
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**` and `/auth/whoami` through `routeFromHAR`, so a " +
-          "request for one of those that reaches here is one no fixture caught: the row's " +
-          "fixture was not installed, or it was installed after the request was made. Every " +
-          "other path under `/api` or `/auth` - `/api/github/rest/...` among them - no " +
-          "recording answers at all, and a document in its place would be parsed as JSON " +
-          "somewhere far from this cause.\n",
+          "recording answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` through " +
+          "`routeFromHAR`, so a request for one of those that reaches here is one no fixture " +
+          "caught: the row's fixture was not installed, or it was installed after the request " +
+          "was made. Every other path under `/api` or `/auth` no recording answers at all, and " +
+          "a document in its place would be parsed as JSON somewhere far from this cause.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" }, status: 404 }
       );
     }

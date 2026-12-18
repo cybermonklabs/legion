@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The read with no credential carries no credential of the pod's. Of the caller's GIT_ variables
@@ -27,6 +28,7 @@ import (
 // http.proactiveAuth emptied in front of ls-remote, has an askpass that answers nothing, and
 // prints its messages in English.
 func TestLsRemoteReadsWithNoCredentialOfThePods(t *testing.T) {
+	t.Parallel()
 	bin, record, home := t.TempDir(), filepath.Join(t.TempDir(), "record"), t.TempDir()
 	writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 	netrc := "machine github.com\nlogin invented-user\npassword invented-password\n"
@@ -95,6 +97,7 @@ func TestLsRemoteReadsWithNoCredentialOfThePods(t *testing.T) {
 // git as the caller set them. A caller's GIT_TERMINAL_PROMPT=1, and a GIT_ASKPASS that would
 // print a credential, do not: git sees GIT_TERMINAL_PROMPT=0 and the guard's own askpass.
 func TestLsRemoteKeepsTheCallersTransportButNotItsPrompts(t *testing.T) {
+	t.Parallel()
 	bin, record, askpasses := t.TempDir(), filepath.Join(t.TempDir(), "record"), t.TempDir()
 	writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 	writeProgram(t, askpasses, "answers", "echo invented-token\n")
@@ -136,6 +139,7 @@ func TestLsRemoteKeepsTheCallersTransportButNotItsPrompts(t *testing.T) {
 // again with an Authorization header (measured by hand with git 2.47.3 and the caller's HOME);
 // here the server sees no such header, and the read is no answer.
 func TestLsRemoteSendsNoNetrcCredential(t *testing.T) {
+	t.Parallel()
 	git := realGit(t)
 	var mu sync.Mutex
 	var requests, authorized int
@@ -176,24 +180,27 @@ func TestLsRemoteSendsNoNetrcCredential(t *testing.T) {
 // The read with no credential ends at its own cap when git never answers, inside a caller's bound
 // that would let it run longer, and the call is refused naming the spent limit and git's stop by
 // a bound no longer than that cap. GraphQL's own limit is spent, which is what sends the read on
-// to git.
+// to git. The caller's bound is what is left of the test binary's deadline (testwait.Remaining),
+// minutes past the cap, so a stand-in a loaded machine starts slowly still reaches git inside it,
+// and the cap is the only bound that can stop git.
 func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
-	saved := lsRemoteBound
-	lsRemoteBound = 2 * time.Second
-	t.Cleanup(func() { lsRemoteBound = saved })
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(30 * time.Minute)
 	bin := t.TempDir()
 	writeProgram(t, bin, "gh", graphQLRateLimited(filepath.Join(t.TempDir(), "graphql")))
 	writeProgram(t, bin, "git", "exec sleep 86400\n")
 	guard := New(Options{
-		Clock: clock,
-		Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+		Clock:     clock,
+		RoleState: t.TempDir(),
+		Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 		Visibility: func(context.Context, string) (Visibility, error) {
 			return "", &rateLimitError{reset: reset}
 		},
 	})
-	ctx := bound(t)
+	guard.lsRemoteBound = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	t.Cleanup(cancel)
 	var err error
 	answered(t, "the visibility read whose git never answers", func() { _, err = guard.Visibility(ctx, theRepo) })
 	if err == nil {
@@ -207,8 +214,8 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > 2 {
-		t.Errorf("git was stopped by a bound of %d s, want the read's own %s, not the caller's minute", got, lsRemoteBound)
+	if got := stopBound(t, err); got > guard.lsRemoteBound {
+		t.Errorf("git was stopped by a bound of %s, want the read's own %s, not the caller's", spoken(got), guard.lsRemoteBound)
 	}
 }
 
@@ -220,6 +227,7 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 // the end stops on a loaded machine too. GraphQL's own limit is spent, which is what sends the
 // read on to git.
 func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// caller is the caller's context, given the file the stand-in git writes before it
@@ -255,8 +263,8 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 				return ctx
 			},
 			stop: func(t *testing.T, err error) {
-				if got := stopBound(t, err); got > 2 {
-					t.Errorf("git was stopped by a bound of %d s, want the caller's deadline of 2 s, not the read's own %s", got, lsRemoteBound)
+				if got := stopBound(t, err); got > 2*time.Second {
+					t.Errorf("git was stopped by a bound of %s, want the caller's deadline of 2 s, not the read's own %s", spoken(got), lsRemoteBound)
 				}
 			},
 		},
@@ -268,8 +276,9 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 			writeProgram(t, bin, "gh", graphQLRateLimited(filepath.Join(t.TempDir(), "graphql")))
 			writeProgram(t, bin, "git", ": > "+shQuote(started)+"\nexec sleep 86400\n")
 			guard := New(Options{
-				Clock: clock,
-				Env:   append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+				Clock:     clock,
+				RoleState: t.TempDir(),
+				Env:       append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
 					return "", &rateLimitError{reset: reset}
 				},
@@ -291,6 +300,9 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 			tc.stop(t, err)
 			if _, err := os.Stat(guard.visibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("a visibility was kept for the refused read (%v), want none", err)
+			}
+			if _, err := os.Stat(guard.privateVisibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a private visibility was kept for the refused read (%v), want none", err)
 			}
 		})
 	}
@@ -374,6 +386,7 @@ func loopbackEnv(home, path string, extra ...string) []string {
 // git print its line for a server that asked for a credential, the line this read once took for
 // private; each is now no answer, as are a 403 and a 404.
 func TestLsRemoteReadsWhatARealGitPrints(t *testing.T) {
+	t.Parallel()
 	git := realGit(t)
 	server := gitHubStandIn(t)
 	guard := New(Options{Env: loopbackEnv(t.TempDir(), pathWith(filepath.Dir(git)))})
@@ -414,6 +427,7 @@ func TestLsRemoteReadsWhatARealGitPrints(t *testing.T) {
 // public; a throttled public repository's 401 and a server's ERR packet carrying git's old line
 // refuse the call, naming the spent limit and its reset, and keep nothing.
 func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
+	t.Parallel()
 	git := realGit(t)
 	server := gitHubStandIn(t)
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
@@ -435,6 +449,7 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 			var sources []VisibilitySource
 			guard := New(Options{
 				Clock:        clock,
+				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          loopbackEnv(t.TempDir(), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
@@ -466,6 +481,9 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 			if _, err := os.Stat(guard.visibilityCachePath(slug)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("a visibility was kept for the refused call (%v), want none", err)
 			}
+			if _, err := os.Stat(guard.privateVisibilityCachePath(slug)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a private visibility was kept for the refused call (%v), want none", err)
+			}
 		})
 	}
 }
@@ -484,6 +502,7 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 // for the repository's URL and two slashes does; with the generic proactiveAuth reset alone, each
 // proactiveAuth for a URL exits 128 (measured with git 2.47.3).
 func TestLsRemoteClearsTheSettingsAGitWrapperAdds(t *testing.T) {
+	t.Parallel()
 	git := realGit(t)
 	server := gitHubStandIn(t)
 	repo := server.URL + "/public/invented-repo.git"

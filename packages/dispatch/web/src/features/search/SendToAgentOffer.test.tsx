@@ -1,4 +1,4 @@
-import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { IssueClaimHolderState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -12,11 +12,18 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import type { IssueClaim, IssueDetails, Message } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { handoffBody } from "./send-to-agent";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const words = "find out why the rota is empty and write it up";
 const session = "session-one";
@@ -52,6 +59,7 @@ function issueDetails(
     artifacts: [],
     assignee: null,
     blocked_by: [],
+    needs: [],
     children: [],
     claim,
     closed_at: null,
@@ -60,6 +68,7 @@ function issueDetails(
     created_by: { id: "alice", kind: "user" },
     decisions_artifact_id: "",
     design_gates: [],
+    due_date: null,
     external_links: [],
     holder_state: holderState,
     key: issueKey,
@@ -72,6 +81,8 @@ function issueDetails(
     plan_artifact_id: "",
     primary_artifact_id: "artifact-1",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
@@ -102,7 +113,7 @@ interface Stubs {
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(new Error("no registry"));
+  const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
@@ -120,7 +131,7 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
     createAgentMessage,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgents, createAgentMessage]) {
+      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
         stub.mockRestore();
       }
       view.unmount();

@@ -99,6 +99,16 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 			return nil, fmt.Errorf("%s: field %s of %s has no json tag", ref.src.at(f), f.Names[0].Name, ref.spec.Name.Name)
 		}
 		if jsonTag == "-" {
+			// A field the body writes itself, not as this struct's own JSON: one tagged
+			// refgen:"store-settings" is each store's own settings fields, written after the
+			// fields above (settingsResponse.MarshalJSON).
+			if _, ok := reflect.StructTag(tag).Lookup("refgen"); ok {
+				storeFields, err := g.storeSettingsFields(reflect.StructTag(tag).Get("refgen"), ref.src.at(f))
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, storeFields...)
+			}
 			continue
 		}
 		name, options, _ := strings.Cut(jsonTag, ",")
@@ -111,10 +121,61 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 		if err != nil {
 			return nil, err
 		}
-		if options == "omitempty" {
-			field.Type += " or absent"
+		// encoding/json leaves a field of either option out of an answer where it is empty or zero.
+		for option := range strings.SplitSeq(options, ",") {
+			if option == "omitempty" || option == "omitzero" {
+				field.Type += " or absent"
+				break
+			}
 		}
 		out = append(out, field)
+	}
+	return out, nil
+}
+
+// storeSettingsFields is the JSON fields the backends' own SettingsFields structs declare, in
+// registry file order — every secret store's, then each caller identity provider that answers a
+// field of its own — for a body field tagged refgen:"store-settings". A store with no such struct
+// is a mistake, since every store answers its own settings; a provider with none simply adds no
+// field. Any other refgen tag is a mistake, named at where.
+func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
+	if tag != "store-settings" {
+		return nil, fmt.Errorf("%s: refgen:%q is no tag refgen knows; the one it knows is store-settings", where, tag)
+	}
+	ids, err := registryIDs(g.src.root, storeRegistryDir, "backends.go")
+	if err != nil {
+		return nil, err
+	}
+	var out []jsonField
+	for _, id := range ids {
+		store, err := g.pkg(storeDir + id)
+		if err != nil {
+			return nil, err
+		}
+		ts, gd := store.typeSpec("SettingsFields")
+		if ts == nil {
+			return nil, fmt.Errorf("%s: the %s store declares no SettingsFields, so its settings fields are documented nowhere", where, id)
+		}
+		fields, err := g.fields(structRef{store, ts, gd})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fields...)
+	}
+	providers, err := providerPackages(g.src.root, g.pkg)
+	if err != nil {
+		return nil, err
+	}
+	for _, provider := range providers {
+		ts, gd := provider.typeSpec("SettingsFields")
+		if ts == nil {
+			continue
+		}
+		fields, err := g.fields(structRef{provider, ts, gd})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fields...)
 	}
 	return out, nil
 }

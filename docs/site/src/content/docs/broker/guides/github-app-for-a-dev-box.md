@@ -226,11 +226,14 @@ token to Git on standard output.
 ## Use GitHub CLI
 
 Get the release JSON through `agent-secrets`. Select the token for the owner that you will access.
-Set `GH_TOKEN` only for the `gh` command that needs it.
+Set `GH_TOKEN` only for the `gh` command that needs it. `jq -e` exits 1 when the release holds no
+token for `<owner>`, so the command stops; `jq -r` alone prints `null`, exits 0, and `gh` sends
+`null` as the token, which GitHub answers 401.
 
 ```sh
 agent-secrets --reason "GitHub CLI <owner>" GITHUB_APP_<PERSON> -- sh -ceu '
-token=$(printf %s "$GITHUB_APP_<PERSON>" | jq -r ".installations[\"<owner>\"].token")
+token=$(printf %s "$GITHUB_APP_<PERSON>" | jq -er ".installations[\"<owner>\"].token") ||
+  { echo "no token for <owner>" >&2; exit 1; }
 GH_TOKEN=$token gh repo view <owner>/<repository>
 '
 ```
@@ -258,7 +261,9 @@ profile's accounts and repositories.
 ```sh
 agent-secrets --reason "read <repository> on <machine>" GITHUB_APP_<PERSON>_READ \
   --target <owner>/<repository> -- sh -ceu '
-printf %s "$GITHUB_APP_<PERSON>_READ" | jq -r ".installations[\"<owner>\"].token"
+token=$(printf %s "$GITHUB_APP_<PERSON>_READ" | jq -er ".installations[\"<owner>\"].token") ||
+  { echo "no token for <owner>" >&2; exit 1; }
+printf "%s\n" "$token"
 '
 ```
 
@@ -288,10 +293,20 @@ The broker gives out a token only when GitHub's answer shows that it holds no mo
 asked.
 
 An `agent-secrets` of an earlier release took this narrowing as flags of its own, and sent it in the
-request's `github_app` field. The broker refuses every body that carries that field with
-`400 GITHUB_APP_FIELD_REMOVED` before it writes anything or asks anyone, so such a client runs
-nothing. This release refuses those flags itself, with exit 2, and names `--target` and the
-profile form.
+request's `github_app` field. Until every client has moved to `--target`, the broker answers that
+field as it did before profiles, for the services and people
+`BROKER_GITHUB_APP_FIELD_REQUESTERS` names and for a person asking for their own App: it serves
+the run as the profile of the stored secret it names that the caller may have at once, narrowed to
+the account and repositories the flags name, and hands the command a real narrowed token outside
+the airlock (`--github-read-only` asks for contents, metadata, pull requests, Actions runs, check
+runs and commit statuses at read, each where the profile holds it). Your own App is answered this way only while
+`BROKER_GITHUB_APP_FIELD_SECRETS` names it: that setting lists the stored Apps the deployment
+lets this answer hand over outside the airlock, and unset it names none. A deployment that sets
+`BROKER_GITHUB_APP_FIELD=off` refuses the field with `400 GITHUB_APP_FIELD_REMOVED` before it
+writes anything or asks anyone, and so does every broker for an App that setting does not name,
+for a requester the requester list does not name, and for a run it cannot serve that way, so such
+a client runs nothing. This release refuses those
+flags itself, with exit 2, and names `--target` and the profile form.
 
 The target applies to this read only. The next read of the profile without `--target` gives the
 token for every account and repository that the profile names. Keep a narrowed token apart from

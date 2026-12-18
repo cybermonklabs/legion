@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loopbackSendsFor sends loopback datagrams from this thread until it has run cpu of CPU time
@@ -41,13 +42,18 @@ const (
 // breaks, and the test fails. With the softirq read planted to read nothing, the gap counts no
 // receive and the run stops as one that proves nothing.
 func TestXidWindowRigNeverExcusesASleepForSoftirqs(t *testing.T) {
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
+	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
+	// (requireMeasuredAlone) It also makes the rig charge interrupt time to the thread for the whole
+	// process (storetest.XidChargeInterruptTime).
 	storetest.RequireXidGapJudgment(t)
 	storetest.XidChargeInterruptTime(t)
 	_, database, tracer := xidService(t)
 	report := tracer.Measure(t, database.Pool, func() {
 		runRigTransactionDoing(t, database, func() {
 			loopbackSendsFor(t, xidSleptGapSends)
-			time.Sleep(xidSleptGap)
+			testwait.Span(t, xidSleptGap, "the span is the gap the code under the rig sleeps, the subject the rig judges, not a wait for a fact, "+
+				"so no state, synctest.Wait or later action stands in for it")
 		})
 	})
 	if len(report.Problems) > 0 || len(report.Windows) != 1 {
@@ -76,6 +82,10 @@ func TestXidWindowRigNeverExcusesASleepForSoftirqs(t *testing.T) {
 // bound passes 7.4 ms, and the test fails at its check of the bound. With the softirq read planted
 // to read nothing, the gap counts no receive and the run stops as one that proves nothing.
 func TestXidWindowRigHoldsAGapsSoftirqsToTheirCap(t *testing.T) {
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
+	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
+	// (requireMeasuredAlone) It also makes the rig charge interrupt time to the thread for the whole
+	// process (storetest.XidChargeInterruptTime).
 	storetest.RequireXidGapJudgment(t)
 	storetest.XidChargeInterruptTime(t)
 	_, database, tracer := xidService(t)

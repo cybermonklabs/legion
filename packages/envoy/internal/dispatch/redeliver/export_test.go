@@ -23,16 +23,22 @@ func FixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 // these, so no test passes while the key the sweep writes drifts from the one it asserts.
 const PendingPrefix = pendingPrefix
 
-func PendingKey(at time.Time, guid string) string { return pendingKey(at, guid) }
+func PendingKey(at time.Time, guid string) string { return pendingKey(pendingPrefix, at, guid) }
+
+// RecordKey is the key a sweeper of hook keeps its record of guid under, "" the App hook.
+func RecordKey(hook, guid string) string { return (&Sweeper{Hook: hook}).recordKey(guid) }
 
 // CursorOverlap is how far before its cursor a sweep starts (sweep.go), the margin a stray index
 // entry must fall behind, with the minute its key is truncated to, before a sweep deletes it. A
 // test reads the margin from here so it cannot drift from the one the sweep keeps.
 const CursorOverlap = cursorOverlap
 
+// Backoff is the pause on which the sweep bases the next request's due time.
+var Backoff = backoff
+
 // RunUnderLease is Run with exclusive in place of duty.Exclusive and no lease pool, for a test of
-// the schedule alone: the loop's waits and the moment each sweep is due, with no statement of a
-// real lease between them.
+// the loop alone: its waits, the moment each sweep is due and what each sweep reports, with no
+// statement of a real lease between them.
 func (s *Sweeper) RunUnderLease(ctx context.Context, interval time.Duration, exclusive duty.ExclusiveFunc) {
 	s.run(ctx, interval, nil, exclusive)
 }

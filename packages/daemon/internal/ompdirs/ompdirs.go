@@ -45,9 +45,11 @@ var (
 //     here in its words (resolveProfileEnv, normalizeProfileName);
 //   - the config root is OMP_CONFIG_ROOT when, trimmed and with a leading `~` expanded against the
 //     home directory, it is an absolute path, cleaned; a relative, empty or blank one is ignored
-//     (getConfigRootOverride, resolveAbsoluteDir). Else it is PI_CONFIG_DIR, else `.omp`, under the
-//     home directory — HOME, else the account's, as `os.homedir()` answers (getConfigDirName,
-//     getBaseConfigRoot). A named profile's is `profiles/<name>` under it (getProfileConfigRoot);
+//     (getConfigRootOverride, and resolveAbsoluteDir, which @oh-my-pi/pi-natives'
+//     native/natives-dir.js holds at the pinned tag, its rule unchanged). Else it is PI_CONFIG_DIR,
+//     else `.omp`, under the home directory — HOME, else the account's, as `os.homedir()` answers
+//     (getConfigDirName, getBaseConfigRoot). A named profile's is `profiles/<name>` under it
+//     (getProfileConfigRoot);
 //   - the agent directory is PI_CODING_AGENT_DIR, resolved against workDir as `path.resolve`
 //     resolves it against Oh My Pi's own, under the default profile only, and
 //     only when it is not the agent directory of the profile PI_PROFILE names, which an Oh My Pi
@@ -69,6 +71,24 @@ var (
 // the root, this names another than the one Oh My Pi uses, which is the caller's to notice.
 func ProfileRoot(env map[string]string, workDir string) (root, profile string, err error) {
 	return xdgRoot(env, workDir, "XDG_DATA_HOME")
+}
+
+// SessionsDir is where Oh My Pi, started under env in workDir, keeps its sessions (getSessionsDir,
+// @oh-my-pi/pi-utils src/dirs.ts): `sessions` under the agent directory, `<config root>/agent`,
+// except where an XDG data root holds the profile (ProfileRoot), which flattens the `agent/`
+// prefix to `$XDG_DATA_HOME/omp[/profiles/<name>]/sessions`. It does not join under
+// PI_CODING_AGENT_DIR: where ProfileRoot honours that variable (the default profile, and an agent
+// directory other than the config root's own), Oh My Pi's agent directory moves with it and this
+// is not where Oh My Pi keeps its sessions, so a caller passes an env without that variable.
+func SessionsDir(env map[string]string, workDir string) (string, error) {
+	root, profile, err := ProfileRoot(env, workDir)
+	if err != nil {
+		return "", err
+	}
+	if xdg, ok := xdgCandidate(env["XDG_DATA_HOME"], profile); ok && root == xdg {
+		return filepath.Join(root, "sessions"), nil
+	}
+	return filepath.Join(root, "agent", "sessions"), nil
 }
 
 // StateRoot is the root under which Oh My Pi, started under env in workDir, keeps the profile's

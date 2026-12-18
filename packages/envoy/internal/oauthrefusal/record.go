@@ -11,13 +11,18 @@ import (
 )
 
 // Record is ctx carrying a copy of the client x/oauth2 and go-oidc send their requests with - the
-// one ctx carries (oauth2.HTTPClient), else http.DefaultClient - timeout and all, with its
-// transport wrapped so answered records what became of each request it carries, under a
-// RefusalClient as every client handed to those libraries is (redact.OAuth2). A reader whose
-// library error drops an answer's status, or quotes its body, reads the answer from answered
-// instead.
+// one ctx carries (oauth2.HTTPClient), else http.DefaultClient - wrapped as Client wraps it.
 func Record(ctx context.Context, answered *Recorder) context.Context {
 	base, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	return context.WithValue(ctx, oauth2.HTTPClient, Client(base, answered))
+}
+
+// Client is a copy of base (nil is http.DefaultClient), timeout and all, with its transport wrapped
+// so answered records what became of each request it carries, under a RefusalClient as every
+// client handed to those libraries is (redact.OAuth2), for a library that takes its client as an
+// option rather than from ctx. A reader whose library error drops an answer's status, or quotes
+// its body, reads the answer from answered instead.
+func Client(base *http.Client, answered *Recorder) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
 	}
@@ -27,7 +32,7 @@ func Record(ctx context.Context, answered *Recorder) context.Context {
 		answered.base = http.DefaultTransport
 	}
 	wrapped.Transport = answered
-	return context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(&wrapped))
+	return redact.RefusalClient(&wrapped)
 }
 
 // Recorder is a transport that records what became of the last request it carried: the host it

@@ -1,1009 +1,572 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import type { FallbackCooldownState } from "@legion/pi-shared/fallback-cooldown";
-import type { HostModel } from "@legion/pi-shared/pi-types";
+import { describe, expect, test } from "bun:test";
+import type { AgentEndEvent, HostModel } from "@legion/pi-shared/pi-types";
 import { createModelFallback, type ModelFallbackContext } from "./model-fallback";
 
 /**
- * The model fallback runner against fake deps and a fake session context: no Oh My Pi, no pane.
- * The host's own behaviour the runner leans on is written into the fixture — `pi.setModel`
- * appends an ordinary `model_change` and the host's walk appends a fallback claim — so a test
- * reads as the sequence the pane would see.
+ * The model fallback runner against a fake session context: no Oh My Pi, no pane. The host is Oh
+ * My Pi's router (LINUX-2309's member): each refused reply names the provider and model of the
+ * route that produced it, as Oh My Pi's `AssistantMessage` does, and `ctx.models.recordFailure`
+ * records a failure the plugin classified, which the router cools and chooses the next run's route
+ * around. The host finalizes each reply in an `assistant_message` the agent loop awaits while the
+ * reply's run still runs on its route, so `ctx.models.current()` there is that route
+ * (`replyFinalized`); at the run's `agent_end` it names the route serving the session when the
+ * runner reads it, which can be the next run's already. The fixture logs every call the runner
+ * makes on `ctx.models`, so a row reads both what the runner recorded and that it did nothing
+ * else: it reads no cooldown, sets no model and names no deadline (R4 of
+ * dispatch://LINUX-2309/spec). A route the router moves the session to is written into the fixture
+ * by the row, as the router's own choice, never by the runner.
  */
 
 const OPUS = "anthropic/claude-opus-5-5";
 const SONNET = "anthropic/claude-sonnet-5";
-const GPT = "openai/gpt-5.5";
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 function model(selector: string): HostModel {
   const [provider, id] = selector.split("/");
   return { provider: provider ?? "", id: id ?? "" };
 }
 
-/** A turn the provider ended with Anthropic's own refusal text. */
+/** Anthropic's own refusal text, as the provider ends a turn with it. */
+const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
+/** The provider and model fields of a reply that `route` produced. */
+function routeOf(route: string): { readonly provider: string; readonly model: string } {
+  const served = model(route);
+  return { provider: served.provider, model: served.id };
+}
+/** A turn the provider ended with that refusal, on Opus 5.5. */
 const REFUSED = {
   messages: [
-    { role: "assistant", stopReason: "error", errorMessage: "Refusal (reasoning_extraction): no" },
+    { role: "assistant", ...routeOf(OPUS), stopReason: "error", errorMessage: REFUSAL_TEXT },
   ],
 } as const;
+/** The same refusal ending another run, by `route`: a new message object, as each run's own reply
+ * is. A run whose end carries the run before's reply object appended none (`createRunEnds`). */
+function refusedAgain(route = OPUS): AgentEndEvent {
+  return { messages: REFUSED.messages.map((message) => ({ ...message, ...routeOf(route) })) };
+}
+/** A clean end. */
 const CLEAN = { messages: [{ role: "assistant", stopReason: "stop" }] } as const;
+/** An overloaded provider: an error, and no content filter. */
 const OVERLOADED = {
   messages: [{ role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" }],
 } as const;
 
-let entries = 0;
+/** One `ctx.models.recordFailure` call, as the router was given it. */
+interface Recorded {
+  readonly model: string;
+  readonly failure: unknown;
+}
 
-/** The longest delay a Bun timer holds: one past it runs after 1 ms, which the fixture's timer
- * does too, so a test sees what a timer the runner asks for does on the real runtime. */
-const BUN_LONGEST_TIMER_MS = 2_147_483_647;
+/** The end the router's stub gives every cooldown it records: five minutes from the fixture's
+ * clock, as the router reads a reason that names no known limit. */
+const ROUTER_COOLDOWN_MS = 5 * MINUTE;
 
-function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
-  const branch: unknown[] = [];
-  const setModelCalls: string[] = [];
-  const saved: FallbackCooldownState[] = [];
+/**
+ * A pane whose session the router serves on `startOn`. `router: false` is a host with no
+ * `recordFailure`, and `throws` one whose `recordFailure` throws.
+ */
+function fixture(
+  startOn = OPUS,
+  { router = true, throws = false }: { readonly router?: boolean; readonly throws?: boolean } = {}
+) {
   const warnings: string[] = [];
-  /** The model below each selector in this deployment's chain. */
-  const chain = new Map<string, string>();
-  /** Selectors the host itself holds suppressed. */
-  const suppressed = new Set<string>();
-  /** Selectors this session can use no model for. */
-  const unresolvable = new Set<string>();
-  const live = {
+  /** Each `ctx.models.recordFailure` call, in order. */
+  const recorded: Recorded[] = [];
+  /** Each method of `ctx.models` the runner called, in order. */
+  const calls: string[] = [];
+  /** `serving` names the route serving the session; `route`, when set, is the host's own model
+   * of it, such as an `@upstream` selection whose id names no upstream. */
+  const live: { now: number; serving: string | undefined; route?: HostModel } = {
     now: 1_000_000_000,
-    current: startOn,
-    setModelAnswers: true,
-    /** Whether the pane is on this session when a timer fires. */
-    onPane: true,
-    /** The session the context is on, which `getSessionId` reads live. */
-    sessionId: "session-a",
-    /** Whether the pane runs no turn now, which `isIdle` reads live. */
-    idle: true,
-    /** Whether a message waits to steer or follow the turn, which `hasPendingMessages` reads. */
-    pending: false,
-    /** A switch of the model calls this once it has started, then waits for `setModelHeld`, when
-     * either is set. */
-    onSetModel: undefined as (() => void) | undefined,
-    setModelHeld: undefined as Promise<void> | undefined,
+    serving: startOn,
   };
-  /** Every callback the runner handed the host's timer, with the delay it asked for and the
-   * moment the timer runs, in order. */
-  const timers: {
-    readonly callback: () => Promise<void>;
-    readonly delayMs: number;
-    readonly at: number;
-  }[] = [];
-
-  /** One `model_change` as the host appends it, and its id. Every entry carries the time it was
-   * written, as the host stamps them all (`SessionEntryBase`, `session/session-entries.ts` at
-   * the pinned tag). */
-  const append = (to: string, role: string, fallback: boolean): string => {
-    entries += 1;
-    const id = `entry-${entries}`;
-    branch.push({
-      type: "model_change",
-      id,
-      timestamp: new Date(live.now).toISOString(),
-      model: to,
-      role,
-      resolvedModelIsFallback: fallback,
-    });
-    live.current = to;
-    return id;
-  };
+  /** Each model `recordFailure` was given, the object itself. */
+  const failed: HostModel[] = [];
 
   const ctx: ModelFallbackContext = {
-    sessionManager: { getBranch: () => branch, getSessionId: () => live.sessionId },
-    isIdle: () => live.idle,
-    hasPendingMessages: () => live.pending,
     models: {
-      list: () => [],
-      current: () => model(live.current),
-      resolve: (spec) => (unresolvable.has(spec) ? undefined : model(spec)),
-    },
-    modelRegistry: {
-      // The chain walk itself is the `nextModel` dep here, so the lookup is never consulted; it
-      // is present because the runner refuses to walk a host that exposes no registry.
-      find: () => undefined,
-      hasProvider: () => true,
-      isSelectorSuppressed: (selector) => suppressed.has(selector),
+      list: () => {
+        calls.push("list");
+        return [];
+      },
+      current: () => {
+        calls.push("current");
+        if (live.route !== undefined) return live.route;
+        return live.serving === undefined ? undefined : model(live.serving);
+      },
+      resolve: (spec) => {
+        calls.push("resolve");
+        return model(spec);
+      },
+      ...(router
+        ? {
+            recordFailure: (route: HostModel, failure: unknown) => {
+              calls.push("recordFailure");
+              if (throws) throw new Error("the router's registry is gone");
+              failed.push(route);
+              recorded.push({ model: `${route.provider}/${route.id}`, failure });
+              return live.now + ROUTER_COOLDOWN_MS;
+            },
+          }
+        : {}),
     },
   };
 
   const runner = createModelFallback({
-    setModel: async (next) => {
-      setModelCalls.push(`${next.provider}/${next.id}`);
-      live.onSetModel?.();
-      await live.setModelHeld;
-      if (!live.setModelAnswers) return false;
-      // `pi.setModel` clears the active retry fallback and appends an ordinary `model_change`
-      // (`session/model-controls.ts:322-325` at the pinned tag), never a fallback claim.
-      append(`${next.provider}/${next.id}`, "default", false);
-      return true;
-    },
-    saveState: (state) => void saved.push(state),
-    now: () => live.now,
-    limits,
-    nextModel: async (_chain, current) => {
-      const next = chain.get(`${current.provider}/${current.id}`);
-      return next === undefined ? undefined : model(next);
-    },
     log: { warn: (message) => void warnings.push(message) },
-    // The host's timer, which a test runs when it chooses (`fireTimers`), with no clock involved:
-    // as Bun runs a timer, a delay past the longest one it holds runs after 1 ms.
-    armTimer: (callback, delayMs) => {
-      timers.push({
-        callback,
-        delayMs,
-        at: live.now + (delayMs > BUN_LONGEST_TIMER_MS ? 1 : delayMs),
-      });
-      return true;
-    },
-    paneContext: async () => (live.onPane ? ctx : undefined),
   });
-  // The pane's session_start: the runner reads the session's state, an empty one here, and the
-  // session it is, as the entry restores every claimed session before anything arms it.
-  runner.restore(undefined, ctx);
 
-  return {
-    branch,
-    setModelCalls,
-    saved,
-    warnings,
-    chain,
-    suppressed,
-    unresolvable,
-    live,
-    ctx,
-    runner,
-    /** The `model_change` the host's own fallback walk appends before it emits its event. */
-    hostFallback: (to: string) => append(to, "fallback", true),
-    /** Any other model change: the operator's `/model`, the host's own restore. */
-    modelChange: (to: string) => append(to, "default", false),
-    /** The state the last save recorded. */
-    last: () => saved[saved.length - 1],
-    timers,
-    /** Runs, in order, every timer due by now, as the host does when its clock reaches them, and
-     * answers how many ran. */
-    fireTimers: async (): Promise<number> => {
-      const due = timers.filter((timer) => timer.at <= live.now);
-      for (const timer of due) timers.splice(timers.indexOf(timer), 1);
-      for (const timer of due) await timer.callback();
-      return due.length;
-    },
+  /** The host's `assistant_message` of the last reply `event` carries, while the route serving
+   * the session is still that reply's run's; `event` itself, for the end that settles it. */
+  const finalized = <Event extends AgentEndEvent>(event: Event): Event => {
+    const reply = event.messages?.findLast((message) => message.role === "assistant");
+    if (reply !== undefined) runner.replyFinalized(reply, ctx);
+    return event;
   };
+
+  return { warnings, recorded, failed, calls, live, ctx, runner, finalized };
 }
 
-/** The reason the host names on the event when a content filter refused the turn it walked for:
- * what the live pane proof measured (dispatch://INFRA-956 R1). */
-const REFUSAL_REASON = "Request failed: Refusal (cyber): Declined";
-/** A reason that is no content filter: the busy model the host's own retry handles. */
-const BUSY_REASON = "Request failed: 529 Overloaded";
-
-/** The `retry_fallback_applied` payload the host emits for a session's own walk. `reason` is the
- * host's own wording of the error it walked for; a build that names none sends the event with no
- * such field at all. */
-function applied(from: string, to: string, role = "default", reason?: string) {
-  return { from, to, role, ...(reason === undefined ? {} : { reason }) };
-}
-
-beforeEach(() => {
-  entries = 0;
-});
-
-describe("a fallback the host applied", () => {
-  test("names no reason, so it is armed without a cooldown until the turn's end calls it one", () => {
+describe("a content filter Oh My Pi left where it is", () => {
+  test("a refusal that ends a settled turn is recorded with Oh My Pi as one failure of the route that served it, with no deadline, and nothing else is called", () => {
     const pane = fixture();
-    const entry = pane.hostFallback(SONNET);
 
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: pane.live.now,
-      cause: "other",
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
+    // The route is read once, when the host finalized the refused reply, and recorded once.
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
+    expect(pane.warnings).toEqual([]);
+  });
+
+  test("a refusal of the route the router moved the session to is recorded as that route's failure", () => {
+    const pane = fixture(OPUS);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
+
+    // The router chose Sonnet for the next run; Sonnet refuses after text too.
+    pane.live.serving = SONNET;
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain(SONNET)), pane.ctx);
+
+    expect(pane.recorded.map((each) => each.model)).toEqual([OPUS, SONNET]);
+  });
+
+  // The host emits `agent_end` to extensions without awaiting them, so an earlier extension's
+  // handler can hold this one while the next run starts and its route hook installs another route
+  // (Sol's finding 2 on cybermonklabs/legion#6963 at 3482048d, dispatch://LINUX-2309/comment/ed6e9bbe-c658-44f8-81b9-ac2552bb1dc4).
+  test("a refusal whose end is handled after the next run installed STRONG is MIDDLE's failure, and STRONG's none", async () => {
+    const STRONG = OPUS;
+    const MIDDLE = SONNET;
+    // STRONG cooled earlier; the router serves this run on MIDDLE, past STRONG's cooldown.
+    const pane = fixture(MIDDLE);
+    pane.live.now += 10 * MINUTE;
+    const earlierHandler = Promise.withResolvers<void>();
+    // MIDDLE's run ends refused after text: the host finalized the reply while MIDDLE served
+    // it, and an earlier `agent_end` handler holds this one.
+    const end = pane.finalized(refusedAgain(MIDDLE));
+    const handled = earlierHandler.promise.then(() => pane.runner.turnSettled(end, pane.ctx));
+    // The host goes on meanwhile: the next run's route hook installs STRONG again.
+    pane.live.serving = STRONG;
+    earlierHandler.resolve();
+    await handled;
+
+    expect(pane.recorded).toEqual([{ model: MIDDLE, failure: { reason: REFUSAL_TEXT } }]);
+    expect(pane.recorded.filter((each) => each.model === STRONG)).toEqual([]);
+    // The one read of the live route came before STRONG was installed.
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
+  });
+
+  // An `@upstream` selection is a host model whose id names no upstream: its compat routing pins
+  // the upstream, and the router keys its cooldown by `provider/id@upstream`. A lookup by the
+  // reply's provider and id finds the catalog's model, the route without the pin (Sol's blocking
+  // finding on cybermonklabs/legion#6963 at caa2282a,
+  // dispatch://LINUX-2309/comment/3905b34d-00b5-4fe0-80fe-7972e8144ff5).
+  test("a refusal of an @upstream route is recorded against that route, the host's model the reply's run served on", () => {
+    const ROUTED = {
+      provider: "openrouter",
+      id: "z-ai/glm-4.7",
+      compat: { openRouterRouting: { only: ["cerebras"] } },
+    };
+    const pane = fixture("openrouter/z-ai");
+    pane.live.route = ROUTED;
+
+    const reply = {
+      role: "assistant",
+      provider: ROUTED.provider,
+      model: ROUTED.id,
+      stopReason: "error",
+      errorMessage: REFUSAL_TEXT,
+      timestamp: pane.live.now,
+    };
+    pane.runner.turnSettled(pane.finalized({ messages: [reply] }), pane.ctx);
+
+    expect(pane.failed).toHaveLength(1);
+    expect(pane.failed[0]).toBe(ROUTED);
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
+  });
+
+  test("each refused reply keeps its own run's route, by its provider, model and time", () => {
+    const pane = fixture(OPUS);
+    const reply = (route: string, timestamp: number) => ({
+      messages: [{ ...REFUSED.messages[0], ...routeOf(route), timestamp }],
     });
-    // Nothing is refused yet, so no selector's wait has doubled.
-    expect(pane.last()?.levels).toEqual({});
+    // Two refusals of Opus 5.5 finalized before either end is read, then one of Sonnet.
+    const first = pane.finalized(reply(OPUS, 1));
+    const second = pane.finalized(reply(OPUS, 2));
+    pane.live.serving = SONNET;
+    const third = pane.finalized(reply(SONNET, 3));
+    pane.live.serving = OPUS;
+
+    pane.runner.turnSettled(third, pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(first, pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(second, pane.ctx);
+
+    expect(pane.recorded.map((each) => each.model)).toEqual([SONNET, OPUS, OPUS]);
+    expect(pane.warnings).toEqual([]);
   });
 
-  test("whose reason names a content filter is armed as a refusal, which waits out its wait", async () => {
-    const pane = fixture();
-    const entry = pane.hostFallback(SONNET);
-
-    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    // The level rises as it does for the plugin's own walk: the next refusal waits twice as long.
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-
-    // The host's own replay of that turn succeeded, so the settled turn reads clean and the
-    // arming the event made is the whole of it.
-    const saves = pane.saved.length;
-    await pane.runner.turnSettled(CLEAN, pane.ctx);
-    expect(pane.saved.length).toBe(saves);
-
-    // The host suppresses nothing for a refusal it walked for, so an `other` arming would be
-    // handed back at the very next request. This one goes back only once its wait is over.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([]);
-    pane.live.now += HOUR;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([OPUS]);
-  });
-
-  // The reviewer's own case (dispatch://INFRA-956 R1, round 1): `opus-5-5` refused before any
-  // text, which the host walked itself, and then `opus-5` refused after text, which the host
-  // leaves where it is. Both refusals land in one turn, and the session must end up one step
-  // further down the chain with its return still pointing at the model it started on.
-  test("is stepped down again when the fallback model refuses too, and still returns to the model the session started on", async () => {
-    const pane = fixture();
-    pane.chain.set(SONNET, GPT);
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
-
-    // The host's replay of the turn was refused too, after the model had sent text: a second
-    // refusal, of the model the host had just moved the session to, which no fallback was
-    // applied for.
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([GPT]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + 2 * HOUR,
-      cause: "refusal",
-    });
-    // The walk continued the host's own, so the level that rose is the one of the model the
-    // session comes back to, and its wait had already doubled once.
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
-
-    pane.live.now += 2 * HOUR;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([GPT, OPUS]);
-  });
-
-  test("whose reason names no content filter is armed as any other fallback is", () => {
-    const pane = fixture();
-    const entry = pane.hostFallback(SONNET);
-
-    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", BUSY_REASON), pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: pane.live.now,
-      cause: "other",
-    });
-    expect(pane.last()?.levels).toEqual({});
-  });
-
-  test("whose reason names a busy model is stepped down when a filter then ends the turn", async () => {
-    const pane = fixture();
-    pane.chain.set(SONNET, GPT);
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", BUSY_REASON), pane.ctx);
-
-    // The host walked for the overload, not for a filter, so the filter that ends this turn is
-    // the fallback model's own refusal and no fallback was applied for it.
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([GPT]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-  });
-
-  test("becomes a refusal's when the turn settles on a content filter, and is not walked twice", async () => {
-    const pane = fixture();
-    const entry = pane.hostFallback(SONNET);
-    pane.chain.set(SONNET, GPT);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    // The host walked the chain for this refusal, so the plugin only re-reads the arming.
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    // The next refusal of that model waits twice as long.
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-  });
-
-  test("keeps the model the session started on when a second step continues the same walk", () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    const second = pane.hostFallback(GPT);
-
-    pane.runner.armFromEvent(applied(SONNET, GPT), pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: second,
-      dueAt: pane.live.now,
-      cause: "other",
-    });
-  });
-
-  test("is dropped for the Fireworks Fast degrade and for an advisor's own fallback", () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-
-    // The host keeps the model and drops only the tier, so restoring it would fail again.
-    pane.runner.armFromEvent(applied(OPUS, SONNET, "fireworks-fast"), pane.ctx);
-    expect(pane.saved).toEqual([]);
-
-    // An advisor's failover appends no entry of its own, so the newest model change is the one
-    // the session's own walk already claimed.
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    expect(pane.saved.length).toBe(1);
-    pane.runner.armFromEvent(applied(GPT, SONNET), pane.ctx);
-    expect(pane.saved.length).toBe(1);
-  });
-});
-
-describe("a refusal the host did not walk", () => {
-  test("steps down the chain and arms the return on the entry that switch wrote", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-  });
-
-  test("walked a second time keeps the model the session started on and raises that model's wait", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    pane.chain.set(SONNET, GPT);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    // The next turn, on the model the first walk moved the session to, is refused as well.
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + 2 * HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
-  });
-
-  test("walked after another model change arms a fresh return on the model it leaves", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    pane.chain.set(GPT, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // The operator's own `/model` onto a third model, which is then refused: the walk that
-    // follows continues no walk of this plugin's, so it arms on the model it leaves.
-    pane.modelChange(GPT);
-
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([SONNET, SONNET]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: GPT,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [GPT]: 2 });
-  });
-
-  test("leaves the session where it is when the chain names no next model", async () => {
+  test("a refusal whose reply names no error text is recorded with the filter's category", () => {
     const pane = fixture();
 
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(
+      pane.finalized({
+        messages: [
+          {
+            role: "assistant",
+            ...routeOf(OPUS),
+            stopReason: "error",
+            stopDetails: { type: "refusal", category: "cyber" },
+          },
+        ],
+      }),
+      pane.ctx
+    );
+    pane.runner.runStarted();
+    pane.runner.turnSettled(
+      pane.finalized({
+        messages: [
+          {
+            role: "assistant",
+            ...routeOf(OPUS),
+            stopReason: "error",
+            stopDetails: { type: "refusal" },
+          },
+        ],
+      }),
+      pane.ctx
+    );
 
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.saved).toEqual([]);
-    expect(pane.warnings).toEqual([
-      "legion: a content filter refused this turn and the chain has no next model",
+    expect(pane.recorded).toEqual([
+      { model: OPUS, failure: { reason: "content filter (cyber)" } },
+      { model: OPUS, failure: { reason: "content filter" } },
     ]);
   });
 
-  test("arms nothing when the host refuses the switch", async () => {
+  test("a clean end and a provider error are not recorded; a refusal after them is", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    pane.live.setModelAnswers = false;
 
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(OVERLOADED), pane.ctx);
+    expect(pane.calls).toEqual([]);
 
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.saved).toEqual([]);
-    expect(pane.warnings).toEqual([
-      "legion: the next model of the chain could not be set; staying on this one",
-    ]);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("is left alone while the host is about to retry the turn itself", async () => {
+  test("a refusal Oh My Pi goes on from itself is its own and is not recorded; the end its retry settles on is", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
+    pane.runner.runStarted();
 
-    await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    // Oh My Pi sends the refused turn again, or its router serves it on the next route.
+    pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    expect(pane.calls).toEqual([]);
 
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.saved).toEqual([]);
+    // The retry is refused after text, on the route the router chose, and the turn settles.
+    pane.live.serving = SONNET;
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain(SONNET)), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: SONNET, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("steps down when the turn it refused ends waiting on a background job's result", async () => {
+  test("a refusal that ends a turn waiting on a background job's result has settled and is recorded", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
 
     // The host ends a turn whose only resume is a background job's result with `willContinue`
-    // and `awaitingAsyncWork` both set. It retries nothing then, so the refused turn has settled,
-    // and the job's result starts the next turn on whatever model the session is left on.
-    await pane.runner.turnSettled(
-      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+    // and `awaitingAsyncWork` both set. It sends nothing again then, so the refused turn has
+    // settled, and the router chooses the route of the run the job's result starts.
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
       pane.ctx
     );
 
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: `entry-${entries}`,
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
-});
 
-describe("a turn that no content filter ended", () => {
-  test("puts a clean turn's model back to the base wait", async () => {
+  // When the wait ends with no wake, the host publishes the same run's end again, terminal
+  // (docs/rpc.md, "agent_end"): it is no second refusal.
+  test("a republished async-wait refusal is recorded once", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.modelChange(OPUS);
+    pane.runner.runStarted();
 
-    await pane.runner.turnSettled(CLEAN, pane.ctx);
-
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 1 });
-  });
-
-  test("leaves the level alone after a provider error that is no content filter", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.modelChange(OPUS);
-    const saves = pane.saved.length;
-
-    await pane.runner.turnSettled(OVERLOADED, pane.ctx);
-
-    expect(pane.saved.length).toBe(saves);
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-  });
-});
-
-describe("the return to the session's own model", () => {
-  test("waits out a refusal's cooldown and then switches back", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-
-    pane.live.now += HOUR - 1;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET]);
-
-    pane.live.now += 1;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-    expect(pane.last()?.arming).toBeUndefined();
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-  });
-
-  test("is made when a refusal's wait ends, with no request to make it at", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // One timer, at the due time the arming records.
-    const dueAt = pane.last()?.arming?.dueAt;
-    expect(dueAt).toBe(pane.live.now + HOUR);
-    expect(pane.timers.map((timer) => timer.at)).toEqual([pane.live.now + HOUR]);
-
-    // The pane sits idle: no request runs a hook, and the host runs the timer when it is due.
-    pane.live.now += HOUR;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-    expect(pane.last()).toEqual({ levels: { [OPUS]: 2 } });
-    // The return wrote no arming, so it set no timer of its own.
-    expect(pane.timers).toEqual([]);
-  });
-
-  test("is set again by a timer the host ran before the due time", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    const dueAt = pane.last()?.arming?.dueAt ?? 0;
-
-    // The host's clock ran it one millisecond before this runner's says the wait is over.
-    pane.live.now = dueAt - 1;
-    for (const timer of pane.timers.splice(0)) await timer.callback();
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.timers.map((timer) => timer.at)).toEqual([dueAt]);
-
-    pane.live.now = dueAt;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-  });
-
-  test("sets no timer for a fallback that waits on the host's suppression, not on a time", async () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    expect(pane.last()?.arming?.cause).toBe("other");
-    expect(pane.timers).toEqual([]);
-  });
-
-  test("leaves a timer whose arming a newer one replaced, and makes the newer one's return at its own time", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    pane.chain.set(SONNET, GPT);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // The fallback model is refused too: the walk goes one step further and the wait doubles.
-    pane.live.now += 1_000;
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    const dueAt = pane.last()?.arming?.dueAt ?? 0;
-    expect(pane.timers).toHaveLength(2);
-
-    // The first timer is due; it belongs to an arming that is no longer the session's.
-    pane.live.now = (pane.timers[0]?.at ?? 0) + 1;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
-    // The pane comes back onto the same arming, as a session switch back does: the timer that
-    // arming has is still the one set, so no second one is.
-    pane.runner.restore(pane.last(), pane.ctx);
-    expect(pane.timers).toHaveLength(1);
-
-    pane.live.now = dueAt;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, GPT, OPUS]);
-  });
-
-  test("waits out a cooldown longer than one timer holds with one timer for each piece of it", async () => {
-    // Thirty days: past the 2^31 - 1 ms a timer holds, which the cooldown settings allow.
-    const pane = fixture(OPUS, { baseMs: 30 * 24 * HOUR, maxMs: 60 * 24 * HOUR });
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    const dueAt = pane.last()?.arming?.dueAt ?? 0;
-    expect(pane.timers.map((timer) => timer.delayMs)).toEqual([BUN_LONGEST_TIMER_MS]);
-
-    // The host runs each timer at its own time; every one that runs while the clock is short of
-    // the due time is counted. The wait is longer than one timer by less than one more, so one
-    // runs early and is set again for what is left. A timer whose delay a timer cannot hold runs
-    // after 1 ms and is set again at once, every millisecond of the thirty days, which the bound
-    // on the count stops.
-    let early = 0;
-    while (early <= 10) {
-      const next = pane.timers[0];
-      if (next === undefined || next.at >= dueAt) break;
-      pane.live.now = next.at;
-      early += await pane.fireTimers();
-    }
-    expect(early).toBe(1);
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.timers.map((timer) => timer.at)).toEqual([dueAt]);
-
-    pane.live.now = dueAt;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-  });
-
-  test("records no return into a session the pane moved to while the switch back was awaited", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.live.now += HOUR;
-    const started = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
-    pane.live.onSetModel = started.resolve;
-    pane.live.setModelHeld = held.promise;
-
-    const returning = pane.fireTimers();
-    await started.promise;
-    // The switch back is under way when the pane moves to another session, whose own state
-    // `restore` reads: a fallback of its own, its wait not over.
-    pane.runner.restore(
-      {
-        arming: {
-          restoreTo: GPT,
-          entryId: "entry-other",
-          dueAt: pane.live.now + HOUR,
-          cause: "refusal",
-        },
-        levels: { [GPT]: 2 },
-      },
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
       pane.ctx
     );
-    const saves = pane.saved.length;
-    held.resolve();
-    await returning;
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    pane.runner.turnSettled(REFUSED, pane.ctx);
 
-    // The first session's `restored` is not written over the other session's arming.
-    expect(pane.saved.length).toBe(saves);
+    expect(pane.recorded).toHaveLength(1);
   });
 
-  test("goes into no session when the pane is on none that is a Legion role's", async () => {
+  // The host can abort the first run for manual compaction without publishing its end.
+  test("a republished async-wait refusal is recorded once after a run with no end", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.live.onPane = false;
+    pane.runner.runStarted();
+    pane.runner.runStarted();
 
-    pane.live.now += HOUR;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    // The next request of a session that is one still makes the return.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-  });
-
-  test("sets the timer of the arming a session is restored with, and the timer makes its return", async () => {
-    // A relaunched worker: the transcript records an arming due in an hour, on the fallback the
-    // branch's newest model change made.
-    const pane = fixture();
-    const entryId = pane.hostFallback(SONNET);
-    const dueAt = pane.live.now + HOUR;
-    pane.runner.restore(
-      { arming: { restoreTo: OPUS, entryId, dueAt, cause: "refusal" }, levels: { [OPUS]: 2 } },
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
       pane.ctx
     );
-    expect(pane.timers.map((timer) => timer.at)).toEqual([dueAt]);
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
 
-    // No request runs a hook: the timer alone makes the return.
-    pane.live.now = dueAt;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([OPUS]);
+    expect(pane.recorded).toHaveLength(1);
   });
 
-  test("switches no model while a turn runs, and leaves the return to that turn's next request", async () => {
+  // A scheduled retry that drops before it starts leaves the original refusal as the terminal
+  // end: nothing of the host's answered it, and the turn ended on it.
+  test("a refusal whose scheduled retry drops is recorded only at the terminal end", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
 
-    // The wait ends while a turn streams: a switch now could drop that response. The timer looks
-    // again a moment later.
-    pane.live.now += HOUR;
-    pane.live.idle = false;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET]);
-    expect(pane.timers.map((timer) => timer.delayMs)).toEqual([250]);
+    pane.runner.turnSettled(pane.finalized({ ...REFUSED, willContinue: true }), pane.ctx);
+    expect(pane.recorded).toEqual([]);
 
-    // The turn's next request runs the `context` hook, which makes the return.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("makes the return at the first idle firing after a turn that ended waiting on a background job", async () => {
+  // A job's result that wakes the session starts a run of its own, whose refusal is a new one.
+  test("a refusal in a new run after an async wait is recorded again", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.live.now += HOUR;
-    pane.live.idle = false;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET]);
+    pane.runner.runStarted();
 
-    // The turn ends waiting on a background job, as the host settles it, and sends no request
-    // after the timer, so no hook makes the return.
-    await pane.runner.turnSettled(
-      { ...CLEAN, willContinue: true, awaitingAsyncWork: true },
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
       pane.ctx
     );
-    pane.live.idle = true;
-    expect(pane.setModelCalls).toEqual([SONNET]);
+    pane.live.serving = SONNET;
+    pane.runner.runStarted();
+    const reply = { ...REFUSED.messages[0], ...routeOf(SONNET) };
+    pane.runner.replyFinalized(reply, pane.ctx);
+    pane.runner.stopPassed(reply);
+    pane.runner.turnSettled({ messages: [...REFUSED.messages, reply] }, pane.ctx);
 
-    // The pane is idle while the job runs: the timer's next firing makes the return, so the
-    // job's result starts its run on the model the session fell back from.
-    pane.live.now += 250;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-    expect(pane.live.current).toBe(OPUS);
-    expect(pane.timers).toEqual([]);
+    expect(pane.recorded.map((each) => each.model)).toEqual([OPUS, SONNET]);
   });
 
-  test("switches no model while a message waits to steer the turn's continuation", async () => {
+  // The host can start a continuation's run before the end it continues reaches the plugin: its
+  // retry of an empty stop is scheduled before that end is published, so the retry's
+  // `agent_start` comes first. The retried end goes on, so the retry's refusal is the first
+  // settled end of its run.
+  test("a refusal of a run whose start reached the plugin before the end it continues is recorded", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
 
-    // The turn has ended and a steering message waits: the continuation is about to read its
-    // model, so the timer leaves it alone.
-    pane.live.now += HOUR;
-    pane.live.pending = true;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET]);
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+    pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
-    // The continuation streams: still no switch.
-    pane.live.pending = false;
-    pane.live.idle = false;
-    pane.live.now += 250;
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET]);
-
-    // Its next request's `context` hook makes the return.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("stops looking again once a hook has made the return, and leaves no timer", async () => {
+  // A run that appended no reply ends on the run before's refusal, which was recorded already.
+  test("a run stopped before replying records nothing for the refusal before it", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.live.now += HOUR;
-    pane.live.idle = false;
-    await pane.fireTimers();
-    expect(pane.timers).toHaveLength(1);
+    pane.runner.runStarted();
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
-    // The turn's `context` hook makes the return while the pane is still busy.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    pane.runner.runStarted();
+    pane.runner.stopPassed(undefined);
+    pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
 
-    pane.live.now += 250;
-    await pane.fireTimers();
-    expect(pane.timers).toEqual([]);
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    expect(pane.recorded).toHaveLength(1);
   });
 
-  test("names a move to another session made while the model it fell back from was set again, and records nothing there", async () => {
+  // The host removes the reply it retries. The retry appends no reply and waits on a background
+  // job, so its first end carries an older refusal before any stop pass.
+  test("a deferred retry with no reply does not record the refusal before the reply the host removed", () => {
     const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    pane.live.now += HOUR;
-    pane.live.onSetModel = () => {
-      pane.live.sessionId = "session-b";
-    };
-    const saves = pane.saved.length;
+    const retryable = { role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" };
+    pane.runner.runStarted();
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
-    await pane.fireTimers();
-    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
-    expect(pane.warnings).toContain(
-      "legion: the pane moved to another session while the model it fell back from was set again"
+    pane.runner.runStarted();
+    pane.runner.turnSettled(
+      { messages: [...REFUSED.messages, retryable], willContinue: true },
+      pane.ctx
     );
-    // Session B gets no `restored` record of session A's arming.
-    expect(pane.saved.length).toBe(saves);
-  });
-
-  test("waits for the host's own suppression to end when the fallback was no refusal", async () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    pane.suppressed.add(OPUS);
-
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([]);
-
-    pane.suppressed.delete(OPUS);
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([OPUS]);
-    expect(pane.last()?.arming).toBeUndefined();
-  });
-
-  test("is dropped when another model change superseded the fallback", async () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    // The operator's own `/model`, the host's restore, another session.
-    pane.modelChange(GPT);
-
-    await pane.runner.maybeRestore(pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.last()?.arming).toBeUndefined();
-  });
-
-  test("is dropped when the model it would go back to no longer resolves", async () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    pane.unresolvable.add(OPUS);
-
-    await pane.runner.maybeRestore(pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.last()?.arming).toBeUndefined();
-  });
-
-  test("comes back from the transcript with its due time and its doubling level", async () => {
-    const pane = fixture(SONNET);
-    const entry = pane.hostFallback(SONNET);
-    pane.runner.restore(
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: entry,
-          dueAt: pane.live.now + 1_000,
-          cause: "refusal",
-        },
-        levels: { [OPUS]: 3 },
-      },
+    pane.runner.runStarted();
+    pane.runner.turnSettled(
+      { messages: [...REFUSED.messages], willContinue: true, awaitingAsyncWork: true },
       pane.ctx
     );
 
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([]);
-
-    pane.live.now += 1_000;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([OPUS]);
-
-    // The level the record carried is the one the next refusal of that model waits on: the base
-    // doubled twice, and the level climbs again.
-    pane.chain.set(OPUS, SONNET);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
-    expect(pane.last()?.arming?.dueAt).toBe(pane.live.now + 4 * HOUR);
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 4 });
+    expect(pane.recorded).toHaveLength(1);
   });
-});
 
-// Plan answer 5 (dispatch://INFRA-956 R1): a session already sitting on a fallback when this
-// build starts — one applied before the plugin shipped, or a host walk `ownFallback` did not
-// claim — has no record of its own to restore, and nothing else would ever bring it back.
-describe("a session this runner finds already on a fallback", () => {
-  test("is armed from that entry's own time, on the model the change before it names", async () => {
+  // The first run after restoring a session stops before making a model call: only the stop pass
+  // says no new refusal occurred. The next run's own refusal is recorded.
+  test("a stop pass with no reply prevents a record of a restored refusal", () => {
     const pane = fixture();
-    // The branch of a session the host walked down the chain: the model it ran on, then the
-    // fallback claim the walk wrote.
-    pane.modelChange(OPUS);
-    const entry = pane.hostFallback(SONNET);
-    const walkedAt = pane.live.now;
-    // The relaunch: half an hour after the walk, with nothing of this plugin's in the branch.
-    pane.live.now += HOUR / 2;
+    pane.runner.runStarted();
+    pane.runner.stopPassed(undefined);
+    pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.recorded).toEqual([]);
 
-    pane.runner.restore(undefined, pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: walkedAt + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-
-    // The rest of the wait runs from the walk, not from the restore.
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([]);
-    pane.live.now += HOUR / 2;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([OPUS]);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  // The reviewer's round-4 case (dispatch://INFRA-956 R4): two steps of one walk, neither of them
-  // this plugin's, so the branch is the only record of where that walk started. The middle of the
-  // chain is a model the session was handed by a refusal, and coming back to it is coming back to
-  // no model of the role's.
-  test("two steps down one walk comes back to the model that walk started on", async () => {
-    const pane = fixture();
-    pane.modelChange(OPUS);
-    pane.hostFallback(SONNET);
-    const entry = pane.hostFallback(GPT);
-    const walkedAt = pane.live.now;
+  // A reply the host never finalized in this process, such as one a resumed transcript holds,
+  // has no route the host showed: a lookup by its provider and id could name another route.
+  test("a refused reply whose route the host never showed records nothing, with one warning, and reads no live route", () => {
+    const pane = fixture(OPUS);
 
-    pane.runner.restore(undefined, pane.ctx);
+    pane.runner.turnSettled(REFUSED, pane.ctx);
 
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: walkedAt + HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
-
-    pane.live.now += HOUR;
-    await pane.runner.maybeRestore(pane.ctx);
-    expect(pane.setModelCalls).toEqual([OPUS]);
-  });
-
-  test("keeps the levels a record carried and arms on top of them", () => {
-    const pane = fixture();
-    pane.modelChange(OPUS);
-    const entry = pane.hostFallback(SONNET);
-
-    pane.runner.restore({ levels: { [OPUS]: 3 } }, pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: entry,
-      dueAt: pane.live.now + 4 * HOUR,
-      cause: "refusal",
-    });
-    expect(pane.last()?.levels).toEqual({ [OPUS]: 4 });
-  });
-
-  test("whose entry carries no readable time waits the base cooldown from the restore", () => {
-    const pane = fixture();
-    pane.modelChange(OPUS);
-    // An entry a build that stamped none wrote, or one whose stamp is no date.
-    pane.branch.push({
-      type: "model_change",
-      id: "entry-unstamped",
-      model: SONNET,
-      role: "fallback",
-      resolvedModelIsFallback: true,
-    });
-
-    pane.runner.restore(undefined, pane.ctx);
-
-    expect(pane.last()?.arming).toEqual({
-      restoreTo: OPUS,
-      entryId: "entry-unstamped",
-      dueAt: pane.live.now + HOUR,
-      cause: "refusal",
-    });
-  });
-
-  test("is left alone when the record already holds an arming, and when no fallback is live", () => {
-    const armed = fixture();
-    armed.modelChange(OPUS);
-    const entry = armed.hostFallback(SONNET);
-    const own = {
-      arming: { restoreTo: GPT, entryId: entry, dueAt: armed.live.now + 5, cause: "refusal" },
-      levels: {},
-    } as const;
-    armed.runner.restore(own, armed.ctx);
-    expect(armed.saved).toEqual([]);
-
-    // A session whose newest model change is the operator's own, or the host's own restore, is
-    // on nobody's fallback.
-    const ordinary = fixture();
-    ordinary.modelChange(OPUS);
-    ordinary.modelChange(SONNET);
-    ordinary.runner.restore(undefined, ordinary.ctx);
-    expect(ordinary.saved).toEqual([]);
-  });
-
-  test("names the model it cannot come back to when the branch records no earlier change", () => {
-    const pane = fixture();
-    pane.hostFallback(SONNET);
-
-    pane.runner.restore(undefined, pane.ctx);
-
-    expect(pane.saved).toEqual([]);
+    expect(pane.recorded).toEqual([]);
+    expect(pane.calls).toEqual([]);
     expect(pane.warnings).toEqual([
-      "legion: this session runs on a fallback model and its branch does not say which model it came from",
+      "legion: a content filter refused this turn and the host showed no route",
     ]);
   });
 
-  test("takes the new session's own record when the pane is left on another session", async () => {
-    const pane = fixture(SONNET);
-    const entry = pane.hostFallback(SONNET);
-    pane.runner.restore(
+  // No path of the plugin's own stands in for the router: a host without `recordFailure` is
+  // told nothing and moved nowhere (dispatch://LINUX-2309/comment/1c83628b-2580-4c12-be8a-b0eec4d644d3).
+  test("a host without the router records nothing, with one warning, and nothing else is called", () => {
+    const pane = fixture(OPUS, { router: false });
+
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
+
+    expect(pane.calls).toEqual([]);
+    expect(pane.warnings).toEqual([
+      "legion: a content filter refused this turn and this host records no failure",
+    ]);
+  });
+
+  test("a record that throws is one warning, out of the host's event", () => {
+    const pane = fixture(OPUS, { throws: true });
+
+    expect(() => pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx)).not.toThrow();
+
+    expect(pane.warnings).toEqual(["legion: the model fallback runner failed to record a refusal"]);
+  });
+});
+
+/** LINUX's implementer chain (`openai/gpt-6.2-sol: [anthropic/claude-opus-5-5]`), and the other
+ * direction: a role on Opus 5.5 whose chain goes on to Sol. */
+const SOL = "openai/gpt-6.2-sol";
+/** OpenAI's refusal as Oh My Pi writes it into the message (LINUX-2216 entry `e0ac4216`,
+ * dispatch://LINUX-2309/artifact/refused-turns-md, part 2). */
+const CYBER_POLICY_REFUSAL =
+  "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Otherwise, confirm that the access_programs.cyber parameter is set to the appropriate tier, and note that some cybersecurity requests are still limited, even when Daybreak is on.";
+/** OpenAI's refusal of a turn Sol served. */
+const solRefusal = () => ({
+  role: "assistant",
+  ...routeOf(SOL),
+  stopReason: "error",
+  errorMessage: CYBER_POLICY_REFUSAL,
+});
+
+describe("OpenAI's cyber_policy refusal", () => {
+  test("a settled cyber_policy refusal is recorded with Oh My Pi as Sol's failure, with its own text", () => {
+    const pane = fixture(SOL);
+
+    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
+
+    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } }]);
+  });
+
+  test("a cyber_policy refusal Oh My Pi goes on from is its own; the turn its next route answers records nothing", () => {
+    const pane = fixture(SOL);
+    pane.runner.runStarted();
+
+    pane.runner.turnSettled(
       {
-        arming: { restoreTo: OPUS, entryId: entry, dueAt: pane.live.now, cause: "refusal" },
-        levels: { [OPUS]: 2 },
+        messages: [solRefusal()],
+        willContinue: true,
       },
       pane.ctx
     );
+    pane.live.serving = OPUS;
+    pane.runner.runStarted();
+    pane.runner.turnSettled(CLEAN, pane.ctx);
+    expect(pane.calls).toEqual([]);
 
-    // The pane is switched to a session that never fell back: nothing of the old session's is
-    // armed on it, and the model it runs on is its own business.
-    const switched = fixture();
-    switched.modelChange(OPUS);
-    pane.runner.restore(undefined, switched.ctx);
+    // A later refusal of Opus 5.5 after text is this runner's to record.
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
+  });
+});
 
-    await pane.runner.maybeRestore(switched.ctx);
-    expect(switched.setModelCalls).toEqual([]);
-    expect(pane.setModelCalls).toEqual([]);
+// One rule for every fallback, in every direction
+// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the router keeps every
+// cooldown, chooses every route and makes every return, and the runner does none of it (R4 of
+// dispatch://LINUX-2309/spec).
+describe("the runner makes no switch and keeps no cooldown", () => {
+  test("Sol to Opus 5.5 and Opus 5.5 to Sol: each refusal is one record of the route that served it, and the router's choice is the only move", () => {
+    const pane = fixture(SOL);
+
+    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
+    // The router serves the next run on Opus 5.5; Opus 5.5 refuses after text.
+    pane.live.now += 30 * MINUTE;
+    pane.live.serving = OPUS;
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
+    // After the hour the router serves Sol again, the session's own model; Sol answers.
+    pane.live.now += HOUR;
+    pane.live.serving = SOL;
+    pane.runner.runStarted();
+    pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
+
+    expect(pane.recorded).toEqual([
+      { model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } },
+      { model: OPUS, failure: { reason: REFUSAL_TEXT } },
+    ]);
+    expect(pane.calls).toEqual(["current", "recordFailure", "current", "recordFailure"]);
+  });
+
+  test("it answers only a run's start, a finalized reply, a stop pass and a settled turn: no timer, no return, no deadline", () => {
+    const pane = fixture();
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
+
+    expect(Object.keys(pane.runner).sort()).toEqual([
+      "replyFinalized",
+      "runStarted",
+      "stopPassed",
+      "turnSettled",
+    ]);
+    for (const hours of [1, 8, 24]) {
+      pane.live.now += hours * HOUR;
+      pane.runner.runStarted();
+      pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
+      pane.runner.runStarted();
+      pane.runner.turnSettled(pane.finalized(OVERLOADED), pane.ctx);
+    }
+
+    expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
   });
 });

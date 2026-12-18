@@ -1,16 +1,24 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/write-store";
 import { ActivityTab } from "./ActivityTab";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // The writer of a frame is one of the kinds Dispatch writes, not the open `Actor` a route's
 // read answers with: these are `message.created` frames, so the payload's own reading of its
@@ -125,9 +133,9 @@ test("ActivityTab names a session author by its registered title", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([
     message(1, { id: "e2e-long-title-session", kind: "session" }),
   ]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "e2e-long-title-session", title: "Reviewing PR #1478" }),
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "e2e-long-title-session", title: "Reviewing PR #1478" })])
+  );
   const view = renderTab({});
 
   try {
@@ -139,7 +147,7 @@ test("ActivityTab names a session author by its registered title", async () => {
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 

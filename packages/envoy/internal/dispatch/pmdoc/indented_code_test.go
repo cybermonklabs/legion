@@ -16,6 +16,7 @@ import (
 // there. Those whitespace-only lines are code, so they spread no list. Each row is what the engine
 // reads in its markdown (checkCodeAndSpread).
 func TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps(t *testing.T) {
+	t.Parallel()
 	checkCodeAndSpread(t, []codeAndSpreadRow{
 		// Code text.
 		{name: "top level", markdown: "          x\n        \n       \nx\n", codes: []string{"      x\n    \n   "}},
@@ -63,9 +64,9 @@ func readCodeAndSpread(doc *Node) (reading codeAndSpread) {
 		case "code_block":
 			reading.codes = append(reading.codes, TextContent(node))
 		case "bullet_list", "ordered_list":
-			reading.lists = append(reading.lists, node.Attrs["spread"] == true)
+			reading.lists = append(reading.lists, listSpread(node).Value())
 		case "list_item":
-			reading.items = append(reading.items, node.Attrs["spread"] == true)
+			reading.items = append(reading.items, listSpread(node).Value())
 		}
 		return true
 	})

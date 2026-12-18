@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
 
@@ -58,12 +59,12 @@ func TestASecretManagerCallsTokenRefusalPrintsNoneOfItsWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := newFakeSecretManager()
+	fake := gcptest.NewFakeSecretManager()
 	serviceListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(certificate)), grpc.UnaryInterceptor(fake.recordAuthorization))
+	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(certificate)), grpc.UnaryInterceptor(fake.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(service, fake)
 	go func() { _ = service.Serve(serviceListener) }()
 	t.Cleanup(service.Stop)

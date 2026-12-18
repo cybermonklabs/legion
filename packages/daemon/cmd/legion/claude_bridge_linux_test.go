@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -29,6 +30,7 @@ import (
 // SIGHUP still ends Claude Code, and the bridge exits and removes its inbox, whether its input has
 // ended first or is still open.
 func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		inputEnds bool
@@ -55,6 +57,7 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 // never reads and a daemon frame follows the prompt: the end of the bridge's input alone, with no
 // signal, ends Claude Code, and the bridge exits and removes its inbox.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
+	t.Parallel()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
 	p.blockOnAPrompt()
 	p.send(shimwire.GetState{ID: "s1"})
@@ -72,6 +75,7 @@ func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.
 // The shim alive but no longer reading, a frame larger than a pipe holds unread: SIGHUP still ends
 // Claude Code, and the bridge exits and removes its inbox, saying it leaves that frame unwritten.
 func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
+	t.Parallel()
 	shim, stdout, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +90,7 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	if err := os.WriteFile(toolCall, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
+	p := startClaudeBridge(t, "cat "+shellprefix.Literal(toolCall)+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
 	p.awaitFull("the bridge's stdout full, the shim reading none of it", shim)
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 128+int(syscall.SIGTERM) {
@@ -106,6 +110,7 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 // Claude Code waits on its own stdout and is never signalled, and once the shim reads again every
 // frame arrives, in order, and the session ends as Claude Code ends it.
 func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
+	t.Parallel()
 	const frames = 2000
 	dir := t.TempDir()
 	stream, signals := filepath.Join(dir, "frames"), filepath.Join(dir, "signals")
@@ -122,8 +127,9 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	p := startClaudeBridge(t, "trap 'echo TERM >>"+signals+"' TERM\ntrap 'echo HUP >>"+signals+"' HUP\n"+
-		"touch \"$CLAUDE_STANDIN_READY\"\ncat "+stream+"\n", stdout)
+	p := startClaudeBridge(t, "trap "+shellprefix.Literal("echo TERM >>"+shellprefix.Literal(signals))+" TERM\n"+
+		"trap "+shellprefix.Literal("echo HUP >>"+shellprefix.Literal(signals))+" HUP\n"+
+		"touch \"$CLAUDE_STANDIN_READY\"\ncat "+shellprefix.Literal(stream)+"\n", stdout)
 	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
 	_ = stdout.Close()
 	p.await("the bridge holding Claude Code's output for the shim", func() bool {

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -35,7 +37,7 @@ const defaultBranchTTL = 10 * time.Minute
 // that no caller hands an owner in and none can forget. A repository the rule leaves as it is is
 // its own serving repository, so its read is the read it always was, and a nil repository state
 // serves every name as it is — which only a test passes, since the boot builds one whatever the
-// deployment configures (newRepositories, in daemon.go's plan).
+// deployment configures (newRepositories, in daemon_configuration.go's plan).
 //
 // What is kept is keyed by the name the caller asked for, never the served one, since that is the
 // name the caller holds and asks Kept for; the answer itself carries GitHub's own spelling of the
@@ -142,6 +144,25 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 	return kept.repository, ok
 }
 
+// Fresh is repo as GitHub names it at this call, with its default branch: GitHub's own answer
+// (fetch), never a read kept within ttl, one held through GitHub's rate limit, or one another
+// caller has in flight, each of which Named may answer from. It is the read a recorded issue's
+// correction makes at its preparation (correctionReads, through prepareName), once per
+// repository in a follow pass (readCorrection), which writes the record from what GitHub answers
+// then and from nothing the daemon kept. A read GitHub refuses, its rate limit included,
+// is returned and keeps nothing; one it answers replaces what is kept under repo, so the reads
+// after it start from it.
+func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+	repository, err := d.fetch(ctx, repo)
+	if err != nil {
+		return ghbranch.Repository{}, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: repository, at: d.now()}
+	return repository, nil
+}
+
 // hold keeps answer as the read of repo until until, when the wait GitHub asked for, in refusing
 // the read of repo for its rate limit, ends: answer is the default branch a record of the project
 // holds (holdLimited), served in place of the read GitHub refused. Until then Named answers it and
@@ -161,8 +182,9 @@ func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repositor
 // repo names would reach nothing, and the address follows the token even though GitHub answers
 // the old one by redirect.
 func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+	ctx = githubrate.WithCaller(ctx, callerDefaultBranch)
 	served := d.repos.serving(repo)
-	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner())
+	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
 	if err != nil {
 		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}

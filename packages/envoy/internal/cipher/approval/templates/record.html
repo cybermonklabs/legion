@@ -35,7 +35,10 @@
 <dd><code>{{.Name}}</code></dd>
 <dt>Source</dt>
 <dd><code>{{.Source}}</code></dd>
-{{- if .Accounts}}
+{{- if .AppToken}}
+<dt>Grants</dt>
+<dd>{{.AppToken}}</dd>
+{{- else if .Accounts}}
 <dt>GitHub accounts</dt>
 <dd>{{.Accounts}}</dd>
 <dt>Repositories</dt>
@@ -53,6 +56,16 @@
 <dt>Proxy hosts</dt>
 <dd>{{.ProxyHosts}}</dd>
 {{- end}}
+{{- end}}
+{{- range $r.Proxied}}
+<dt>Behind the proxy</dt>
+<dd><code>{{.Name}}</code></dd>
+<dt>Kind</dt>
+<dd><code>{{.Kind}}</code></dd>
+<dt>Proxy hosts</dt>
+<dd>{{.ProxyHosts}}</dd>
+<dt>Allowed requests</dt>
+<dd>{{.Allow}}</dd>
 {{- end}}
 {{- range $r.Projects}}
 <dt>Project of <code>{{.Secret}}</code></dt>

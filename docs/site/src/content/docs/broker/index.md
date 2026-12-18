@@ -35,7 +35,7 @@ it.
   itself, say who gets it automatically and who needs a yes. The request waits in that
   person's Dispatch Inbox, where they already work, and one click there opens its page on the
   broker, where one more click approves it. A deployment may also run a model judge, which decides
-  the keys whose profiles' `proxy` blocks in the profiles file give it seconds, each against its owner's guidance, and whose refusal is final;
+  the keys whose own `judge` tag gives it seconds of them, each against its owner's guidance, and whose refusal is final;
   a person never sees such a request unless the judge cannot decide it
   ([Concepts](/legion/broker/concepts/#the-model-judge)).
 - **Every grant is recorded.** Each approval rests on a signed, content-addressed record of who
@@ -70,7 +70,7 @@ sequenceDiagram
             Broker->>GitHub: revoke that token at once
             Broker-->>CLI: a profile GitHub refuses, or a cut that leaves nothing, is refused here, before the approval request
         end
-        alt every key is one whose profile's proxy block lets the judge decide
+        alt every key is one whose judge tag lets the judge decide
             Broker-->>CLI: pending, held for the judge, with no page
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
             Broker->>Dispatch: the issue and the ask the reason points at, if any
@@ -105,7 +105,7 @@ before, and the refusal comes when the grant is read
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).
 
 The judge's step is there only where a deployment configures one. It takes a request whose every
-key that needs a decision has a `judge` value in its profile's `proxy` block in the profiles file (`BROKER_PROFILES_FILE`) and no `admin` tag. It grants
+key that needs a decision has a `judge` tag and no `admin` tag. It grants
 such a request or refuses it for good, and a request it cannot decide goes to the approver once;
 every other request waits for its person exactly as it does today
 ([Concepts](/legion/broker/concepts/#the-model-judge)).
@@ -122,15 +122,16 @@ container](/legion/broker/guides/run-an-agent-in-a-container/) shows a box's set
 | Secrets Broker (`envoy-broker`) | Enrolls sessions, decides each request from the secret's owner and tier, records requests and decisions, and releases granted values. | One or more identical stateless processes behind one address, beside Postgres and the secret store. |
 | `agent-secrets` | The command an agent runs to use a secret, the tool people and launchers use to log machines in and inspect sessions, the tool people list and revoke their machine logins and live grants with (`machine list`, `grant list`), and the tool that manages the secrets themselves, under whatever cloud credential the store's IAM lets write them. | Wherever agents run, and a person's own machine. |
 | `agent-secrets-helper` | A per-user daemon that holds each host agent session's key, enrolls it, and signs for it. | Each machine that runs agents directly. |
-| Dispatch | Shows people the requests waiting on them, each secret request linking to its page on the broker; takes a machine login's typed code and relays the person's decision; lists the grants people can revoke; and answers the broker's judge with the issue a request's reason names and that issue's spec document. | Dispatch's server and web app. |
+| Dispatch | Shows people the requests waiting on them, each secret request linking to its page on the broker; takes a machine login's typed code and relays the person's decision; lists each person's live grants (those whose approver is the person or their group, and those of the sessions that act for them now) and relays the person's revokes; and answers the broker's judge with the issue a request's reason names and that issue's spec document. | Dispatch's server and web app. |
 | Legion | Enrolls every worker pod it runs on Kubernetes, so a phase worker can use `agent-secrets` like any other session. | Legion's daemon. |
 
 ## How it fits with Legion and Dispatch
 
 [Dispatch](/legion/dispatch/) is where people see what waits on them: its Inbox lists **Credential
 requests** beside the asks waiting on them, each secret request a link to its page on the broker,
-its machine-login page takes a machine's code, and its Settings page lists the live grants a person
-can revoke. A person approves a secret request on the broker's own page, signed in to the broker
+its machine-login page takes a machine's code, and its Settings page lists a person's live grants:
+those whose approver is the person or their group, and those of the sessions that act for them
+now. A person approves a secret request on the broker's own page, signed in to the broker
 itself, never through Dispatch. The broker writes nothing in Dispatch: Dispatch's server reads
 what waits on the signed-in person, and relays that person's machine-login decisions and revokes.
 The broker's reads of Dispatch are few: the judge reads the issue a request's reason names, its

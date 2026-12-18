@@ -273,7 +273,7 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 	for index := range 5_000 {
 		block := synthParagraph(synthText(fmt.Sprintf("block %d ", index)), synthText(pairA+"\u00e9", strong))
 		if index%7 == 0 {
-			block = &Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{synthText(pairD + " heading")}}
+			block = &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{synthText(pairD + " heading")}}
 		}
 		wide.Children = append(wide.Children, block)
 	}
@@ -289,7 +289,7 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 		{"synthetic/astral and invalid text", synthDoc(
 			synthParagraph(synthText("a"+pairA+"b"+pairC+"\U0010FFFF")),
 			synthParagraph(synthText("\xff\xed\xa0\x80"+pairB+"\xf4\x90\x80\x80"+"\xc3")),
-			&Node{Type: "heading", Attrs: Attrs{"level": 1}, Children: []*Node{synthText(pairD + "\xe2\x9a" + "\uFFFD")}},
+			&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}}, Children: []*Node{synthText(pairD + "\xe2\x9a" + "\uFFFD")}},
 		)},
 		{"synthetic/empty texts", synthDoc(
 			synthParagraph(synthText(""), synthText("a"), synthText("")),
@@ -304,9 +304,9 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 			synthText(" end"),
 		))},
 		{"synthetic/every leaf", synthDoc(
-			synthParagraph(synthText("a"), &Node{Type: "hardbreak"}, &Node{Type: "image", Attrs: Attrs{"src": "x.png"}}, &Node{Type: "html", Attrs: Attrs{"value": "<b>"}}, &Node{Type: "footnote_reference", Attrs: Attrs{"label": "1"}}, synthText(pairB)),
+			synthParagraph(synthText("a"), &Node{Type: "hardbreak"}, &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("x.png")}}}, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<b>")}}}, &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}, synthText(pairB)),
 			&Node{Type: "hr"},
-			&Node{Type: "html", Attrs: Attrs{"value": "<div></div>"}},
+			&Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<div></div>")}}},
 		)},
 		{"synthetic/leaves and texts carrying children", synthDoc(
 			synthParagraph(
@@ -331,6 +331,7 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 // walk visits what referenceWalk visits, with the same paths and ranges, and stops where it stops;
 // Size agrees with referenceNodeSize.
 func TestWalkMatchesTheReferenceWalk(t *testing.T) {
+	t.Parallel()
 	for _, named := range walkTestTrees(t) {
 		want, wantPanicked := recordWalk(referenceWalk, named.tree, 0)
 		got, gotPanicked := recordWalk(walk, named.tree, 0)
@@ -591,7 +592,7 @@ func markedReadBack(parsed *Node) (*Node, int, error) {
 		return true
 	})
 	for index, r := range ranges {
-		mark := Mark{Type: "proofComment", Attrs: Attrs{"id": fmt.Sprintf("walk-%d", index), "by": "user:walk"}}
+		mark := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(fmt.Sprintf("walk-%d", index)), By: Some("user:walk")}}}
 		ydoc.Transact(func(txn *crdt.Transaction) {
 			err = MarkRange(txn, frag, r, mark)
 		})
@@ -618,6 +619,7 @@ func middleThird(value string) (from, to int) {
 // document under comment marks. It runs only when PMDOC_WALK_CORPUS names a directory of markdown
 // files, and logs counts and file names alone, never a spec's text.
 func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("PMDOC_WALK_CORPUS")
 	if dir == "" {
 		t.Skip("PMDOC_WALK_CORPUS unset; set it to a directory of .md files to run this")

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Room sync runs each handler on a lane of its own, at the same time as the others (roomSyncLane).
@@ -17,6 +19,7 @@ import (
 // Here the catch-up lane holds a transaction while the issue closes. The close must still reach
 // the room, and alice's browser must be closed.
 func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	task, server := newTestServiceInstance(t, database)
@@ -40,7 +43,7 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 			close(release)
 		}
 	}
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	lane.push(func(ctx context.Context) {
 		tx, err := task.store.Pool.Begin(ctx)
 		if err != nil {
@@ -52,7 +55,7 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 		<-release
 		_ = tx.Rollback(context.Background())
 	})
-	<-holding
+	testwait.Receive(t, "room sync's catch-up lane to run the transaction it holds", holding)
 
 	writeIssueClosed(t, task.store, "DOC-1", true)
 	requireEnds(t, alice, "closing the issue while room sync's catch-up lane held a pooled connection left alice's browser connected")

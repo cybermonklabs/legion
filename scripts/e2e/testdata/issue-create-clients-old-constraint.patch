@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
+@@ -16,4 +16,4 @@
+     -- squawk-ignore ban-drop-constraint
+     drop constraint agent_tokens_scopes_check,
+     add constraint agent_tokens_scopes_check
+-        check (scopes <@ array['person','approve','p0','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
++        check (scopes <@ array['person','approve','p0'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;

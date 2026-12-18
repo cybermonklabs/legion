@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,10 +33,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -51,7 +54,7 @@ import (
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
-	sup := newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -74,6 +77,11 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 // (refreshStalePlugins) supervision.start runs before any unfinished launch. Driven through a real
 // daemon boot over claims seeded in the store first (seedWorkflowTree), since what this pins is what
 // the daemon's own boot does with claims it loaded from the store itself.
+//
+// The fake runtime refuses a Resume over a previous process nothing stopped, as the tmux runtime's
+// Resume does once its stop grace is spent (fake.Runtime.RefuseRunningPrevious): the relaunch
+// replaces a process that still runs, so it stops that process before its start, and its first
+// start comes up, charged no launch failure.
 func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -107,22 +115,27 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
 	)
 	rt := fake.NewRuntime()
+	rt.RefuseRunningPrevious = true
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	for _, token := range []claim.Token{architect, implementer} {
+		stale := *pluginTestLocator(token)
 		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
-			return len(resumesOf(rt, token)) == 1
+			loc := d.claim(token).Locator
+			return loc != nil && loc.Incarnation != stale.Incarnation
 		})
-		resume := resumesOf(rt, token)[0]
-		if resume.Spec.ResumeSessionFile != sessionFiles[token] || resume.Spec.Generation != 2 {
-			t.Fatalf("resumed %+v, want %s's recorded session at generation 2", resume.Spec, token)
+		resumes := resumesOf(rt, token)
+		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
+			t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, token)
 		}
-		if budgets := d.claim(token).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
-			t.Fatalf("budgets of %s after the stale-plugin relaunch = %+v, want zero", token, budgets)
+		if c := d.claim(token); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
+			t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
+				token, c.Generation, c.Budgets)
 		}
+		wantStoppedBeforeResumed(t, rt, stale)
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin")
 	if len(lines) != 2 {
@@ -131,9 +144,9 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 	seen := map[claim.Token]bool{}
 	for _, line := range lines {
 		token := claim.Token(line["claim"].(string))
-		if line["pluginContract"] != float64(contracts[token]) || line["daemonApiVersion"] != float64(api.DaemonAPIVersion) || line["trigger"] != "boot" {
+		if line["pluginContract"] != float64(contracts[token]) || line["daemonApiVersion"] != float64(api.DaemonAPIVersion()) || line["trigger"] != "boot" {
 			t.Fatalf("relaunch log line of %s = %+v, want pluginContract %d, daemonApiVersion %d, trigger boot",
-				token, line, contracts[token], api.DaemonAPIVersion)
+				token, line, contracts[token], api.DaemonAPIVersion())
 		}
 		seen[token] = true
 	}
@@ -184,7 +197,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 		},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
-			PluginContract: api.DaemonAPIVersion, Locator: pluginTestLocator(current)},
+			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
@@ -228,8 +241,8 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	if resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
 		t.Fatalf("resumed %+v, want the recorded session at generation 2", resume.Spec)
 	}
-	if c := storedClaim(t, cfg, stale); c.PluginRelaunchFor != api.DaemonAPIVersion {
-		t.Fatalf("PluginRelaunchFor after the sweep's relaunch = %d, want %d", c.PluginRelaunchFor, api.DaemonAPIVersion)
+	if c := storedClaim(t, cfg, stale); c.PluginRelaunchFor != api.DaemonAPIVersion() {
+		t.Fatalf("PluginRelaunchFor after the sweep's relaunch = %d, want %d", c.PluginRelaunchFor, api.DaemonAPIVersion())
 	}
 	if p := storedClaim(t, cfg, stale).Pending; p == nil || p.ID != "outbox:1" || p.Interrupted {
 		t.Fatalf("pending after the sweep's relaunch = %+v, want the task still waiting for the process the relaunch starts", p)
@@ -270,7 +283,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: current, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: currentSessionFile,
-			PluginContract: api.DaemonAPIVersion, Locator: pluginTestLocator(current)},
+			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 			PluginContract: 0, Locator: pluginTestLocator(stale)},
@@ -322,7 +335,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(0)}
 
-	s.refreshStalePlugins(s.claims, "boot")
+	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
 	m, ok := sup.Machine(token)
 	if !ok {
@@ -348,8 +361,12 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 // runs first, one machine's inbox is FIFO (supervisor.inbox), and the refresh pass's skip is by
 // round kind rather than by "in a round at all" (refreshStalePlugins, InPodRound), so the live
 // claim is posted its StalePlugin behind its own end and relaunched at this boot rather than a
-// sweep later. Both passes read the claims the boot restored, where the round still stands,
-// which is exactly why the skip has to be by kind.
+// sweep later. The de-round pass reads the claims the boot restored, and the refresh pass reads
+// each claim as its machine last published it, which shows the round until that machine has
+// decided the end posted a moment before: both can read the round still standing, which is
+// exactly why the skip has to be by kind. The live claim's feed holds its end until the refresh
+// pass has posted, so this test reads the round standing at both passes every time, the case the
+// skip by kind exists for, whatever the feed's goroutine would otherwise have decided first.
 //
 // The suspended claim is driven beside it because the boot posts for every claim in a round,
 // not only the live ones: its round is as durable as a live one's, and nothing but this end
@@ -358,8 +375,8 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 //
 // The negative controls are one each: the de-round pass dropped from supervision.start, which
 // leaves both rounds standing, and the refresh pass's skip put back to `c.UpdateRound != ""`,
-// which leaves the live claim unrefreshed at this boot. Both are read where this test asks for
-// the round and the resume.
+// which leaves the live claim unrefreshed at this boot. Both are read where this test asks for the
+// round and the resume.
 func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
@@ -384,6 +401,17 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
 		inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil),
 	}
+	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
+	// the round still standing on the claim as published (refreshStalePlugins, Published).
+	passed := make(chan struct{})
+	var passedOnce sync.Once
+	letEndsGo := func() { passedOnce.Do(func() { close(passed) }) }
+	t.Cleanup(letEndsGo)
+	sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if _, ends := ev.(supervise.PodUpdateEnded); ends && token == live {
+			<-passed
+		}
+	}
 	if _, err := sup.restore(context.Background(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -392,7 +420,8 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		refreshGate: supervise.NewRefreshGate(0)}
 
 	s.endPluginRounds(s.claims)
-	s.refreshStalePlugins(s.claims, "boot")
+	s.refreshStalePlugins(context.Background(), s.claims, "boot")
+	letEndsGo()
 
 	for _, token := range []claim.Token{live, suspended} {
 		m, ok := sup.Machine(token)
@@ -465,7 +494,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(0)}
 
-	s.refreshStalePlugins(s.claims, "boot")
+	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
 	m.Wait()
 	if held := m.Claim(); held.State != supervise.StateWorking {
@@ -520,8 +549,8 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto")
-	if len(lines) != 1 || lines[0]["pluginContract"] != float64(1) || lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion) {
-		t.Fatalf("the no-source log lines = %+v, want one naming pluginContract 1 and daemonApiVersion %d", lines, api.DaemonAPIVersion)
+	if len(lines) != 1 || lines[0]["pluginContract"] != float64(1) || lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) {
+		t.Fatalf("the no-source log lines = %+v, want one naming pluginContract 1 and daemonApiVersion %d", lines, api.DaemonAPIVersion())
 	}
 	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the stale claim = %+v, want untouched and uncharged", c)
@@ -540,6 +569,80 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	}
 }
 
+// The boot's stale-plugin pass runs once the replay of the facts no daemon applied has finished,
+// and the replay runs on a budget of its own because the boot's would end it (run). So the boot's
+// budget can be spent by the time the pass reads the plan of a claim's issue, and the pass reads
+// it on a context of its own (start). A daemon that cannot relaunch onto a plugin still writes
+// its boot-only line for each stale claim an install would move: here a stale prober that the
+// plan of its issue defines, so it runs on Oh My Pi, though the deployment's prober runs on Claude
+// Code. The boot's budget is spent where the replay ends (settle), as a long replay spends it.
+func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg.Runtime.Name = "kubernetes"
+	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
+	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-1"
+	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
+	c.PluginContract, c.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(c.Token)
+	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	putPlanRole(t, st, issue, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
+
+	supervising, stop := context.WithCancel(context.Background())
+	rt := fake.NewRuntime()
+	sup := newSupervisor(supervising, st, project, cfg.Project, t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
+		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+	}
+	listener, err := stream.Listen(supervising, "tcp://127.0.0.1:0",
+		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	claims, err := st.EveryClaimOfProject(context.Background(), project)
+	if err != nil {
+		t.Fatalf("read the claims: %v", err)
+	}
+	logs := &syncBuffer{}
+	s := &supervision{
+		cfg: cfg, log: jsonLogger(logs), plan: plan{project: project, clock: stillClock{}, orphanSweep: time.Hour},
+		stream: listener, runtime: rt, supervisor: sup, claims: claims,
+		backends: roleBackends(cfg.BackendFor, planRoleOf(st)), refreshGate: supervise.NewRefreshGate(0),
+	}
+	t.Cleanup(func() {
+		stop()
+		s.wg.Wait()
+		sup.stop()
+	})
+
+	boot, spend := context.WithCancel(pg.Track(context.Background(), pg.ClassBoot))
+	if err := s.start(boot, func() error { spend(); return nil }); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	lines := loggedLines(t, logs.String(), supervise.NoPluginSourceMessage)
+	if len(lines) != 1 || lines[0]["claim"] != string(c.Token) {
+		t.Fatalf("the boot's no-source lines = %+v, want one naming %s, the prober its plan defines on Oh My Pi; the boot logged:\n%s",
+			lines, c.Token, logs.String())
+	}
+}
+
 // jsonLogger writes JSON lines to buf for a test to grep.
 func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
@@ -548,32 +651,91 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 // A process that registers with a plugin contract the daemon does not speak is relaunched at once
 // onto the current one — uncharged, the claim's first relaunch for this daemon's contract — and
 // the registration itself is refused naming both contracts and the relaunch under way.
+//
+// The relaunch stops the process that registered before its start, which the fake waits out as
+// the tmux runtime does (fake.Runtime.RefuseRunningPrevious), and the refusal goes out before
+// that stop: the stop is held until the test has read the answer, so a refusal written only once
+// the decision ended would come after it. A daemon that answers only then would hold the stop
+// for ever, so the hold gives up after refusalWait and the test reads the order it saw.
 func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
+	rt.RefuseRunningPrevious = true
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	launch := lastLaunch(t, rt, token)
+	var registered runtime.Locator
+	testwait.Eventually(t, "the spawned process", func() bool {
+		loc := d.claim(token).Locator
+		if loc != nil {
+			registered = *loc
+		}
+		return loc != nil
+	})
+	answered := make(chan struct{})
+	var stoppedAfterAnswer atomic.Bool
+	rt.HoldSuspend(func(loc runtime.Locator) {
+		if loc.Claim != token {
+			return
+		}
+		select {
+		case <-answered:
+			stoppedAfterAnswer.Store(true)
+		case <-time.After(refusalWait):
+		}
+	})
 
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
 		AgentID: "agent", PluginContract: 1,
 	}, false)
+	close(answered)
 
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion)
+	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
 	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
 		t.Fatalf("stale register = %d %s, want 409 naming %q", status, body, wantSentence)
 	}
 	testwait.Eventually(t, "the uncharged relaunch", func() bool {
-		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+		loc := d.claim(token).Locator
+		return loc != nil && loc.Incarnation != registered.Incarnation
 	})
-	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the first stale registration was charged: %+v", c.Budgets)
+	if !stoppedAfterAnswer.Load() {
+		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
+	}
+	if c := d.claim(token); c.Generation != 2 || c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 0 {
+		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
+			c.State, c.Generation, c.Budgets)
 	}
 	if c := d.claim(token); c.PluginContract != 1 {
 		t.Fatalf("recorded pluginContract = %d, want 1", c.PluginContract)
+	}
+	if resumes := resumesOf(rt, token); len(resumes) != 1 {
+		t.Fatalf("resumed %+v, want one resume", resumes)
+	}
+	wantStoppedBeforeResumed(t, rt, registered)
+}
+
+// refusalWait is how long the stale registration's test holds the stop of the process that
+// registered for the refusal to reach it: a refusal that goes out first lets the stop go at once,
+// and one written only once the decision ended never comes while the stop is held.
+const refusalWait = 10 * time.Second
+
+// wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
+// Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
+func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
+	t.Helper()
+	stopped, resumed := -1, -1
+	for i, call := range rt.Calls() {
+		switch {
+		case stopped < 0 && call.Method == "Suspend" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
+			stopped = i
+		case resumed < 0 && call.Method == "Resume" && call.Spec.Claim == stale.Claim:
+			resumed = i
+		}
+	}
+	if stopped < 0 || resumed < 0 || stopped > resumed {
+		t.Fatalf("the runtime saw %v, want %s's process %s suspended before its claim's first resume", rt.Methods(), stale.Claim, stale.Incarnation)
 	}
 }
 
@@ -597,7 +759,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 		AgentID: "ses_controller", PluginContract: 1,
 	}, false)
 
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion)
+	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
 	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
 		t.Fatalf("the controller's stale register = %d %s, want 409 naming %q", status, body, wantSentence)
 	}
@@ -634,7 +796,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.PluginContract = 24
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits.LaunchFailures = 2
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.
@@ -738,7 +900,7 @@ func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("prepare: %v", err)
 		}
-		want := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion}
+		want := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
 		if p.plugins == nil || *p.plugins != *want || p.pluginsSource != "legion.yaml" || !p.pluginRelaunchable {
 			t.Fatalf("plugins = %+v, source %q, relaunchable %t; want %+v, \"legion.yaml\", true", p.plugins, p.pluginsSource, p.pluginRelaunchable, want)
 		}
@@ -775,8 +937,8 @@ func TestResolvedPlugins(t *testing.T) {
 	}{
 		{"tmux (no kubernetes block)", nil, nil, ""},
 		{"kubernetes, no plugins", &config.Kubernetes{}, nil, ""},
-		{"kubernetes, the file's pair", &config.Kubernetes{Plugins: k9}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion}, "legion.yaml"},
-		{"kubernetes, the binary's pair", &config.Kubernetes{Plugins: k9, PluginsFromBinary: true}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion}, "binary"},
+		{"kubernetes, the file's pair", &config.Kubernetes{Plugins: k9}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml"},
+		{"kubernetes, the binary's pair", &config.Kubernetes{Plugins: k9, PluginsFromBinary: true}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "binary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Config{Runtime: config.Runtime{Kubernetes: tc.kubernetes}}
@@ -789,14 +951,31 @@ func TestResolvedPlugins(t *testing.T) {
 }
 
 // logPlugins is the boot's one line: Info naming the pair and its source with a pair, Warn naming
-// the gap without one.
+// the gap without one. A source in URL form is logged as the state shows it (api.PluginSourceOf,
+// read from the rule, never written out here): a made-up user name, password and signature in a
+// private tarball URL's userinfo and query are not.
 func TestLogPlugins(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
-	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion}, "legion.yaml")
+	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
 	if got := buf.String(); !strings.Contains(got, `"msg":"daemon: stale-plugin relaunches install"`) || !strings.Contains(got, `"piLegion":"9.7.0"`) ||
 		!strings.Contains(got, `"piEnvoy":"9.6.1"`) || !strings.Contains(got, `"source":"legion.yaml"`) {
 		t.Fatalf("logPlugins with a pair wrote %q", got)
+	}
+	buf.Reset()
+	const credential = "madeUpPluginUser0123:madeUpPluginPassword0123"
+	privateURL := "https://" + credential + "@cache.example/pi-legion.tgz?X-Amz-Signature=madeUpSignature0123"
+	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: privateURL, PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
+	got := buf.String()
+	if want := `"piLegion":"` + api.PluginSourceOf(privateURL) + `"`; !strings.Contains(got, want) {
+		t.Fatalf("logPlugins with a private tarball URL wrote %q, want %s, its piLegion as the state shows it", got, want)
+	}
+	for _, secret := range []string{credential, "madeUpSignature0123"} {
+		for i := 0; i+10 <= len(secret); i++ {
+			if strings.Contains(got, secret[i:i+10]) {
+				t.Fatalf("logPlugins with a private tarball URL wrote %q, which holds %q of its credential", got, secret[i:i+10])
+			}
+		}
 	}
 	buf.Reset()
 	logPlugins(jsonLogger(&buf), nil, "")

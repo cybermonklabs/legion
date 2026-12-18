@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // boundSpec is a spec of two callouts and a paragraph. A browser edit gives the first callout and
@@ -49,9 +47,9 @@ func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []strin
 		if first.Type != "callout" || outer.Type != "callout" || first.Children[0].Type != "paragraph" || outer.Children[0].Type != "paragraph" {
 			t.Fatalf("the live tree is %#v, want boundSpec's two callouts", tree.Children)
 		}
-		first.Attrs[pmdoc.BlockIDAttr] = long[0]
-		first.Children[0].Attrs[pmdoc.BlockIDAttr] = long[1]
-		outer.Children[0].Attrs[pmdoc.BlockIDAttr] = long[2]
+		first.Attrs.BlockID = pmdoc.Some(long[0])
+		first.Children[0].Attrs.BlockID = pmdoc.Some(long[1])
+		outer.Children[0].Attrs.BlockID = pmdoc.Some(long[2])
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
@@ -113,6 +111,7 @@ func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *
 // id in its markdown, its other blocks are indexed, the long-id blocks are no nodes, and a mention
 // written in one starts at the innermost node holding it.
 func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
 	long := giveLongBlockIDs(t, service, spec)
@@ -134,6 +133,7 @@ func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 // without the bound - is indexed by the reconciliation like any other: its other blocks become
 // nodes, the long-id blocks none, and it is owed nothing more, so the next tick has nothing to do.
 func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
 	settle(t, database, spec)
@@ -157,9 +157,9 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 // reaches the row, and a second document of the issue holding a copy of the block shows that ask
 // and opens none. No settlement fails on an index key past its limit (SQLSTATE 54000).
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	service, original := newTestService(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, original := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	long := randomHexID(t, 3200)
@@ -167,7 +167,7 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		if ask := tree.Children[1]; ask.Type != "ask" {
 			t.Fatalf("the live tree is %#v, want the ship ask second", tree.Children)
 		}
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = long
+		tree.Children[1].Attrs.BlockID = pmdoc.Some(long)
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)

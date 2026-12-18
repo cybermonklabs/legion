@@ -64,7 +64,7 @@ func quietTimesServed(t *testing.T, body []byte) map[string][2]json.RawMessage {
 // A plugin below quietTimeContract is served no issue carrying `treeMovedAt` or `quietHours`:
 // one built before sjawhar/legion#2788 reads the state with a strict schema and would refuse the
 // whole body for a key it does not name, and one built after strips the keys, so the strip is
-// what keeps them from a caller that did not ask for them. The route authenticates nobody, so it
+// what keeps them from a caller that did not ask for them. A credential shapes no answer, so it
 // knows that plugin by the pod the request came from: a caller whose pod's claims record a
 // contract below this one is served neither key on any issue, and a caller whose pod records
 // this contract is served both on every issue of the live tree — the root and the child past its
@@ -106,9 +106,9 @@ func TestQuietTimeContractIsTheContractThatAddedTheFields(t *testing.T) {
 		t.Fatalf("quietTimeContract = %d, want %d, the contract whose entry in version.go added each issue's measure of its tree's quiet time",
 			quietTimeContract, addedQuietTime)
 	}
-	if quietTimeContract > DaemonAPIVersion {
+	if quietTimeContract > DaemonAPIVersion() {
 		t.Fatalf("quietTimeContract = %d, above DaemonAPIVersion %d: no caller could be served the fields",
-			quietTimeContract, DaemonAPIVersion)
+			quietTimeContract, DaemonAPIVersion())
 	}
 }
 

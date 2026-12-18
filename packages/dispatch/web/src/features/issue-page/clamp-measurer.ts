@@ -1,5 +1,7 @@
 import { flushSync } from "react-dom";
 
+import { moveTheScroll } from "../doc/readers-place";
+
 /** The prototype's `CUT_LINES`: how many lines of an agent's words or an answered question a row
  *  draws before it cuts them. */
 const CUT_LINES = 6;
@@ -12,7 +14,7 @@ const CUT_SLACK = 12;
 
 /** How far past the viewport, above it and below it, a row is near enough to be measured: one
  *  screen each way. */
-const NEAR_BAND = "100% 0px";
+export const NEAR_BAND = "100% 0px";
 
 /** How long one frame's slice of a batch reads for at most. One batch that read every near row
  *  of a large issue at once held the main thread for 414 ms; a batch of more rows goes on in the
@@ -334,7 +336,7 @@ class ClampMeasurer {
       flushSync(() => this.#write(read));
       if (anchor.element.isConnected) {
         const moved = anchor.element.getBoundingClientRect().top - anchor.top;
-        if (moved !== 0) window.scrollBy({ behavior: "instant", top: moved });
+        if (moved !== 0) moveTheScroll(anchor.element, moved);
       }
     }
     if (this.#due.size > 0) this.#frame = window.requestAnimationFrame(this.#measure);
@@ -482,7 +484,7 @@ function measureClamp(element: HTMLElement, top: number): Clamp | undefined {
 }
 
 /** The blocks of the words `element` holds: the paragraphs, lists and pictures of a text drawn
- *  from its reading, and the one paragraph of a text drawn as stored. */
+ *  from its reading, and otherwise the first element the words hold. */
 function blocksOf(element: HTMLElement): Element[] {
   const drawn = element.querySelector(".dispatch-markdown");
   if (drawn !== null && drawn.children.length > 0) return [...drawn.children];

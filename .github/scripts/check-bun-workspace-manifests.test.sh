@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-bun-workspace-manifests.sh`: a frozen Bun install must have every root workspace
-# manifest in its own Docker stage, and the check must say what it inspected.
-#
-# Run from anywhere: .github/scripts/check-bun-workspace-manifests.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -102,7 +97,7 @@ DOCKERFILE
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the Dockerfile and the line of the COPY it could not read" \
-  "$(contains "$out" 'docker/worker.Dockerfile:5: malformed JSON-array COPY')"
+  "$(contains "$out" "docker/worker.Dockerfile:5: malformed JSON-array COPY")"
 
 echo "case: a COPY whose shell form cannot be split fails loudly"
 root=$(fixture unparseable-shell-copy)
@@ -117,7 +112,7 @@ DOCKERFILE
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the Dockerfile and the line of the COPY it could not read" \
-  "$(contains "$out" 'docker/worker.Dockerfile:5: unparseable COPY')"
+  "$(contains "$out" "docker/worker.Dockerfile:5: unparseable COPY")"
 
 echo "case: a tree where the check covers no frozen install at all is a failure"
 root=$(fixture zero-covered)

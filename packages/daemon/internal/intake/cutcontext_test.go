@@ -143,11 +143,15 @@ func (s *ignoredContextStep) firstReturn() (deadline time.Time, hadDeadline bool
 // limit, which is just as true of a cut that lands at the deadline, and so would prove nothing
 // about which of the two ended the handling.
 func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	spec.HandlerLimit = cutHandlerLimit
+	// The fake Dispatch the row's fact is read back from.
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 
 	step := &ignoredContextStep{sleep: ignoredSleep, logs: logs}
 	stop := startConsume(t, js, spec, pool, step)
@@ -155,8 +159,8 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	// One fact, published once the consumers are open, since a durable created where the pool
 	// keeps no position for it starts at the next message (openConsumer): every line the row
 	// reads is this fact's, and the one redelivery it sees is the cut's.
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-350.issue.updated", envelopeJSON(t, "cut-350", "dispatch",
-		`{"id":1,"issue_key":"CAPTURE-350","seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-350.issue.updated", feed.published(t,
+		`{"id":350,"issue_key":"CAPTURE-350","seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":"CAPTURE-350","status":"backlog","title":"a fact whose step ignores its context","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`))
 
 	testwait.Eventually(t, "the fact whose step ignored its context was cut and delivered again", func() bool {

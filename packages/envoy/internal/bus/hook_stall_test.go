@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The acceptance clause this holds: a hook failure the recovery repairs by itself logs no ERROR.
@@ -20,9 +22,21 @@ import (
 // itself. So the failed run reports at WARN, the whole restart logs no ERROR at all, and
 // HookStall, which /healthz reads, is back to no stall and no error once the retry has covered
 // the reconnect.
+//
+// The reconnect is the test's alone: the client waits an hour between its rounds of reconnect
+// attempts (WithReconnectWait), so nats.go never redials on its own, and the test waits for the
+// client to read the server's stop, starts the server again, and then ends that wait with
+// ForceReconnect, which on a connection that is reconnecting dials at once. That forced dial, made
+// once the server is back, is the only one: nats.go counts as a reconnect each dial the stopped
+// server's relay accepts and closes, so a redial of its own during the outage would add to the
+// count of one restart this test reads, and one that restored the connection before the call would
+// have ForceReconnect start a second reconnect. No verdict depends on the hour: it only stops the
+// client's own redial.
 func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	clientLogs := captureBusLogs()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -39,18 +53,17 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 		return nil
 	})
 
-	logs := captureBusLogs(t)
+	logs := clientLogs.fromHere()
 	srv.Stop(t)
+	waitFor(t, "the client to read the server's stop as a lost connection", client.Conn.IsReconnecting)
 	srv.Start(t)
-	for run := 1; run <= 2; run++ {
-		select {
-		case <-hooked:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the reconnect hooks ran %d time(s); want the failed run and the retry", run-1)
-		}
+	if err := client.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("end the reconnect's back-off: %v", err)
 	}
+	testwait.Receive(t, "the reconnect hooks' failed run", hooked)
+	testwait.Receive(t, "the reconnect hooks' retry", hooked)
 	// The retry clears the stall as it records the events it covered, just after the hook returned.
-	waitFor(t, 15*time.Second, "the retry that covered the reconnect", func() bool {
+	waitFor(t, "the retry that covered the reconnect", func() bool {
 		stall, hookErr := client.HookStall()
 		return stall == 0 && hookErr == nil
 	})
@@ -73,9 +86,11 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 // (bus.WithReconnectErrClock, so the test moves bus.RepairGrace rather than waiting it out), and
 // the error of the last run that failed, so the answer names what is broken and for how long.
 func TestHookStallReportsTheStallAndTheLastHookError(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	clock := &reconnectErrClock{now: time.Now()}
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReconnectErrClock(clock.Now))
+	// The failing hook's lines are no part of what this test reads.
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithLogger(slog.New(slog.DiscardHandler)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -83,11 +98,10 @@ func TestHookStallReportsTheStallAndTheLastHookError(t *testing.T) {
 	errRewatch := errors.New("rewatch interest cache: nats: no responders available for request")
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error { return errRewatch })
 
-	captureBusLogs(t)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	waitFor(t, 30*time.Second, "the failed run of the hooks to be recorded", func() bool {
+	waitFor(t, "the failed run of the hooks to be recorded", func() bool {
 		_, hookErr := client.HookStall()
 		return hookErr != nil
 	})

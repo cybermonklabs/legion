@@ -1,18 +1,18 @@
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
 import {
-  backdrop40,
   card,
   dangerText,
   inputClasses,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
@@ -27,10 +27,9 @@ export interface NameVersionDialogProps {
 
 /**
  * The "Name version" toolbar action's confirmation dialog — an in-app dialog rather than
- * `window.prompt`, matching the app's own focus-trap/Escape/backdrop dialog
- * convention (see ReferencePicker for the same shape). Unmounts entirely while closed so
- * `useDialog`'s `open` effect (focus trap, Escape, scroll lock) only ever runs while a caller
- * actually wants it showing.
+ * `window.prompt`, matching the app's own focus-trap/Escape/backdrop dialog convention
+ * (`useDialog`). Unmounts entirely while closed so `useDialog`'s `open` effect (focus trap,
+ * Escape, scroll lock) only ever runs while a caller actually wants it showing.
  */
 export function NameVersionDialog({
   error,
@@ -57,7 +56,7 @@ export function NameVersionDialog({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) {
+    if (event.key !== "Enter" || inputMethodKey(event)) {
       return;
     }
     event.preventDefault();

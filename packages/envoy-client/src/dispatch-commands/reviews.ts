@@ -10,6 +10,7 @@ import {
   stringArg,
 } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /**
  * `dispatch review`: approve one version of an issue's document, or request changes on it, in the
@@ -18,6 +19,8 @@ import { refusalWithCode } from "./failures";
  * `dispatch request-approval` resolve theirs, the issue's spec by default. The version is sent in
  * the path of the versioned review route (`DispatchClient.reviewArtifact`), so a Dispatch build
  * without that route records nothing and the command says so.
+ * The body carries the calling session's existing actor; Dispatch still takes the person and
+ * the scopes from the credential, never from that body.
  *
  * What it prints of the review is what Dispatch answered: the state, the version and the actor.
  * A review that answered an open approval request records the same verdict on every document the
@@ -32,6 +35,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
   let review: ArtifactReview;
   try {
     review = await client.reviewArtifact(artifact.id, numberArg(args, "version"), {
+      actor: context.actor,
       state: stringArg(args, "verdict") as "approved" | "changes_requested",
       ...defined("reason", optionalString(args, "reason")),
     });
@@ -47,18 +51,21 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
       : [
           `It also answered the open approval request (ask ${review.ask_id}), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of ${artifact.name} alone, so no other document's review is shown here; ${commandLine("dispatch_doc_read", { issue })} --artifact <document> prints the approval each of them now reads.`,
         ];
-  return {
-    text: [
-      `Recorded the review of ${artifact.name} (document id ${artifact.id}): ${review.state} at version ${review.version}, by ${actorText(review.actor)}.`,
-      ...(review.reason === null ? [] : [`Reason: ${JSON.stringify(review.reason)}`]),
-      ...answered,
-    ].join("\n"),
-    details: {
-      issue,
-      artifact: artifact.id,
-      version: review.version,
-      state: review.state,
-      ...(review.ask_id === null ? {} : { ask: review.ask_id }),
+  return withWriteRecipients(
+    {
+      text: [
+        `Recorded the review of ${artifact.name} (document id ${artifact.id}): ${review.state} at version ${review.version}, by ${actorText(review.actor)}.`,
+        ...(review.reason === null ? [] : [`Reason: ${JSON.stringify(review.reason)}`]),
+        ...answered,
+      ].join("\n"),
+      details: {
+        issue,
+        artifact: artifact.id,
+        version: review.version,
+        state: review.state,
+        ...(review.ask_id === null ? {} : { ask: review.ask_id }),
+      },
     },
-  };
+    review
+  );
 }

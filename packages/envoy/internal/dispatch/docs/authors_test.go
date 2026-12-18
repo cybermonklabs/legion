@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An edit a browser makes after a settlement has read the document it versions is not in that
@@ -24,6 +26,7 @@ import (
 // settlement, so the settlement goes on to version what it read. The version the edit's own
 // settlement writes holds the edit and credits its author (LEGION-503).
 func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -69,6 +72,7 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 // pending authors the version then lists: the version credits its author although the credit
 // followed the bound, and no later version credits them again.
 func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -119,6 +123,7 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 // the same key before it arms that edit's settlement, and the settlement's commit releases only
 // the entry it took, not that newer one (LEGION-503).
 func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -165,6 +170,7 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 // credits the edit's author, the edit's own settlement finds the document already versioned and
 // writes none, and no later version credits the author again.
 func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -211,6 +217,7 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 // settlement's author take and its copy, with the observer held at hook, then lets it go and
 // settles again (LEGION-503).
 func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -312,6 +319,7 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 // room's only editor and left, and Bob, alone after her, types in that window (Qual's probe B,
 // Deep's probe E, Acceptance's present-before-the-take test).
 func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -348,7 +356,7 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 // through the room's own (possibly stale) contentMarkdown bookkeeping.
 func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
 	if err != nil {
 		t.Fatalf("read live tree: %v", err)
 	}
@@ -361,14 +369,14 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 
 // holdObserver runs write on a goroutine of its own and returns once its mutation has reached the
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
-// so write is in the live document but not yet reflected in the room's rendered replica or its
-// ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// so write is in the live document but not yet delivered to the room's ask-block bookkeeping.
+// release lets the held observer go on and returns once write has finished.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
 	proceed := make(chan struct{})
 	let := sync.OnceFunc(func() { close(proceed) })
-	t.Cleanup(let)
+	testcleanup.Add(t, let)
 	var holding atomic.Bool
 	holding.Store(true)
 	*hook = func(name string) {
@@ -379,27 +387,18 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	}
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the held write never reached its observer hook")
-	}
+	testwait.Receive(t, "the held write to reach its observer hook", held)
 	return func() {
 		t.Helper()
 		let()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("held write: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the held write never finished applying")
+		if err := testwait.Receive(t, "the held write to finish applying", done); err != nil {
+			t.Fatalf("held write: %v", err)
 		}
 	}
 }
 
 // A service write (ReplaceText, distinct from ApplyOps below) is held at its own update observer -
-// its publish is in the room, but the room's rendered replica has not caught up to it yet. A
+// its publish is in the room, but the room's update observer has not delivered it yet. A
 // browser's edit then lands and is observed immediately: that observer's catch-up absorbs the
 // still-unobserved service write's change too, which a render keyed on whichever observer's own
 // origin happens to run first would misattribute to the browser (round 5's regression). Each
@@ -407,6 +406,7 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 // (registerAskAuthors), the browser's from the room's one connected peer - because attribution no
 // longer depends on which update's observer renders the merged catch-up (LEGION-503).
 func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *testing.T) {
+	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
@@ -447,6 +447,7 @@ func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *te
 // liveWriteOrigin (the API-shaped case LEGION-503 reports): an agent's own ask was attributed to a
 // concurrently editing browser user, and the agent never followed its own question.
 func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *testing.T) {
+	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
@@ -500,7 +501,7 @@ func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Nod
 		t.Fatalf("parse appended block: %v", err)
 	}
 	pmdoc.EnsureBlockIDs(parsed)
-	parsed.Children[len(parsed.Children)-1].Attrs[pmdoc.BlockIDAttr] = id
+	parsed.Children[len(parsed.Children)-1].Attrs.BlockID = pmdoc.Some(id)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, parsed.Children...)
 		return tree
@@ -531,6 +532,7 @@ func askAuthorByQuestion(t *testing.T, service *Service, artifactID, question st
 // the backfill's own stamp applies, instead of crediting the renamed block to the edit's own actor
 // (LEGION-503).
 func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing.T) {
+	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
@@ -560,6 +562,7 @@ func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing
 // goes to its own actor, not to whichever update's observer happens to render the commit's publish
 // first (LEGION-503).
 func TestAConditionalEditIntroducesAnAskCreditedToItsAuthor(t *testing.T) {
+	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -596,6 +599,7 @@ func TestAConditionalEditIntroducesAnAskCreditedToItsAuthor(t *testing.T) {
 // first-registration-wins rule must not let a discarded write's registration outrank a later,
 // legitimate commit of the same author-chosen literal id (LEGION-503).
 func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service, artifactID := newTestService(t)
@@ -642,6 +646,7 @@ func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testin
 // Forgetting it anyway would make the room's next observer treat the still-live original as newly
 // introduced (LEGION-503).
 func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
+	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -689,6 +694,7 @@ func holdPeerEdit(t *testing.T, service *Service, artifactID string, hook *func(
 // and the room's pendingAskAuthors must hold nothing afterward for any id the refused edit's own
 // stamp renamed (LEGION-503).
 func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
+	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
@@ -720,6 +726,7 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 // before its own commit, takes nothing out of them: its transaction rolls back, so alice is still
 // owed, and it marked no in-flight credit consumed. The next settlement lists her.
 func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -771,6 +778,7 @@ func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t
 // once the source's block leaves its document. That ask names the session, not the copy's latest
 // editor, and the source's ask and document never credit it (LEGION-651).
 func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t *testing.T) {
+	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service, original := newTestService(t)

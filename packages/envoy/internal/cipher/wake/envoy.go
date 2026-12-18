@@ -70,7 +70,7 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
-		slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", err)
+		slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
 		return
 	}
 	bearer, err := e.Account.Read()

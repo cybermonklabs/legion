@@ -13,21 +13,21 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 	words := redact.NewRemoteText(redacttest.Words)
 	type errorTwin = struct {
 		Type    string        `json:"type"`
-		Path    []pathSegment `json:"path"`
 		Message string        `json:"message"`
+		Path    []pathSegment `json:"path"`
 	}
 	type answerTwin = struct {
-		Data   struct{}    `json:"data"`
-		Errors []errorTwin `json:"errors"`
+		Data   map[string]*rollupField `json:"data"`
+		Errors []errorTwin             `json:"errors"`
 	}
-	entry := graphQLError{Type: words, Message: words}
+	entry := rollupError{Type: words, Message: words}
 	twin := errorTwin{Type: redacttest.Words, Message: redacttest.Words}
 	for _, h := range []redacttest.Holder{
-		{Name: "cireconcile.graphQLError", Kind: "fields", Boxed: entry, Same: twin, Exported: twin},
+		{Name: "cireconcile.rollupError", Kind: "fields", Boxed: entry, Same: twin, Exported: twin},
 		{
-			Name:     "cireconcile.graphQLAnswer",
+			Name:     "cireconcile.rollupAnswer",
 			Kind:     "fields",
-			Boxed:    graphQLAnswer{Errors: []graphQLError{entry}},
+			Boxed:    rollupAnswer{Errors: []rollupError{entry}},
 			Same:     answerTwin{Errors: []errorTwin{twin}},
 			Exported: answerTwin{Errors: []errorTwin{twin}},
 		},

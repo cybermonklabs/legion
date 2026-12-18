@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The NATS auth service's grant for the measurement job (`measure` in `BROKER_NATS_SERVICES`,
+  `natsgrant.Measure`) now allows `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, the read of
+  the session consumers' selection records. The deployment's static `envoy-measure` user already
+  holds that read, so the job keeps it when it signs in through the auth service.
+time: 2026-11-29T15:10:23Z
+custom:
+    Issue: INFRA-6638

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // uploadBase is the token an upload replacing a document names: the one the document carries
@@ -354,10 +352,10 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // naming the live token is checked and taken and is not counted, and a first upload replaces
 // nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	if sample := unguardedReplacementSample(t, registry); sample != "" {
@@ -488,26 +486,7 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// A file holds no document tree and so no token, so a token on one guards nothing: it is refused
-// rather than taken and dropped, since the caller believes its write was conditional.
-func TestFileUploadNamingABaseIsRefused(t *testing.T) {
-	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
-	issue := createArtifactIssue(t, handler)
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
-	base := `{"document":"sha256:` + strings.Repeat("a", 64) + `"}`
-
-	refused := multipartRequest(t, handler, path, map[string]string{"name": "diagram.png", "precondition": base},
-		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice")
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("a file upload naming a base = %d (want 400), body=%s", refused.Code, refused.Body.String())
-	}
-	if code := decodeBody[uploadPreconditionConflict](t, refused).Code; code != "INVALID_PRECONDITION" {
-		t.Fatalf("the refusal's code = %q, want INVALID_PRECONDITION: %s", code, refused.Body.String())
-	}
-}
-
-// A file is not a document: it is replaced naming no token.
+// A file replaced naming no token is taken unchecked, as a document replaced naming none is.
 func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -795,7 +774,7 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	f := newUploadRaceFixture(t)
 	base := uploadBase(t, f.handler, f.document.ID)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 
 	f.persistence.holdNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)

@@ -4,16 +4,17 @@ import { type ReactNode, useMemo } from "react";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkText,
-  newDividerLine,
   secondaryButtonBorder,
+  secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -58,7 +59,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   // Each row's author is an `AgentName`, which reads the agent registry itself; the text form
   // here names the author in the row's `title` from what that read has cached.
-  const agentText = useAgentText();
+  const agentText = useAgentText(events);
   // The day the reader is in, recomputed every render so a midnight rollover moves the `Today`
   // label; the model itself is rebuilt only when one of its inputs changes, since building it
   // copies, sorts, describes and re-walks the whole history.
@@ -144,6 +145,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
                   description={item.description}
                   event={item.event}
                   issueKey={issueKey}
+                  oneLine
                 />
               </span>
               <PinButton
@@ -160,9 +162,8 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
           <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-            disabled={log.isFetchingNextPage}
-            onClick={() => void log.fetchNextPage()}
+            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
             type="button"
           >
             {log.isFetchingNextPage ? "Loading…" : "Load older"}

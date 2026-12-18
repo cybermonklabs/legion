@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -16,10 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// defaultEditNoticeQuiet is how long a document stays quiet after a person's last settled version
-// before its edit notice goes, when Deps.EditNoticeQuiet names none.
 const defaultEditNoticeQuiet = 30 * time.Second
 
 // openEditNotice opens a document's quiet window at a person's settled version, or moves on the
@@ -41,17 +39,6 @@ const openEditNotice = `
 		last_editor = excluded.last_editor,
 		due_at = excluded.due_at`
 
-// holdEditNotice records a person's version whose latest edit has no known person sender in the
-// document's window, without naming anyone: a new row starts at the version before this one with
-// no last editor and no due time, which the sweep never sends; an open window keeps its last
-// editor, gains this version and its people, and when it names someone it moves its due time as
-// any later person's version does; a held row stays held. The next version that names a person
-// (openEditNotice) keeps the row's from_version, so its notice covers this version too. A held
-// row is the one row the sweep never claims. A document whose issue closes while it is held keeps
-// it until a settlement writes a version while the issue is closed, which deletes it
-// (dropEditNotice), and one that never gets another named version keeps it until the
-// document is deleted, which takes it (on delete cascade). It is one row per document and nothing
-// reads it but the next version.
 const holdEditNotice = `
 	insert into document_edit_notices (artifact_id, from_version, to_version, editors, last_editor, due_at)
 	values ($1, $2 - 1, $2, $3, null, null)
@@ -111,7 +98,7 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 		if latest != nil {
 			latestKind = latest.Kind
 		}
-		slog.Info("dispatch: a version names no latest editor among the people it lists, so its edit notice names nobody new",
+		s.log().Info("dispatch: a version names no latest editor among the people it lists, so its edit notice names nobody new",
 			"artifact", artifactID, "version", version, "editors", len(editors), "latest_kind", latestKind)
 		return writeExec(ctx, tx, "hold edit notice", holdEditNotice, artifactID, version, editorsJSON, s.editNoticeQuiet)
 	}
@@ -135,16 +122,18 @@ const (
 	editNoticeDiffBytes = 4096
 )
 
-// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep's start to the
-// next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a sweep waits, plus up to
-// a tenth again, when another process holds the lease. A test runs the loop faster.
+// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep attempt's
+// start to the next, including lease acquisition (duty.WokenLoop.MinGap), and also how long
+// an attempt waits, plus up to a tenth again, when another process holds the lease
+// (duty.WokenLoop.Retry). A test runs the loop faster.
 type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
+// editNoticeSweepSchedule limits sweep frequency under load. Its five-second minimum
+// gap between sweep attempts is not a delivery deadline: each sweep takes at most twenty
+// due notices (editNoticeBatch), so backlog, failures or sweep duration can delay a
+// notice by more than five seconds after its quiet window ends.
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
@@ -196,24 +185,31 @@ const nextEditNoticeDue = `
 // pglisten.Hub wake on EditNoticesChannel, which a trigger on document_edit_notices notifies each
 // time a writer gives a notice a due time, and which the hub also signals after each successful
 // LISTEN - and at the earliest due time of any notice, which each sweep reads after it sends
-// (nextEditNoticeDue). Sweeps start at least five seconds apart, so a notice goes within five
-// seconds of its due time, and a notice still due after a sweep - past a full batch, or one whose
-// send failed - is swept again five seconds later. With no notice due or pending it holds no
-// timer and makes no statement. A nil wake leaves the loop with its start and its due times.
+// (nextEditNoticeDue). The five-second minimum gap between sweep attempts, including
+// lease acquisition, limits work under load. It is not a delivery deadline.
+// Each sweep takes at most twenty due notices
+// (editNoticeBatch), so backlog, failures or sweep duration can delay a notice by more
+// than five seconds past its due time. Due notices left after a sweep request another
+// sweep, which waits for the minimum start gap, any running sweep to end and the lease.
+// With no notice due or pending it holds no timer and makes no statement. A nil wake
+// leaves the loop with its start and its due times.
 //
-// The window is a row, not a timer, so a notice still pending when a process stops is sent by
-// the next sweep of any process: each process's boot sweep reads the earliest due time.
+// The window is a row, not a timer, so a notice still pending when a process stops
+// remains available to later sweeps on any process; each process's boot sweep reads
+// the earliest due time.
 func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  editNoticeLease,
 		Leases: leases,
+		Logger: s.logger,
 		Wake:   wake,
 		MinGap: schedule.minGap,
+		Retry:  schedule.minGap,
 		Pass:   s.editNoticePass,
 	})
 }
@@ -225,13 +221,13 @@ func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <
 func (s *Service) editNoticePass(ctx context.Context) time.Time {
 	sent, err := s.sendDueEditNotices(ctx)
 	if sent > 0 {
-		slog.Info("dispatch: sent edit notices", "notices", sent)
+		s.log().Info("dispatch: sent edit notices", "notices", sent)
 	}
 	switch {
 	case ctx.Err() != nil:
 		return time.Time{}
 	case err != nil:
-		slog.Error("dispatch: send edit notices", "error", err)
+		s.log().Error("dispatch: send edit notices", "error", err)
 		return time.Now()
 	}
 	var wait *int64
@@ -239,7 +235,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
-		slog.Error("dispatch: read the next edit notice's due time", "error", err)
+		s.log().Error("dispatch: read the next edit notice's due time", "error", err)
 		return time.Now()
 	}
 	if wait == nil {
@@ -252,7 +248,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 // reports how many it sent. A notice it cannot send is logged and left due for the next sweep, so
 // one document never holds back the others; err is the read of the due ids alone.
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
@@ -271,7 +267,7 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 		}
 		ok, err := s.sendEditNotice(ctx, id)
 		if err != nil {
-			slog.Error("dispatch: send an edit notice", "artifact", id, "error", err)
+			s.log().Error("dispatch: send an edit notice", "artifact", id, "error", err)
 			continue
 		}
 		if ok {
@@ -281,11 +277,8 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	return sent, nil
 }
 
-// errEditNoticeUnclaimed is a claim of a due notice that did not delete the notice the sweep read
-// (sendEditNotice): nothing is sent for it, and the sweep reports no failure.
 var errEditNoticeUnclaimed = errors.New("the due edit notice is no longer the one read")
 
-// ignoreUnclaimed is err, nil when it is errEditNoticeUnclaimed.
 func ignoreUnclaimed(err error) error {
 	if errors.Is(err, errEditNoticeUnclaimed) {
 		return nil
@@ -349,8 +342,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		}
 		return nil
 	}
-	// drop claims the notice and sends nothing: a closed issue's, or a change only the server's
-	// own attributes made.
 	drop := func() (bool, error) {
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
@@ -409,12 +400,11 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 
 // serverStateOnly reports whether two stored versions differ only in the attributes the server
 // keeps on its typed blocks: an ask's state, who answered it and when, the options selected and
-// the answer's words. Both are compared with those attributes at their defaults
-// (pmdoc.StripServerOwnedAttrs), so a version a person's answer or resolve wrote is no edit of
-// theirs. pmdoc.EqualOutsideServerState is not enough here: it counts the selection and the
-// answer as caller text, which they are for the growth check, so an answer would still send a
-// notice. Block ids are left out too (pmdoc.Node.Equal): a stored version carries only a typed
-// block's id, and each parse mints the others afresh. A list's and a list item's spread is left
+// the answer's words, which a version written while another build serves keeps in step with the
+// ask. Both are compared without those attributes (pmdoc.StripServerOwnedAttrs), so a version a
+// person's answer or resolve wrote is no edit of theirs. Block ids are left out too
+// (pmdoc.Node.Equal): a stored version carries only a typed block's id, and each parse mints the
+// others afresh. A list's and a list item's spread is left
 // out as well, but only of a list whose item holds a typed block (stripListSpread): that is the
 // shape whose reading changed, a document stored before the reader learned to read a blank line
 // inside a typed block in a list item as that item's reading back spread where the live tree is
@@ -443,9 +433,9 @@ func stripListSpread(node *pmdoc.Node) {
 	switch node.Type {
 	case "bullet_list", "ordered_list":
 		if listItemHoldsTypedBlock(node) {
-			delete(node.Attrs, "spread")
+			node.ClearListSpread()
 			for _, item := range node.Children {
-				delete(item.Attrs, "spread")
+				item.ClearListSpread()
 			}
 		}
 	}

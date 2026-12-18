@@ -18,6 +18,9 @@ import (
 	"golang.org/x/oauth2/google/externalaccount"
 
 	"github.com/sjawhar/envoy/oauth2call"
+	"github.com/sjawhar/envoy/tlstimeout"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 )
@@ -59,16 +62,21 @@ const (
 // answers; IdentityProvider is the cluster's identity provider,
 // `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
 // which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout and idleTimeout are a test's, which only this package's tests set: the zero value of
-// each is MetadataAddress, which a pod always listens on, the token the daemon mounts
+// readTimeout, idleTimeout and tlsTimeouts are a test's, which only this package's tests set: the
+// zero value of each is MetadataAddress, which a pod always listens on, the token the daemon mounts
 // (WorkloadIdentityDirName under the roles directory in an issue pod's container and under
 // FixedRoot in the controller's pod: Config.servedMetadata), Google's security token service,
-// metadataReadTimeout and metadataIdleTimeout. A test listens on a port of its own
-// (`127.0.0.1:0`), so no test holds the pod's, and names bounds short enough to wait out.
+// metadataReadTimeout, metadataIdleTimeout, and the exchange's record of a TLS handshake timeout
+// as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
+// test holds the pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider string
 	address, tokenFile, tokenURL   string
 	readTimeout, idleTimeout       time.Duration
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
+	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
+	// launcher's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 // listenAddress is where the endpoint listens.
@@ -149,8 +157,9 @@ var accountScopes = []string{cloudPlatformScope, "https://www.googleapis.com/aut
 // and the roles then start told nothing (metadataEnv), rather than the pod failing its container
 // and every role it serves. Once it listens it names the address the listener bound in the
 // launcher's own environment, so the launcher's own Google clients (the session database's proxy,
-// which signs in as the pod) read the endpoint too.
-func serveMetadata(ctx context.Context, cfg Config, logf func(format string, args ...any)) (<-chan struct{}, string) {
+// which signs in as the pod) read the endpoint too. start starts the curl of the exchange's record
+// of a TLS handshake timeout (newMetadataServer).
+func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, logf func(format string, args ...any)) (<-chan struct{}, string) {
 	metadata := cfg.servedMetadata()
 	listener, err := net.Listen("tcp", metadata.listenAddress())
 	if err != nil {
@@ -162,7 +171,7 @@ func serveMetadata(ctx context.Context, cfg Config, logf func(format string, arg
 		// A listener's address: Setenv refuses only a name or value holding '=' or NUL.
 		_ = os.Setenv(name, address)
 	}
-	server := metadata.httpServer(newMetadataServer(ctx, metadata, logf))
+	server := metadata.httpServer(newMetadataServer(ctx, metadata, start, logf))
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -248,11 +257,24 @@ func metadataJSON(v any) []byte {
 	return encoded
 }
 
-func newMetadataServer(ctx context.Context, cfg MetadataConfig, logf func(format string, args ...any)) *metadataServer {
+// newMetadataServer is the endpoint's handler for cfg. Its exchange at Google's security token
+// service sends over http.DefaultTransport with a record of each `net/http: TLS handshake timeout`
+// it meets (tlstimeout.Transport), which the launcher writes to its standard error
+// (tlstimeout.Recorder.Record): the host, the phases of a fresh Go handshake and a curl handshake
+// to it, this process's CPU and the cgroup's, at most once a minute. start starts that curl: the
+// launcher's pidGuard's, since this process is its container's PID 1, which reaps every exited
+// child it does not hold.
+func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	accounts := []string{"default/", cfg.WorkloadPool + "/"}
 	slices.Sort(accounts)
+	record := cfg.tlsTimeouts
+	record.Client, record.Start = "legion", start
+	if record.Stderr == nil {
+		record.Stderr = os.Stderr
+	}
+	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &record)}
 	return &metadataServer{
-		ctx:       context.WithValue(ctx, oauth2.HTTPClient, oauth2call.RefusalClient(&http.Client{Timeout: exchangeTimeout})),
+		ctx:       context.WithValue(ctx, oauth2.HTTPClient, oauth2call.RefusalClient(exchange)),
 		pool:      cfg.WorkloadPool,
 		audience:  "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
 		tokenFile: cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),

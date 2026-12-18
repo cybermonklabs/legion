@@ -265,31 +265,18 @@ func runPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, wh
 }
 
 // requireUnblockedBy holds the write on backend pid to committing while holder holds rows,
-// without ever queueing behind it. A write that does queue fails with the statement it waits at
-// and why it may not.
+// without ever queueing behind it. It waits through storetest.WaitForQueuedBehind until the write
+// answers or queues behind the holder: a write that queues fails at once, with the statement it
+// waits at and why it may not, and a write that does neither fails at the shared wait's give-up,
+// which names the locks its backend waited for at the last read.
 func requireUnblockedBy(t *testing.T, ctx context.Context, database *store.Store, holder pgx.Tx, pid uint32, done chan error, what, why string) {
 	t.Helper()
-	deadline := time.Now().Add(unblockedWait)
-	for {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s: %v%s", what, err, deadlockNote(err))
-			}
-			return
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			t.Fatalf("inspect the locks %s waits on: %v", what, err)
-		}
-		if queued {
-			t.Fatalf("%s queued behind the holder, waiting on %q: %s", what, runningStatement(t, ctx, database, pid), why)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not finish within %s", what, unblockedWait)
-		}
-		time.Sleep(2 * time.Millisecond)
+	answer, answered := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	if !answered {
+		t.Fatalf("%s queued behind the holder, waiting on %q: %s", what, runningStatement(t, ctx, database, pid), why)
+	}
+	if answer != nil {
+		t.Fatalf("%s: %v%s", what, answer, deadlockNote(answer))
 	}
 }
 

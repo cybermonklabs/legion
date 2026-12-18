@@ -1,5 +1,8 @@
 package store
 
+// The deployer's own copy of the migration advisory key, in the shell script beside the Go
+// constant: the test reads both scripts out of packages/envoy/deploy/scripts.
+
 import (
 	"os"
 	"path/filepath"
@@ -40,6 +43,7 @@ var deployerKeyScripts = []string{
 // A script whose shape changed so far that no key can be read fails here too. A test that found
 // nothing and passed would report that the keys agree when it had not looked at one.
 func TestTheDeployerTakesTheMigrationKeyThisPackageDefines(t *testing.T) {
+	t.Parallel()
 	for _, script := range deployerKeyScripts {
 		text, err := os.ReadFile(script)
 		if err != nil {

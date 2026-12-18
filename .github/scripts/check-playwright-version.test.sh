@@ -9,7 +9,7 @@
 # root, and imports the module from the .github/scripts under it.
 #
 # Run from anywhere: .github/scripts/check-playwright-version.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_playwright_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -77,8 +77,6 @@ YAML
   echo "$root"
 }
 
-# run_check <root>: runs the script under test, setting `out` to its combined output and
-# `status` to its exit code. Not a subshell, so both survive the call.
 run_check() {
   local root=$1
   set +e
@@ -96,7 +94,7 @@ check "names both versions and says they agree" \
 check "names the row it read the image's version from" \
   "$(contains "$out" "the copy of mcr.microsoft.com/playwright:v$FIXTURE_VERSION-noble")"
 check "and the base FROM it read, not the stage above it" \
-  "$(contains "$out" '.github/docker/browser.Dockerfile:3')"
+  "$(contains "$out" ".github/docker/browser.Dockerfile:3")"
 
 echo "case: the repository's own tree"
 set +e
@@ -113,7 +111,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names what the lockfile resolves" "$(contains "$out" "bun.lock resolves playwright@$OTHER_VERSION")"
 check "and what the image carries" "$(contains "$out" "the browser image carries Playwright $FIXTURE_VERSION")"
-check "reported at the lockfile's own entry" "$(contains "$out" '^::error file=bun.lock,line=5::bun.lock:5:')"
+check "reported at the lockfile's own entry" "$(contains "$out" "^::error file=bun.lock,line=5::bun.lock:5:")"
 check "and names the row the image's version came from" \
   "$(contains "$out" ".github/ci-images.yaml:6 says the base FROM at .github/docker/browser.Dockerfile:3")"
 
@@ -154,8 +152,6 @@ check "and what to write instead" "$(contains "$out" 'write ghcr.io/cybermonklab
 
 echo "case: a bun.lock resolving no playwright"
 root=$(fixture lock-without-playwright)
-# The client's own entry, not @playwright/test's and not playwright-core's: those two resolve
-# alongside it, and neither is the package this gate reads the release out of.
 sed -i '/^    "playwright": \["playwright@/d' "$root/bun.lock"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -185,7 +181,7 @@ check "names the row's kind" \
 check "and says why no release can be read from it" \
   "$(contains "$out" 'an image this repository builds is a copy of no published Playwright')"
 check "reported at the row's built: key" \
-  "$(contains "$out" '^::error file=.github/ci-images.yaml,line=6::.github/ci-images.yaml:6:')"
+  "$(contains "$out" "^::error file=.github/ci-images.yaml,line=6::.github/ci-images.yaml:6:")"
 
 echo "case: a row whose upstream tag carries no Playwright release"
 root=$(fixture tag-without-release)
@@ -197,6 +193,6 @@ check "names the tag it could not read a release out of" \
 check "and says how Playwright publishes its image" \
   "$(contains "$out" 'Playwright publishes its image as v<X.Y.Z>-<variant>')"
 check "reported at the row's upstream: key" \
-  "$(contains "$out" '^::error file=.github/ci-images.yaml,line=6::.github/ci-images.yaml:6:')"
+  "$(contains "$out" "^::error file=.github/ci-images.yaml,line=6::.github/ci-images.yaml:6:")"
 
 summary "check-playwright-version.sh"

@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -67,8 +69,9 @@ func (r *commitRig) probeIDs(t *testing.T) []int {
 }
 
 func TestATransactionOpenedInsideAnOpenOneJoinsIt(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var hooks joinedHooks
 	var outer, inner string
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -76,13 +79,13 @@ func TestATransactionOpenedInsideAnOpenOneJoinsIt(t *testing.T) {
 		if outer, err = insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		return Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			if inner, err = insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return nil
 		})
 	})
@@ -101,20 +104,21 @@ func TestATransactionOpenedInsideAnOpenOneJoinsIt(t *testing.T) {
 }
 
 func TestAJoinedTransactionRollsBackWithItsOuter(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var hooks joinedHooks
 	outerFails := errors.New("the outer body fails after the inner one")
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return nil
 		}); err != nil {
 			t.Errorf("the inner Transact = %v, want nil: it joins the outer transaction", err)
@@ -134,8 +138,9 @@ func TestAJoinedTransactionRollsBackWithItsOuter(t *testing.T) {
 }
 
 func TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	other := NewPool(rig.observer)
 	ran := false
 	var inner error
@@ -146,10 +151,10 @@ func TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused(t *testing.T) {
 		})
 		return inner
 	})
-	if !errors.Is(inner, errTransactionOnAnotherPool) {
-		t.Fatalf("the inner Transact on another pool = %v, want %v", inner, errTransactionOnAnotherPool)
+	if !errors.Is(inner, pg.ErrTransactionOnAnotherPool) {
+		t.Fatalf("the inner Transact on another pool = %v, want %v", inner, pg.ErrTransactionOnAnotherPool)
 	}
-	if !errors.Is(err, errTransactionOnAnotherPool) {
+	if !errors.Is(err, pg.ErrTransactionOnAnotherPool) {
 		t.Fatalf("Transact = %v, want the inner refusal", err)
 	}
 	if ran {
@@ -158,8 +163,9 @@ func TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused(t *testing.T) {
 }
 
 func TestATransactionOnAClosedScopeIsItsOwn(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var kept context.Context
 	var outer, later string
 	if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -189,20 +195,21 @@ func TestATransactionOnAClosedScopeIsItsOwn(t *testing.T) {
 // join runs under a savepoint that rolls back, and the hooks it registered are cut, so an outer
 // body that swallows the error commits neither the inner write's row nor its hook.
 func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var hooks joinedHooks
 	innerFails := errors.New("the inner body fails after its write")
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			return innerFails
 		}); !errors.Is(err, innerFails) {
 			t.Errorf("the joined Transact = %v, want its body's error", err)
@@ -210,7 +217,7 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -230,22 +237,23 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 // the joined write's row nor its hook. On the joined context alone, pgconn sends no rollback once
 // that context has ended, and the whole transaction then fails (errSavepointNotEnded).
 func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorItsHooks(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var hooks joinedHooks
 	innerFails := errors.New("the inner body fails once its context has ended")
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		joined, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if err := Transact(joined, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			cancel()
 			return innerFails
 		}); !errors.Is(err, innerFails) {
@@ -254,7 +262,7 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorIts
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -274,21 +282,22 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorIts
 // transaction's. On the joined context alone, pgconn sends no release once that context has ended,
 // and the join answers an error for a write whose row and hook commit.
 func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var hooks joinedHooks
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("A"))
+		pg.OnCommit(ctx, hooks.hook("A"))
 		joined, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if err := Transact(joined, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := insertProbe(ctx, tx, 2); err != nil {
 				return err
 			}
-			OnCommit(ctx, hooks.hook("B"))
+			pg.OnCommit(ctx, hooks.hook("B"))
 			cancel()
 			return nil
 		}); err != nil {
@@ -297,7 +306,7 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *tes
 		if _, err := insertProbe(ctx, tx, 3); err != nil {
 			return err
 		}
-		OnCommit(ctx, hooks.hook("C"))
+		pg.OnCommit(ctx, hooks.hook("C"))
 		return nil
 	})
 	if err != nil {
@@ -370,6 +379,7 @@ func (s *heldSavepoint) Commit(ctx context.Context) error {
 // a commit there would keep the joined write's row, without its hook after a rollback and with it
 // after a release, for a join that answered an error.
 func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *testing.T) {
+	t.Parallel()
 	innerFails := errors.New("the inner body fails once its context has ended")
 	for _, row := range []struct {
 		name    string
@@ -382,20 +392,20 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 		t.Run(row.name, func(t *testing.T) {
 			rig := newCommitRig(t)
 			pool := &heldSavepoints{pool: rig.pool, t: t, release: row.release}
-			ctx := WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			var hooks joinedHooks
 			err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := insertProbe(ctx, tx, 1); err != nil {
 					return err
 				}
-				OnCommit(ctx, hooks.hook("A"))
+				pg.OnCommit(ctx, hooks.hook("A"))
 				joined, cancel := context.WithCancel(ctx)
 				defer cancel()
 				err := Transact(joined, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := insertProbe(ctx, tx, 2); err != nil {
 						return err
 					}
-					OnCommit(ctx, hooks.hook("B"))
+					pg.OnCommit(ctx, hooks.hook("B"))
 					cancel()
 					return row.inner
 				})
@@ -405,11 +415,11 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 				if _, err := insertProbe(ctx, tx, 3); err != nil {
 					return err
 				}
-				OnCommit(ctx, hooks.hook("C"))
+				pg.OnCommit(ctx, hooks.hook("C"))
 				return nil
 			})
-			if !errors.Is(err, errSavepointNotEnded) {
-				t.Errorf("Transact = %v, want %v although the outer body returned nil", err, errSavepointNotEnded)
+			if !errors.Is(err, pg.ErrSavepointNotEnded) {
+				t.Errorf("Transact = %v, want %v although the outer body returned nil", err, pg.ErrSavepointNotEnded)
 			}
 			if ids := rig.probeIDs(t); len(ids) != 0 {
 				t.Errorf("committed rows = %v, want none: the joined write's savepoint never ended, so its transaction must not commit", ids)
@@ -425,6 +435,7 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 // its body runs: a repeatable-read read joined into a read-committed transaction would lose the
 // snapshot it asked for, and a read-only one would lose PostgreSQL's refusal of its writes.
 func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
 	for _, row := range []struct {
 		name         string
@@ -436,21 +447,21 @@ func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ran := false
-			err := TransactWith(WithTransactionTracking(context.Background()), rig.pool, row.outer, func(ctx context.Context, tx pgx.Tx) error {
+			err := TransactWith(poolguard.WithTransactionTracking(context.Background()), rig.pool, row.outer, func(ctx context.Context, tx pgx.Tx) error {
 				return TransactWith(ctx, rig.pool, row.inner, func(context.Context, pgx.Tx) error {
 					ran = true
 					return nil
 				})
 			})
-			if !errors.Is(err, errJoinOfOtherOptions) {
-				t.Fatalf("Transact = %v, want %v", err, errJoinOfOtherOptions)
+			if !errors.Is(err, pg.ErrJoinOfOtherOptions) {
+				t.Fatalf("Transact = %v, want %v", err, pg.ErrJoinOfOtherOptions)
 			}
 			if ran {
 				t.Fatal("the inner body ran, want it refused before it runs")
 			}
 		})
 	}
-	if err := TransactWith(WithTransactionTracking(context.Background()), rig.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactWith(poolguard.WithTransactionTracking(context.Background()), rig.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return TransactWith(ctx, rig.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(context.Context, pgx.Tx) error { return nil })
 	}); err != nil {
 		t.Fatalf("a join with the outer's own options = %v, want nil", err)
@@ -461,12 +472,13 @@ func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
 // commit scope: a transaction it opens is its own, and it registers no hook on the body's list,
 // which only the body's goroutine appends to.
 func TestAWorkerStartedInsideABodyJoinsNothing(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
 	var scoped bool
 	var worker context.Context
-	if err := Transact(WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		worker = ForConcurrentWorker(ctx)
-		scoped = CommitScoped(worker)
+	if err := Transact(poolguard.WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		worker = pg.ForConcurrentWorker(ctx)
+		scoped = pg.CommitScoped(worker)
 		return nil
 	}); err != nil {
 		t.Fatalf("Transact: %v", err)
@@ -480,29 +492,101 @@ func TestAWorkerStartedInsideABodyJoinsNothing(t *testing.T) {
 }
 
 func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := insertProbe(ctx, tx, 1); err != nil {
 			return err
 		}
 		return Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			OnCommit(ctx, func() { rig.hooks.Add(1) })
+			pg.OnCommit(ctx, func() { rig.hooks.Add(1) })
 			return nil
 		})
 	})
 	testdb.Met(t, fired)
-	if !errors.Is(err, ErrCommitOutcomeUnknown) {
-		t.Fatalf("Transact = %v, want %v", err, ErrCommitOutcomeUnknown)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("Transact = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 	}
 	rig.wantHooks(t, 0)
 	rig.fault.Refuse(false)
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the joined hook to run once the store says the outer committed", func() bool {
 		return rig.hooks.Load() == 1
 	})
-	time.Sleep(2 * outcomeRetryFirst)
+	time.Sleep(2 * time.Second)
 	rig.wantHooks(t, 1)
+}
+
+// A joined write's uncertainty hooks (OnCommitOutcomeUnknown) follow its savepoint as its commit
+// hooks do: a join that succeeds keeps them on the open transaction, which runs them once its own
+// commit's outcome is unknown, and a join that fails is rolled back with them cut, so an outer body
+// that swallows its error leaves no uncertainty of that write in the transaction.
+func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	var unsure, committed joinedHooks
+	hook := func(ctx context.Context, name string) {
+		pg.OnCommitOutcomeUnknown(ctx, unsure.hook(name))
+		pg.OnCommit(ctx, committed.hook(name))
+	}
+	innerFails := errors.New("the inner body fails after its hooks")
+
+	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
+	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := insertProbe(ctx, tx, 1); err != nil {
+			return err
+		}
+		hook(ctx, "A")
+		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := insertProbe(ctx, tx, 2); err != nil {
+				return err
+			}
+			hook(ctx, "B")
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := insertProbe(ctx, tx, 3); err != nil {
+				return err
+			}
+			hook(ctx, "C")
+			return innerFails
+		}); !errors.Is(err, innerFails) {
+			t.Errorf("the failing joined Transact = %v, want its body's error", err)
+		}
+		if _, err := insertProbe(ctx, tx, 4); err != nil {
+			return err
+		}
+		hook(ctx, "D")
+		return nil
+	})
+	testdb.Met(t, fired)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("Transact = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
+	}
+	if got := unsure.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("the uncertainty hooks ran %v, want [A B D]: the failed joined write's hook is cut", got)
+	}
+	if got := committed.order(); len(got) != 0 {
+		t.Fatalf("the commit hooks ran %v before the store said the transaction committed, want none", got)
+	}
+
+	rig.fault.Refuse(false)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the commit hooks to run once the store says the transaction committed", func() bool {
+		return len(committed.order()) == 3
+	})
+	if got := committed.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("the commit hooks ran %v, want [A B D]", got)
+	}
+	if got := unsure.order(); !slices.Equal(got, []string{"A", "B", "D"}) {
+		t.Fatalf("once the store answered, the uncertainty hooks had run %v, want still [A B D]", got)
+	}
+	if ids := rig.probeIDs(t); !slices.Equal(ids, []int{1, 2, 4}) {
+		t.Fatalf("committed rows = %v, want [1 2 4]: the failed joined write rolls back alone", ids)
+	}
 }
 
 // idReads is a pool whose transactions count the reads of their own id.
@@ -532,8 +616,9 @@ func (t *idReadsTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 }
 
 func TestAReadOnlyTransactionReadsNoID(t *testing.T) {
+	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	counted := &idReads{pool: rig.pool}
 	read := func(ctx context.Context, tx pgx.Tx) error {
 		var one int
@@ -556,6 +641,7 @@ func TestAReadOnlyTransactionReadsNoID(t *testing.T) {
 // The database's half of the guard that refuses every statement outside the boundary: a read
 // runs read-only, and PostgreSQL refuses each write there, however its SQL is spelled.
 func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, testdb.Database(t, "legion_store_commit_test"))
 	if err != nil {
@@ -578,7 +664,7 @@ func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
 		t.Run(statement, func(t *testing.T) {
 			ran := false
 			err := TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				OnCommit(ctx, func() { ran = true })
+				pg.OnCommit(ctx, func() { ran = true })
 				_, err := tx.Exec(ctx, statement)
 				return err
 			})
@@ -609,6 +695,7 @@ func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
 }
 
 func TestARollbackAfterTheCallersCancelKeepsItsConnection(t *testing.T) {
+	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "legion_store_commit_test")
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -659,67 +746,4 @@ func TestARollbackAfterTheCallersCancelKeepsItsConnection(t *testing.T) {
 	if got := pool.Stat().NewConnsCount(); got != before {
 		t.Fatalf("the pool opened %d connections after the next Transact, want %d", got, before)
 	}
-}
-
-func TestAnOutcomeReadWhoseCommitReplyIsWithheldEndsAtItsBound(t *testing.T) {
-	t.Run("the read", func(t *testing.T) {
-		rig := newCommitRig(t)
-		ctx := context.Background()
-		tx, err := rig.observer.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		xid, err := insertProbe(ctx, tx, 1)
-		if err != nil {
-			t.Fatalf("insert: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit: %v", err)
-		}
-		fired := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		reading, cancel := context.WithTimeout(ForConcurrentWorker(WithTransactionTracking(context.Background())), outcomeReadBound)
-		defer cancel()
-		start := time.Now()
-		got, err := readOutcome(reading, rig.pool, xid)
-		elapsed := time.Since(start)
-		testdb.Met(t, fired)
-		if got != outcomeCommitted || err != nil {
-			t.Fatalf("readOutcome = %v, %v; want committed: the status was read before the COMMIT", got, err)
-		}
-		t.Logf("the read returned after %s", elapsed)
-		// A COMMIT given the grace a caller's commit has ends at outcomeReadBound plus
-		// commitReplyBound; half that grace over the read's own bound leaves a loaded runner room
-		// and still tells the two apart.
-		if bound := outcomeReadBound + commitReplyBound/2; elapsed > bound {
-			t.Fatalf("readOutcome returned after %s, want at most %s: its COMMIT has no grace", elapsed, bound)
-		}
-	})
-	t.Run("the settlement", func(t *testing.T) {
-		rig := newCommitRig(t)
-		log := captureCommitLog(t)
-		parent := WithTransactionTracking(context.Background())
-		child, cancel := context.WithCancel(parent)
-		defer cancel()
-		fired := rig.fault.HoldReply(commitMatch, time.Hour)
-		done := rig.transact(child, rig.write)
-		testdb.Met(t, fired)
-		rig.waitVisible(t)
-		held := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		cancelled := time.Now()
-		cancel()
-		got := returned(t, done)
-		testdb.Met(t, held)
-		if got.err != nil {
-			t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
-		}
-		rig.wantHooks(t, 1)
-		if n := logged(log, lostReplyCommitted); n != 1 {
-			t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
-		}
-		elapsed := got.at.Sub(cancelled)
-		t.Logf("Transact returned %s after the cancel", elapsed)
-		if elapsed > CommitSettleBound+500*time.Millisecond {
-			t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
-		}
-	})
 }

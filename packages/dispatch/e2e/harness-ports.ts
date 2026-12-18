@@ -22,6 +22,13 @@
  * broker takes the issuer's URL as its token issuer and its sign-in provider. `FAKE_EMBEDDER_PORT`
  * is the fake embedder's (`e2e/fake-embedder.ts`), started only by a run whose server embeds
  * there (`e2e/harness-embedder.ts`), so it takes part in the collision check only then.
+ * `FAKE_MODEL_PORT` is the stand-in model's (`e2e/fake-model.ts`), which every model group of the
+ * server calls (DISPATCH_TEST_MODEL_URL). `DISPATCH_E2E_GITHUB_LISTENER_PORT` is the real GitHub
+ * webhook listener's, started only by a `DISPATCH_E2E_GITHUB_EVENTS=1` run
+ * (`e2e/harness-github-events.ts`), on a port the OS chooses: `e2e/run-github-listener.sh` refuses
+ * it set, and it takes part in the collision check only in such a run. `DISPATCH_E2E_PG_RELAY_PORT`
+ * is the Postgres notification relay's (`e2e/pg-notify-relay.ts`), which such a run puts between
+ * both Dispatch processes and Postgres, on a port the OS chooses, under the same rule.
  *
  * A set value that is not a port in canonical decimal is refused naming its variable, because
  * every later consumer turns it into something that names nothing: `net.connect` raises
@@ -56,6 +63,7 @@
  */
 
 import { usesFakeEmbedder } from "./harness-embedder";
+import { githubEventsRun } from "./harness-github-events";
 import { harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn } from "./harness-signin";
@@ -66,7 +74,7 @@ import { harnessSignIn } from "./harness-signin";
  *  every worker process that environment. */
 export const stacksVariable = "DISPATCH_E2E_STACKS";
 
-/** The last manifest parsed, and the text it was parsed from. `harnessPorts()` resolves eleven
+/** The last manifest parsed, and the text it was parsed from. `harnessPorts()` resolves twelve
  *  variables through the manifest and a row calls it whenever it addresses a listener, so a run
  *  would otherwise parse the same JSON tens of thousands of times. The text is the key, so an
  *  environment that changes - a test that hands in another manifest, a process that clears a
@@ -142,6 +150,9 @@ export const harnessVariables = {
   fakeEmbedder: "FAKE_EMBEDDER_PORT",
   fakeEnvoy: "FAKE_ENVOY_PORT",
   fakeGithub: "FAKE_GITHUB_PORT",
+  githubListener: "DISPATCH_E2E_GITHUB_LISTENER_PORT",
+  pgRelay: "DISPATCH_E2E_PG_RELAY_PORT",
+  fakeModel: "FAKE_MODEL_PORT",
   plainHttp: "PLAIN_HTTP_PORT",
   realBroker: "REAL_BROKER_PORT",
   signinIssuer: "DISPATCH_E2E_SIGNIN_ISSUER_PORT",
@@ -185,14 +196,24 @@ export function withoutHarnessPort(
   return rest;
 }
 
-function harnessPort(env: NodeJS.ProcessEnv, variable: string): HarnessPort {
+/** `variable` as this process's stack carries it (`stackValue`), as a port: 0 where it is unset or
+ *  empty, and a refusal naming the variable where it is set to anything but a port in canonical
+ *  decimal. The refusal ends on `whenUnset`, the sentence that says what leaving the variable unset
+ *  does: by default that the OS chooses the port, which is true of every listener's variable.
+ *  `harnessPorts` resolves each listener's port through it, and a reader of a variable of its own
+ *  that is no listener's (`controlPort` in `e2e/process-control.ts`) calls it for the same answer,
+ *  with a `whenUnset` of its own where no OS chooses that port. */
+export function harnessPort(
+  env: NodeJS.ProcessEnv,
+  variable: string,
+  whenUnset = "Leave it unset to have the OS choose one."
+): HarnessPort {
   const given = stackValue(env, variable) ?? "";
   if (given === "") return { port: 0, variable };
   const port = Number(given);
   if (!/^[1-9][0-9]{0,4}$/.test(given) || port > 65535) {
     throw new Error(
-      `${variable} must be a port number, not ${JSON.stringify(given)}. Leave it unset to have ` +
-        "the OS choose one."
+      `${variable} must be a port number, not ${JSON.stringify(given)}. ${whenUnset}`
     );
   }
   return { port, variable };
@@ -218,6 +239,9 @@ export function harnessPorts(
     fakeEmbedder: harnessPort(env, harnessVariables.fakeEmbedder),
     fakeEnvoy: harnessPort(env, harnessVariables.fakeEnvoy),
     fakeGithub: harnessPort(env, harnessVariables.fakeGithub),
+    fakeModel: harnessPort(env, harnessVariables.fakeModel),
+    githubListener: harnessPort(env, harnessVariables.githubListener),
+    pgRelay: harnessPort(env, harnessVariables.pgRelay),
     plainHttp: harnessPort(env, harnessVariables.plainHttp),
     realBroker: harnessPort(env, harnessVariables.realBroker),
     signinIssuer: harnessPort(env, harnessVariables.signinIssuer),
@@ -228,7 +252,8 @@ export function harnessPorts(
       (harnessProcessCount === 2 || (entry !== ports.dispatchA && entry !== ports.dispatchB)) &&
       (harnessSignIn === "oidc" || entry !== ports.signinIssuer) &&
       (usesRealBroker || (entry !== ports.devIssuer && entry !== ports.realBroker)) &&
-      (usesFakeEmbedder || entry !== ports.fakeEmbedder)
+      (usesFakeEmbedder || entry !== ports.fakeEmbedder) &&
+      (githubEventsRun || (entry !== ports.githubListener && entry !== ports.pgRelay))
   );
   const collisions = [...new Set(given.map((entry) => entry.port))]
     .map((port) => ({
@@ -263,6 +288,10 @@ export function harnessPorts(
 const stackConflictReasons: Record<string, string> = {
   DATABASE_URL:
     "each stack runs its own Postgres, whose URL the harness hands its servers and its psql",
+  DISPATCH_E2E_NATS_URLS:
+    "each stack of a bus run runs its own JetStream server (e2e/harness-bus.ts), whose stream " +
+    "and buckets that stack's Dispatch server and fake listener read, so one bus would hand " +
+    "every stack's listener the other stacks' frames",
   DISPATCH_E2E_PROCESSES:
     "two-process mode is two servers on one stack's database, which one stack runs",
   DISPATCH_E2E_REUSE_SERVERS:

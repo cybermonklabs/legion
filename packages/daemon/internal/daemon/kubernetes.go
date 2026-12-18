@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,8 +61,8 @@ var workerImageTools = sandbox.Tools{
 // imageProbeRetry is how often the daemon tries its worker image again after an attempt that said
 // nothing definitive: the daemon's backoff, bounded like `legion probe-image`'s at six attempts.
 // Its transient outcomes (a pod that never finished, a kubelet failure, a probe that exited
-// bootprobe.NoVerdictExit because a TLS run or a check had no verdict) can repeat for a reason no
-// wait changes, such as a memory limit too small for Oh My Pi or a client that never answers, so
+// bootprobe.NoVerdictExit because a check had no verdict) can repeat for a reason no wait
+// changes, such as a memory limit too small for Oh My Pi or a command that never answers, so
 // an unbounded retry would hold a deterministic refusal as a boot that never ends. A probe pod
 // the pool has no room for is no such outcome: it is waited on at the policy's longest interval,
 // outside the six (bootprobe.Run, Outcome.Waiting), since a full pool is the pool's state and not
@@ -74,18 +78,20 @@ type sandboxReads struct {
 
 // readSandbox is Agent Sandbox's share of readBoot (C1's translation, C3): the cluster's client from
 // runtime.kubernetes' kubeconfig, and the Options every value of the configuration becomes, with
+// credential, the launch's Dispatch credential readBoot read (sandbox.DispatchCredential), and
 // paneNatsUser, the public key of the pane NATS nkey seed's user ("" with none), which the image
-// probe holds the providers Secret's seed to. None of the host's own agent machinery is read: no Oh
-// My Pi invocation or plugin gate (the image probe proves the image's), no Dispatch token file (a
-// pod reads its bearer from its claim's Secret), no secretsd provider keys (a pod mounts its keys
-// from the providers Secret), and no host gh, git, or jj (a pod runs the image's).
-func readSandbox(cfg config.Config, project, dispatchToken, paneNatsUser string, lookup func(string) (string, bool), log *slog.Logger) (sandboxReads, error) {
+// probe holds the providers Secret's seed to. None of the host's own agent machinery is read: no
+// Oh My Pi invocation or plugin gate (the image probe proves the image's), no Dispatch token file
+// (a launch carries its Dispatch token in its start command's Files), no secretsd provider keys
+// (a pod mounts its keys from the providers Secret), and no host gh, git, or jj (a pod runs the
+// image's).
+func readSandbox(cfg config.Config, project string, credential sandbox.DispatchCredential, paneNatsUser string, lookup func(string) (string, bool), log *slog.Logger) (sandboxReads, error) {
 	k := *cfg.Runtime.Kubernetes
 	rc, err := kubeClient(k)
 	if err != nil {
 		return sandboxReads{}, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, dispatchToken, lookup, log)
+	opts, err := sandboxOptions(cfg, k, project, credential, lookup, log)
 	if err != nil {
 		return sandboxReads{}, err
 	}
@@ -118,7 +124,7 @@ func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 	if k.PluginsFromBinary {
 		source = PluginsFromBinary
 	}
-	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, Contract: api.DaemonAPIVersion}, source
+	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, Contract: api.DaemonAPIVersion()}, source
 }
 
 // probeBudgetMargin is how far the image probe's attempt budget must clear
@@ -170,13 +176,15 @@ func logProbeBudget(log *slog.Logger, cfg config.Config) {
 
 // logPlugins is the boot's one line on what this Kubernetes daemon will install for a
 // stale-plugin relaunch: an Info line naming the pair and where it came from, or, with none, the
-// Warn naming the gap: a stale claim is recorded and reported but never relaunched or refused.
+// Warn naming the gap: a stale claim is recorded and reported but never relaunched or refused. A
+// source in URL form is logged as the state shows it (api.PluginSourceOf), without the userinfo,
+// query or fragment a private or pre-signed tarball URL carries its credential in.
 func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string) {
 	if plugins == nil {
 		log.Warn("daemon: this daemon knows no plugin versions to relaunch a stale process onto; set runtime.kubernetes.plugins or run a release build")
 		return
 	}
-	log.Info("daemon: stale-plugin relaunches install", "piLegion", plugins.PiLegion, "piEnvoy", plugins.PiEnvoy, "source", source)
+	log.Info("daemon: stale-plugin relaunches install", "piLegion", api.PluginSourceOf(plugins.PiLegion), "piEnvoy", api.PluginSourceOf(plugins.PiEnvoy), "source", source)
 }
 
 // prepareSandbox is the runtime over readSandbox's client and Options, and the part of boot its
@@ -200,16 +208,24 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// (volumeTrimReports, daemon.Run). It hangs off the plan by pointer, so the plan's own copy
 	// carries the one holder the factory closed over, as plan.repositories does.
 	p.volumeReports = &volumeTrimReports{}
-	// The holder the runtime's launches read the update round over a pod through, made here and
-	// filled once the supervision is open: openSupervision builds the runtime before the
-	// supervision exists (launchRounds, daemon.run). The runtime takes it in its Options, so the
-	// factory carries it as it carries every other option; the plan holds it by pointer, as it
-	// holds the two holders above.
+	// The holder the runtime's launches read the update round over a pod through, and tell what a
+	// launch's own replacement of an issue pod took through, made here and filled once the
+	// supervision is open: openSupervision builds the runtime before the supervision exists
+	// (launchRounds, daemon.run). The runtime takes it in its Options, so the factory carries it as
+	// it carries every other option; the plan holds it by pointer, as it holds the two holders
+	// above.
 	p.launchRounds = &launchRounds{}
+	// The holder the runtime's repository cache sweep reads the project's pause through, made
+	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
+	// the plan by pointer as the three holders above are.
+	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
-		p.memoryGuardKills, p.volumeReports)
+	opts.LaunchTakes = p.launchRounds.takes
+	opts.LaunchTook = p.launchRounds.took
+	opts.Paused = p.pauseFlag.paused
+	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, p.repositories.liveRepositories, cfg.RepositoryRenames,
+		cfg.Project, p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -262,57 +278,43 @@ func sandboxBootOf(cfg config.Config, reads sandboxReads) (sandboxBoot, error) {
 	return sandboxBoot{clusterCheck: clusterCheck, probe: probe}, nil
 }
 
-// probeReservation is the image probe pod's own reservation, fixed: `legion probe-image` starts
-// one Oh My Pi at a time, each briefly (pi.agents, the plugin's load, the session-storage
-// setting), runs no lane, holds its TLS clients and headless Chromium to the chains its own server
-// serves and to two public test sites, and exits. It reserves 500m so the probe ends at least 60 s
-// inside its 240 s command budget at the defaults where the public test sites answer or refuse at
-// once. Five runs of `legion probe-image --skip-agent-models` at 1 CPU under gVisor (2026-11-18)
-// took 51.9–76.2 s, 19.40–35.99 s of it on CPU. Predicted at 250m (CPU time × 4, plus the wall time
-// off CPU), the worst takes 184 s, 56 s inside the budget, short of the 60 s; at 500m (CPU time × 2)
-// it takes 112 s, 128 s inside. The runs are at 1 CPU because the builds namespace refuses a Job
-// under 1 CPU, so the 500m figures are predictions. Once the probe served its own TLS chains
-// (2026-11-20), its runs in the worker image of 1c7c825367 in a CPU-quota scope on a development
-// host took 121.9–147.3 s at 500m (eleven runs, 44.0–56.6 s on CPU), 93 s inside the budget at the
-// slowest, and 73.5–104.4 s at 1 CPU (sixteen runs), with a peak of 374 MiB; on that host main's
-// probe took 66.5–91.1 s at 1 CPU, slower than under gVisor. A public test site that hangs, as a
-// blackhole does, costs at most one run at each of the two, a client's, or the site's positive
-// control's where it hangs from the start, since no client asks a site that gave no verdict
-// (probeTLSClients). While the served copies of the public chains are asked, only node, CodeGraph's
-// node, wget and git ask the public sites, each with a 20 s limit, so such a run stops at 20 s, up
-// to procgroup.StopGrace and procgroup.WaitDelay more for the stop, and the two add at most 44 s,
-// which would end the slowest run above at about 191 s, 49 s inside the budget, short of the 60 s
-// but inside it, so it takes no exit 75. Once a served copy is unasked, as every one is once its
-// leaf has expired (2027-05-03 for the leaves vendored on 2026-11-20; the probe warns of a leaf 30
-// days before its end), every client asks that public site, so a site that starts to hang at bq's
-// turn costs 60 s and at Chromium's 90 s, each up to 2 s more: at Chromium's turn at both sites
-// that ends the slowest run near 331 s and at bq's near 271 s, past the budget, so the probe's
-// deadline cuts it and it exits 75. On 2026-11-21, on the same host at 500m and a one-minute load
-// of 660 to 1,079 on 288 CPUs, a run whose public sites moved to a blackhole once their positive
-// controls passed took 264.6 s and one beside it with the sites left alone 245.5 s: the blackhole
-// cost 19 s, since node, the first client asked, gave up at each after its own 10 s connect
-// timeout; at that load neither run, which had no probe budget, kept inside 240 s, so the pair
-// measures the hung site's cost, not the margin. None of these runs met a cold image: a TLS run its
-// own limit stops at a site an earlier run reached runs once more at two times that limit
-// (probeTLSClients), which adds up to two times the limit for each such run to a probe on a node
-// where the image is new, and a probe its deadline cuts exits 75, which the daemon reads as a
-// transient attempt.
-// Five fresh runs at 250m / 1Gi, before the probe held gcloud, bq, az, mise, wget, git, go,
-// kubectl, redis-cli and socat, took 57.68–77.43 s, so 1Gi held the probe, and the reservation
-// still fits a pool that cannot place a controller or issue pod. It has a 5Gi bound on node disk
-// and a 1Gi disk request. The probe runs at every boot, before anything is served, and a probe that
-// reserved a pod's share — the controller's 1 CPU and 4Gi, or an issue pod's 3 CPU and 19Gi —
-// could leave the daemon unable to boot on a pool full enough to place nothing that large (stage
-// 4b's daemon-controller-liveness restart, whose controller reservation no node can hold, met
-// exactly that).
+// probeReservation is the image probe pod's own reservation, fixed: the pod runs `legion
+// probe-image` as the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot), which starts Oh My Pi for
+// the plugin's load, then for the image's capability rows, for the reads of Oh My Pi's model
+// fallback, version and help, and for the roles' overlays, one at a time and each briefly, runs no
+// lane, and exits.
+// Its 500m CPU was set while the command also ran a TLS check of the image's clients, the longest
+// part of its run, which it no longer makes, and every timing measured for the value came from a
+// probe that ran that check: five runs at 250m / 1Gi, before that check held gcloud, bq, az, mise,
+// wget, git, go, kubectl, redis-cli and socat, took 57.68–77.43 s, so 1Gi held the probe; five
+// runs of `legion probe-image --skip-agent-models` at 1 CPU under gVisor (2026-11-18) took
+// 51.9–76.2 s, 19.40–35.99 s of it on CPU; and runs in the worker image of 1c7c825367 in a
+// CPU-quota scope on a development host took 121.9–147.3 s at 500m (eleven runs) and
+// 73.5–104.4 s at 1 CPU (sixteen runs), with a peak of 374 MiB, against the 240 s command budget
+// of the defaults. No run without the TLS check has been measured, and no boot run without the
+// pi.agents probe, the session-storage probe and the Claude lane, which the boot run no longer
+// makes, has been measured yet, so the value is kept.
+// The reservation still fits a pool that cannot place a controller or issue pod. It has a 5Gi
+// bound on node disk and a 1Gi disk request. The probe runs at every boot, before anything is
+// served, and a probe that reserved a pod's share — the controller's 1 CPU and 4Gi, or an issue
+// pod's 2 CPU and 8Gi, at the defaults — could leave the daemon unable to boot on a pool full
+// enough to place nothing that large (stage 4b's daemon-controller-liveness restart, whose
+// controller reservation no node can hold, met exactly that).
 var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "5Gi", EphemeralStorageRequest: "1Gi"}
 
 // imageProbe is the probe of the daemon's worker image: this daemon's contract, the role prompts
 // every pod is handed — this daemon's, inlined at each launch, so the probe resolves what they name
-// rather than the image's copy — and the probe's own reservation (probeReservation), translated as
-// every pod's is (requirements), its requests equal to its limits so the probe pod is Guaranteed
-// whatever an issue pod requests: a deployment's Burstable issue pods never reach the probe. The error is
-// the translation's, which only an edit to probeReservation can cause. Budget is ProbeBudget's.
+// rather than the image's copy — whether the image's Oh My Pi must take --resume-in-cwd, and the
+// probe's own reservation (probeReservation), translated as every pod's is (requirements), its
+// requests equal to its limits so the probe pod is Guaranteed whatever an issue pod requests: a
+// deployment's Burstable issue pods never reach the probe. The error is the translation's, which
+// only an edit to probeReservation can cause. Budget is ProbeBudget's.
+//
+// The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
+// roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
+// (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -320,9 +322,10 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	}
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
-		Contract: api.DaemonAPIVersion, Budget: budget, Retry: imageProbeRetry,
-		RoleReferences: references,
-		Resources:      resources,
+		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
+		RoleReferences:     references,
+		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		Resources:          resources,
 	}, nil
 }
 
@@ -365,10 +368,23 @@ func kubeClient(k config.Kubernetes) (*rest.Config, error) {
 // experiment of its own still declares the memory experiment and hands over its two arms, which
 // name no file where the project writes no `memory` block and so add nothing to a launch.
 // lookup is the daemon's environment, which can name the NATS nkey seed (launchSecrets).
-func sandboxOptions(cfg config.Config, k config.Kubernetes, project, dispatchToken string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
+// credential is the launch's Dispatch credential (readBoot): the bearer dispatch_token_file holds,
+// or under dispatch_token_broker the role's own trade (sandbox.DispatchCredential.Broker) and the
+// transition token.
+func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, credential sandbox.DispatchCredential, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
 	issueVolume, err := resource.ParseQuantity(k.IssueVolume)
 	if err != nil {
 		return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.issue_volume: %w", err)
+	}
+	// The test database's own disk, parsed once here as the issue volume is; nil while the file
+	// sets none, which keeps the cluster in the pod's emptyDir.
+	var testPostgresDisk *resource.Quantity
+	if k.TestPostgresDisk != "" {
+		size, err := resource.ParseQuantity(k.TestPostgresDisk)
+		if err != nil {
+			return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.test_postgres_disk: %w", err)
+		}
+		testPostgresDisk = &size
 	}
 	var tolerations []corev1.Toleration
 	for _, t := range k.Scheduling.Tolerations {
@@ -409,8 +425,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project, dispatchTok
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
-		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL, DispatchToken: dispatchToken,
-		NATSURLs: cfg.NatsURLs,
+		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
+		Dispatch:               credential,
+		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
+		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
+		// and a launch into a kept pod built before it waits for the pod's round.
+		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:       cfg.NatsURLs,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
@@ -423,28 +444,51 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project, dispatchTok
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
-		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:      cfg.LeakCheck,
-		BootTimeout:           cfg.WorkerBootTimeout,
-		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:           busyBackoffFirst,
-		TerminationGrace:      cfg.WorkerStopTimeout,
-		ProbeInterval:         cfg.ProbeInterval,
-		AdoptTimeout:          cfg.SlowCommandTimeout,
-		AgentSecrets:          agentSecrets,
-		RepositoryCache:       cache,
-		VolumeTrim:            volumeTrim,
-		Log:                   log,
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
+		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
+		// settings at an act share the runtime settles by whether the file sets one.
+		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:       cfg.LeakCheck,
+		PrepushRepositories:    cfg.PrepushRepositories,
+		Contracts:              sandboxContracts(),
+		BootTimeout:            cfg.WorkerBootTimeout,
+		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:            busyBackoffFirst,
+		TerminationGrace:       cfg.WorkerStopTimeout,
+		ProbeInterval:          cfg.ProbeInterval,
+		SlowCommandTimeout:     cfg.SlowCommandTimeout,
+		AgentSecrets:           agentSecrets,
+		RepositoryCache:        cache,
+		VolumeTrim:             volumeTrim,
+		Log:                    log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
+}
+
+// sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
+//   - this daemon's contract, which each pod it makes records;
+//   - the floor and first floor of internal/api's version.go;
+//   - the number of the entry from which a pod's shim adopts a task's own branch
+//     (api.DaemonAPITaskBranchAdoption);
+//   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
+//     (api.DaemonAPIWorkspaceMergedHeads);
+//   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+//     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
+//   - the capability whose role-init prepares the recorded review commits of a review role a
+//     deployment defines (api.DaemonAPIReviewRoles).
+func sandboxContracts() sandbox.Contracts {
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -460,11 +504,15 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 }
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
-// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class.
+// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
+// the runtime class and guest memory to the loader's defaults.
 func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
-		settled.MicroVM = &sandbox.MicroVM{ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, KeepVolume: m.KeepVolume}
+		settled.MicroVM = &sandbox.MicroVM{
+			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
+			KeepVolume: m.KeepVolume,
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
@@ -473,7 +521,9 @@ func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 }
 
 // repositoryCache is runtime.kubernetes.repository_cache as the runtime takes it: the volume as a
-// quantity, the intervals as durations, and the reservation as a container's requirements.
+// quantity, the intervals as durations, the reservation as a container's requirements, and the
+// bucket with the ServiceAccount the cache pods alone run as, as the file wrote them, both "" while
+// off.
 func repositoryCache(c config.RepositoryCacheConfig) (sandbox.RepositoryCache, error) {
 	volume, err := resource.ParseQuantity(c.Volume)
 	if err != nil {
@@ -485,7 +535,7 @@ func repositoryCache(c config.RepositoryCacheConfig) (sandbox.RepositoryCache, e
 	}
 	return sandbox.RepositoryCache{
 		Volume: volume, Refresh: time.Duration(c.RefreshMinutes) * time.Minute, Retain: time.Duration(c.RetainHours) * time.Hour,
-		Resources: resources,
+		Resources: resources, Bucket: c.Bucket, ServiceAccount: c.ServiceAccount,
 	}, nil
 }
 
@@ -506,23 +556,33 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // before each credential expires; no person approves any of it, a restart included. Every login
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
-// machines' Registrar too (newRegistrar), which registers each role's session for its pod; unset,
-// the Registrar is nil and no registration is ever made. The client itself is returned too,
-// read-only, so the state route can show the login's current status (source.State,
-// cipher.Client.LoginStatus). Never part of launchSecrets, so no pod is ever handed the
-// daemon's key, token or credential. Nil, nil, nil without the block.
+// machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
+// every role's, or under controller_only_exchange the controller's alone
+// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// made. The client itself is returned too, read-only, so the state route can show the login's
+// current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
+// is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
 func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, supervise.Registrar, *cipher.Client) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.AgentSecrets == nil {
 		return nil, nil, nil
 	}
-	// Every call this client makes to the broker carries a Proof header of its own, so a 3xx
-	// answered for the broker - by the broker, or by anyone who can answer for it - must not
-	// hand that proof to a host this deployment never named (redirects.Refused says why).
-	broker := redirects.Refused(&http.Client{Timeout: 30 * time.Second})
-	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: broker, TokenFile: k.AgentSecrets.TokenFile, Log: log}
+	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
 	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+}
+
+// secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
+// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
+// client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
+// by the broker, or by anyone who can answer for it - must not hand that proof to a host this
+// deployment never named (redirects.Refused says why).
+func secretsBrokerClient() *http.Client {
+	return redirects.Refused(&http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+	})
 }
 
 // brokerEnroller is cipher.Client as supervise.Enroller; an *cipher.APIError is a
@@ -600,12 +660,17 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 
 // sandboxRuntime builds the Agent Sandbox runtime, whose informers run for ctx (supervision's
 // lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
-// token source (the implement App's, minted for the repository's owner) and every tree role's gh
-// bundle (gitHubCredential, a directory for each owner the role's App is installed on, read from
-// GitHub at every bundle, and one for each owner a configured rename moved a repository away
-// from while served answers the name it moved to is served), with the
+// token source (the implement App's, minted for the repository it provisions) and every tree
+// role's gh bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which
+// roleApps, the boot's one reader of a claim's App, names: the App of each role the deployment
+// defines, or of the type of a role the plan of the claim's issue defines, read from the store; a
+// directory for each owner of a repository the claim works that the role's App is installed on,
+// read from GitHub at every bundle, the claim's repositories beside the pod's read from the
+// records of dispatchProject (claimRepositoriesOf), and one for each owner a configured rename
+// moved a repository away from while served answers the name it moved to is served), with the
 // controller's own bundle beside it
 // (appauth.ControllerCredential), which a controller's launch and its refresh both ask by owner,
+// naming the repositories live answers (repositories.liveRepositories),
 // and the directory set those directories are compared with (appauth.GitHubDirs), which the
 // runtime reads a running pod's gh projection against — a pod lacking an owner's directory
 // holds no token of that owner (sandbox's movedGhDirs) — the three over two records of what
@@ -621,9 +686,8 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // (repositories.serving, the repository state's own, so a configured rename's mint follows the
 // owner whose installation holds the repository now), with the repositories the project works as
 // the ones its repository caches follow (cached: those of its live issue records and of the
-// launches since their last read, workflowRuntime.cacheRepositories), with the store's own
-// workspace bundles as what a replacement pod's launcher is sent and what its restore drops, and
-// registers its launcher acceptor on the stream listener. A daemon with no GitHub Apps hands it no
+// launches since their last read, workflowRuntime.cacheRepositories), and registers its launcher
+// acceptor on the stream listener. A daemon with no GitHub Apps hands it no
 // tokens, and sandbox.New's own refusal names what is missing. Boot has already run the cluster
 // check (plan.clusterCheck): Agent Sandbox is installed and no Sandbox of a layout before this
 // one — per-claim pods, or issue pods on one tree volume — remains. githubAPI is GitHub's REST
@@ -636,26 +700,24 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // (volumeTrimReports): it is built with this factory, before the workflow opens, and filled once
 // it has (plan.volumeReports). One that is never filled refuses every report it is given with
 // errVolumeReportsUnbound, which the launcher session logs.
+//
+// leakCheckBuilt is nil in production. A test passes it to receive the leak-check reader the
+// factory built and put into opts.LeakCheck, so the test checks that reader and not one it built
+// itself (controllerSweepKindRuntime).
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
-	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
-	reports *volumeTrimReports) runtimeFactory {
-	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	serving func(ghrepo.Repository) ghrepo.Repository, live func() []ghrepo.Repository, renames ghrepo.Renames, dispatchProject string,
+	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
+	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
+	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
-		// The two halves of the release's saved work: an idle release puts the issue's unpushed
-		// work here (outbox's release), and the runtime hands it to the launcher of the pod that
-		// replaces the released one before any role of that pod starts. The confirmation deletes
-		// the bundle of the release the launcher's report names and no other, so a report that
-		// arrives late takes no newer release's work with it. The read is the bundle's one restore
-		// attempt: the first pod that is not the one the work came off takes it, whether the
-		// bundle is sent or that pod is refused as no newer than the save, and nothing is
-		// answered for that bundle again.
-		opts.SavedWorkspaceBundle, opts.WorkspaceBundleRestored = savedWorkspaceBundle(st, opts.Project), st.DeleteRestoredWorkspaceBundle
-		// A pod whose Sandbox owns the issue's kept volume, and was created before the save,
-		// mounts the volume the work was taken off. The runtime asks this drop first for such a
-		// pod, and the store deletes the bundle the take would answer, without its body, so the
-		// pod is sent nothing and the bundle holds the issue's pod no longer.
-		opts.HeldWorkspaceBundle = heldWorkspaceBundle(st, opts.Project)
+		// The boot's one reader of a role's App, which the credential and each walk's memo of
+		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		opts.RoleApps = roleApps
+		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
+		// with its volume, which the issue's update round reads, and no role starts there until
+		// it is recorded.
+		opts.KeptPodStart = keptPodStart(st, opts.Project)
 		// The cache trimmer's own half: every report a pod's trimmer sends — of a sweep that
 		// left the volume above its low mark, or of the trimmer switching itself off — reaches
 		// the daemon through this, and the daemon turns it into the one fact that can tell the
@@ -665,10 +727,13 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		opts.VolumeReported = reports.report
 		// The shared public leak check each pod's launcher is pushed before any role of the pod
 		// starts, read from the repository the deployment names (opts.LeakCheckSetting) with the
-		// implement App's read lease on its owner (leakCheckToken). A deployment that names none
-		// is pushed none; a daemon with no Apps reads none, and the runtime refuses the start of a
-		// role whose launcher names a tag under a named check with the cause that says so.
+		// implement App's read lease of that repository (leakCheckToken). A deployment that names
+		// none is pushed none; a daemon with no Apps reads none, and the runtime refuses the start of
+		// a role whose launcher names a tag under a named check with the cause that says so.
 		opts.LeakCheck = leakCheckSource(apps, githubAPI, opts.LeakCheckSetting)
+		if leakCheckBuilt != nil {
+			leakCheckBuilt(opts.LeakCheck)
+		}
 		// Each process an issue pod's memory guard ends, and each the controller pod's ends,
 		// reaches the daemon through the kill holder (memoryGuardKills).
 		opts.MemoryGuardKilled = kills.killed
@@ -683,10 +748,10 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, opts.Log)
-			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, claimRepositoriesOf(st, dispatchProject), opts.Log)
+			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, live, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+				return appauth.GitHubDirs(served, renames, installed, left, live, roles, repo)
 			}
 		}
 		rt, err := sandbox.New(ctx, rc, opts)
@@ -698,25 +763,16 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	}
 }
 
-// savedWorkspaceBundle is st's take of a release's saved work for a pod of project, the runtime's
-// project token (sandbox.Options.Project), in the shape the runtime calls it
-// (runtime.SavedWorkspaceBundle). A bundle is project's only where project records its issue
-// (store.Store.TakeWorkspaceBundleForRestore): on a database shared with another project's
-// daemon, a bundle of that project's issue is that daemon's, whatever pod of this daemon asks.
-func savedWorkspaceBundle(st *store.Store, project string) runtime.SavedWorkspaceBundle {
-	return func(ctx context.Context, issue, podUID string, podCreated time.Time) (runtime.WorkspaceBundle, runtime.WorkspaceBundleTake, error) {
-		return st.TakeWorkspaceBundleForRestore(ctx, project, issue, podUID, podCreated)
-	}
-}
-
-// heldWorkspaceBundle is st's drop of a release's saved work that the kept volume of a pod of
-// project already holds, in the shape the runtime calls it (runtime.HeldWorkspaceBundleDrop).
-// project is the runtime's project token (sandbox.Options.Project). The drop follows the take's
-// project rule (store.Store.DropHeldWorkspaceBundle): a bundle of an issue that project does not
-// record is another project's daemon's, and a pod of this daemon drops none of it.
-func heldWorkspaceBundle(st *store.Store, project string) runtime.HeldWorkspaceBundleDrop {
-	return func(ctx context.Context, issue, podUID string, keptSince time.Time) (runtime.WorkspaceBundle, bool, error) {
-		return st.DropHeldWorkspaceBundle(ctx, project, issue, podUID, keptSince)
+// keptPodStart is st's record of a role's start in a pod of project whose Sandbox owns the
+// issue's kept volume, in the shape the runtime calls it (runtime.KeptPodStart). project is the
+// runtime's project token (sandbox.Options.Project). A pod is project's to record only where
+// project records its issue (store.Store.StartKeptPod): on a database shared with another
+// project's daemon, a pod of that project's issue is that daemon's. Each call for an issue that
+// project records records the pod with its kept volume, which the issue's update round reads
+// (store.Store.PodHoldsEarlierWork).
+func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {
+	return func(ctx context.Context, issue, podUID string, keptSince time.Time) error {
+		return st.StartKeptPod(ctx, project, issue, podUID, keptSince)
 	}
 }
 
@@ -727,7 +783,7 @@ func heldWorkspaceBundle(st *store.Store, project string) runtime.HeldWorkspaceB
 // workflow opens, and the fact path, which exists only after it: prepareSandbox makes one and
 // hands it to the factory, and the boot fills it the moment the workflow is open
 // (plan.memoryGuardKills, daemon.run). A holder nobody filled refuses every report with
-// errMemoryGuardKillsUnbound, which the launcher session logs with the report it drops.
+// errMemoryGuardKillsUnbound, which the runtime logs for each failed attempt while it retries.
 //
 // It is filled once, in the boot's own goroutine, before the runtime is built and so before any
 // launcher can connect: there is nothing to lock, and nothing ever replaces what was filled.
@@ -737,14 +793,14 @@ type memoryGuardKills struct {
 }
 
 // errMemoryGuardKillsUnbound is what a holder the boot never filled answers every report with. Its
-// text names the line that fills it, since a log line is then the only place the drop shows: the
-// role or the controller whose process was ended is told nothing. An unbound holder can only be a
+// text names the line that fills it, since only the failed-attempt logs explain why the report
+// cannot apply: the role or controller is not told until it does. An unbound holder can only be a
 // boot bug, never a daemon that runs no workflow: prepareSandbox makes the holder only under
 // runtime: kubernetes, and configuration load refuses a runtime: kubernetes file that names no
 // dispatch_url (config's checkKubernetesKeys, "the workflow is what launches every pod"), so every
 // daemon with a holder opens the workflow whose boot fills it.
 var errMemoryGuardKillsUnbound = errors.New("the daemon's memory guard kill holder was never bound to the workflow " +
-	"(daemon.go, plan.memoryGuardKills.bind), so this report and every later one is dropped")
+	"(daemon.go, plan.memoryGuardKills.bind), so this report cannot be applied until it is bound")
 
 // bind gives the holder the daemon's guarded pool (store.Pool) and the handlers a fact applies
 // through, which is what the workflow has and the factory does not.
@@ -754,12 +810,11 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 
 // killed applies one kill of issue's pod as one intake fact (runtime.MemoryGuardKilled), crediting
 // it to token, the role whose connection carried the report, and to podUID, the pod that launcher
-// runs in, both the session's and never the report's. It runs on the launcher's own frame loop
-// under that loop's bounded context, so an apply that cannot be made is returned to the launcher
-// session, which logs it and drops the report. Every launcher's frame loop runs beside the others
-// and beside the daemon's own loops, so each report applies under a hold mark of its own
-// (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
-// it starts (store.ErrNestedAcquire).
+// runs in, both the session's and never the report's. The runtime's ordered kill-report worker
+// calls it under a bounded context and retries an error independently of the launcher connection.
+// Each launcher's worker runs beside the others and the daemon's own loops, so each attempt
+// applies under a hold mark of its own (pg.Worker): this is a fact source, and a fact source
+// marks its context where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -784,7 +839,7 @@ func (m *memoryGuardKills) controllerKilled(ctx context.Context, token claim.Tok
 }
 
 // apply applies fact, the intake fact of report, under the kill's own event id
-// (memoryGuardKillEventID) and a hold mark of its own (store.ForConcurrentWorker), which is what
+// (memoryGuardKillEventID) and a hold mark of its own (pg.Worker), which is what
 // killed and controllerKilled share. An apply that fails names the kill's pod in its error: owner
 // is whose pod podUID is, an issue's key or `the controller`.
 func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMemoryKill, fact intake.Fact, owner, podUID string) error {
@@ -793,11 +848,11 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// through. That is a boot that skipped plan.memoryGuardKills.bind, never a daemon that runs
 		// no workflow: only a runtime: kubernetes daemon has a holder, and configuration load refuses
 		// one whose file names no dispatch_url (errMemoryGuardKillsUnbound). Every report of every
-		// pod meets it, so it is returned rather than swallowed: the launcher session logs it with
-		// the report it dropped (sandbox's memoryKilled), which is what makes the drop findable.
+		// pod meets it, so it is returned rather than swallowed: the runtime logs every failed
+		// attempt with the report's identity (sandbox's memoryKilled) while it retries.
 		return errMemoryGuardKillsUnbound
 	}
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
 		return fmt.Errorf("apply the memory guard's kill of pid %d in %s's pod %s: %w", report.PID, owner, podUID, err)
 	}
 	return nil
@@ -843,8 +898,8 @@ func (v *volumeTrimReports) bind(pool *store.Pool, handlers []intake.Handler) {
 // next sweep that ends above the low mark reports the volume again, and a dropped report of a
 // trimmer that switched itself off is not sent again. Every launcher's frame loop runs beside
 // the others and beside the daemon's own loops, so each report applies under a hold mark of its
-// own (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context
-// where it starts (store.ErrNestedAcquire).
+// own (pg.Worker): this is a fact source, and a fact source marks its context
+// where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is unique per report and never per sweep: nothing in the frame numbers a report,
 // and ApplyFact applies one id exactly once — an id built from the report's own contents would
@@ -870,7 +925,7 @@ func (v *volumeTrimReports) report(ctx context.Context, issue, podUID string, re
 		Faults: report.Faults, FaultsOmitted: report.FaultsOmitted, SwitchedOff: report.SwitchedOff,
 	}}
 	eventID := fmt.Sprintf("volume-near-full:%s:%s:%s:%d:%s", issue, podUID, report.Trimmer, report.Episode, rand.Text())
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
 		return fmt.Errorf("apply the volume report of %s's pod %s: %w", issue, podUID, err)
 	}
 	return nil
@@ -905,63 +960,29 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 	return kept
 }
 
-// launchRounds is the seam between the Kubernetes runtime, which openSupervision builds before the
-// supervision exists, and the supervision's reading of the update round over a pod a launch would
-// keep (supervision.roundPodEndsAtLaunch, dispatch://INFRA-4109 R7). prepareSandbox makes one and
-// hands its ends to the runtime (sandbox.Options.RoundPodEnds), and the boot fills it the moment
-// the supervision is open (plan.launchRounds, daemon.run).
-//
-// It is filled once, in the boot's own goroutine, before any claim's machine exists and so before
-// any launch can ask: there is nothing to lock, and nothing ever replaces what was filled.
-type launchRounds struct {
-	read runtime.RoundPodEnds
-}
-
-// bind gives the holder the supervision's reading of the round.
-func (l *launchRounds) bind(read runtime.RoundPodEnds) {
-	l.read = read
-}
-
-// ends is the runtime's RoundPodEnds: the supervision's reading of the round over podUID. A holder
-// nothing filled keeps the pod, as a runtime handed no reading keeps it; only a boot that skipped
-// plan.launchRounds.bind leaves it so, and the pod's round then replaces the pod as it did before
-// the reading existed.
-func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string) (bool, error) {
-	if l.read == nil {
-		return false, nil
-	}
-	return l.read(ctx, token, podUID)
-}
-
 // implementTokens is the workflow's implement App as a sandbox's provisioning token source: every
-// pod's workspace-fetch clones with an installation token minted for the owner of the repository
-// it fetches and narrowed to reading (the read lease's set, appauth's readPermissions, each
-// permission at read: appauth.Tokens.ReadToken), nothing a clone, a fetch or a repository cache
-// could write with. Every refusal is returned as it came, with no second mint: GitHub's trouble
-// (appauth.TransientError, a 5xx or a rate-limited 422), an App with no installation on the
-// owner (appauth.ErrNotInstalled), and an installation that is not granted what the reading
-// lease asks for (appauth.ErrNarrowingRefused) alike.
-//
-// That last one once fell back to the owner's own write token, since a request naming a
-// repository the installation did not reach was refused with the same 422 as a permission it
-// was not granted, and a pod that could not clone was worth a wider token. No request names a
-// repository any longer (INFRA-2543), so the owner's write token now reaches every repository of
-// the owner's installation: a fallback would answer a refused reading lease with the widest
-// credential the daemon holds, handed to the process that provisions a pod. A refused reading
-// lease fails the mint instead.
+// pod's workspace-init clones with an installation token naming the repository it fetches alone
+// and narrowed to reading (the read lease's set, appauth's readPermissions, each permission at
+// read: appauth.Tokens.ReadToken), nothing a clone, a fetch or a repository cache could write
+// with. Every refusal is returned as it came, with no second mint: GitHub's trouble
+// (appauth.TransientError, a 5xx or a rate-limited 422), an App with no installation on the owner
+// (appauth.ErrNotInstalled), and an installation that refuses the narrowing — a permission it is
+// not granted, or a repository it does not hold (appauth.ErrNarrowingRefused) — alike. A refused
+// reading lease fails the mint: the owner's write token would answer it with a wider credential,
+// handed to the process that provisions a pod.
 //
 // It is the one token source the Sandbox runtime's three mint sites share (runtime/sandbox's
 // provision, its gh credential refresh and its repository cache Secret), so the repository a
 // configured rename moved to another owner is turned here, once, into the name whose installation
 // holds it now (serving): nothing under runtime/sandbox knows of a rename.
 //
-// Only the token follows the rename. Every address those three sites build — the pod's feed, its
-// clone, and the repository cache's volume and Service — stays the repository the record names,
-// which a transfer must not move: GitHub's own documentation of a transfer says "All links to the
-// previous repository location are automatically redirected to the new location. When you use
-// `git clone`, `git fetch`, or `git push` on a transferred repository, these commands will
-// redirect to the new repository location or URL", so a clone or a fetch addressed at the name
-// the record keeps reaches the repository GitHub holds today.
+// Only the token follows the rename. Every address those three sites build — the pod's clone and
+// the repository cache's volume and Service — stays the repository the record names, which a
+// transfer must not move: GitHub's own documentation of a transfer says "All links to the previous
+// repository location are automatically redirected to the new location. When you use `git clone`,
+// `git fetch`, or `git push` on a transferred repository, these commands will redirect to the new
+// repository location or URL", so a clone or a fetch addressed at the name the record keeps reaches
+// the repository GitHub holds today.
 type implementTokens struct {
 	apps    appauth.Tokens
 	serving func(ghrepo.Repository) ghrepo.Repository
@@ -977,7 +998,7 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	if t.serving != nil {
 		repo = t.serving(repo)
 	}
-	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
+	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{repo.Name()})
 	if err != nil {
 		return "", err
 	}
@@ -1007,12 +1028,10 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 }
 
 // leakCheckToken mints the token the shared public leak check is read with: the implement App's
-// read lease on repository's owner (appauth.Tokens.ReadToken, whose read permissions hold all a
-// tarball read needs). No request names a repository any longer (INFRA-2543), so the lease reaches
-// every repository that owner's installation holds and the reading permissions are the whole of
-// what keeps it from writing. It mints nothing else: an installation the account has not granted
-// those permissions is refused, with no wider token in its place, since the owner's own write
-// token would add only what a tarball read never uses.
+// read lease naming repository alone (appauth.Tokens.ReadToken, whose read permissions hold all a
+// tarball read needs). It mints nothing else: an installation that refuses that lease is refused,
+// with no wider token in its place, since the owner's own write token would add only what a
+// tarball read never uses.
 //
 // The error's text is the cause sentence's own words after leakguard.RefusalPrefix
 // (leakguard.Source.Token): GitHub refusing the reading permissions (appauth.NarrowingRefused) is
@@ -1021,7 +1040,7 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 // owner.
 func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner())
+		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
 		switch {
 		case err == nil:
 			return lease.Token, nil

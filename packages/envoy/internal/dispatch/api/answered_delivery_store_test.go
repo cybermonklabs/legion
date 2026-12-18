@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // failingSendListener is an Envoy listener whose registry holds each of sessions live and whose
@@ -46,7 +47,7 @@ func failingSendListener(t *testing.T, sessions ...string) string {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 
@@ -81,7 +82,7 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	}
 	requireNoSessionNode(t, database, mentioned, "an attempt the listener never took")
 
-	// The targeted message: the same, and a session this child gives no message node to deliver.
+	// The targeted message: the same, and a message whose delivery the store records no tuple of yet.
 	created := postAgentMessage(t, handler, targeted, map[string]any{
 		"body": "Status?", "delivery": "aside",
 	}, "alice")
@@ -110,7 +111,8 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	}
 
 	// Each attempt now reads sent, each session is a node, and the comment the mention carried
-	// reached its session. The message carries no such tuple: this child writes no message node.
+	// reached its session. The message carries no such tuple: the store records no delivery of a
+	// message yet, though the message is a node of its own.
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != model.DeliveryStateSent {
 		t.Fatalf("the mention's attempts after the answer = %#v, want the one attempt flipped to sent", settled)
 	}
@@ -118,7 +120,7 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 		t.Fatalf("the message's attempts after the answer = %#v, want the one attempt flipped to sent", settled)
 	}
 	for _, session := range []string{mentioned, targeted} {
-		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
 			t.Errorf("the store holds a node of %s: %t (err %v), want one from the answer on", session, held, err)
 		}
 	}
@@ -137,7 +139,7 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 // answer below the write that records it.
 func requireNoSessionNode(t *testing.T, database *store.Store, session, why string) {
 	t.Helper()
-	if _, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {
 		t.Fatalf("the store holds a node of %s before the answer: %t (err %v), want none for %s", session, held, err, why)
 	}
 }

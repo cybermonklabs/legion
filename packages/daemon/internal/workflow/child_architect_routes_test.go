@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -20,6 +21,7 @@ import (
 // message is queued on the child either way. A child in accepting, whose phase is its architect's
 // own, tells that architect once.
 func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
+	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
 	token := func(issue string, role claim.Role) string {
 		t.Helper()
@@ -54,13 +56,13 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION", Title: "root",
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
-			seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Parent: new(root), Project: "LEGION", Title: "child",
-				Phase: tc.at, Generation: 1, Status: tc.status, Rank: "V"})
+			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION", Title: "root",
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Parent: new(root), Project: "LEGION", Title: "child",
+				Phase: tc.at, Generation: 1, Status: tc.status, Rank: "V"}, tc.at)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + child, HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implement-claim"})
-			if role := RoleFor(tc.at); role != "" && role != claim.RoleImplementer {
+			if role := recordtest.LineRole(tc.at); role != "" && role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
 			architectIn(t, pool, root, supervise.StateWorking)
@@ -86,6 +88,7 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 // of the root reaches that child's architect while it holds its role, and a child released under
 // the root reaches the root's.
 func TestAChildNotRecordedIsToldOnItsRecordedParent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, parent string
 	}{
@@ -95,8 +98,8 @@ func TestAChildNotRecordedIsToldOnItsRecordedParent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			openTree(t, pool)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: new("LEGION-208"),
-				Project: "LEGION", Title: "child", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: new("LEGION-208"),
+				Project: "LEGION", Title: "child", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 			apply("unserved-todo", intake.DispatchIssue{Key: "LEGION-210", Seq: 1, Type: "issue.updated", Status: "todo", Title: "unserved", Parent: tc.parent, Rank: "W", ResolvedRepo: "acme/gadgets"})

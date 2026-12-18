@@ -37,23 +37,30 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 // client URL a start takes, and a JetStream context the writes an operator makes by hand go
 // through. A test gets one JetStream account however often it asks for a URL (testnats.URL), so
 // both reach the same stream, and each subtest is a test of its own and gets an account with no
-// stream in it yet.
+// stream in it yet. Each request of the context waits for its answer the span testnats.MaxWait
+// reads once, as the context is made, from the time left to the end of a wait on the server's own
+// fact, not a span of the fixture's own: the one in-process server answers every request, and on
+// a loaded machine later than nats.go's 5 s default. A request that is never answered fails its
+// case by name at the end of that span, as the test's other waits do; one sent long after the
+// context was made can be ended by go test's own timeout first.
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return uri, js
 }
 
-// The consumer cap against the server this binary links, nats-server v2.15.1 (go.mod): the
-// release the hub runs, which caps a stream that sets no cap at a default of its own and takes a
-// change of MaxConsumers on a stream that already exists. The three cases this release has to get
-// right on such a server are proved here, each on an account and a start of its own:
+// The consumer cap against the server this binary links, nats-server v2.15.4 (go.mod), the
+// clustered hub's release (the hub half of stream_max_consumers_live_test.go runs it on
+// testnats.HubImage): it caps a stream that sets no cap
+// at a default of its own and takes a change of MaxConsumers on a stream that already exists. The
+// three cases this release has to get right on such a server are proved here, each on an account
+// and a start of its own:
 //
 //   - a deployed stream carrying no cap is raised to streamMaxConsumers by the start, the
 //     transition the hub's own stream needed;
@@ -72,6 +79,7 @@ func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 // exactly as it is and the refusal of the raise of a lower cap, and the hub's reconcile on the
 // image the deployment runs (stream_max_consumers_live_test.go).
 func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset(t *testing.T) {
+	t.Parallel()
 	t.Run("a deployed stream with no cap is raised to the compiled cap by the start", func(t *testing.T) {
 		uri, js := consumerCapFixture(t)
 		if deployed := deployStreamWithCap(t, js, 0); deployed != -1 && deployed != 0 {

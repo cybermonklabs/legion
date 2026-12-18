@@ -37,7 +37,7 @@ func treeArchitectsRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 		t.Fatalf("the route's read of %s: %v", key, err)
 	}
 	if issue != nil {
-		if entry, err = records.OpenStep(ctx, tx, key); err != nil {
+		if entry, err = openStepNow(ctx, tx, records, key); err != nil {
 			t.Fatalf("the route's read of %s's open step: %v", key, err)
 		}
 	}
@@ -132,6 +132,7 @@ func assertStopped(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // refusal writes nothing and leaves the fact unspent. Each control is the same stop with no such
 // change between the read and the fact, and it stops the task.
 func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
+	t.Parallel()
 	for _, adopted := range []bool{false, true} {
 		name := "control: the owner's stop of the run its route read stops the task"
 		if adopted {
@@ -183,7 +184,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				// The same owner gives the new run a plan whose task has the same id.
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
-				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
 				now := issueOf(t, pool, engine, child.Key)
@@ -250,6 +251,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 // no longer is refused ISSUE_OUTSIDE_TREE. Each refusal writes nothing and leaves the fact
 // unspent.
 func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
+	t.Parallel()
 	widget := func(t *testing.T) plan.Task { return givenTask(t, "Build the widget.", "implementer", "reviewer") }
 
 	t.Run("control: a plan given at generation 0 for a child recorded since that has not started waits for its first step", func(t *testing.T) {
@@ -283,7 +285,7 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		// Given again at the generation the record holds, the plan meets the rules of a later
 		// version over the default steps, which the child already runs.
 		again := apply(planID("LEGION-209", 1, 1), ownersPlan(t, "LEGION-209", 1, 1, widget(t)))
-		if want := intake.PlanRefused([]plan.Refusal{intake.RunningTaskChanged(plan.DefaultTask)}); !reflect.DeepEqual(again.Refusal, want) {
+		if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged(plan.DefaultTask)}); !reflect.DeepEqual(again.Refusal, want) {
 			t.Fatalf("the plan given again at generation 1 = %+v, want %+v", again.Refusal, want)
 		}
 	})

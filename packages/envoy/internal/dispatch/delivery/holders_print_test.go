@@ -24,6 +24,17 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 		} `json:"data"`
 		Errors []errorTwin `json:"errors"`
 	}
+	type windowErrorTwin = struct {
+		Message string              `json:"message"`
+		Type    string              `json:"type"`
+		Path    []windowPathSegment `json:"path"`
+	}
+	type windowAnswerTwin = struct {
+		Data   *struct{}         `json:"data"`
+		Errors []windowErrorTwin `json:"errors"`
+	}
+	windowEntry := windowGraphQLError{Message: words, Type: words}
+	windowTwin := windowErrorTwin{Message: redacttest.Words, Type: redacttest.Words}
 	for _, h := range []redacttest.Holder{
 		{
 			Name:     "delivery.searchPullRequestsResponse",
@@ -38,6 +49,14 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Boxed:    searchError{Message: words},
 			Same:     errorTwin{redacttest.Words},
 			Exported: errorTwin{redacttest.Words},
+		},
+		{Name: "delivery.windowGraphQLError", Kind: "fields", Boxed: windowEntry, Same: windowTwin, Exported: windowTwin},
+		{
+			Name:     "delivery.windowGraphQLAnswer",
+			Kind:     "fields",
+			Boxed:    windowGraphQLAnswer{Errors: []windowGraphQLError{windowEntry}},
+			Same:     windowAnswerTwin{Errors: []windowErrorTwin{windowTwin}},
+			Exported: windowAnswerTwin{Errors: []windowErrorTwin{windowTwin}},
 		},
 	} {
 		t.Run(h.Name, func(t *testing.T) { redacttest.PrintTest(t, h) })

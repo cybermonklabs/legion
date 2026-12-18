@@ -13,19 +13,20 @@
 // nats-credential-keeper.test.ts's; how long its trades wait, and `renew` and
 // `followNatsCredential`'s deadlines, are nats-credential-deadlines.test.ts's.
 
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { Subprocess } from "bun";
 import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
-  buildGoBinaries,
+  checkoutBinaries,
   envoyStackEnabled,
+  natsdAddresses,
   STOP_GRACE_MS,
   stopProcess,
   useEnvoyStackDirectory,
@@ -46,6 +47,10 @@ import {
   TRADE_DEADLINE_MS,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
+
+// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
+// is a hang guard, not a verdict, for every row of this file that states none of its own.
+setDefaultTimeout(HANG_GUARD_MS);
 
 const { podEnvironment, stubBroker, tempDir } = natsBrokerStandIns("nats-credential");
 
@@ -74,15 +79,17 @@ function verifiedProof(sig: string): {
 
 /** The credential `envoySettings` resolves for `env` and an envoy.json holding `file` (none
  *  when undefined), or the reason inbound messages are off. */
-function resolved(
+async function resolved(
   env: EnvoyEnvironment,
   file?: unknown
-): NatsCredential | { readonly off: string } {
+): Promise<NatsCredential | { readonly off: string }> {
   const config = path.join(tempDir(), "envoy.json");
   if (file !== undefined) writeFileSync(config, JSON.stringify(file));
-  const settings = envoySettings(env, readEnvoyConfig(config, env, { cwd: tempDir() }), {
-    session: "ses_a",
-  });
+  const settings = await envoySettings(
+    env,
+    await readEnvoyConfig(config, env, { cwd: tempDir() }),
+    { session: "ses_a" }
+  );
   if (!settings.enabled) throw new Error(`Envoy is off: ${settings.error ?? settings.notice}`);
   if ("off" in settings.inbound) return settings.inbound;
   if (!("natsCredential" in settings.inbound)) throw new Error("inbound is the relay socket");
@@ -90,48 +97,51 @@ function resolved(
 }
 
 describe("which credential a session connects to NATS with", () => {
-  test("a broker route, no seed and no NATS_AUTH resolves to none", () => {
+  test("a broker route, no seed and no NATS_AUTH resolves to none", async () => {
     // The machine's broker route says nothing about the hub: dev-stack.sh without --callout, for
     // one, exports a broker route beside a hub that runs no auth service, where a broker token on
     // the CONNECT would lose the session its inbound messages.
-    expect(resolved(podEnvironment("http://broker.test"))).toEqual({ kind: "none" });
-    expect(resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "" })).toEqual({
+    expect(await resolved(podEnvironment("http://broker.test"))).toEqual({ kind: "none" });
+    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "" })).toEqual({
       kind: "none",
     });
   });
 
-  test("a seed and no NATS_AUTH resolves to the seed, as it does today", () => {
-    expect(resolved({ ...podEnvironment("http://broker.test"), NATS_NKEY_SEED: "SUSEED" })).toEqual(
-      { kind: "seed", seed: { value: "SUSEED", source: "NATS_NKEY_SEED" } }
-    );
+  test("a seed and no NATS_AUTH resolves to the seed, as it does today", async () => {
+    expect(
+      await resolved({ ...podEnvironment("http://broker.test"), NATS_NKEY_SEED: "SUSEED" })
+    ).toEqual({ kind: "seed", seed: { value: "SUSEED", source: "NATS_NKEY_SEED" } });
   });
 
-  test("NATS_AUTH=broker with a broker route resolves to the session's broker token", () => {
-    const credential = resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" });
+  test("NATS_AUTH=broker with a broker route resolves to the session's broker token", async () => {
+    const credential = await resolved({
+      ...podEnvironment("http://broker.test"),
+      NATS_AUTH: "broker",
+    });
     expect("kind" in credential && credential.kind).toBe("broker");
   });
 
-  test("envoy.natsAuth broker resolves to it too, and NATS_AUTH overrides it", () => {
+  test("envoy.natsAuth broker resolves to it too, and NATS_AUTH overrides it", async () => {
     const env = podEnvironment("http://broker.test");
     const file = { envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" } };
-    const fromFile = resolved(env, file);
+    const fromFile = await resolved(env, file);
     expect("kind" in fromFile && fromFile.kind).toBe("broker");
-    expect(resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
+    expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
   });
 
-  test("a hub with no auth service is refused naming the setting that chose the broker token", () => {
+  test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
     // The remedy is the one that undoes the choice: unsetting NATS_AUTH does nothing for a
     // session whose envoy.json chose the broker token.
     const env = podEnvironment("http://broker.test");
-    const fromFile = resolved(env, {
+    const fromFile = await resolved(env, {
       envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" },
     });
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      /^envoy\.natsAuth in \/\S+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
+      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
     );
-    const fromVariable = resolved({ ...env, NATS_AUTH: "broker" });
+    const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromVariable.broker.authenticator(undefined)).toThrow(
@@ -139,31 +149,31 @@ describe("which credential a session connects to NATS with", () => {
     );
   });
 
-  test("envoy.natsAuth broker goes only to the servers written beside it", () => {
+  test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
     // As a file's seed does: a session's token and the proof it signs would otherwise go to any
     // server ENVOY_NATS_URL names, which could relay that proof to the hub it was meant for.
     const env = podEnvironment("http://broker.test");
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
-      const fromFile = resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
+      const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
       expect("off" in fromFile && fromFile.off).toMatch(
-        /^ENVOY_NATS_URL names other servers than \/\S+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
+        /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
       );
     }
     // The variable is the environment's own choice, for whatever servers it names.
-    const fromVariable = resolved(
+    const fromVariable = await resolved(
       { ...env, NATS_AUTH: "broker" },
       { envoy: { natsUrls: ["nats://nats.elsewhere.example:4222"] } }
     );
     expect("kind" in fromVariable && fromVariable.kind).toBe("broker");
   });
 
-  test("NATS_AUTH=none resolves to none", () => {
-    expect(resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "none" })).toEqual({
+  test("NATS_AUTH=none resolves to none", async () => {
+    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "none" })).toEqual({
       kind: "none",
     });
   });
 
-  test("NATS_AUTH=broker with a key dir and no machine identity resolves inbound off", () => {
+  test("NATS_AUTH=broker with a key dir and no machine identity resolves inbound off", async () => {
     // Every enrolled Legion pod's environment before it is given an identity to trade: a key
     // directory, a broker, and nothing this client can prove.
     const env: EnvoyEnvironment = {
@@ -173,34 +183,34 @@ describe("which credential a session connects to NATS with", () => {
       AGENT_SECRETS_KEY_DIR: tempDir(),
       NATS_AUTH: "broker",
     };
-    expect(resolved(env)).toEqual({
+    expect(await resolved(env)).toEqual({
       off: "NATS_AUTH is broker, but AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves",
     });
   });
 
-  test("NATS_AUTH=broker with no broker resolves inbound off naming the gap", () => {
+  test("NATS_AUTH=broker with no broker resolves inbound off naming the gap", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
       AGENT_SECRETS_URL: "",
       NATS_AUTH: "broker",
     };
-    expect(resolved(env)).toEqual({
+    expect(await resolved(env)).toEqual({
       off: "NATS_AUTH is broker, but AGENT_SECRETS_URL names no secrets broker to trade it at",
     });
   });
 
-  test("NATS_AUTH=broker beside a seed resolves inbound off naming both", () => {
+  test("NATS_AUTH=broker beside a seed resolves inbound off naming both", async () => {
     const env = {
       ...podEnvironment("http://broker.test"),
       NATS_AUTH: "broker",
       NATS_NKEY_SEED: "SUSEED",
     };
-    expect(resolved(env)).toEqual({
+    expect(await resolved(env)).toEqual({
       off: "NATS_AUTH is broker, and NATS_NKEY_SEED names an nkey seed: set one of the two",
     });
   });
 
-  test("NATS_AUTH=none beside a seed resolves to the seed", () => {
+  test("NATS_AUTH=none beside a seed resolves to the seed", async () => {
     // A seed is the credential wherever one is set (the plan's table); only `broker` beside it
     // names two credentials at once.
     const env = {
@@ -208,43 +218,46 @@ describe("which credential a session connects to NATS with", () => {
       NATS_AUTH: "none",
       NATS_NKEY_SEED: "SUSEED",
     };
-    expect(resolved(env)).toEqual({
+    expect(await resolved(env)).toEqual({
       kind: "seed",
       seed: { value: "SUSEED", source: "NATS_NKEY_SEED" },
     });
   });
 
-  test("another value resolves inbound off naming the setting and its two values, not the value", () => {
+  test("another value resolves inbound off naming the setting and its two values, not the value", async () => {
     // A value is never echoed: a seed or token pasted into the wrong setting is a credential.
     const env = podEnvironment("http://broker.test");
-    expect(resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
+    expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
       off: "NATS_AUTH is neither broker nor none",
     });
-    const fromFile = resolved(env, { envoy: { natsAuth: "Broker" } });
+    const fromFile = await resolved(env, { envoy: { natsAuth: "Broker" } });
     expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.natsAuth in \/\S+\/envoy\.json is neither broker nor none$/
+      /^envoy\.natsAuth in \/.+\/envoy\.json is neither broker nor none$/
     );
   });
 
-  test("a caller that opens no NATS connection resolves no credential", () => {
+  test("a caller that opens no NATS connection resolves no credential", async () => {
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() });
-    const settings = envoySettings(env, config, { nats: false });
+    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+      cwd: tempDir(),
+    });
+    const settings = await envoySettings(env, config, { nats: false });
     expect(settings.enabled && settings.inbound).toEqual({
       off: "this session opens no NATS connection",
     });
   });
 
-  test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", () => {
+  test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
     // A trade under no session is answered the machine's token, under AGENT_SECRETS_SESSION, or
     // the signed-in person's: neither is the session the connection delivers to (the review of
     // 2fa6fbf7cf, h4).
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() });
-    const settings = envoySettings(env, config, {});
-    // The reason is typed too (`noSessionNamed`), for a caller with a remedy of its own
-    // (`operatorNatsSeed`), which branches on it rather than on the text. Every other reason
-    // stays untyped: the rows above hold each one with `toEqual({ off })`.
+    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+      cwd: tempDir(),
+    });
+    const settings = await envoySettings(env, config, {});
+    // The reason is typed too (`noSessionNamed`). Every other reason stays untyped:
+    // the rows above hold each one with `toEqual({ off })`.
     expect(settings.enabled && settings.inbound).toEqual({
       off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
       noSessionNamed: true,
@@ -260,11 +273,13 @@ describe("which credential a session connects to NATS with", () => {
     await expect(credential.ready({ waitForReady: true })).rejects.toThrow(refusal);
     await expect(credential.renew()).rejects.toThrow(refusal);
     expect(credential.authenticator("nonce-1")).toBeUndefined();
-    await Bun.sleep(50);
     expect(broker.state.trades).toBe(0);
-    // The control: once the name reads a session, its token is traded.
+    // The control: once the name reads a session, its token is traded. That trade is the later
+    // action whose effect is ordered after anything the calls above started: the broker counts
+    // each trade as it reaches it, so a trade they made would be counted beside this one.
     session = "ses_named";
     await credential.ready();
+    expect(broker.state.trades).toBe(1);
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_named"]);
   });
 });
@@ -355,26 +370,12 @@ describe("natsConnectionOptions with the broker token", () => {
     expect(options.reconnectDelayHandler).toBeFunction();
     expect(options.reconnectTimeWait).toBeUndefined();
   });
-
-  test("the option it sets is the one nats.js reads", () => {
-    // The control for the row above: nats.js takes an option it does not know without a word, so
-    // this reads the installed nats.js for the default it carries and the line that acts on it.
-    const nats = createRequire(import.meta.url).resolve("nats");
-    const base = path.join(
-      path.dirname(nats),
-      nats.includes("/lib/") ? "" : "lib",
-      "nats-base-client"
-    );
-    expect(readFileSync(path.join(base, "options.js"), "utf8")).toContain(
-      "ignoreAuthErrorAbort: false"
-    );
-    expect(readFileSync(path.join(base, "protocol.js"), "utf8")).toContain(
-      "this.options.ignoreAuthErrorAbort === false"
-    );
-  });
 });
 
 const stackDirectory = useEnvoyStackDirectory();
+/** The directory of this checkout's natsd and calloutd, which the describe's `beforeAll` finds
+ *  or builds. */
+let stackBin = "";
 
 /** A natsd behind the real auth service, which asks `brokerUrl`'s introspection route about each
  *  session token. `refusals` counts the clients natsd itself has refused so far, one
@@ -391,39 +392,25 @@ interface CalloutHub {
   stop(): Promise<void>;
 }
 
-/** The ports natsd bound, read from its log; undefined until it has logged both. natsd is started
- *  with `-p -1 -m -1`, so the kernel picks each port as natsd binds it: a port chosen beforehand
- *  and let go can be taken by another process before natsd binds it, and natsd then exits with
- *  "address already in use" (seen on this repository's dev box under load). */
-function natsdPorts(
-  log: string
-): { readonly natsPort: number; readonly monitorPort: number } | undefined {
-  const text = readFileSync(log, "utf8");
-  const client = /Listening for client connections on 127\.0\.0\.1:(\d+)/.exec(text);
-  const monitor = /Starting http monitor on 127\.0\.0\.1:(\d+)/.exec(text);
-  if (client === null || monitor === null) return undefined;
-  return { natsPort: Number(client[1]), monitorPort: Number(monitor[1]) };
-}
-
-/** Whether the natsd that logs to `log` has bound its ports and answers its health check, which
- *  ends when `signal` aborts. */
+/** Whether the natsd that logs to `log` is ready with both its addresses bound (natsdAddresses)
+ *  and answers its health check, which ends when `signal` aborts. */
 async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean> {
-  const ports = natsdPorts(log);
-  if (ports === undefined) return false;
-  return (await fetch(`http://127.0.0.1:${ports.monitorPort}/healthz`, { signal })).ok;
+  const addresses = natsdAddresses(log);
+  if (addresses === undefined) return false;
+  return (await fetch(`http://${addresses.monitor}/healthz`, { signal })).ok;
 }
 
 /** Starts a {@link CalloutHub} in its own directory under the stack directory, from the binaries
- *  the describe's `beforeAll` built. Its waits for natsd and then calloutd to come up end at
- *  `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound, and
- *  one that runs out fails naming the process that was not up. */
+ *  the describe's `beforeAll` found or built. Its waits for natsd and then calloutd to come up
+ *  end at `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound,
+ *  and one that runs out fails naming the process that was not up. */
 async function startCalloutHub(
   name: string,
   brokerUrl: string,
   deadline: number
 ): Promise<CalloutHub> {
   const work = path.join(stackDirectory, name);
-  const bin = path.join(stackDirectory, "bin");
+  const bin = stackBin;
   const keys = path.join(work, "callout-keys");
   mkdirSync(keys, { recursive: true });
   const { PATH = "" } = process.env;
@@ -446,9 +433,9 @@ async function startCalloutHub(
     closeSync(natsOut);
     processes.push(natsd);
     await awaitReady("natsd", natsd, natsLog, budget(), (signal) => natsdHealthy(natsLog, signal));
-    const ports = natsdPorts(natsLog);
-    if (ports === undefined) throw new Error(`natsd named no port in ${natsLog}`);
-    const natsUrl = `nats://127.0.0.1:${ports.natsPort}`;
+    const addresses = natsdAddresses(natsLog);
+    if (addresses === undefined) throw new Error(`natsd named no address in ${natsLog}`);
+    const natsUrl = `nats://${addresses.client}`;
     const calloutLog = path.join(work, "calloutd.log");
     const calloutOut = openSync(calloutLog, "a");
     const calloutd = Bun.spawn(
@@ -531,7 +518,7 @@ describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
     beforeAll(async () => {
-      await buildGoBinaries({
+      stackBin = await checkoutBinaries({
         bin: path.join(stackDirectory, "bin"),
         packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],
         stack: "auth callout",
@@ -836,7 +823,7 @@ describe.skipIf(!envoyStackEnabled)(
         const { PATH = "" } = process.env;
         const natsd = Bun.spawn(
           [
-            path.join(stackDirectory, "bin", "natsd"),
+            path.join(stackBin, "natsd"),
             ...["-p", "-1", "-m", "-1"],
             ...["-store_dir", path.join(work, "nats-store")],
           ],
@@ -851,13 +838,13 @@ describe.skipIf(!envoyStackEnabled)(
             { timeoutMs: rowDeadline - Date.now(), tailLines: 10 },
             (signal) => natsdHealthy(natsLog, signal)
           );
-          const ports = natsdPorts(natsLog);
-          if (ports === undefined) throw new Error(`natsd named no port in ${natsLog}`);
+          const addresses = natsdAddresses(natsLog);
+          if (addresses === undefined) throw new Error(`natsd named no address in ${natsLog}`);
           const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_no_auth");
           await credential.ready({ boundMs: rowDeadline - Date.now() });
           const dialled = connect(
             natsConnectionOptions({
-              servers: [`nats://127.0.0.1:${ports.natsPort}`],
+              servers: [`nats://${addresses.client}`],
               name: "nats-credential-no-auth",
               credential: { kind: "broker", broker: credential },
             })

@@ -20,6 +20,7 @@ import (
 // registered session IN_SESSION, since a session acts on itself alone, and the operator's own shell
 // NO_CREDENTIAL until a login: the refusal order proves the session gate ran first.
 func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	r := newRig(t, state)
 	child := sleeper(t) // a real process registered as a session root
@@ -45,6 +46,7 @@ func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
 // authenticates), an operator route under the other method or with its id missing, split or a
 // dot segment, and a request missing its method or URL.
 func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	cred := r.srv.Broker.cred.Load()
 	tp, err := proof.Thumbprint(&cred.key.PublicKey)
@@ -61,6 +63,7 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		{http.MethodPost, broker + "/v1/operator/machines/" + id + "/revoke"},
 		{http.MethodGet, broker + "/v1/operator/grants"},
 		{http.MethodPost, broker + "/v1/operator/grants/" + id + "/revoke"},
+		{http.MethodPut, broker + "/v1/operator/containers/githubtoken.ada"},
 	} {
 		resp := r.call(t, Request{Op: "sign-launcher", Method: call.method, URL: call.url})
 		if !resp.OK || resp.Proof == "" {
@@ -87,6 +90,11 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		"a list with a query":              {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/operator/grants?approver=x"},
 		"no method":                        {Op: "sign-launcher", URL: broker + "/v1/operator/grants"},
 		"no url":                           {Op: "sign-launcher", Method: "GET"},
+		"a container under POST":           {Op: "sign-launcher", Method: "POST", URL: broker + "/v1/operator/containers/githubtoken.ada"},
+		"a container of a split name":      {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken/ada"},
+		"a container with a query":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken.ada?x"},
+		"a container with no name":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/"},
+		"a container at another broker":    {Op: "sign-launcher", Method: "PUT", URL: "https://elsewhere.test/v1/operator/containers/githubtoken.ada"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := r.call(t, req); got.OK || got.Code != CodeBadRequest || got.Proof != "" {
@@ -102,6 +110,7 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 // user, a password or a query, the id a person typed to `machine revoke` or `grant revoke`, or
 // the method itself. Control: the refusal names this helper's broker, so the check sees a URL.
 func TestSignLauncherRefusalPrintsNothingTheCallerSent(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	typed := "hunter2pw" + "-typedid-" + "7c1e5a"
 	broker := r.srv.Broker.URL.Raw()
@@ -143,6 +152,7 @@ func TestSignLauncherRefusalPrintsNothingTheCallerSent(t *testing.T) {
 // ends short of init, at a parent it cannot read, at the hop limit or in a loop, is answered
 // IN_SESSION naming why. A walk that does reach init signs, so the refusals are the walk's.
 func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	child := sleeper(t) // a real process registered as a session root, so there is a walk to make
 	r.callerPID.Store(int64(child.Process.Pid))
@@ -202,6 +212,7 @@ func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) 
 // sign does; otherwise a session process the kernel replaced mid-walk could be handed a launcher
 // proof.
 func TestSignLauncherRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, "")
 	impostor := sleeper(t)
 	peer, err := PinPID(impostor.Process.Pid)

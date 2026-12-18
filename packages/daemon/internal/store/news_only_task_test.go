@@ -22,6 +22,7 @@ import (
 // (supervise.Delivery.StillWorked, supervise.HoldsWork), and a phase task carrying the same news
 // is that phase's task.
 func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		newsOnly bool
@@ -42,7 +43,7 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 				t.Fatalf("queue the task: %v", err)
 			}
 
-			claims, err := r.store.Claims(r.ctx)
+			claims, err := everyStoredClaim(r.ctx, r.store)
 			if err != nil {
 				t.Fatalf("read the claims back: %v", err)
 			}

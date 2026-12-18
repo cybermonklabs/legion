@@ -17,6 +17,7 @@ import (
 // for a build of a lower rule. A build of rule 1 after a rollback from rule 2 would otherwise
 // report the marks of rule 2 as a backlog that only grows, since it never drains them (R13).
 func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	rule, higherRule := service.markingRule, service.markingRule+1
@@ -67,6 +68,7 @@ func dateOwedVersion(t *testing.T, database *store.Store, artifactID string, at 
 // age must follow the oldest owed document and not the newest, since a backlog dated by its
 // newest arrival reads as fresh however long its oldest has waited.
 func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	// Postgres holds a timestamp to the microsecond. The test's own clock is rounded to it, so
 	// a nanosecond the database cannot store cannot make the comparisons below fail.
@@ -93,10 +95,23 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 		t.Fatalf("the oldest debt is %s old, want %s", age, ages[0])
 	}
 
-	// The figures clear with the backlog: a settled document is no longer ahead of its version,
-	// so the next tick indexes all three and there is no debt left to date.
+	// The figures clear with the backlog. A settlement writes the live text as the document's next
+	// version, so each document settles here as a build without the block index settles it: the
+	// pending settlement goes, and the live text it served is inserted as the next version with no
+	// reference index, so the insert owes the document a block index at that version, as
+	// createOwedDocument's version 1 does. The block index indexes a version only from that
+	// version's own text: a settlement that wrote no version would leave the live text ahead
+	// of version 1 with none pending, and each document owed. With the version written, the next
+	// tick indexes all three from text their latest version holds, and there is no debt left to
+	// date.
+	ctx := context.Background()
 	for _, document := range owed {
 		settle(t, database, document)
+		live, _, err := service.TextWithBlocks(ctx, document)
+		if err != nil {
+			t.Fatalf("read the live text of %s: %v", document, err)
+		}
+		nextVersionRow(t, database, document, live)
 	}
 	drained := reconcileBlockIndex(t, service, "")
 	if drained.Documents != len(ages) || drained.OwedDocuments != 0 {
@@ -114,6 +129,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 // it by nothing would leave it counted in the backlog and invisible in the age, which is the
 // one row whose age an operator most needs: no tick will ever settle it.
 func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	made := time.Now().UTC().Truncate(time.Microsecond).Add(-5 * time.Hour)

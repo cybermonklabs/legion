@@ -171,6 +171,7 @@ func requireStatedBy(t *testing.T, what string, tuple graphstore.Tuple, cause ve
 // write. And a value is no node, so with every cutover row on, the view's tuple arm answers the
 // block's own edge and no edge whose far end is one of its values.
 func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 
@@ -280,7 +281,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 	}
 
 	// The node row is the projection of its tuples: its state column holds the newest value.
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, subject)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, subject)
 	if err != nil || !found {
 		t.Fatalf("read the node of %s: found %t, %v", subject, found, err)
 	}

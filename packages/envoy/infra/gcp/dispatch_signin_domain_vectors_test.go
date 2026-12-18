@@ -21,8 +21,6 @@ import (
 // signInDomain and each signInWorkspaceDomains entry to copies of Dispatch's rules, the trim
 // included, and Dispatch's own test (packages/envoy/cmd/dispatch/signin_domain_vectors_test.go)
 // reads the same file, so neither copy of a rule changes without a test failing.
-// .github/scripts/ci_job_reads.py declares this read, so a change to the file alone runs this
-// module's job too.
 type dispatchDomainVectors struct {
 	SignInDomain     dispatchDomainVectorSet `json:"signInDomain"`
 	WorkspaceDomains dispatchDomainVectorSet `json:"workspaceDomains"`
@@ -80,6 +78,7 @@ func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDo
 // two labels or more, each of at most 63 characters, and at most 253 characters in all. A padded
 // domain renders trimmed on the pod, under Google sign-in and under IAP.
 func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
+	t.Parallel()
 	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).SignInDomain, "signInDomain",
 		func(a *gcp.DispatchArgs, domain string) { a.SignInDomain = domain },
 		func(s gcp.DispatchSettings) string { return s.SignInDomain })
@@ -111,6 +110,7 @@ func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
 // 253 in all. TestDispatchRefusesASignInWorkspaceDomainsItCannotServe holds the refusals' messages,
 // and TestDispatchSignInWorkspaceDomainsRenderWithSignIn the trimmed render.
 func TestDispatchSignInWorkspaceDomainsTakeEveryDomainDispatchTakes(t *testing.T) {
+	t.Parallel()
 	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).WorkspaceDomains, "signInWorkspaceDomains",
 		func(a *gcp.DispatchArgs, domain string) { a.SignInWorkspaceDomains = []string{domain} },
 		func(s gcp.DispatchSettings) string { return strings.Join(s.SignInWorkspaceDomains, ",") })

@@ -41,7 +41,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 
 /** What the leg tells the model, in `plan.json`. */
-export interface Plan {
+interface Plan {
   readonly nonce: string;
   /** The scratch issue C3 comments on, or "" when the leg found none. */
   readonly issue: string;
@@ -82,7 +82,7 @@ export function word(value: string): string {
 
 /** The plugin's tool `name`, as Codex lists it: a function of a namespace whose name holds
  *  `envoy`, or a function named `mcp__envoy__<name>`. */
-export function findTool(tools: unknown, name: string): Tool | undefined {
+function findTool(tools: unknown, name: string): Tool | undefined {
   if (!Array.isArray(tools)) return undefined;
   for (const tool of tools as Item[]) {
     const own = text(tool.name);
@@ -120,17 +120,23 @@ function exitOf(output: string): number {
   return exit === null ? -1 : Number(exit[1]);
 }
 
-/** `dispatch whoami`'s answer, as its text names it: "Session <s> acts for <owner>: ...", "...
- *  It may write project <key> and no other.", and "Your credential names session <x>, which is
- *  not this host session" when the credential proved another session; and, for a call that did
- *  not exit 0, its first words, such as the refusal of a configuration it cannot use. */
-export function whoamiOf(output: string): LogLine {
+/** `dispatch whoami`'s answer, as its text names it: "Session <s> acts for <owner>: ...", the
+ *  project its token names, and "Your credential names session <x>, which is not this host
+ *  session" when the credential proved another session; and, for a call that did not exit 0, its
+ *  first words, such as the refusal of a configuration it cannot use. The project is read from
+ *  either sentence the plugin has said it with: "... Its token names project <key>.", as it says
+ *  now that a token naming a project also writes other projects, and "... It may write project
+ *  <key> and no other.", as a release before that says, since the leg may pin such a release. */
+function whoamiOf(output: string): LogLine {
   const exit = exitOf(output);
+  const named = /may write project (\S+) and no other|Its token names project ([^\s.]+)\./.exec(
+    output
+  );
   return {
     exit,
     session: word(/Session (\S+) /.exec(output)?.[1] ?? ""),
     owner: word(/ acts for ([^\s:]+):/.exec(output)?.[1] ?? ""),
-    project: word(/may write project (\S+) and no other/.exec(output)?.[1] ?? ""),
+    project: word(named?.[1] ?? named?.[2] ?? ""),
     elsewhere: word(/Your credential names session (\S+),/.exec(output)?.[1] ?? ""),
     ...(exit === 0 ? {} : { detail: word(output.replace(/\s+/g, " ").trim()) }),
   };
@@ -172,7 +178,7 @@ function call(tool: Tool, step: string, n: number, args: unknown): Item {
 /** The next items of the turn a request belongs to, and what to log: a pure reading of the
  *  request, so a request Codex sends again is answered the same. `n` numbers the call ids;
  *  `logged` holds the call ids and marks already logged, which this adds to; `now` is the clock. */
-export function nextTurn(
+function nextTurn(
   plan: Plan,
   body: { readonly tools?: unknown; readonly input?: readonly Item[] },
   n: number,

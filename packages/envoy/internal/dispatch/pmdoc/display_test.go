@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -22,8 +20,11 @@ type displayFixture struct {
 
 // displayCorpusDocuments are the documents the display read is held to: every one of
 // testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
+// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), five
+// documents of testdata/corpus - a list nested 33 deep, a mention, a reply quoting a block, a
+// typed block with an attribute the server owns, and typed blocks of every type - and three of
+// testdata/corpus that start with a byte order mark, which the read drops: before a checked task,
+// before front matter, and before a U+0000 and CR LF line endings. Their fixture is a golden of
 // what Go reads, not of what a browser reads: that the two agree is what the differential's
 // cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
@@ -38,6 +39,8 @@ func displayCorpusDocuments(t *testing.T) []string {
 	for _, name := range []string{
 		"list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
+		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
+		"byte-order-mark-before-a-nul-and-crlf-line-endings",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
@@ -48,6 +51,7 @@ func displayCorpusDocuments(t *testing.T) []string {
 // testdata/display.json. Run it with PMDOC_WRITE_DISPLAY=1 to write that file from what this
 // build reads, and read the diff: every line of it is a change to what a reader is shown.
 func TestReadForDisplayMatchesItsFixtures(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "display.json")
 	fixtures := make([]displayFixture, 0, len(displayCorpusDocuments(t)))
 	for _, document := range displayCorpusDocuments(t) {
@@ -137,6 +141,7 @@ func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 // TestReadForDisplayRefusesNothingTheWriterRefuses reads every document no writer stores and
 // answers a tree for each: the display read never refuses (ReadForDisplay).
 func TestReadForDisplayRefusesNothingTheWriterRefuses(t *testing.T) {
+	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-errors", "*.md"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("testdata/corpus-errors: %d documents, %v", len(paths), err)
@@ -162,6 +167,7 @@ func TestReadForDisplayRefusesNothingTheWriterRefuses(t *testing.T) {
 // MaxDocumentElements as one paragraph of literal text per part between blank lines, the answer
 // to a refusal no block can be named for (ReadForDisplay).
 func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) {
+	t.Parallel()
 	markdown := strings.Repeat(")_", MaxDocumentElements) + "\n\nthe second part\n"
 	if _, err := Parse(markdown); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("Parse() = %v, want ErrTooManyElements", err)
@@ -186,6 +192,7 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 // and goldmark keeps as written so no writer stores it, is shown as its own text, and the blocks
 // around it keep their formatting.
 func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
+	t.Parallel()
 	fence := "```"
 	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
 	if _, err := Parse(markdown); err == nil {
@@ -222,6 +229,7 @@ func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T
 // a text node is worse than a wrong block: HTML draws neither CR nor CRLF as a break, so the
 // lines run together on the page.
 func TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding(t *testing.T) {
+	t.Parallel()
 	want := []string{":::a", "body words", ":::"}
 	for _, ending := range []struct{ name, between string }{
 		{"a line feed", "\n"},
@@ -280,6 +288,7 @@ var nulCorpusDocuments = []string{
 // rule must hold at. The walk below reads all three, over every document written to carry a NUL
 // (nulCorpusDocuments).
 func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
+	t.Parallel()
 	for _, name := range nulCorpusDocuments {
 		t.Run(name, func(t *testing.T) {
 			markdown, err := os.ReadFile(filepath.Join("testdata", "corpus", name+".md"))
@@ -321,10 +330,10 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 // node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
-	attrs := func(path string, values Attrs) {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if text, ok := values[name].(string); ok && strings.ContainsRune(text, 0) {
-				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, name, text))
+	attrs := func(path string, values []attrEntry) {
+		for _, attr := range values {
+			if text, ok := attr.value.(string); ok && strings.ContainsRune(text, 0) {
+				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, attr.name, text))
 			}
 		}
 	}
@@ -334,9 +343,9 @@ func nulsHeld(doc *Node) []string {
 		if strings.ContainsRune(node.Text, 0) {
 			held = append(held, fmt.Sprintf("%s text %q", path, node.Text))
 		}
-		attrs(path, node.Attrs)
+		attrs(path, node.Attrs.entries(node.Type, false))
 		for _, mark := range node.Marks {
-			attrs(path+" mark "+mark.Type, mark.Attrs)
+			attrs(path+" mark "+mark.Type, mark.Attrs.entries(mark.Type))
 		}
 		for _, child := range node.Children {
 			walk(child, path)

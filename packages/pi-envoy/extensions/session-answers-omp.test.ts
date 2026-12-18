@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFile, link, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { appendFile, link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import {
+  ANSWERS_WAIT_RECORD_FILE,
   isSessionAnswersText,
   renderSessionAnswers,
   SESSION_ANSWERS_DEADLINE_MS,
@@ -23,7 +25,10 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 
 // What people wrote to a session, on every request of the real Oh My Pi's main loop
 // (src/session-answers-context.ts), and on none of the other requests its
@@ -35,35 +40,46 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 // harness, its deliveries and its restart: the `delivered:` line src/card-age.ts adds to a card
 // keeps its bytes across a resume. LEGION_TEST_OMP names the binary, as in
 // dispatch-first-omp.test.ts. A run without one skips, except on GitHub Actions.
+//
+// Case (f): a route that never answers holds no request past the session's own deadline: the
+// request goes out while the read is still held, and names the deadline it waited. No case's
+// verdict reads a clock: what each request waited on is the order the stand-in saw the requests
+// in, what the request carries, and the session's own record of each wait it armed
+// (`session.waits`: how it ended and the delay it armed, which case (f) reads). The cases read
+// `Date.now()` only to date items, to set a read's `since`, as the render's `now` and to name a
+// file.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 /** The Dispatch token the session is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-/** What the stand-in's answers route does: list `items` (after `delayMs`, at once when unset),
- *  accept and never answer, answer as a Dispatch build older than the route does, or answer
- *  `status` with Dispatch's JSON error body. */
-type Route =
+/** What the stand-in's answers route does: list `items` at once, accept and never answer, answer
+ *  as a Dispatch build older than the route does, or answer `status` with Dispatch's JSON error
+ *  body; or, `each`, answer the session's n-th read as `routes[n]` does, and every read after the
+ *  last as the last does. */
+type Route = OneRoute | { readonly kind: "each"; readonly routes: readonly OneRoute[] };
+
+type OneRoute =
   | {
       readonly kind: "list";
       readonly items: readonly SessionAnswer[];
-      readonly delayMs?: number;
     }
   | { readonly kind: "hang" }
   | { readonly kind: "missing" }
   | { readonly kind: "error"; readonly status: number };
 
 /** One thing the session is told over RPC, in order, or a change in the answers route before the
- *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, or an Envoy
- *  delivery (`DELIVERER`) that starts a turn or, quiet, only joins the conversation. A restart
- *  ends omp and starts it again over the same session (`--resume`), as a pod's next life resumes
- *  the session its idle release left. */
+ *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, an Envoy delivery
+ *  (`DELIVERER`) that starts a turn or, quiet, only joins the conversation, or a person's Send
+ *  the session takes (`TAKER`). A restart ends omp and starts it again over the same session
+ *  (`--resume`), as a pod's next life resumes the session its idle release left. */
 type Step =
   | { readonly prompt: string }
   | { readonly compact: true }
   | { readonly btw: string }
   | { readonly handoff: true }
   | { readonly deliver: string; readonly quiet?: true }
+  | { readonly take: { readonly id: string; readonly body: string } }
   | { readonly route: Route }
   | { readonly restart: true };
 
@@ -102,9 +118,40 @@ const DELIVERER = `export default function deliverer(pi) {
 }
 `;
 
-/** A request the stand-in served, with when it arrived (`performance.now()`). */
+/**
+ * An extension standing in for pi-envoy's take of a person's Send, which the stand-in cannot relay
+ * (pi-envoy reads Sends off NATS): `/take-send {"id","body"}` hands the Send's words to the host's
+ * typed input with its Dispatch id as the tag, once the command has returned, as pi-envoy hands
+ * an accepted Send to it (`runTypedInput`, `pi.sendUserInput`). The host writes that turn with
+ * the tag, which is the take both builds of the plugin read, and the turn is a run of its own.
+ */
+const TAKER = `export default function taker(pi) {
+  pi.registerCommand("take-send", {
+    description: "Take a person's Send as typed input",
+    handler: async (args) => {
+      const { id, body } = JSON.parse(args);
+      setTimeout(() => {
+        Promise.resolve(pi.sendUserInput(body, { tag: id })).catch((error) => console.error(error));
+      }, 0);
+    },
+  });
+}
+`;
+
+/** One wait the session gave a request's answers read, as its own record names it: the delay it
+ *  armed and which side ended the wait. */
+interface AnswersWait {
+  readonly armedMs: number;
+  readonly endedBy: "deadline" | "aborted" | "answered";
+}
+
+/** A request the stand-in served, with its place in the order the requests arrived in (`index`),
+ *  and, for an answers request, how many requests had arrived when the stand-in answered it
+ *  (`answeredAfter`): undefined while the stand-in still holds it. The cases read the order of
+ *  these events, never a clock. */
 interface Seen extends Request {
-  readonly at: number;
+  readonly index: number;
+  answeredAfter?: number;
 }
 
 /** The assignment a case's `task` call hands its subagent, which tells its requests apart. */
@@ -318,10 +365,41 @@ function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
 
 /** The answers request whose read a Messages request waited on: the last one before it. */
 function answersBefore(seen: readonly Seen[], request: Seen): Seen {
-  const before = seen.filter((other) => other.path.endsWith("/answers") && other.at <= request.at);
+  const before = seen.filter(
+    (other) => other.path.endsWith("/answers") && other.index < request.index
+  );
   const last = before.at(-1);
   if (last === undefined) throw new Error("no answers request came before the Messages request");
   return last;
+}
+
+/** How long the session says it waited on Dispatch before it gave up, read off the failure line
+ *  or the cached list's reason a request carries, or the warning it logged for a read the kept
+ *  bytes hide (`hiddenFailure`): the product's own record of the deadline it armed (`Dispatch did
+ *  not answer within N ms`). */
+function deadlineNamed(text: string): number {
+  const named = /Dispatch did not answer within (\d+) ms/.exec(text);
+  if (named?.[1] === undefined) throw new Error(`the request names no deadline:\n${text}`);
+  return Number(named[1]);
+}
+
+/** The lines of Oh My Pi's own log under the session's `home` that hold `phrase`, in order: a
+ *  warning the extension logs reaches it as it is written. */
+async function logged(home: string, phrase: string): Promise<string[]> {
+  const logs = path.join(home, ".omp", "logs");
+  const files = await Promise.all(
+    (await readdir(logs)).map((name) => readFile(path.join(logs, name), "utf8"))
+  );
+  return files.flatMap((text) => text.split("\n")).filter((line) => line.includes(phrase));
+}
+
+/** The warning the extension logged when a request kept the answers messages sent over a read
+ *  that failed (`readFailed`). The extension logs it once per failure episode, which runs until a
+ *  read answers, so the session's log holds exactly one. */
+async function hiddenFailure(home: string): Promise<string> {
+  const warned = await logged(home, "envoy: people's answers could not be read");
+  expect(warned).toHaveLength(1);
+  return warned[0] as string;
 }
 
 /**
@@ -332,10 +410,15 @@ function answersBefore(seen: readonly Seen[], request: Seen): Seen {
  * compaction's (`[soft]` by default) and `model` lines go on the stand-in model's entry in
  * models.yml. With `twoCopies`, omp loads the extension twice: from this checkout and through a
  * hard link to it beside it, which both omp and Bun take for another file (omp loads a symlink and
- * its target once). With `warm`, the profile's model catalog is built before the session starts.
+ * its target once). `entries` names the extension files omp loads in place of this checkout's
+ * extension, in the order given, which is the order the host runs their handlers in: two builds of
+ * the plugin, each from a checkout of its own with its own installed modules, and any test-only
+ * extension between them. `env` goes into omp's environment beside the plugin's own variables.
+ * With `warm`, the profile's model catalog is built before the session starts.
  * Once the steps have settled, `until` is awaited before omp's stdin closes. Returns every request
- * the stand-in served, in order of arrival, the main loop's turns among them, and when each step
- * was sent (`performance.now()`, route changes and restarts left out).
+ * the stand-in served, in order of arrival, the main loop's turns among them, how many requests
+ * had arrived when each step was sent (`sentAfter`, route changes and restarts left out), and the
+ * directory the session's transcripts are in.
  */
 async function runSession(
   binary: string,
@@ -346,21 +429,29 @@ async function runSession(
     readonly methodOrder?: string;
     readonly model?: readonly string[];
     readonly twoCopies?: boolean;
+    readonly entries?: readonly string[];
+    readonly env?: Readonly<Record<string, string>>;
     readonly until?: Promise<unknown>;
     readonly warm?: boolean;
   } = {}
 ): Promise<{
+  readonly home: string;
+  readonly sessions: string;
   readonly seen: Seen[];
   readonly turns: Seen[];
   readonly answers: Seen[];
-  readonly sentAt: number[];
+  readonly sentAfter: number[];
   readonly summary: string;
+  /** Each wait a request's answers read was given, from the session's own record
+   *  (`ANSWERS_WAIT_RECORD_FILE`, packages/envoy-client/src/session-answers.ts), in order. */
+  readonly waits: readonly AnswersWait[];
 }> {
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
     "session-answers-omp-",
     cleanup
   );
+  const waitRecord = path.join(root, "answers-waits.jsonl");
   const summary = "SUMMARY-OF-THE-EARLIER-TURNS";
   let route: Route = { kind: "list", items: [] };
   const setRoute = (next: Route) => {
@@ -376,7 +467,7 @@ async function runSession(
   // before it sends the side turn's request.
   let sideTurnServed = Promise.withResolvers<void>();
   const { base } = serveStandin(cleanup, async (url, body) => {
-    const request: Seen = { path: url.pathname, body, at: performance.now() };
+    const request: Seen = { path: url.pathname, body, index: seen.length };
     seen.push(request);
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
@@ -396,10 +487,18 @@ async function runSession(
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
-      const current = route;
+      const reads = seen.filter((other) => other.path.endsWith("/answers")).length;
+      const current =
+        route.kind === "each"
+          ? (route.routes[Math.min(reads - 1, route.routes.length - 1)] as OneRoute)
+          : route;
       if (current.kind === "hang") {
-        return release.promise.then(() => new Response("released", { status: 503 }));
+        return release.promise.then(() => {
+          request.answeredAfter = seen.length;
+          return new Response("released", { status: 503 });
+        });
       }
+      request.answeredAfter = seen.length;
       if (current.kind === "missing") {
         // What a Dispatch build without the route answers (routes/router.go's fallback).
         return Response.json(
@@ -418,9 +517,6 @@ async function runSession(
           { status: current.status }
         );
       }
-      // A slow Dispatch answers after a real delay: the case times the request against the read's
-      // own deadline, a platform timer inside the binary's process.
-      if (current.delayMs !== undefined) await Bun.sleep(current.delayMs);
       return Response.json({
         session_id: decodeURIComponent(answers[1] ?? ""),
         since: new Date(Date.now() - 72 * 60 * MINUTE).toISOString(),
@@ -459,12 +555,13 @@ async function runSession(
   if (options.warm === true) {
     // A fresh profile has no model catalog, so the binary builds one beside its first turn, and
     // that work holds its event loop for one to two seconds (measured with --cpu-prof: the model
-    // registry's refresh), whatever any extension does: a request waits on it as long with an
-    // answers route that answers at once. A pane's profile has the catalog already. Building it
-    // first keeps that host cost out of a case that times the answers read.
+    // registry's refresh), whatever any extension does: an answers read in flight then meets its
+    // own deadline timer and Dispatch's answer at once, and either may win. A pane's profile has
+    // the catalog already. Building it first keeps that host cost out of a case whose read is
+    // decided by its own deadline.
     const built = Bun.spawn([binary, "models", "refresh"], {
       cwd: workspace,
-      env: { HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" },
+      env: { ...bunCacheOff, HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" },
       stdout: "ignore",
       stderr: "pipe",
     });
@@ -473,7 +570,7 @@ async function runSession(
     }
   }
   const extension = path.join(import.meta.dir, "envoy.ts");
-  const extensions = [extension];
+  const extensions = [...(options.entries ?? [extension])];
   if (options.twoCopies === true) {
     // Beside the original, so its relative imports resolve to the same modules a symlink's did.
     const copy = path.join(import.meta.dir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
@@ -487,13 +584,20 @@ async function runSession(
     extensions.push(deliverer);
   }
 
-  // A prompt and a delivery have settled at their terminal agent_end; a compaction, a handoff and
-  // a quiet delivery (an RPC prompt that runs a command) at their RPC response; a /btw once its
-  // side turn was served.
+  if (steps.some((step) => "take" in step)) {
+    const taker = path.join(root, "taker.ts");
+    await writeFile(taker, TAKER);
+    extensions.push(taker);
+  }
+
+  // A prompt, a delivery and a take have settled at their terminal agent_end; a compaction, a
+  // handoff and a quiet delivery (an RPC prompt that runs a command) at their RPC response; a /btw
+  // once its side turn was served.
   let settle: ((frame: object) => boolean) | undefined;
-  let settled = Promise.withResolvers<void>();
+  let stepSettled = Promise.withResolvers<void>();
   /** omp over the session, with `args` after the harness's flags; its cleanup goes on `cleanup`
-   *  after the stand-in's, so it is killed before the stand-in stops. */
+   *  after the stand-in's, so it is killed before the stand-in stops. Every life of the session
+   *  appends to the one wait record. */
   const start = (args: readonly string[]) =>
     spawnRpc(
       binary,
@@ -502,19 +606,25 @@ async function runSession(
         home,
         workspace,
         sessions,
-        env: { ENVOY_URL: base, DISPATCH_URL: base, DISPATCH_TOKEN },
+        env: {
+          ENVOY_URL: base,
+          DISPATCH_URL: base,
+          DISPATCH_TOKEN,
+          [ANSWERS_WAIT_RECORD_FILE]: waitRecord,
+          ...options.env,
+        },
         args,
         onFrame: (frame) => {
           if (settle?.(frame)) {
             settle = undefined;
-            settled.resolve();
+            stepSettled.resolve();
           }
         },
       },
       cleanup
     );
   let rpc = start([]);
-  const sentAt: number[] = [];
+  const sentAfter: number[] = [];
   for (const step of steps) {
     if ("route" in step) {
       route = step.route;
@@ -529,12 +639,15 @@ async function runSession(
     }
     if ("btw" in step) {
       sideTurnServed = Promise.withResolvers<void>();
-      sentAt.push(performance.now());
+      sentAfter.push(seen.length);
       rpc.send({ type: "btw", question: step.btw });
-      await Promise.race([sideTurnServed.promise, rpc.closed]);
+      await settled(
+        "the stand-in to serve the side turn",
+        Promise.race([sideTurnServed.promise, rpc.closed])
+      );
       continue;
     }
-    settled = Promise.withResolvers<void>();
+    stepSettled = Promise.withResolvers<void>();
     const command =
       "compact" in step
         ? "compact"
@@ -558,7 +671,7 @@ async function runSession(
             "type" in frame &&
             frame.type === "agent_end" &&
             !("isTerminal" in frame && frame.isTerminal === false);
-    sentAt.push(performance.now());
+    sentAfter.push(seen.length);
     rpc.send(
       "prompt" in step
         ? { type: "prompt", message: step.prompt }
@@ -567,22 +680,33 @@ async function runSession(
               type: "prompt",
               message: `/${step.quiet === true ? "deliver-quiet" : "deliver"} ${step.deliver}`,
             }
-          : { type: command }
+          : "take" in step
+            ? { type: "prompt", message: `/take-send ${JSON.stringify(step.take)}` }
+            : { type: command }
     );
-    await Promise.race([settled.promise, rpc.closed]);
+    await settled("the step to settle in omp", Promise.race([stepSettled.promise, rpc.closed]));
     if (commandError !== undefined) throw new Error(`omp refused the ${command}: ${commandError}`);
   }
-  if (options.until !== undefined) await Promise.race([options.until, rpc.closed]);
+  if (options.until !== undefined) {
+    await settled("the case's own condition", Promise.race([options.until, rpc.closed]));
+  }
   await rpc.end();
 
+  const recorded = await readFile(waitRecord, "utf8").catch(() => "");
   return {
+    home,
+    sessions,
     seen,
     turns: seen.filter(
       (request) => request.path === "/anthropic/v1/messages" && isMainTurn(request)
     ),
     answers: seen.filter((request) => request.path.endsWith("/answers")),
-    sentAt,
+    sentAfter,
     summary,
+    waits: recorded
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as AnswersWait),
   };
 }
 
@@ -638,10 +762,9 @@ test.skipIf(skipped)(
     expect(carriesList(first as Seen)).toBe(false);
     // Compared after JSON parsing: the text the model reads, not its escaped bytes.
     const list = lastListOf(second as Seen);
-    expect(list).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
+    expect(list).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
     expect(list).toContain(item.text);
-  },
-  180_000
+  }
 );
 
 test.skipIf(skipped)(
@@ -664,9 +787,10 @@ test.skipIf(skipped)(
     const third_ = JSON.stringify(messagesOf(third as Seen));
     expect(third_).not.toContain("First question.");
     expect(third_).toContain(session.summary);
-    expect(listOf(third as Seen)).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
-  },
-  180_000
+    expect(listOf(third as Seen)).toBe(
+      sentList(renderSessionAnswers([item], { now: Date.now() }).text)
+    );
+  }
 );
 
 test.skipIf(skipped)(
@@ -688,14 +812,13 @@ test.skipIf(skipped)(
     expect(parentID).toBeString();
     const first = session.turns.find(isSubagentTurn);
     if (first === undefined) throw new Error("the subagent sent no Messages request");
-    expect(listOf(first)).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
+    expect(listOf(first)).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
     // Every read, the subagent's included, asked for the parent's list.
     expect(new Set(session.answers.map((request) => request.path))).toEqual(
       new Set([`/api/v1/agents/${parentID}/answers`])
     );
     expect(answersBefore(session.seen, first).path).toBe(`/api/v1/agents/${parentID}/answers`);
-  },
-  180_000
+  }
 );
 
 test.skipIf(skipped)(
@@ -745,10 +868,9 @@ test.skipIf(skipped)(
     const [first, ...rest] = session.turns;
     expect(rest).toEqual([]);
     const list = listOf(first as Seen);
-    expect(list).toBe(sentList(renderSessionAnswers(items, { now: Date.now() })));
+    expect(list).toBe(sentList(renderSessionAnswers(items, { now: Date.now() }).text));
     for (const item of items) expect(list).toContain(item.text);
-  },
-  180_000
+  }
 );
 
 test.skipIf(skipped)(
@@ -783,131 +905,103 @@ test.skipIf(skipped)(
         `\n\n${leftOut} older items left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`
       )
     ).toBe(true);
-    expect(carried).toBe(sentList(renderSessionAnswers(items, { now: Date.now() })));
-  },
-  180_000
+    expect(carried).toBe(sentList(renderSessionAnswers(items, { now: Date.now() }).text));
+  }
 );
 
-// The wait each reading measures is the deadline the extension gives Dispatch
-// (`SESSION_ANSWERS_DEADLINE_MS`, 800 ms) as the machine schedules it: on this pod, with no job
-// of the tester's running, two runs of the one-reading row read 853, 841, 848 ms and 855, 839,
-// 858 ms, about 50 ms over the deadline against a 1,000 ms bound. A reading can also fall under
-// the deadline, since the deadline starts before the request reaches the stand-in that measures
-// the gap: a re-run read 682 ms.
-//
-// A median of three readings per label rather than one, because one reading judges the pod's
-// scheduling rather than the route. At c772c9881dd2, whose copy of this file is byte for byte the
-// one this change starts from, the single reading for `turn 1 with no cache` failed the bound at
-// 1012.5 ms in the package suite, and a re-run of this file alone passed. The route hangs the
-// same either way: that reading sat 212 ms over the deadline where a reading on this pod sits
-// about 50 ms over it, so what crossed is the pod's scheduling, not the route. The median of
-// three is the second of three, so no one slow reading can carry it: two of the three have to
-// cross before the row fails.
-//
-// Each reading is a session of its own, ended before the next one starts, so no reading is taken
-// beside the stand-in and the binary of an earlier one. All three are printed with the median
-// beside them, whether or not the row passes.
-//
-// Nine sessions run here, three readings for each of the three labels, and the budget below is
-// read from what one of them costs: two runs of the row read 209 s and 191 s on this pod, about
-// 22 s a session. Nine sessions at 40 s each is 360 s, which is the timeout below - over half
-// again the longer of those two runs - so a pod that schedules each session slower fails this
-// row on the route it measures rather than on the clock.
+// A Dispatch that never answers holds no request past the session's own deadline. The route holds
+// every answers request until the case ends, so a Messages request that reaches the stand-in at all
+// went out while the read it waited on was still held, which only the session's own deadline ends:
+// that is the order of events each case reads. How long the session waited is its own record: the
+// failure line, the cached list's reason, or, where a request keeps the bytes placed before over
+// the failed read, the warning the session logs for that read, names the deadline it armed
+// (`SESSION_ANSWERS_DEADLINE_MS`), which is under the second the row allows. No clock of this
+// test's decides it, so a slow scheduling moment on the pod has nothing to move. Each case is a
+// session of its own.
 test.skipIf(skipped)(
-  "(f) an answers route that never answers holds no request for a second, by the median of three readings: turn 1, turn 2 after a good read, and a subagent's first request",
+  "(f) an answers route that never answers holds no request for a second: turn 1, turn 2 after a good read, and a subagent's first request",
   async () => {
     const deadline = `Dispatch did not answer within ${SESSION_ANSWERS_DEADLINE_MS} ms`;
-    /** One reading: the gap between the answers request a Messages request waited on and the
-     *  request itself. */
-    const waitOf = (session: { readonly seen: Seen[] }, request: Seen): number =>
-      request.at - answersBefore(session.seen, request).at;
-    /** Three fresh readings of one case and their median against the bound, with every reading
-     *  printed and the median beside them. */
-    const median = async (label: string, reading: () => Promise<number>): Promise<void> => {
-      const readings: number[] = [];
-      for (let run = 0; run < 3; run += 1) {
-        // This reading's stand-in, binary and scratch root, ended as `afterEach` ends them, so
-        // the next reading starts on a machine holding none of them.
-        const from = cleanup.length;
-        try {
-          readings.push(await reading());
-        } finally {
-          for (const step of cleanup.splice(from).reverse()) await step();
-        }
-      }
-      const middle = [...readings].sort((first, second) => first - second)[1] as number;
-      const taken = readings.map((ms) => ms.toFixed(0)).join(", ");
-      console.log(
-        `(f) ${label}: the Messages request came ${taken} ms after the answers request over ` +
-          `three fresh sessions, a median of ${middle.toFixed(0)} ms`
-      );
-      expect(middle).toBeLessThan(1_000);
+    /** The request went out while the answers read it waited on was still held, which the route
+     *  lets go of only once the case ends, and the session's record of that read (`record`) names
+     *  the deadline the session waited, under a second. The wait itself is the session's own
+     *  record of each wait it armed (R4: the bound the session chose and what ended it, read
+     *  across the process boundary, not a clock): each was armed for under a second, and exactly
+     *  one ended at its deadline. Once one has, the read is overdue, and every later request of
+     *  the session answers at once without arming a wait (`readSessionAnswers`), so a request
+     *  that waited twice, or a wait armed longer than the line it writes, shows here whatever the
+     *  line says. */
+    const heldNoLonger = (
+      session: { readonly seen: Seen[]; readonly waits: readonly AnswersWait[] },
+      request: Seen,
+      record: string
+    ): void => {
+      expect(answersBefore(session.seen, request).answeredAfter).toBeUndefined();
+      expect(deadlineNamed(record)).toBeLessThan(1_000);
+      expect(session.waits.filter((wait) => wait.endedBy === "deadline")).toHaveLength(1);
+      for (const wait of session.waits) expect(wait.armedMs).toBeLessThan(1_000);
     };
 
     // Turn 1, with no list ever read: the failure line.
-    await median("turn 1 with no cache", async () => {
-      const cold = await runSession(
-        binary(),
-        [{ route: { kind: "hang" } }, { prompt: "First question." }],
-        { warm: true }
-      );
-      const [coldFirst] = cold.turns;
-      if (coldFirst === undefined) throw new Error("no turn 1");
-      expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
-      return waitOf(cold, coldFirst);
-    });
+    const cold = await runSession(
+      binary(),
+      [{ route: { kind: "hang" } }, { prompt: "First question." }],
+      { warm: true }
+    );
+    const [coldFirst] = cold.turns;
+    if (coldFirst === undefined) throw new Error("no turn 1");
+    expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
+    heldNoLonger(cold, coldFirst, listOf(coldFirst));
 
     // Turn 2 after a good read: the read hangs and answers from the cache, which shows the same
     // item, so the list keeps the place turn 1 gave it and the bytes it was placed with, not the
     // cached read's header (`As read at …; this read failed: …`), whose changed bytes would cost
     // the request behind them a prompt-cache miss.
     const item = answer("ask_f", "Read before Dispatch hung.", 1);
-    await median("turn 2 after a good read", async () => {
-      const cached = await runSession(
-        binary(),
-        [
-          { route: { kind: "list", items: [item] } },
-          { prompt: "First question." },
-          { route: { kind: "hang" } },
-          { prompt: "Second question." },
-        ],
-        { warm: true }
-      );
-      const [cachedFirst, cachedSecond] = cached.turns;
-      if (cachedFirst === undefined || cachedSecond === undefined) throw new Error("no turn 2");
-      const placed = listOf(cachedFirst);
-      expect(placed).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
-      expect(listOf(cachedSecond)).toBe(placed);
-      expect(textOf(messagesOf(cachedSecond).at(-1))).toBe("Second question.");
-      return waitOf(cached, cachedSecond);
-    });
+    const cached = await runSession(
+      binary(),
+      [
+        { route: { kind: "list", items: [item] } },
+        { prompt: "First question." },
+        { route: { kind: "hang" } },
+        { prompt: "Second question." },
+      ],
+      { warm: true }
+    );
+    const [cachedFirst, cachedSecond] = cached.turns;
+    if (cachedFirst === undefined || cachedSecond === undefined) throw new Error("no turn 2");
+    const placed = listOf(cachedFirst);
+    expect(placed).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
+    expect(listOf(cachedSecond)).toBe(placed);
+    expect(textOf(messagesOf(cachedSecond).at(-1))).toBe("Second question.");
+    // Turn 2 sends turn 1's bytes again, which name no deadline, so the deadline the session
+    // waited is read from its own record of the read those bytes hide: the warning the extension
+    // logs for it (`readFailed`), which gives that read's reason.
+    heldNoLonger(cached, cachedSecond, await hiddenFailure(cached.home));
 
     // The subagent's first request: Dispatch hangs from the parent's delegating turn on, so the
     // subagent's read is the first to hang. `task` runs in the foreground here, so no read of the
     // parent's is in flight when the subagent's starts.
-    await median("the subagent's first request", async () => {
-      const { reply, subagent } = delegating("Delegate it.", (setRoute) =>
-        setRoute({ kind: "hang" })
-      );
-      const sub = await runSession(
-        binary(),
-        [{ route: { kind: "list", items: [item] } }, { prompt: "Delegate it." }],
-        { reply, until: subagent, config: ["async:", "  enabled: false"], warm: true }
-      );
-      const subFirst = sub.turns.find(isSubagentTurn);
-      if (subFirst === undefined) throw new Error("the subagent sent no Messages request");
-      expect(sub.answers.length).toBeGreaterThanOrEqual(2);
-      expect(answersBefore(sub.seen, subFirst)).toBe(sub.answers[1] as Seen);
-      const carried = listOf(subFirst);
-      const carriedCache = cachedOf(carried);
-      expect(carriedCache.reason).toBe(deadline);
-      expect(carried).toBe(
-        sentList(renderSessionAnswers([item], { now: Date.now(), cached: carriedCache }))
-      );
-      return waitOf(sub, subFirst);
-    });
-  },
-  360_000
+    const { reply, subagent } = delegating("Delegate it.", (setRoute) =>
+      setRoute({ kind: "hang" })
+    );
+    const sub = await runSession(
+      binary(),
+      [{ route: { kind: "list", items: [item] } }, { prompt: "Delegate it." }],
+      { reply, until: subagent, config: ["async:", "  enabled: false"], warm: true }
+    );
+    const subFirst = sub.turns.find(isSubagentTurn);
+    if (subFirst === undefined) throw new Error("the subagent sent no Messages request");
+    expect(sub.answers.length).toBeGreaterThanOrEqual(2);
+    expect(answersBefore(sub.seen, subFirst)).toBe(sub.answers[1] as Seen);
+    const carried = listOf(subFirst);
+    const carriedCache = cachedOf(carried);
+    expect(carriedCache.reason).toBe(deadline);
+    expect(carried).toBe(
+      sentList(renderSessionAnswers([item], { now: Date.now(), cached: carriedCache }).text)
+    );
+    heldNoLonger(sub, subFirst, carried);
+  }
 );
 
 test.skipIf(skipped)(
@@ -929,9 +1023,8 @@ test.skipIf(skipped)(
     expect(textOf(messagesOf(first as Seen).at(-1))).toContain("First question.");
     expect(textOf(messagesOf(second as Seen).at(-1))).toContain("Second question.");
     expect(session.answers).toHaveLength(1);
-    expect((session.answers[0] as Seen).at).toBeLessThan((first as Seen).at);
-  },
-  180_000
+    expect((session.answers[0] as Seen).index).toBeLessThan((first as Seen).index);
+  }
 );
 
 test.skipIf(skipped)(
@@ -965,27 +1058,43 @@ test.skipIf(skipped)(
       expect(JSON.stringify(messagesOf(next)[index])).not.toContain("cache_control");
     }
     // Each list shows a new item, so each went after its request's last message, and they differ.
-    const olderList = sentList(renderSessionAnswers([older], { now: Date.now() }));
+    const olderList = sentList(renderSessionAnswers([older], { now: Date.now() }).text);
     expect(lastListOf(n)).toBe(olderList);
     expect(lists.map(({ text }) => text)).toEqual([
       olderList,
-      sentList(renderSessionAnswers([newer, older], { now: Date.now() })),
+      sentList(renderSessionAnswers([newer, older], { now: Date.now() }).text),
     ]);
-    // N's messages through its last cache_control-bearing one are N+1's first, byte for byte.
+    // N's messages through its last cache_control-bearing one are N+1's first, the same content
+    // once the anchors are set aside (`bare`), as in (o): that is the prefix N+1 reads from the
+    // cache. The anchor itself need not come back. The pinned build sends a per-call message that
+    // repeats at its place in the request before as history (`RepeatedPerCallMessages`,
+    // packages/agent/src/repeated-per-call-messages.ts at the pinned tag), so N's list no longer
+    // holds N+1's anchor on "First question.", and N+1 anchors its own last message. Measured
+    // through the model gateway on 2026-11-25 with claude-sonnet-5-5 and claude-opus-5-5, in this
+    // test's shapes: N+1 read every token N wrote at N's anchor (9,976 of 9,976 and 9,977 of 9,977)
+    // with "First question." sent as a string and no anchor, as it did with the anchor kept; with
+    // one character of "First question." changed it read 0.
     const messages = messagesOf(n);
     const anchor = messages.findLastIndex((message) =>
       JSON.stringify(message).includes("cache_control")
     );
     expect(anchor).toBeGreaterThanOrEqual(0);
     expect(anchor).toBeLessThan(messages.length - 1);
-    expect(JSON.stringify(messagesOf(next).slice(0, anchor + 1))).toBe(
-      JSON.stringify(messages.slice(0, anchor + 1))
+    const cached = bare(messages.slice(0, anchor + 1));
+    const kept = messagesOf(next).slice(0, anchor + 1);
+    expect(bare(kept)).toBe(cached);
+    // The control: the same comparison fails for a prefix one character away, as the provider's
+    // cache did in the measurement above, so setting the anchors aside cannot pass a broken prefix.
+    const keptText = JSON.stringify(kept);
+    expect(keptText).toContain('"First question."');
+    const broken: unknown[] = JSON.parse(
+      keptText.replace('"First question."', '"First question!"')
     );
+    expect(bare(broken)).not.toBe(cached);
     console.log(
       `(h) request N+1's last two messages: ${JSON.stringify(messagesOf(next).slice(-2))}`
     );
-  },
-  180_000
+  }
 );
 
 // A list that shows nothing new is no new turn: on the turns after the one it first went on, it
@@ -1007,7 +1116,7 @@ test.skipIf(skipped)(
       throw new Error("want three turns");
     }
     expect(rest).toEqual([]);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(lastListOf(first)).toBe(expected);
     const listAt = (request: Request) =>
       messagesOf(request).findIndex((message) => isSessionAnswersText(textOf(message)));
@@ -1028,8 +1137,7 @@ test.skipIf(skipped)(
     expect(bare(messagesOf(third).slice(0, anchor + 1))).toBe(
       bare(messagesOf(second).slice(0, anchor + 1))
     );
-  },
-  180_000
+  }
 );
 
 // What people wrote reaches a request without changing a byte an earlier request sent: every
@@ -1092,14 +1200,13 @@ test.skipIf(skipped)(
     expect(textOf(messages[5]?.at(-1))).toBe(`${NO_ITEM}\n${REPLACES}`);
     const now = Date.now();
     expect(lists[6]?.map(({ text }) => text)).toEqual([
-      sentList(renderSessionAnswers([first], { now })),
-      sentList(renderSessionAnswers([second, first], { now })),
-      sentList(renderSessionAnswers([second, edited], { now })),
-      sentList(renderSessionAnswers([second], { now })),
+      sentList(renderSessionAnswers([first], { now }).text),
+      sentList(renderSessionAnswers([second, first], { now }).text),
+      sentList(renderSessionAnswers([second, edited], { now }).text),
+      sentList(renderSessionAnswers([second], { now }).text),
       `${NO_ITEM}\n${REPLACES}`,
     ]);
-  },
-  180_000
+  }
 );
 
 // The model reads that a read failed only when the read has no list to give: the failure line,
@@ -1149,7 +1256,9 @@ test.skipIf(skipped)(
     expect(failure.text).toStartWith(FAILURE_MARKER);
     // The failure line alone, with no sentence after it.
     expect(failure.text).toEndWith("); run `dispatch answers`.]");
-    expect(lists[5]?.[1]?.text).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
+    expect(lists[5]?.[1]?.text).toBe(
+      sentList(renderSessionAnswers([item], { now: Date.now() }).text)
+    );
 
     // A failed read that gives the cached list, with the same item, keeps the list sent where it
     // went, with its bytes, and adds nothing.
@@ -1167,10 +1276,9 @@ test.skipIf(skipped)(
     expect(listsOf(held)).toEqual(listsOf(read));
     expect(textOf(messagesOf(held).at(-1))).toBe("Second question.");
     expect(listsOf(read)[0]?.text).toBe(
-      sentList(renderSessionAnswers([item], { now: Date.now() }))
+      sentList(renderSessionAnswers([item], { now: Date.now() }).text)
     );
-  },
-  180_000
+  }
 );
 
 // A pod's process ends at its idle release, and its next life resumes the session from the
@@ -1199,9 +1307,8 @@ test.skipIf(skipped)(
     expect(textOf(messagesOf(resumed)[placed.index - 1])).toBe("First question.");
     expect(textOf(messagesOf(resumed).at(-1))).toBe("Fourth question.");
 
-    expect(placed.text).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
-  },
-  180_000
+    expect(placed.text).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
+  }
 );
 
 // Every request shows each Envoy card with `delivered:`, the time the session got it
@@ -1211,8 +1318,9 @@ test.skipIf(skipped)(
 // process before it never wrote: that write takes the time the session records, and the card
 // already sent keeps its text. The duplicate is written quiet, with no turn, so its `message_end`
 // comes before the resumed process's first request; a duplicate that starts a turn is written after
-// that request's `context` handler has fixed the card's time. The restart puts the duplicate's write
-// more than a second past the first, in another second of the line.
+// that request's `context` handler has fixed the card's time. The restart, a whole process's exit
+// and the next one's start, puts the duplicate's write more than a second past the first, in
+// another second of the line.
 test.skipIf(skipped)(
   "(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
   async () => {
@@ -1253,11 +1361,12 @@ test.skipIf(skipped)(
       (request) => /^ {2}delivered: .*$/m.exec(oldCard(request))?.[0] ?? "(no delivered line)"
     );
     // The resumed process writes the card again only after it was sent there, once it has
-    // started, and the first process fixed its time before request A: this gap is a lower bound.
-    const again = (session.sentAt[2] as number) - a.at;
+    // started, and the first process fixed its time before request A: in the order the stand-in
+    // saw them, the duplicate went out after request A.
     console.log(
       `(s) the old card's delivered line in requests A, B and C: ${JSON.stringify(lines)}; ` +
-        `the card went to the resumed process again ${again.toFixed(0)} ms after request A`
+        `the card went to the resumed process again once ${session.sentAfter[2]} requests had ` +
+        `arrived, request A being request ${a.index}`
     );
 
     expectPrefixes([b, c]);
@@ -1266,8 +1375,7 @@ test.skipIf(skipped)(
     expect(sent).toMatch(/^ {2}delivered: /m);
     // The resumed process wrote the card again before C.
     expect(cardsOf(c)).toHaveLength(2);
-  },
-  180_000
+  }
 );
 
 /** A request's messages as role and text, cache anchors aside. */
@@ -1314,21 +1422,24 @@ test.skipIf(skipped)(
     // The dispatch-first skill is on it as on every request.
     expect(JSON.stringify(messages)).toContain(DISPATCH_FIRST_MARKER);
     // No answers request between the /btw and its side turn: it read nothing and waited on nothing.
-    const btwSent = session.sentAt[1] as number;
-    expect(session.answers.filter((read) => read.at >= btwSent && read.at <= side.at)).toEqual([]);
-    console.log(
-      `(i) the side turn's request came ${(side.at - btwSent).toFixed(0)} ms after the /btw command`
-    );
-    expect(side.at - btwSent).toBeLessThan(SESSION_ANSWERS_DEADLINE_MS);
+    // A read would have hung here, and a wait on it would end in the deadline's failure line or
+    // cached list, which the side turn does not carry (above).
+    const btwSent = session.sentAfter[1] as number;
+    expect(
+      session.answers.filter((read) => read.index >= btwSent && read.index < side.index)
+    ).toEqual([]);
 
     // The main loop's turns on both sides carry the list, read fresh: no read was left hanging.
     const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first as Seen)).toBe(expected);
     expect(listOf(second as Seen)).toBe(expected);
-  },
-  180_000
+    // And waited on nothing by the session's own record (R4): one wait for each main turn's read,
+    // each ended by its answer, and none for the side turn, so no side turn awaited a timer of
+    // the read's.
+    expect(session.waits.map((wait) => wait.endedBy)).toEqual(["answered", "answered"]);
+  }
 );
 
 // The handoff converts `[...this.#e.agent.state.messages, {role: "user", content: [{type: "text",
@@ -1354,17 +1465,16 @@ test.skipIf(skipped)(
     );
     expect(carriesList(handoff)).toBe(false);
     const answersBetween = session.answers.filter(
-      (read) => read.at >= (session.sentAt[1] as number) && read.at <= handoff.at
+      (read) => read.index >= (session.sentAfter[1] as number) && read.index < handoff.index
     );
     expect(answersBetween).toEqual([]);
 
     const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first as Seen)).toBe(expected);
     expect(listOf(second as Seen)).toBe(expected);
-  },
-  180_000
+  }
 );
 
 // Anthropic remote compaction (`buildLiveProviderContext`) converts the conversation up to its cut,
@@ -1410,11 +1520,10 @@ test.skipIf(skipped)(
     expect(textOf(compacted.at(-1))).toBe("Third question.");
     expect(shapeOf(compacted)).toEqual(shapeOf(withoutList(third)));
     expect(carriesList(compaction)).toBe(false);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(third)).toBe(expected);
     expect(listOf(fourth)).toBe(expected);
-  },
-  180_000
+  }
 );
 
 // The same compaction with its cut right after a delivered message, which is what every Envoy
@@ -1454,11 +1563,10 @@ test.skipIf(skipped)(
     expect(textOf(compacted.at(-1))).toContain("ENVOY-DELIVERY: CI finished.");
     expect(shapeOf(compacted)).toEqual(shapeOf(withoutList(delivered)));
     expect(carriesList(compaction)).toBe(false);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(delivered)).toBe(expected);
     expect(listOf(fourth)).toBe(expected);
-  },
-  180_000
+  }
 );
 
 // A remote compaction that keeps no tail: two delivered messages with no turn after a turn, the
@@ -1499,36 +1607,457 @@ test.skipIf(skipped)(
     expect(JSON.stringify(compacted)).toContain("QUIET-ONE: a notice.");
     expect(JSON.stringify(compacted)).toContain("First question.");
     expect(carriesList(compaction)).toBe(false);
-    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }));
+    const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first)).toBe(expected);
     expect(listOf(second)).toBe(expected);
-  },
-  180_000
+  }
 );
 
 // Two copies of this extension (a checkout's and an installed one, say) each run their own
 // `context` handler on one request. When the first reads an empty list it appends nothing, so the
 // second must still see that the request was decided, or it reads Dispatch again and the request
-// waits on both reads.
+// waits on both reads. What the request waited on is read off the order of events: one answers
+// request, answered before the Messages request arrived, and a request that carries no failure
+// line, which a wait the deadline ended would have put on it.
 test.skipIf(skipped)(
-  "(l) two copies and an empty list: one answers request, and the request waits under a second",
+  "(l) two copies and an empty list: one answers request, and the request waits on that read alone",
   async () => {
     const session = await runSession(
       binary(),
-      [{ route: { kind: "list", items: [], delayMs: 600 } }, { prompt: "First question." }],
+      [{ route: { kind: "list", items: [] } }, { prompt: "First question." }],
       { twoCopies: true, warm: true }
     );
 
-    // Both copies ran: each asked for the open asks as its turn started.
-    expect(session.seen.filter((request) => request.path === "/api/v1/asks/open")).toHaveLength(2);
     const [first, ...rest] = session.turns;
     if (first === undefined) throw new Error("no turn 1");
     expect(rest).toEqual([]);
+    // Both copies ran: each asked for the open asks as its turn started (before turn 1), while
+    // the turn-end stale-ask check coordinated across copies to make one stop-time read (after).
+    const openAsks = session.seen.filter((request) => request.path === "/api/v1/asks/open");
+    expect(openAsks.filter((request) => request.index < first.index)).toHaveLength(2);
+    expect(openAsks.filter((request) => request.index > first.index)).toHaveLength(1);
     expect(session.answers).toHaveLength(1);
-    const ms = first.at - (session.answers[0] as Seen).at;
-    console.log(`(l) the Messages request came ${ms.toFixed(0)} ms after the answers request`);
-    expect(ms).toBeLessThan(1_000);
+    const read = session.answers[0] as Seen;
+    expect(read.answeredAfter).toBeDefined();
+    expect(first.index).toBeGreaterThanOrEqual(read.answeredAfter as number);
     expect(carriesList(first)).toBe(false);
-  },
-  180_000
+    // By the session's own record (R4): every wait of both copies ended on the one read's answer,
+    // so neither copy waited a deadline of its own.
+    expect(session.waits.length).toBeGreaterThan(0);
+    expect(session.waits.filter((wait) => wait.endedBy !== "answered")).toEqual([]);
+  }
+);
+
+// Two builds of this plugin in one Oh My Pi, each run as the real module entry of a checkout of
+// its own with its own installed modules, neither importing the other's: first
+// `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY names, then
+// this checkout's. The build of main runs its `context` handler first and places its list, which
+// holds a person's Send targeted at the session that the session never takes (its frame never
+// comes), whose words are a marker of their own, beside items that must stay. That list's
+// record in the session file (`envoy-answers-sent`, which the build of main writes as it places
+// it) shows it held the marker before this checkout's handler ran; what reached the model is the
+// provider payload after both. This checkout's build rebuilds the older build's list from the
+// local cache that renders it exactly, or, where none does, from its own bounded read, and logs
+// which. Both builds read and write one cache, the process-wide state of
+// `@legion/envoy-client/session-answers` and the session's `answers.json`, so in one process the
+// cache always renders the older build's list exactly: the cases where none does inject that
+// fault with a test-only extension between the two (`CACHE_FAULT`), which takes away this one
+// session's cache for this one Dispatch URL, or puts a stale one in its place, and records what it
+// did. A run without the variable does not run these rows.
+const mainEntry = process.env.LEGION_TEST_MAIN_PI_ENVOY_ENTRY;
+if (mainEntry === undefined && !skipped) {
+  console.log(
+    "session-answers-omp.test.ts: LEGION_TEST_MAIN_PI_ENVOY_ENTRY is unset, so the rows of two builds (t1-t5) do not run"
+  );
+}
+
+/** What this checkout's build logs for the path it rebuilt an older build's list by: the cache
+ *  that renders the list exactly, or its own bounded read where none does; and that it left out an
+ *  older list it could not rebuild, once per session. */
+const LEGACY_FROM_CACHE =
+  "rebuilding an older extension copy's answers list from its exact matching local cache";
+const LEGACY_FROM_READ = "no local cache matches the older extension copy's answers list";
+const LEGACY_OMITTED = "envoy: an older answers list could not be rebuilt";
+
+/**
+ * The test-only fault: an extension whose `context` handler runs between the two builds', once,
+ * on the session's first request, and takes away (`CACHE_FAULT=none`) or replaces with the stale
+ * cache the file `CACHE_FAULT` names the read cache of this session for this Dispatch URL, in the
+ * process-wide state both builds share and in the session's own `answers.json`, then records what
+ * it did in `CACHE_FAULT_RECORD`. It returns no messages, so the request is the older build's, and
+ * it writes no other entry of the state, no session file and no take record, and imports neither
+ * build.
+ */
+const CACHE_FAULT = `import { appendFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export default function cacheFault(pi) {
+  let injected = false;
+  pi.on("context", async (_event, context) => {
+    const fault = process.env.CACHE_FAULT;
+    if (injected || fault === undefined) return undefined;
+    injected = true;
+    const session = context.sessionManager.getSessionId();
+    const wanted = String(process.env.DISPATCH_URL).replace(/\\/+$/, "");
+    const state = globalThis[Symbol.for("legion.pi-envoy.session-answers.v4")];
+    let url;
+    let entry;
+    for (const [key, value] of state?.sessions?.get(session) ?? []) {
+      if (key.replace(/\\/+$/, "") === wanted) {
+        url = key;
+        entry = value;
+      }
+    }
+    const stale =
+      fault === "none"
+        ? undefined
+        : { ...JSON.parse(await Bun.file(fault).text()), dispatch_url: url ?? wanted };
+    const found = entry?.cache !== undefined;
+    if (entry !== undefined) entry.cache = stale;
+    const stateRoot =
+      process.env.DISPATCH_STATE_DIR ||
+      join(process.env.XDG_STATE_HOME || join(process.env.HOME, ".local", "state"), "dispatch");
+    const file = join(stateRoot, "sessions", session, "answers.json");
+    if (stale === undefined) await rm(file, { force: true });
+    else await writeFile(file, JSON.stringify(stale));
+    const fact = { session, url, found, fault: stale === undefined ? "removed" : "replaced", file };
+    await appendFile(process.env.CACHE_FAULT_RECORD, JSON.stringify(fact) + "\\n");
+    return undefined;
+  });
+}
+`;
+
+/** A person's Send to the session, `minutesAgo` minutes ago, whose words are `text`: with
+ *  `targeted`, the field the head route sets on a message the session's own delivery reached;
+ *  without, as a Dispatch released before the field serves it. */
+function sendTo(
+  text: string,
+  minutesAgo: number,
+  targeted: boolean
+): SessionAnswer & { readonly targeted?: true } {
+  return {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id: randomUUID(),
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "alice" },
+    text,
+    owner: null,
+    ref: null,
+    href: "/agents/session-answers-omp/live",
+    ...(targeted ? { targeted: true as const } : {}),
+  };
+}
+
+/** A person's comment on an issue that reaches the session, `minutesAgo` minutes ago. */
+function commentOn(text: string, minutesAgo: number): SessionAnswer {
+  const id = randomUUID();
+  return {
+    kind: "comment",
+    relation: "commented_on_an_issue",
+    id,
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "bob" },
+    text,
+    owner: { issue: { key: "LEGION-1", title: "The work" } },
+    ref: `dispatch://LEGION-1/comment/${id}`,
+    href: `/issues/LEGION-1/comments/${id}`,
+  };
+}
+
+/** The directory of a two-build row's cache fault and its record, one per row. */
+const faultDirectory = temporaryDirectories("session-answers-fault");
+
+/**
+ * The extension entries of a session of two builds: main's, then `CACHE_FAULT` where `fault`
+ * names one (`none`, or a stale cache's items), then this checkout's; and the environment and the
+ * record file of that fault.
+ */
+async function twoBuilds(
+  fault?:
+    | "none"
+    | { readonly read_at: string; readonly total: number; readonly items: readonly SessionAnswer[] }
+): Promise<{
+  readonly entries: string[];
+  readonly env: Record<string, string>;
+  readonly record: string;
+}> {
+  if (mainEntry === undefined) throw new Error("LEGION_TEST_MAIN_PI_ENVOY_ENTRY is unset");
+  const head = path.join(import.meta.dir, "envoy.ts");
+  const directory = faultDirectory();
+  const record = path.join(directory, "fault.jsonl");
+  if (fault === undefined) return { entries: [mainEntry, head], env: {}, record };
+  const extension = path.join(directory, "cache-fault.ts");
+  await writeFile(extension, CACHE_FAULT);
+  let named = "none";
+  if (fault !== "none") {
+    named = path.join(directory, "stale-cache.json");
+    await writeFile(named, JSON.stringify(fault));
+  }
+  return {
+    entries: [mainEntry, extension, head],
+    env: { CACHE_FAULT: named, CACHE_FAULT_RECORD: record },
+    record,
+  };
+}
+
+/** What the fault recorded it did, once. */
+async function faultInjected(record: string): Promise<Record<string, unknown>> {
+  const lines = (await readFile(record, "utf8")).split("\n").filter((line) => line !== "");
+  expect(lines, "the cache fault's record").toHaveLength(1);
+  return JSON.parse(lines[0] as string) as Record<string, unknown>;
+}
+
+/** Checks that the build of main placed its list first and that it held `marker`: the session file
+ *  holds that build's record of the list it placed (`envoy-answers-sent`), written before this
+ *  checkout's handler ran, with the marker in its blocks. */
+async function expectMainListHeld(sessions: string, marker: string): Promise<void> {
+  const files = (await readdir(sessions, { recursive: true }))
+    .filter((file) => file.endsWith(".jsonl"))
+    .map((file) => path.join(sessions, file));
+  const entries = (await Promise.all(files.map((file) => readFile(file, "utf8"))))
+    .flatMap((text) => text.split("\n"))
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const placed = entries.filter(
+    (entry) => entry.type === "custom" && entry.customType === "envoy-answers-sent"
+  );
+  expect(
+    JSON.stringify(placed[0] ?? null).includes(marker),
+    "the first list the session recorded placing, the build of main's, holds the Send"
+  ).toBe(true);
+}
+
+/** The steps of a two-build row after its route: a request before the session takes the person's
+ *  Send `send`, a second with the Send still untaken, the take (`TAKER`: a typed turn tagged with
+ *  the Send's id, which the take's own request carries as its new input), and a request after it.
+ *  With `route`, the answers route changes to it before the take. */
+function untilTaken(send: SessionAnswer, route?: Route): Step[] {
+  return [
+    { prompt: "First question." },
+    { prompt: "Second question, the Send still untaken." },
+    ...(route === undefined ? [] : [{ route }]),
+    { take: { id: send.id, body: send.text } },
+    { prompt: "After the take." },
+  ];
+}
+
+/**
+ * Checks a two-build session's four requests (`untilTaken`): the Send's words `marker` are in
+ * neither request before the take, and the take's request carries them as its newest message
+ * that is no answers message; each request's answers messages are `expected`, in order, and no
+ * others, which are the lists main's own rule appends over this build's reads with the gated
+ * messages left out, each where it first went and none twice; and each request begins with every
+ * message of the one before it (`expectPrefixes`).
+ */
+function expectTwoBuildRequests(
+  turns: readonly Request[],
+  marker: string,
+  expected: string[][]
+): void {
+  expect(turns).toHaveLength(4);
+  for (const turn of turns.slice(0, 2)) {
+    expect(JSON.stringify(messagesOf(turn))).not.toContain(marker);
+  }
+  expect(textOf(withoutList(turns[2] as Request).at(-1))).toContain(marker);
+  expect(
+    turns.map((turn) => listsOf(turn).map(({ text }) => text)),
+    "the answers messages of each request, in order"
+  ).toEqual(expected);
+  expectPrefixes(turns);
+}
+
+/** The path this checkout's build logged for each older build's list that ended a request, in
+ *  order: `cache` (LEGACY_FROM_CACHE) or `read` (LEGACY_FROM_READ). */
+async function legacyPaths(home: string): Promise<string[]> {
+  return (await logged(home, "older extension copy's answers list")).map((line) => {
+    if (line.includes(LEGACY_FROM_CACHE)) return "cache";
+    if (line.includes(LEGACY_FROM_READ)) return "read";
+    throw new Error(`a log line names neither path for an older copy's list: ${line}`);
+  });
+}
+
+// In each row below, the build of main places its list on the first request, and the newest list
+// this build records lacks the Send main's read still holds, so main appends its list again on
+// the second request, which this build takes off too; after the take, this build's own list holds
+// the Send, and main appends nothing more.
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept, on each request until the take",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const kept = [answer("ask_t1", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
+    const builds = await twoBuilds();
+    const session = await runSession(
+      binary(),
+      [{ route: { kind: "list", items: [send, ...kept] } }, ...untilTaken(send)],
+      { entries: builds.entries }
+    );
+    await expectMainListHeld(session.sessions, marker);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers(kept, { now }).text);
+    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [untaken],
+      [untaken],
+      [untaken],
+      [untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["cache", "cache"]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes on every request",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, false);
+    const items = [
+      send,
+      answer("ask_t2", "Keep this answer.", 2),
+      commentOn("Keep this comment.", 3),
+    ];
+    const builds = await twoBuilds();
+    const session = await runSession(
+      binary(),
+      [{ route: { kind: "list", items } }, ...untilTaken(send)],
+      { entries: builds.entries }
+    );
+    await expectMainListHeld(session.sessions, marker);
+    const list = sentList(renderSessionAnswers(items, { now: Date.now() }).text);
+    // The item carries no targeted field, so the list holds it, as main's does, before the take
+    // too: only the take's own request, whose turn is no list, is checked for the words.
+    expect(session.turns).toHaveLength(4);
+    expect(textOf(withoutList(session.turns[2] as Request).at(-1))).toContain(marker);
+    expect(session.turns.map((turn) => listsOf(turn).map(({ text }) => text))).toEqual([
+      [list],
+      [list],
+      [list],
+      [list],
+    ]);
+    expectPrefixes(session.turns);
+    expect(await legacyPaths(session.home)).toEqual(["cache"]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept, on each request until the take",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const kept = [answer("ask_t3", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
+    const builds = await twoBuilds("none");
+    const session = await runSession(
+      binary(),
+      [{ route: { kind: "list", items: [send, ...kept] } }, ...untilTaken(send)],
+      { entries: builds.entries, env: builds.env }
+    );
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
+    // The build of main's read, then this build's own, both before the first request.
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect((session.answers[1] as Seen).index).toBeLessThan(first.index);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers(kept, { now }).text);
+    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [untaken],
+      [untaken],
+      [untaken],
+      [untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache"]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out, on each request until the take",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const answered = answer("ask_t4", "Keep this answer.", 2);
+    const current = commentOn("The comment as Dispatch reads it now.", 3);
+    // The stale cache differs from the route's list in one controlled item, so it renders no
+    // list main's build placed, while it is still a structured list the fallback can use.
+    const staleComment = commentOn(
+      `STALE-${randomUUID().slice(0, 8)}: the comment as read before.`,
+      3
+    );
+    const stale = {
+      read_at: new Date(Date.now() - 2 * MINUTE).toISOString(),
+      total: 3,
+      items: [send, answered, staleComment],
+    };
+    const builds = await twoBuilds(stale);
+    const listed = { kind: "list", items: [send, answered, current] } as const;
+    const session = await runSession(
+      binary(),
+      [
+        // Main's read answers, and every read after it fails, until the route answers again
+        // before the take.
+        { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
+        ...untilTaken(send, listed),
+      ],
+      { entries: builds.entries, env: builds.env }
+    );
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "replaced" });
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    const cached = cachedOf(listsOf(first)[0]?.text ?? "");
+    expect(cached.readAt).toBe(stale.read_at);
+    const now = Date.now();
+    const staleList = sentList(
+      renderSessionAnswers([answered, staleComment], { now, cached }).text
+    );
+    const untaken = sentList(renderSessionAnswers([answered, current], { now }).text);
+    const taken = sentList(renderSessionAnswers([send, answered, current], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [staleList],
+      [staleList],
+      [staleList, untaken],
+      [staleList, untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache", "cache", "cache"]);
+    expect(await logged(session.home, LEGACY_OMITTED)).toEqual([]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t5) two builds, the cache taken away by an injected fault and this build's read failing: the request carries the failure line, not main's list, and the session is told once",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const kept = answer("ask_t5", "Keep this answer.", 2);
+    const listed = { kind: "list", items: [send, kept] } as const;
+    const builds = await twoBuilds("none");
+    const session = await runSession(
+      binary(),
+      [
+        // Main's read answers, and every read after it fails, until the route answers again
+        // before the take.
+        { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
+        ...untilTaken(send, listed),
+      ],
+      { entries: builds.entries, env: builds.env }
+    );
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    const failure = listsOf(first)[0]?.text ?? "";
+    expect(failure).toStartWith(FAILURE_MARKER);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers([kept], { now }).text);
+    const taken = sentList(renderSessionAnswers([send, kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [failure],
+      [failure],
+      [failure, untaken],
+      [failure, untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache", "cache"]);
+    expect(await logged(session.home, LEGACY_OMITTED)).toHaveLength(1);
+  }
 );

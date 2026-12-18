@@ -10,15 +10,20 @@
 // A broker token goes on the CONNECT as its token, with a proof of the key it is bound to over the
 // nonce the server sent that one connection (`DpopKey.connectionProof`) as its signature, which
 // is the claim set the Go client signs (`packages/envoy/natscred`, `Session`). The auth service
-// answers with a NATS user that expires with the token, so the connection moves to the next token
-// before then (`keepNatsCredential`).
+// answers with a NATS user that expires with the token, or ten minutes after it admitted the
+// connection where that comes first. The connection moves to the next token before the token
+// lapses (`keepNatsCredential`), and nats.js reconnects at the user's expiry, which the auth
+// service decides again.
 
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
 import { SIGNIN_COMMAND } from "@legion/cipher-client/signins";
-import { DEFAULT_RENEW_BEFORE_MS } from "@legion/cipher-client/token-client";
+import { DEFAULT_RENEW_BEFORE_MS, renewalAt } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
   BrokerTradeFailedError,
+  DeviceLoginEndedError,
+  DeviceLoginReplacedError,
+  isFinalRefusal,
   RegistrationPendingError,
   SignInEndedError,
   TokenClientClosedError,
@@ -184,7 +189,10 @@ function tradeUnanswered(source: string, deadlineMs: number): string {
  * pending (`RegistrationPendingError`, `TradeRetryingError`); a trade that got no answer, or an
  * answer that is not the grant's, is cipher-client's own text, which names the broker as
  * `urlForText` does and the failure by its class (`BrokerTradeFailedError`); a closed client is
- * its own words (`TokenClientClosedError`); an ended sign-in is its remedy; and any other failure
+ * its own words (`TokenClientClosedError`); an ended sign-in is its remedy; a device login the
+ * broker ended, or one another `dispatch login --device` replaced in its file, is cipher-client's
+ * own words with its cure (`DeviceLoginEndedError`, `DeviceLoginReplacedError`), which name the
+ * login and its file as fixed text and a command, and nothing the file holds; and any other failure
  * goes by `natsFailureReason`'s allowlist, which prints this package's own reasons
  * (`LoggableError`) whole, since any other text is the runtime's or the transport's, which quotes
  * what it was handed.
@@ -203,6 +211,8 @@ export function tradeFailureReason(error: unknown): string {
   if (error instanceof TokenClientClosedError) return error.message;
   if (error instanceof SignInEndedError)
     return `the issuer no longer honours the sign-in on this machine; run: ${SIGNIN_COMMAND}`;
+  if (error instanceof DeviceLoginEndedError) return scrub(error.message);
+  if (error instanceof DeviceLoginReplacedError) return scrub(error.message);
   return natsFailureReason(error);
 }
 
@@ -385,9 +395,6 @@ export function brokerNatsCredential(
   };
 }
 
-/** The least the keeper waits between two renewals, where the token in hand lives long enough for
- *  it: the wait is never longer than half the token's remaining life. */
-const RENEW_FLOOR_MS = 1_000;
 /** The keeper's retry after a renewal that landed no new token: doubling from the first to the
  *  last. */
 const RETRY_FIRST_MS = 2_000;
@@ -398,13 +405,12 @@ const WARN_AGAIN_MS = 30 * 60_000;
  *  that token and has another traded: one refusal can be the auth service's own outage, which a
  *  new token does not cure, and nats.js redials within 20 s (`brokerRedialDelays`). */
 const REFUSALS_BEFORE_DROP = 2;
-/** The codes nats.js gives a status, or a dial's error, when the server refused the credential a
- *  CONNECT presented (`ErrorCode.AuthorizationViolation`, `ErrorCode.AuthenticationExpired`),
- *  written out as `RECONNECTED` is. */
-const REFUSED_CODES: ReadonlySet<string> = new Set<`${ErrorCode}`>([
-  "AUTHORIZATION_VIOLATION",
-  "AUTHENTICATION_EXPIRED",
-]);
+/** The code nats.js gives a status, or a dial's error, when the server refused the credential a
+ *  CONNECT presented (`ErrorCode.AuthorizationViolation`), written out as `RECONNECTED` is. The
+ *  server's close of an admitted connection at its user's expiry (`AUTHENTICATION_EXPIRED`) is no
+ *  refusal: the auth service answers a session's user with ten minutes at most, whatever the
+ *  token's life, and the reconnect that follows is decided again. */
+const REFUSED_CODE: `${ErrorCode}` = "AUTHORIZATION_VIOLATION";
 /** nats.js's status of an error the server sent (`Events.Error`), written out as `RECONNECTED`
  *  is. */
 const ERRORED: `${Events.Error}` = "error";
@@ -444,16 +450,15 @@ export interface RefusalCountedToken {
  * (`keepNatsCredential`) and every dial that opens its connection (`connectNats`, pass after pass)
  * share it; a stand-in credential in a test builds its own the same way. `refused(code)` reads
  * one refusal's nats.js code, and answers undefined where it is no refusal of the credential
- * (`AUTHORIZATION_VIOLATION`, `AUTHENTICATION_EXPIRED`) or none of the live token in hand: a
- * refusal of a token that lapsed, or of one the connection is about to move off, is the renewal's
- * to cure. Refusals are counted per token (`tokenGeneration`), so a refusal of one token and a
- * refusal of the next are no two refusals of either. At a token's second refusal it drops that
- * token (`token.drop`: here and in the token client that traded it), so a revoked token is not
- * presented again until it lapses; the caller has another traded. It drops one token per session
- * until `reset`, which the credential calls when a connection is admitted
- * (`BrokerNatsCredential.admitted`): an auth service that is away refuses every token whatever it
- * is, and costs each session one trade for the outage, however many dials and passes it refuses,
- * never one every second refusal.
+ * (`AUTHORIZATION_VIOLATION`) or none of the live token in hand: a refusal of a token that lapsed,
+ * or of one the connection is about to move off, is the renewal's to cure. Refusals are counted
+ * per token (`tokenGeneration`), so a refusal of one token and a refusal of the next are no two
+ * refusals of either. At a token's second refusal it drops that token (`token.drop`: here and in
+ * the token client that traded it), so a revoked token is not presented again until it lapses;
+ * the caller has another traded. It drops one token per session until `reset`, which the
+ * credential calls when a connection is admitted (`BrokerNatsCredential.admitted`): an auth
+ * service that is away refuses every token whatever it is, and costs each session one trade for
+ * the outage, however many dials and passes it refuses, never one every second refusal.
  */
 export function brokerTokenRefusals(token: RefusalCountedToken): {
   readonly refused: (code: string) => BrokerTokenRefusal | undefined;
@@ -465,7 +470,7 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
   return {
     refused: (code) => {
       const live = token.expiresAt().getTime() > Date.now();
-      if (!REFUSED_CODES.has(code) || !live || token.needsReconnect()) return undefined;
+      if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
       const generation = token.tokenGeneration();
       if (generation !== counting) {
         counting = generation;
@@ -488,60 +493,81 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
   };
 }
 
-function warnedEvery(warn: (text: string) => void): {
+/**
+ * A warning given once, then again only every `WARN_AGAIN_MS` while its cause lasts, until
+ * `reset`. With `newTextAtOnce`, a text other than the last one warned is warned at once, and only
+ * a repeat of that same text waits out the half hour. Only the keeper's warning of a refusal no
+ * trade cures sets it: each such refusal's text is fixed and names its cure, and one cure can bring
+ * another (an ended device login's command writes a new key, which this process then refuses as
+ * replaced), which must not wait behind the first. The other warners leave it unset, since a
+ * transient failure's text changes at every retry (its counts and its seconds), and comparing it
+ * would warn at every retry.
+ */
+function warnedEvery(
+  warn: (text: string) => void,
+  options: { readonly newTextAtOnce?: boolean } = {}
+): {
   readonly warn: (text: string) => void;
   readonly reset: () => void;
 } {
   let warnedAt: number | undefined;
+  let warnedText: string | undefined;
   return {
     warn: (text) => {
       const now = Date.now();
-      if (warnedAt !== undefined && now - warnedAt < WARN_AGAIN_MS) return;
+      const held = options.newTextAtOnce !== true || text === warnedText;
+      if (held && warnedAt !== undefined && now - warnedAt < WARN_AGAIN_MS) return;
       warnedAt = now;
+      warnedText = text;
       warn(text);
     },
     reset: () => {
       warnedAt = undefined;
+      warnedText = undefined;
     },
   };
 }
 
-/** How long after `now` the keeper renews a token that lapses at `expiry`: the token client's
- *  window ahead of it (`DEFAULT_RENEW_BEFORE_MS`, inside which it trades), or halfway there for
- *  a token that lives less than twice that window; at least `RENEW_FLOOR_MS`, unless that is
- *  past half the token's remaining life (the broker allows one-second tokens), and at once for a
- *  token already lapsed. */
+/** How long after `now` the keeper renews a token that lapses at `expiry`: the token client's own
+ *  renewal moment as of `now` (`renewalAt` under its window, `DEFAULT_RENEW_BEFORE_MS`), which
+ *  comes no sooner than that client trades again, so the renewal lands a new token rather than the
+ *  one in hand; at once for a token already lapsed. */
 function renewDelay(expiry: number, now: number): number {
-  const remaining = expiry - now;
-  if (remaining <= 0) return 0;
-  const ahead = remaining - Math.min(DEFAULT_RENEW_BEFORE_MS, remaining / 2);
-  return Math.max(Math.min(RENEW_FLOOR_MS, remaining / 2), ahead);
+  return renewalAt(expiry, now, DEFAULT_RENEW_BEFORE_MS) - now;
 }
 
 /**
  * Holds `connection` to a token the auth service still admits: ahead of each token's expiry it
- * renews `credential` and, when that lands a new token, reconnects, so the CONNECT presents the
- * new token before the server drops the user the old one was admitted as. A renewal that fails, or
- * lands no new token (the token client keeps the token in hand through a transient exchange
- * failure), is retried at 2 s doubling to a minute, and `warn` is told once, naming why, and again
- * every 30 minutes while it lasts; the token is never named. The connection keeps reconnecting on
- * its own meanwhile (`ignoreAuthErrorAbort`), and the authenticator starts a trade of its own at
- * each CONNECT it cannot sign, so the first live token admits it again.
+ * renews `credential` and, when that lands a new token, reconnects, so no CONNECT presents a
+ * lapsed token, neither the keeper's reconnect nor the one after the server closes the connection
+ * at its user's expiry. A renewal that fails, or lands no new token (the token client keeps the
+ * token in hand through a transient exchange failure), is retried at 2 s doubling to a minute, and
+ * `warn` is told once, naming why, and again every 30 minutes while it lasts; the token is never
+ * named. The connection keeps reconnecting on its own meanwhile (`ignoreAuthErrorAbort`), and the
+ * authenticator starts a trade of its own at each CONNECT it cannot sign, so the first live token
+ * admits it again. A renewal refused in a way no trade cures (`isFinalRefusal`) is warned of on a
+ * cadence of its own, so a transient failure warned of just before does not hold its cure back,
+ * and a refusal whose text differs from the last one it warned of, the next cure after one already
+ * carried out, is warned of at once; its warning says that no renewal cures it and that, once the
+ * token in hand lapses, the server refuses each redial while the refusal lasts, rather than that
+ * the connection reconnects once a token is live. Such a renewal keeps the same retry schedule,
+ * which the token client answers as its own back-off allows (`token-client.ts`).
  *
  * It reads the connection's status too. A server that refuses the live token in hand
- * (`AUTHORIZATION_VIOLATION`, `AUTHENTICATION_EXPIRED`) is told to `warn` at once, naming the
- * code, and again every 30 minutes until the connection is back: the auth service is away, or the
- * token was revoked. At a token's second refusal the keeper drops that token, here and in the
- * token client, and trades for another at once, so a revoked token is not presented again until
- * it lapses. Refusals are counted per token (`tokenGeneration`), and a drop is made once per
- * session until the connection is back (`tokenSession`): after a switch, the new session's
- * revoked token is dropped in its turn, and an auth service that is away, which refuses every
- * token whatever it is while nats.js redials (`brokerRedialDelays`), costs each session one trade
- * for the outage, never one every second refusal. A refusal of a token that lapsed, or of one the
- * connection is about to move off, is the renewal's to cure.
+ * (`AUTHORIZATION_VIOLATION`) is told to `warn` at once, naming the code, and again every 30
+ * minutes until the connection is back: the auth service is away, or the token was revoked. At a
+ * token's second refusal the keeper drops that token, here and in the token client, and trades
+ * for another at once, so a revoked token is not presented again until it lapses. Refusals are
+ * counted per token (`tokenGeneration`), and a drop is made once per session until the connection
+ * is back (`tokenSession`): after a switch, the new session's revoked token is dropped in its
+ * turn, and an auth service that is away, which refuses every token whatever it is while nats.js
+ * redials (`brokerRedialDelays`), costs each session one trade for the outage, never one every
+ * second refusal. A refusal of a token that lapsed, or of one the connection is about to move off,
+ * is the renewal's to cure.
  *
  * Returns the function that stops it, its status reader included; the connection closing stops
- * it too.
+ * it too. A stopped keeper warns of nothing and renews nothing more, also where a renewal in
+ * flight at the stop fails after it.
  */
 export function keepNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
@@ -558,6 +584,13 @@ export function keepNatsCredential(
     warn(
       `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live`
     )
+  );
+  const ended = warnedEvery(
+    (why) =>
+      warn(
+        `the NATS connection's broker token ${why}; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts`
+      ),
+    { newTextAtOnce: true }
   );
   const refusal = warnedEvery(warn);
   // nats.js's status() is a QueuedIterator, which has a stop() its declared type leaves out.
@@ -587,13 +620,18 @@ export function keepNatsCredential(
       if (stopped) return;
       if (credential.needsReconnect()) await connection.reconnect();
     } catch (error) {
+      // A keeper stopped while its renewal was in flight warns nothing and arms nothing, as its
+      // status reader does: its session stops or its connection closed, and neither renews again.
+      if (stopped) return;
       // The host moved to another session meanwhile: that session's renewal is the one that
       // counts, so the keeper renews again at once, for it, and has nothing to warn of.
       if (error instanceof SessionMovedError) {
         schedule(0);
         return;
       }
-      renewal.warn(`could not be renewed (${tradeFailureReason(error)})`);
+      (isFinalRefusal(error) ? ended : renewal).warn(
+        `could not be renewed (${tradeFailureReason(error)})`
+      );
       retry();
       return;
     }
@@ -608,6 +646,7 @@ export function keepNatsCredential(
     }
     retries = 0;
     renewal.reset();
+    ended.reset();
     schedule(renewDelay(credential.expiresAt().getTime(), Date.now()));
   };
   const tick = async () => {
