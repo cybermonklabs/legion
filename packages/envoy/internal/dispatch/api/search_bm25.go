@@ -451,8 +451,8 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
 // from their text (searchBM25BodyScan): pg_textsearch 1.5.1 can drop a term from the index's score
 // of a query of several words after a segment merge, and the score of the text reads every term.
 // 20 is the decision of dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977;
-// cmd/dispatch/README.md's keyword search section holds the measurement and what the planned repack
-// changes.
+// cmd/dispatch/README.md's keyword search section holds the measurement and what a repack of
+// search_items changes.
 const searchBM25RescoreDepth = 20
 
 // searchBM25BodyScan is kind's body scan on path, and whether one runs. On the wide path, with the
