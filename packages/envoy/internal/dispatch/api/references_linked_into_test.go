@@ -73,9 +73,10 @@ const referencesGrowthBound = 7
 // links times the own nodes wherever that growth shows as rows, in any statement of the read: an
 // own node read again for each link, or a join that tests each link against each own node of its
 // kind. It does not see comparisons inside one expression, as the array's test of each link row
-// makes: TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the in
-// statement's plan to an anti-join and fails on the array, so neither check alone holds the whole
-// read. The route then reads the large issue 3 times, and their median answers 200 inside the
+// makes: TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead holds the in
+// statement's plan to one hashed read of the own nodes and fails on the array, so neither check
+// alone holds the whole read. The route then reads the large issue 3 times, and their median
+// answers 200 inside the
 // budget: one read a slow spell of the machine pushes past it does not fail the test, and two do.
 // Each issue has a database and a server of its own (seedLinkedIntoIssue).
 //
@@ -84,17 +85,18 @@ const referencesGrowthBound = 7
 // make them. The database is then vacuumed and analyzed, as dispatch-seed leaves the database it
 // seeds.
 //
-// Negative controls, each written into oneRowPerNode's exclusion in place of its `not exists`,
-// with the rows of each mode's plans on PostgreSQL 18.6 and what
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin, the plan test, makes of it:
+// Negative controls, each written into the in statement's exclusion of its own nodes in place of
+// the `not exists` over targets it held when they were measured, with the rows of each mode's
+// plans on PostgreSQL 18.6, and what the plan test,
+// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead, holds of each:
 //   - the array, `where not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from
 //     ` + own + ` x)))`: 4.11 times the rows, under the bound, and every route read answers 200
-//     inside the budget on a fast machine; the plan test fails on it.
+//     inside the budget on a fast machine; the plan test fails on its filter.
 //   - a scan of the own targets for each link, `offset 0` in the `not exists`' subquery: 24.05
-//     times the rows, and the plan test fails on it too.
+//     times the rows; the plan test fails on a scan of the own nodes that runs more than once.
 //   - an anti-join keyed by the kind alone, `x.kind = f.node_kind and x.id >= f.node_id and x.id
 //     <= f.node_id`, which tests each link against every own node of its kind: 10.34 times the
-//     rows, and the plan test passes, since its anti-join's condition names x.kind and x.id.
+//     rows; the plan test fails on any join that reads the own nodes.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
 	// Not parallel: it holds the route's reads to their 2 s budget (referencesClosureBound), wall
 	// clock that the load of the tests beside it can push past.

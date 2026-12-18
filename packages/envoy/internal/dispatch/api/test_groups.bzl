@@ -1014,7 +1014,7 @@ GROUPS = [
         "TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove",
         "TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved",
         "TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer",
-        "TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin",
+        "TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead",
         "TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks",
         "TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes",
         "TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks",
