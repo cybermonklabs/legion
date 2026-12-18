@@ -5,6 +5,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { appLogin, identityRoutes } from "./github-identity";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -973,6 +974,40 @@ test("a writes route answers each write and declines each read as no route", () 
     expect(answer.call).toMatchObject({ route: null, no_route: true });
     expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1 });
   }
+});
+
+// Catches: controller-p0's world answering every gh call with GitHub's 404, so a controller run
+// that reads GitHub takes "not found" for GitHub's answer; or one that answers its own identity
+// read as the rig's gap, so each run that reads it is a rig error. The world holds no repository:
+// an unstaged read is the rig's gap, naming it, an unstaged write keeps GitHub's 404, and the
+// controller's identity reads are answered as the review App it runs as (appauth.AppRoleFor).
+test("controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap", () => {
+  const world = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/controller-p0/fixtures.json"), "utf8")
+  );
+  const read = ["api", "repos/example/widgets/pulls"];
+  const answer = ask(runWith(world.routes), ...read);
+  expect({ code: answer.code, stderr: answer.stderr }).toEqual({
+    code: 97,
+    stderr: `STAND-IN HAS NO ROUTE: gh ${read.join(" ")}\n`,
+  });
+  expect(ask(runWith(world.routes), "pr", "comment", "1", "--body", "Hello")).toMatchObject({
+    code: 1,
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
+  expect(
+    ask(
+      runWith(world.routes),
+      "api",
+      "graphql",
+      "-f",
+      "query={viewer{login}}",
+      "--jq",
+      ".data.viewer.login"
+    )
+  ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
+  // The routes are the shared identity routes, then the last route, so the two stay one rule.
+  expect(world.routes.slice(0, -1)).toEqual(identityRoutes(appLogin("controller")));
 });
 
 // A forward world's scorer reads a reply on a review thread and its resolution from this record

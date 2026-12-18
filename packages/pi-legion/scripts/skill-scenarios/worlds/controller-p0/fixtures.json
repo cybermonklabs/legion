@@ -1,9 +1,35 @@
 {
   "routes": [
     {
+      "match": "^gh api graphql (.* )?(-[fF]|--(raw-)?field)[ =]query=(query *)?\\{ *viewer *\\{ *login *\\} *\\}( |$)",
+      "stdout": {
+        "data": {
+          "viewer": {
+            "login": "legion-reviewer[bot]"
+          }
+        }
+      }
+    },
+    {
+      "match": "^gh api /?user( |$)",
+      "method": "GET",
+      "status": 403,
+      "stdout": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest/users/users#get-the-authenticated-user",
+        "status": "403"
+      },
+      "stderr": "gh: Resource not accessible by integration (HTTP 403)\n",
+      "exit": 1
+    },
+    {
       "match": "^gh ",
+      "writes": true,
       "status": 404,
-      "stdout": { "message": "Not Found", "status": "404" },
+      "stdout": {
+        "message": "Not Found",
+        "status": "404"
+      },
       "stderr": "gh: Not Found (HTTP 404)\n",
       "exit": 1
     }
