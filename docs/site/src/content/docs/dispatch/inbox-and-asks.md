@@ -495,6 +495,9 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
+- **Rewrite with instructions…** (`Shift+R`) opens a box above the question for how to rewrite it
+  ([Rewrite with instructions](#rewrite-with-instructions)).
+
 - **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
   ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
   the action already reads **Ask back**, that press is the same send.
@@ -506,7 +509,7 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Define selected words** (`d`) says what the words you selected in the question mean ([Define](#define)).
 
-An approval request offers no Rewrite and no Decline.
+An approval request offers no Rewrite, no Rewrite with instructions… and no Decline.
 The keys work while the card holds the focus, or while its row is selected in the Inbox.
 Inside the answer box they type text.
 
@@ -521,6 +524,20 @@ Dispatch keeps the agent's wording whenever a rewrite would lose what the questi
 It keeps it too when the agent changed, answered or closed the question meanwhile.
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).
+
+### Rewrite with instructions
+
+**Rewrite with instructions…** (`Shift+R`) opens a box between the card's header and the question, with the cursor in it.
+Type how to rewrite the question, such as "shorter, and keep the term lease mirror", and press `Enter`; `Shift+Enter` adds a line.
+Or press one of the ready choices: **Shorter**, **Plainer** or **More detail**.
+The box closes and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
+`Escape`, or a press outside the box, closes it with nothing sent, and the box keeps what you typed for its next opening.
+Instructions hold at most 2,000 characters; past 1,800 the box shows the count.
+
+Instructions change nothing that a rewrite keeps: each option's label, the number and order of the options, a first line of 12 words or fewer, each `Ref:` line, each picture and each link.
+When the rewrite breaks one of these, the badge reads **Rewrite failed**, its tooltip names the rule and what the rewrite changed, and a press on the badge, or `Shift+R`, opens the box again with your instructions selected.
+When the rewrite keeps the question as the rule says instead, the badge reads **Rewritten**, and its tooltip names the rule first.
+`r` still rewrites with no instructions.
 
 ### Define
 

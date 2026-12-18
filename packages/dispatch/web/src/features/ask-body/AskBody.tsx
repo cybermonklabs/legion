@@ -72,6 +72,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -210,8 +211,9 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it, and
+   *  Rewrite with instructions… sends the person's instructions with it. */
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
    *  out: the ask's urgency word ("Blocking", "High"), where an urgency so high carries one, and
    *  an approval request's mark. Dashboard sets it, where no card stands around the body. Off,
@@ -936,6 +938,17 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {/* The box a Rewrite's instructions are typed in stands between the header and the
+            question, the text it changes, on every surface that draws the card. */}
+        {rewriting.instructions === undefined ? null : (
+          <RewriteInstructionsBox
+            onClose={rewriting.instructions.close}
+            onSend={rewriting.instructions.send}
+            onTextChange={rewriting.instructions.setText}
+            selectAll={rewriting.instructions.selectAll}
+            text={rewriting.instructions.text}
+          />
+        )}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">

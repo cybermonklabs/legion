@@ -99,6 +99,8 @@ export function RewriteInstructionsBox({
       <label className={`block text-xs font-medium ${muted}`} htmlFor={`${id}-field`}>
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
+      {/* Instructions are the model's to follow and are sent to nobody, so this box takes no
+          reference picker: `rewrite-instructions` in `DISPATCH_WRITING_BOXES` says why. */}
       <textarea
         aria-describedby={refusal === null ? undefined : `${id}-refusal`}
         className={`block max-h-[40vh] min-h-11 w-full resize-none rounded-lg border px-3 py-2 text-sm font-normal outline-none field-sizing-content ${tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field}`}

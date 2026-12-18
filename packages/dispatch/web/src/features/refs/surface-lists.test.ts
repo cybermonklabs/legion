@@ -2403,7 +2403,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/inbox/RewriteBadge.tsx`,
     holds:
-      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+      "the server's own reason a rewrite failed or was not applied, or the rules that kept what a rewrite's instructions asked to change (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
     written: "reason",
   },
   {
