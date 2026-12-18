@@ -34,31 +34,25 @@ type Step struct {
 	Conclusion string `json:"conclusion"`
 }
 
-// Jobs lists all jobs belonging to exactly one run attempt, not the latest jobs of the run.
+// Jobs lists all jobs belonging to exactly one run attempt, not the latest jobs of the run, held to
+// GitHub's count (counted).
 func (c *Client) Jobs(ctx context.Context, run int64, attempt int) ([]Job, error) {
 	return c.jobs(ctx, fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs?per_page=100", run, attempt))
 }
 
-// AllJobs lists the jobs of every attempt of the run (filter=all), each with its RunAttempt.
+// AllJobs lists the jobs of every attempt of the run (filter=all), each with its RunAttempt, held
+// to GitHub's count (counted).
 func (c *Client) AllJobs(ctx context.Context, run int64) ([]Job, error) {
 	return c.jobs(ctx, fmt.Sprintf("/actions/runs/%d/jobs?filter=all&per_page=100", run))
 }
 
 func (c *Client) jobs(ctx context.Context, path string) ([]Job, error) {
-	var all []Job
-	for page := 1; ; page++ {
-		var list struct {
-			TotalCount int   `json:"total_count"`
-			Jobs       []Job `json:"jobs"`
-		}
-		if err := c.getJSON(ctx, fmt.Sprintf("%s&page=%d", path, page), &list); err != nil {
-			return nil, err
-		}
-		all = append(all, list.Jobs...)
-		if len(list.Jobs) == 0 || len(all) >= list.TotalCount {
-			return all, nil
-		}
-	}
+	return counted(ctx, c, path, func(list *struct {
+		TotalCount int   `json:"total_count"`
+		Jobs       []Job `json:"jobs"`
+	}) (int, []Job) {
+		return list.TotalCount, list.Jobs
+	}, func(j Job) int64 { return j.ID })
 }
 
 // DownloadJobLog writes the named job's uncompressed log, requiring the declared exact length.

@@ -267,19 +267,40 @@ func (c *Client) Attempt(ctx context.Context, id int64, attempt int) (*Run, erro
 	return &run, nil
 }
 
-// Artifacts lists every artifact of the run, of every attempt: GitHub lists them for the run.
+// Artifacts lists every artifact of the run, of every attempt: GitHub lists them for the run. The
+// list must hold as many distinct ids as GitHub counts (counted).
 func (c *Client) Artifacts(ctx context.Context, id int64) ([]Artifact, error) {
-	var all []Artifact
-	for page := 1; ; page++ {
-		var list struct {
-			TotalCount int        `json:"total_count"`
-			Artifacts  []Artifact `json:"artifacts"`
-		}
-		if err := c.getJSON(ctx, fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100&page=%d", id, page), &list); err != nil {
+	return counted(ctx, c, fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", id), func(list *struct {
+		TotalCount int        `json:"total_count"`
+		Items      []Artifact `json:"artifacts"`
+	}) (int, []Artifact) {
+		return list.TotalCount, list.Items
+	}, func(a Artifact) int64 { return a.ID })
+}
+
+// counted reads every page of a list GitHub counts, path with &page=<n> appended, decoding each
+// page into a new L and taking its count and items with page. The list must hold as many distinct
+// ids as GitHub counts: one that ends short of that (a cap, a lost page) or repeats an id in place
+// of another is an error, since what it did not list is unknown.
+func counted[L any, T any](ctx context.Context, c *Client, path string, page func(*L) (int, []T), id func(T) int64) ([]T, error) {
+	var all []T
+	seen := map[int64]bool{}
+	for n := 1; ; n++ {
+		var list L
+		if err := c.getJSON(ctx, fmt.Sprintf("%s&page=%d", path, n), &list); err != nil {
 			return nil, err
 		}
-		all = append(all, list.Artifacts...)
-		if len(list.Artifacts) == 0 || len(all) >= list.TotalCount {
+		total, items := page(&list)
+		for _, x := range items {
+			if !seen[id(x)] {
+				seen[id(x)] = true
+				all = append(all, x)
+			}
+		}
+		if len(items) == 0 || len(seen) >= total {
+			if len(seen) != total {
+				return nil, fmt.Errorf("GET /repos/%s%s: the list ended at %d distinct of the %d GitHub counts", c.repo, path, len(seen), total)
+			}
 			return all, nil
 		}
 	}

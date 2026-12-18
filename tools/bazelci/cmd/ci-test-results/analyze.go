@@ -157,12 +157,20 @@ type caseKey struct {
 	id results.CaseID
 }
 
-// rowKey is a row's original source identity: two reports of one run's attempts can hold the
-// same leg artifact's rows.
+// rowKey is a row's original source identity: its GitHub run and run_attempt, the job that ran it,
+// its Bazel invocation and its whole result id (label, configuration, run, shard and Bazel's
+// attempt). A report and its leg's original, or two days' collections, can hold the same row; the
+// 7-day join keeps one copy of each.
 type rowKey struct {
-	run, artifact int64
-	uuid          string
-	result        bep.ResultID
+	run     int64
+	attempt int
+	job     int64
+	uuid    string
+	result  bep.ResultID
+}
+
+func keyOf(r sourceRow) rowKey {
+	return rowKey{r.Run.ID, r.Run.Attempt, r.Job.ID, r.Invocation.UUID, r.Result}
 }
 
 // infrastructure says the row's invocation ran at least 10 test actions and more than 80% of them
@@ -201,7 +209,7 @@ func analyzeCollection(c collection, w window) analysis {
 		}
 		a.Unread = append(a.Unread, iv.Record.Unread...)
 		for _, r := range iv.Rows {
-			key := rowKey{r.Run.ID, r.Artifact.ID, r.Invocation.UUID, r.Result}
+			key := keyOf(r)
 			at := published(r)
 			// A diagnosis reads its named runs whenever they published.
 			inWindow := c.Diagnostic || (!at.Before(windowStart) && at.Before(c.Until))
@@ -430,21 +438,24 @@ func (a *analysis) addProblems(problems ...string) {
 	a.Complete, a.Flaky.Complete, a.Confirmed.Complete = false, false, false
 }
 
-// readingManifest is the reading's manifest.json.
+// readingManifest is the reading's manifest.json. ListingDisorderSeconds is the largest disorder
+// any interval's name listings saw (github.NamedListing), which github.ListingDisorderLimit holds
+// a complete interval to.
 type readingManifest struct {
-	Schema     int              `json:"schema"`
-	Repository string           `json:"repository"`
-	Cutoff     time.Time        `json:"source_cutoff"`
-	Run        int64            `json:"run,omitempty"`
-	Attempt    int              `json:"attempt,omitempty"`
-	Hours      int              `json:"hours"`
-	Days       int              `json:"days"`
-	Diagnostic bool             `json:"diagnostic"`
-	Complete   bool             `json:"complete"`
-	Problems   []string         `json:"problems"`
-	Intervals  []intervalRecord `json:"intervals"`
-	Own        []string         `json:"own_intervals"`
-	Readings   []gh.RateReading `json:"rate_readings"`
+	Schema                 int              `json:"schema"`
+	Repository             string           `json:"repository"`
+	Cutoff                 time.Time        `json:"source_cutoff"`
+	Run                    int64            `json:"run,omitempty"`
+	Attempt                int              `json:"attempt,omitempty"`
+	Hours                  int              `json:"hours"`
+	Days                   int              `json:"days"`
+	Diagnostic             bool             `json:"diagnostic"`
+	Complete               bool             `json:"complete"`
+	Problems               []string         `json:"problems"`
+	ListingDisorderSeconds int64            `json:"listing_disorder_seconds"`
+	Intervals              []intervalRecord `json:"intervals"`
+	Own                    []string         `json:"own_intervals"`
+	Readings               []gh.RateReading `json:"rate_readings"`
 }
 
 // collectionDirOf is the collection directory of an input: the input itself, or the collection/
@@ -572,6 +583,7 @@ func analyzeCommand(args []string) (int, error) {
 	}
 	for _, iv := range c.Intervals {
 		manifest.Intervals = append(manifest.Intervals, iv.Record)
+		manifest.ListingDisorderSeconds = max(manifest.ListingDisorderSeconds, iv.Record.ListingDisorderSeconds)
 	}
 	for name, v := range map[string]any{flakyFile: a.Flaky, confirmedFile: a.Confirmed, unreadFile: a.Unread, manifestFile: manifest} {
 		if err := writeJSONFile(filepath.Join(*out, name), v); err != nil {

@@ -2,13 +2,47 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"time"
 )
 
 // listCap is the most results GitHub's run list returns for one query, whatever its total_count.
 const listCap = 1000
+
+// GitHub lists a name's artifacts by id, newest first, and an artifact's created_at can be minutes
+// later than that of one it lists on an earlier page. No documented bound ties an id to its
+// created_at, so a name listing stops on an observed operating bound, which these checks enforce
+// without proving that unseen pages are in time order:
+//   - ListingMargin: a walk stops only after a whole page of 100 created before its start minus
+//     6 hours;
+//   - ListingDisorderLimit: a reading whose walks saw an artifact more than 3 hours newer than one
+//     on an earlier page leaves its day incomplete (the caller holds it to that);
+//   - each name is walked twice, and the second walk must give the first's artifacts of the window,
+//     apart from artifacts created after the first walk began, since a deletion during a walk
+//     shifts the later pages and can skip a live artifact. A disagreeing pair is walked once more:
+//     that pair must agree and hold every such artifact any of the four walks gave, so an artifact
+//     that vanished during the listing leaves it an error, which the next reading walks again.
+const (
+	ListingMargin        = 6 * time.Hour
+	ListingDisorderLimit = 3 * time.Hour
+	listingPage          = 100
+)
+
+// NamedListing is a name listing's artifacts created at or after its start, and the largest
+// disorder its walks saw: how much later an artifact was created than one listed on an earlier
+// page.
+type NamedListing struct {
+	Artifacts []Artifact
+	Disorder  time.Duration
+}
+
+// errUnsettled is a walk or a pair of walks that does not agree with what GitHub counts or with
+// itself: a new pair of walks can settle it.
+var errUnsettled = errors.New("the listing did not settle")
 
 // WorkflowRuns lists every run of the workflow file (its base name, ci.yaml) created in
 // [from, through), of every event. GitHub returns at most 1,000 runs for one query, so an interval
@@ -85,39 +119,106 @@ func (c *Client) BranchCommits(ctx context.Context, branch string, since, until 
 }
 
 // NamedArtifacts lists the repository's artifacts named name, of every run, created at or after
-// since. GitHub lists them newest first, so the list stops at the first page that reaches back
-// before since. A list that ends before it reaches since and before it holds every artifact
-// GitHub counts (a cap, or a page lost) is an error: what it did not list is unknown.
-func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Time) ([]Artifact, error) {
-	var all []Artifact
-	listed := 0
+// since, under the listing contract above. A walk that reaches the list's end must hold as many
+// distinct ids as GitHub counts: a cap, a lost page or an id repeated in place of another leaves
+// the walk unsettled, as a disagreeing pair does.
+func (c *Client) NamedArtifacts(ctx context.Context, name string, since time.Time) (NamedListing, error) {
+	began := c.now()
+	seen := map[int64]bool{}
+	var last error
+	for range 2 {
+		var walks [2]NamedListing
+		var err error
+		for i := range walks {
+			if walks[i], err = c.walkNamed(ctx, name, since); err != nil {
+				break
+			}
+			for _, id := range createdBefore(walks[i].Artifacts, began) {
+				seen[id] = true
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, errUnsettled) {
+				return NamedListing{}, err
+			}
+			last = err
+			continue
+		}
+		first, second := walks[0], walks[1]
+		a, b := createdBefore(first.Artifacts, began), createdBefore(second.Artifacts, began)
+		if !slices.Equal(a, b) {
+			last = fmt.Errorf("%w: two walks gave %d and %d artifacts created between %s and %s", errUnsettled, len(a), len(b),
+				since.UTC().Format(time.RFC3339), began.UTC().Format(time.RFC3339))
+			continue
+		}
+		if len(b) != len(seen) {
+			last = fmt.Errorf("%w: %d artifacts created between %s and %s that an earlier walk gave are gone", errUnsettled, len(seen)-len(b),
+				since.UTC().Format(time.RFC3339), began.UTC().Format(time.RFC3339))
+			break
+		}
+		second.Disorder = max(first.Disorder, second.Disorder)
+		return second, nil
+	}
+	return NamedListing{}, fmt.Errorf("GET /repos/%s/actions/artifacts?name=%s: %w", c.repo, url.QueryEscape(name), last)
+}
+
+// createdBefore are the sorted distinct ids of the artifacts created before t.
+func createdBefore(artifacts []Artifact, t time.Time) []int64 {
+	ids := map[int64]bool{}
+	for _, a := range artifacts {
+		if a.CreatedAt.Before(t) {
+			ids[a.ID] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(ids))
+}
+
+// walkNamed is one walk of the name's list: its artifacts created at or after since, each once, and
+// the largest disorder it saw. It stops after a whole page created before since minus
+// ListingMargin, or at the list's end.
+func (c *Client) walkNamed(ctx context.Context, name string, since time.Time) (NamedListing, error) {
+	var out NamedListing
+	seen := map[int64]bool{}
+	floor := since.Add(-ListingMargin)
+	var oldest time.Time // the oldest created_at on the pages read before this one
 	for page := 1; ; page++ {
 		var list struct {
 			TotalCount int        `json:"total_count"`
 			Artifacts  []Artifact `json:"artifacts"`
 		}
-		path := fmt.Sprintf("/actions/artifacts?name=%s&per_page=100&page=%d", url.QueryEscape(name), page)
+		path := fmt.Sprintf("/actions/artifacts?name=%s&per_page=%d&page=%d", url.QueryEscape(name), listingPage, page)
 		if err := c.getJSON(ctx, path, &list); err != nil {
-			return nil, err
+			return NamedListing{}, err
 		}
-		listed += len(list.Artifacts)
-		older := false
+		old := len(list.Artifacts) == listingPage
+		pageOldest := oldest
 		for _, a := range list.Artifacts {
-			if a.CreatedAt.Before(since) {
-				older = true
+			if !a.CreatedAt.Before(floor) {
+				old = false
+			}
+			if seen[a.ID] {
 				continue
 			}
-			all = append(all, a)
-		}
-		switch {
-		case older:
-			return all, nil
-		case len(list.Artifacts) == 0 || page*100 >= list.TotalCount:
-			if listed < list.TotalCount {
-				return nil, fmt.Errorf("GET /repos/%s%s: the list of %s ended at %d of the %d artifacts GitHub counts, none of them before %s",
-					c.repo, path, name, listed, list.TotalCount, since.UTC().Format(time.RFC3339))
+			seen[a.ID] = true
+			if !oldest.IsZero() && a.CreatedAt.Sub(oldest) > out.Disorder {
+				out.Disorder = a.CreatedAt.Sub(oldest)
 			}
-			return all, nil
+			if pageOldest.IsZero() || a.CreatedAt.Before(pageOldest) {
+				pageOldest = a.CreatedAt
+			}
+			if !a.CreatedAt.Before(since) {
+				out.Artifacts = append(out.Artifacts, a)
+			}
+		}
+		oldest = pageOldest
+		switch {
+		case old:
+			return out, nil
+		case len(list.Artifacts) < listingPage || page*listingPage >= list.TotalCount:
+			if len(seen) != list.TotalCount {
+				return NamedListing{}, fmt.Errorf("%w: the list of %s ended at %d distinct of the %d artifacts GitHub counts", errUnsettled, name, len(seen), list.TotalCount)
+			}
+			return out, nil
 		}
 	}
 }

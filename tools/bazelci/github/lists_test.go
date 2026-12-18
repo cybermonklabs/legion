@@ -86,7 +86,7 @@ func artifactServer(t *testing.T, name string, n int, newest time.Time) (*Client
 	return NewClient(server.URL, "o/r", ""), &pages
 }
 
-func TestNamedArtifactsReadsNoPageOlderThanItsStart(t *testing.T) {
+func TestNamedArtifactsReadsUntilAWholePageIsOlderThanItsStartByTheMargin(t *testing.T) {
 	t.Parallel()
 	newest := time.Date(2026, 12, 18, 23, 0, 0, 0, time.UTC)
 	c, pages := artifactServer(t, "ci-results-1", 500, newest)
@@ -94,16 +94,85 @@ func TestNamedArtifactsReadsNoPageOlderThanItsStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 151 || *pages != 2 {
-		t.Errorf("%d artifacts in %d pages, want the 151 created since the start, from 2 pages", len(got), *pages)
+	// Page 2 runs to 199 hours back, and its newest 100 hours back is inside the margin; page 3
+	// is wholly older than 156 hours: three pages a walk, and two walks.
+	if len(got.Artifacts) != 151 || *pages != 6 || got.Disorder != 0 {
+		t.Errorf("%d artifacts in %d pages, disorder %s; want the 151 created since the start, from 3 pages in each of 2 walks, in order", len(got.Artifacts), *pages, got.Disorder)
 	}
-	a := got[0]
+	a := got.Artifacts[0]
 	if a.Digest != fmt.Sprintf("sha256:%064d", 500) || a.WorkflowRun.ID != 1500 || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.HeadRepositoryID != 7 || a.WorkflowRun.RepositoryID != 7 {
 		t.Errorf("the newest artifact: %+v, want its digest and its run's identity", a)
 	}
 }
 
-func TestANamedListThatEndsShortOfItsStartIsAnError(t *testing.T) {
+// listServer answers a name listing from pages, a function of the walk's number (from 0) and the
+// page's, and counts total for each.
+func listServer(t *testing.T, total int, pages func(walk, page int) []map[string]any) *Client {
+	t.Helper()
+	var mu sync.Mutex
+	walk := -1
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		mu.Lock()
+		if page == 1 {
+			walk++
+		}
+		n := walk
+		mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"total_count": total, "artifacts": pages(n, page)})
+	}))
+	t.Cleanup(server.Close)
+	return NewClient(server.URL, "o/r", "")
+}
+
+// artifactsAt are artifacts named ci-results-1 with ids from id down, each created at its time.
+func artifactsAt(id int, times ...time.Time) []map[string]any {
+	var list []map[string]any
+	for i, at := range times {
+		list = append(list, map[string]any{"id": id - i, "name": "ci-results-1", "created_at": at.Format(time.RFC3339), "digest": "sha256:" + strings.Repeat("0", 64)})
+	}
+	return list
+}
+
+func repeat(n int, at time.Time) []time.Time {
+	times := make([]time.Time, n)
+	for i := range times {
+		times[i] = at
+	}
+	return times
+}
+
+// An artifact of the window can sit on the page after a page that reaches before the start, since
+// GitHub lists by id: a walk reads on until a whole page is older than the start by the margin, and
+// says how much newer than an earlier page's oldest the artifact was.
+func TestAnInWindowArtifactAfterAPageThatReachesBeforeTheStartIsListed(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		late         time.Duration
+		listed       int
+		disorder     time.Duration
+		overTheBound bool
+	}{
+		"3h newer":   {2 * time.Hour, 1, 3 * time.Hour, false},
+		"4h newer":   {3 * time.Hour, 1, 4 * time.Hour, true},
+		"in the old": {-7 * time.Hour, 0, 0, false},
+	} {
+		// Page 1: 100 artifacts an hour before the start. Page 2: one created late after the start.
+		client := listServer(t, 101, func(_, page int) []map[string]any {
+			if page == 1 {
+				return artifactsAt(200, repeat(100, since.Add(-time.Hour))...)
+			}
+			return artifactsAt(100, since.Add(c.late))
+		})
+		got, err := client.NamedArtifacts(context.Background(), "ci-results-1", since)
+		if err != nil || len(got.Artifacts) != c.listed || got.Disorder != max(c.disorder, 0) || (got.Disorder > ListingDisorderLimit) != c.overTheBound {
+			t.Errorf("%s: %d artifacts, disorder %s, %v; want %d, disorder %s", name, len(got.Artifacts), got.Disorder, err, c.listed, c.disorder)
+		}
+	}
+}
+
+func TestANamedListThatEndsShortOfWhatGitHubCountsIsAnError(t *testing.T) {
 	t.Parallel()
 	newest := time.Date(2026, 12, 18, 23, 0, 0, 0, time.UTC)
 	// GitHub counts 500 and answers 200: every later page is empty, as a capped list is.
@@ -117,12 +186,86 @@ func TestANamedListThatEndsShortOfItsStartIsAnError(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	_, err := NewClient(server.URL, "o/r", "").NamedArtifacts(context.Background(), "ci-results-1", newest.Add(-300*time.Hour))
-	if err == nil || !strings.Contains(err.Error(), "ended at 200 of the 500 artifacts") {
+	if err == nil || !strings.Contains(err.Error(), "ended at 200 distinct of the 500 artifacts") {
 		t.Errorf("a capped list: %v, want an error naming where it ended", err)
 	}
+	// Page 2 repeats 7 ids of page 1 in place of 7 others.
+	since := newest.Add(-300 * time.Hour)
+	repeats := listServer(t, 107, func(_, page int) []map[string]any {
+		if page == 1 {
+			return artifactsAt(1000, repeat(100, newest)...)
+		}
+		return artifactsAt(1000, repeat(7, newest)...)
+	})
+	if _, err := repeats.NamedArtifacts(context.Background(), "ci-results-1", since); err == nil || !strings.Contains(err.Error(), "ended at 100 distinct of the 107") {
+		t.Errorf("a list that repeats 7 ids: %v, want an error naming 100 distinct of 107", err)
+	}
 	whole, _ := artifactServer(t, "ci-results-1", 50, newest)
-	if got, err := whole.NamedArtifacts(context.Background(), "ci-results-1", newest.Add(-300*time.Hour)); err != nil || len(got) != 50 {
-		t.Errorf("a whole list newer than its start: %d artifacts, %v; want all 50", len(got), err)
+	if got, err := whole.NamedArtifacts(context.Background(), "ci-results-1", since); err != nil || len(got.Artifacts) != 50 {
+		t.Errorf("a whole list newer than its start: %d artifacts, %v; want all 50", len(got.Artifacts), err)
+	}
+}
+
+// A deletion during a walk shifts the later pages up, so that walk skips the artifact that moved
+// onto a page it had read, and gives one that is gone. The walks after it disagree with it, and
+// since an artifact one walk gave is gone, the list is an error, which the next reading walks again.
+// A walk that alone lacked an artifact is settled by the next pair; a list that never settles is
+// an error.
+func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	in := since.Add(time.Hour)
+	// Walk 0 reads page 1 (ids 300..201), then id 250 is deleted: page 1 becomes 300..200 without
+	// 250, and page 2 199..101, so walk 0 never lists 200.
+	shifted := func(walk, page int) []map[string]any {
+		var list []map[string]any
+		switch {
+		case page == 1 && walk == 0:
+			for id := 300; id > 200; id-- {
+				list = append(list, artifactsAt(id, in)...)
+			}
+		case page == 1:
+			for id := 300; id >= 200; id-- {
+				if id != 250 {
+					list = append(list, artifactsAt(id, in)...)
+				}
+			}
+		default:
+			for id := 199; id > 100; id-- {
+				list = append(list, artifactsAt(id, in)...)
+			}
+		}
+		return list
+	}
+	got, err := listServer(t, 199, shifted).NamedArtifacts(context.Background(), "ci-results-1", since)
+	if err == nil || !strings.Contains(err.Error(), "1 artifacts created between") || !strings.Contains(err.Error(), "that an earlier walk gave are gone") {
+		t.Errorf("a deletion during the first walk: %d artifacts, %v; want an error naming the artifact gone", len(got.Artifacts), err)
+	}
+	// A walk that alone lacks one artifact is tried again, and the pair after it settles the list.
+	lacking := listServer(t, 50, func(walk, page int) []map[string]any {
+		var list []map[string]any
+		for id := 50; id > 0; id-- {
+			if walk != 1 || id != 30 {
+				list = append(list, artifactsAt(id, in)...)
+			}
+		}
+		return list
+	})
+	if got, err := lacking.NamedArtifacts(context.Background(), "ci-results-1", since); err != nil || len(got.Artifacts) != 50 {
+		t.Errorf("a walk that lacked one artifact once: %d artifacts, %v; want all 50 from the settled pair", len(got.Artifacts), err)
+	}
+	// Every second walk lacks one: the list never settles.
+	unsettled := listServer(t, 50, func(walk, page int) []map[string]any {
+		var list []map[string]any
+		for id := 50; id > 0; id-- {
+			if walk%2 == 0 || id != 30 {
+				list = append(list, artifactsAt(id, in)...)
+			}
+		}
+		return list
+	})
+	if _, err := unsettled.NamedArtifacts(context.Background(), "ci-results-1", since); err == nil || !strings.Contains(err.Error(), "the listing did not settle") {
+		t.Errorf("a list whose walks never agree: %v, want an error saying it did not settle", err)
 	}
 }
 

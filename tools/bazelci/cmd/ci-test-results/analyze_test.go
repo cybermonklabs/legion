@@ -263,14 +263,28 @@ func TestEachWitnessKeepsItsIdentity(t *testing.T) {
 	}
 }
 
-func TestARowTwoReportsHoldIsReadOnce(t *testing.T) {
+// The 7-day join keeps one copy of each row by its original source identity, as a late report and
+// its leg's original, in two days' collections, hold it. GitHub's run_attempt and Bazel's attempt
+// are part of that identity: a re-run leg and a retry within one attempt are rows of their own.
+func TestTheJoinKeepsOneCopyOfEachRowByItsSourceIdentity(t *testing.T) {
 	t.Parallel()
 	failed := mk("//:t", keyA, "FAILED", 1)
-	again := failed
-	again.Run.Attempt = 2
-	a := analyzeCollection(reading(failed, again, mk("//:t", keyA, "PASSED", 2)), dailyWindow)
-	if len(a.Flaky.Tests) != 1 || a.Flaky.Tests[0].Failures != 1 {
-		t.Errorf("tests %+v, want one failure, read once from the two reports that hold its source", a.Flaky.Tests)
+	c := reading(failed, mk("//:t", keyA, "PASSED", 2))
+	copied := c.Intervals[0].Rows[0]
+	copied.Report = nil
+	c.Intervals[1].Rows = append(c.Intervals[1].Rows, copied)
+	if a := analyzeCollection(c, dailyWindow); len(a.Flaky.Tests) != 1 || a.Flaky.Tests[0].Failures != 1 {
+		t.Errorf("tests %+v, want one failure, read once from the two days that hold it", a.Flaky.Tests)
+	}
+	for name, change := range map[string]func(*sourceRow){
+		"a re-run of the leg":          func(r *sourceRow) { r.Run.Attempt = 2 },
+		"Bazel's retry in one attempt": func(r *sourceRow) { r.Result.Attempt = 2 },
+	} {
+		again := failed
+		change(&again)
+		if a := analyzeCollection(reading(failed, again, mk("//:t", keyA, "PASSED", 2)), dailyWindow); len(a.Flaky.Tests) != 1 || a.Flaky.Tests[0].Failures != 2 {
+			t.Errorf("%s: tests %+v, want two failures", name, a.Flaky.Tests)
+		}
 	}
 }
 

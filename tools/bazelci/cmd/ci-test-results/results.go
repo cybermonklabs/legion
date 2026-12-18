@@ -281,7 +281,7 @@ func inputRows(dir string) ([]sourceRow, error) {
 	seen := map[rowKey]bool{}
 	for _, iv := range c.Intervals {
 		for _, r := range iv.Rows {
-			if key := (rowKey{r.Run.ID, r.Artifact.ID, r.Invocation.UUID, r.Result}); !seen[key] {
+			if key := keyOf(r); !seen[key] {
 				seen[key] = true
 				rows = append(rows, r)
 			}

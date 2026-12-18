@@ -30,10 +30,11 @@ const (
 	earlierName   = dailyPrefix + "1"
 	collectionDir = "collection"
 	reportPrefix  = "ci-results-"
-	// reportAttempts are the run attempts whose ci-results-<attempt> reports discovery lists by
-	// name. It finds a run by them or by its legs; a run's later attempts' reports it takes from
-	// the run's own artifact list.
-	reportAttempts = 5
+	// reportAttempts is the last run attempt whose ci-results-<attempt> report discovery lists by
+	// name. It rests on an operating contract: GitHub's Actions limits page says "A workflow run can
+	// be re-run a maximum of 50 times", so a run has at most 51 attempts. GitHub Support can raise
+	// that limit, so a discovered run of a later attempt leaves its day incomplete (admitRun).
+	reportAttempts = 51
 	// legsPerJob is how many legs of each test job discovery lists by name: ci.yaml runs at most
 	// 12, 15 and 7 (.github/ci-notes/ci-job-targets.md, "The job layout").
 	legsPerJob = 16
@@ -75,8 +76,8 @@ func inPopulation(r gh.Run) bool {
 // fork says the artifact's run came from another repository than the one it ran in.
 func fork(a gh.Artifact) bool { return a.WorkflowRun.HeadRepositoryID != a.WorkflowRun.RepositoryID }
 
-// runInventory is a run as GitHub's API names it now, with every artifact it holds and the jobs of
-// every attempt: the expected source population of each of its attempts.
+// runInventory is a run as GitHub's API names it now: every artifact it holds and the jobs of every
+// attempt, each list held to GitHub's count.
 type runInventory struct {
 	run       *gh.Run
 	artifacts []gh.Artifact
@@ -111,14 +112,16 @@ func newCollector(client *gh.Client, repository, scratch string) *collector {
 }
 
 // collect writes into out the collection of the reading whose cutoff is until, and returns its
-// record. With runs, it reads those runs alone into one interval, a diagnosis. It writes what it
-// read whatever stopped it, so a reading cut at its deadline publishes its progress and names
-// what it left unread.
+// record. With runs, it reads those runs alone into one interval, a diagnosis. It reads its own
+// intervals oldest first, so a run's owed legs (settleRun) can be held by a report an older interval
+// read. It writes what it read whatever stopped it, so a reading cut at its deadline publishes its
+// progress and names what it left unread.
 func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []int64, out string) (collectionRecord, error) {
 	until := rec.Until
 	rec.Schema, rec.Repository, rec.Since, rec.Diagnostic = intervalSchema, co.repository, until.Add(-24*time.Hour), len(runs) > 0
 	rec.Commits, rec.Own, rec.Problems = []string{}, []string{}, []string{}
 	var intervals []loadedInterval
+	var own []int
 	if len(runs) > 0 {
 		co.diagnostic = true
 		iv := newInterval(co.repository, rec.Since, until)
@@ -126,15 +129,13 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 			iv.Catalog.add(catalogSource{ID: sourceID(kindRun, id), Kind: kindRun, Run: id})
 		}
 		iv.Catalog.Discovery = true
-		co.process(ctx, &iv)
-		intervals = append(intervals, iv)
-		rec.Own = append(rec.Own, stamp(until))
+		intervals, own = append(intervals, iv), append(own, 0)
 	} else {
 		earlier, err := co.client.NamedArtifacts(ctx, earlierName, until.Add(-(readingDays+1)*24*time.Hour))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "ci-test-results collect: earlier readings could not be listed, so each interval is read from its sources: %v\n", err)
 		}
-		earlier = slices.DeleteFunc(earlier, func(a gh.Artifact) bool { return a.Expired || fork(a) || a.WorkflowRun.HeadBranch != "main" })
+		readings := slices.DeleteFunc(earlier.Artifacts, func(a gh.Artifact) bool { return a.Expired || fork(a) || a.WorkflowRun.HeadBranch != "main" })
 		cache := map[int64]map[string]loadedInterval{}
 		for k := range readingDays {
 			to := until.Add(-time.Duration(k) * 24 * time.Hour)
@@ -143,7 +144,7 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 				intervals = append(intervals, beforeProducer(co.repository, from, to))
 				continue
 			}
-			held, ok := co.earlierInterval(ctx, earlier, cache, to)
+			held, ok := co.earlierInterval(ctx, readings, cache, to)
 			if ok && held.Record.Complete && k > 0 {
 				intervals = append(intervals, held)
 				continue
@@ -155,13 +156,23 @@ func (co *collector) collect(ctx context.Context, rec collectionRecord, runs []i
 				iv = held
 				iv.Record.Unread = slices.DeleteFunc(slices.Clone(iv.Record.Unread), func(u unreadSource) bool { return !u.Final && u.Source != "" })
 			}
-			if !iv.Catalog.Discovery {
-				co.discover(ctx, &iv)
-			}
-			co.process(ctx, &iv)
-			intervals = append(intervals, iv)
-			rec.Own = append(rec.Own, stamp(to))
+			intervals, own = append(intervals, iv), append(own, len(intervals))
 		}
+	}
+	held := func(job int64) bool {
+		return slices.ContainsFunc(intervals, func(iv loadedInterval) bool {
+			return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Job == job })
+		})
+	}
+	for _, i := range slices.Backward(own) {
+		iv := &intervals[i]
+		if !iv.Catalog.Discovery {
+			co.discover(ctx, iv)
+		}
+		co.process(ctx, iv, held)
+	}
+	for _, i := range own {
+		rec.Own = append(rec.Own, stamp(intervals[i].Record.Until))
 	}
 	if commits, err := co.client.BranchCommits(ctx, "main", until.Add(-readingDays*24*time.Hour), until); err != nil {
 		rec.Problems = append(rec.Problems, fmt.Sprintf("the commits of main could not be listed: %v", err))
@@ -314,29 +325,48 @@ func extract(z *zip.Reader, dir string) error {
 	return nil
 }
 
-// discover lists the interval's runs into its catalog as it finds them: each run, of this
-// repository, that published a leg artifact or a ci-results report in it. A listing that fails
-// stops discovery, which the next reading of the interval finishes; the runs it found stay in the
-// catalog and are read.
+// discover catalogs the interval's sources as the name listings find them: each ci-results report
+// and leg artifact of this repository's runs published in the interval, and each run one of them
+// names. A listing that fails stops discovery, which the next reading of the interval finishes; the
+// sources found stay in the catalog and are read. Listings that saw more disorder than
+// github.ListingDisorderLimit leave discovery unfinished too.
 func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 	from, to := iv.Record.From, iv.Record.Until
 	names := slices.Clone(legNames)
 	for attempt := 1; attempt <= reportAttempts; attempt++ {
 		names = append(names, reportPrefix+strconv.Itoa(attempt))
 	}
+	iv.Record.ListingDisorderSeconds = 0
 	for _, name := range names {
 		listed, err := co.client.NamedArtifacts(ctx, name, from)
 		if err != nil {
 			iv.Record.Unread = append(iv.Record.Unread, unreadSource{Source: discoverySource, Reason: fmt.Sprintf("discovery stopped: %v", err)})
 			return
 		}
-		for _, a := range listed {
+		iv.Record.ListingDisorderSeconds = max(iv.Record.ListingDisorderSeconds, int64(listed.Disorder/time.Second))
+		for _, a := range listed.Artifacts {
 			if !fork(a) && !a.CreatedAt.Before(from) && a.CreatedAt.Before(to) {
-				iv.Catalog.add(catalogSource{ID: sourceID(kindRun, a.WorkflowRun.ID), Kind: kindRun, Run: a.WorkflowRun.ID})
+				iv.catalogArtifact(a)
 			}
 		}
 	}
+	if d := time.Duration(iv.Record.ListingDisorderSeconds) * time.Second; d > gh.ListingDisorderLimit {
+		iv.Record.Unread = append(iv.Record.Unread, unreadSource{Source: discoverySource,
+			Reason: fmt.Sprintf("a name listing gave an artifact %s newer than one on an earlier page, more than the %s its margin is held to", d, gh.ListingDisorderLimit)})
+		return
+	}
 	iv.Catalog.Discovery = true
+}
+
+// catalogArtifact catalogs a report or leg artifact, and the run it names.
+func (iv *loadedInterval) catalogArtifact(a gh.Artifact) {
+	run := a.WorkflowRun.ID
+	iv.Catalog.add(catalogSource{ID: sourceID(kindRun, run), Kind: kindRun, Run: run})
+	if attempt, ok := reportAttempt(a.Name); ok {
+		iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: run, Attempt: attempt, Artifact: &a})
+	} else if strings.HasPrefix(a.Name, legPrefix) {
+		iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: run, Artifact: &a})
+	}
 }
 
 // unread names the catalog source unread.
@@ -348,49 +378,91 @@ func (iv *loadedInterval) unread(s catalogSource, final bool, reason string) {
 	iv.Record.Unread = append(iv.Record.Unread, u)
 }
 
-// inWindow says t is in the interval; a diagnosis reads every time.
-func (co *collector) inWindow(iv *loadedInterval, t time.Time) bool {
-	return co.diagnostic || (!t.Before(iv.Record.From) && t.Before(iv.Record.Until))
-}
-
 // ordinaryStep is the step of a test leg that runs its tests: ci.yaml's &ordinary, which
 // .github/scripts/ci-leg.test.sh also reads by its name.
 const ordinaryStep = "Run this leg's ordinary bazel test"
 
-// owesLeg says the job is a leg of one of ci.yaml's test jobs, of the legs discovery finds, whose
-// ordinary step ran to its end: such a leg wrote its evidence, which its upload step keeps. A leg
-// whose tests never ran (its setup failed, or it was cancelled before them) owes none.
+// owesLeg says the job is a leg of one of ci.yaml's test jobs, of the legs discovery finds, that
+// owes a leg artifact: its ordinary step ran, so the leg wrote its evidence, which its upload step
+// keeps. A leg owes none when GitHub lists that step as skipped or cancelled, or when the job
+// started no step. A job that ran steps but lists no step of that name owes its leg, so a reader
+// that does not know a job's steps fails closed.
 func owesLeg(j gh.Job) bool {
 	if !slices.ContainsFunc(legNames, func(n string) bool { return jobName(strings.TrimPrefix(n, legPrefix)) == j.Name }) {
 		return false
 	}
-	i := slices.IndexFunc(j.Steps, func(s gh.Step) bool { return s.Name == ordinaryStep })
-	return i >= 0 && (j.Steps[i].Conclusion == "success" || j.Steps[i].Conclusion == "failure")
+	if i := slices.IndexFunc(j.Steps, func(s gh.Step) bool { return s.Name == ordinaryStep }); i >= 0 {
+		return j.Steps[i].Conclusion != "skipped" && j.Steps[i].Conclusion != "cancelled"
+	}
+	return slices.ContainsFunc(j.Steps, func(s gh.Step) bool {
+		return s.Status == "in_progress" || (s.Status == "completed" && s.Conclusion != "skipped")
+	})
 }
 
-// process reads each catalog source the interval has not read, resolved or named unread. Resolving
-// a run reads its reports and catalogs the legs no report it read holds, which it then reads.
-// Once ctx ends it reads nothing more and names each source left unread.
-func (co *collector) process(ctx context.Context, iv *loadedInterval) {
+// process reads each catalog source the interval has not read, resolved or named unread: first
+// each run's inventory (admitRun), which says whether the reading reads its results; then each
+// report; then each leg that no report the interval read holds with its id and digest; then each
+// admitted run's owed legs (settleRun), which held, a report read in any interval of the
+// collection, can hold. Once ctx ends it reads nothing more and names each source left unread.
+func (co *collector) process(ctx context.Context, iv *loadedInterval, held func(job int64) bool) {
 	handled := iv.processed()
+	skip := map[int64]string{}
 	for _, u := range iv.Record.Unread {
 		handled[u.Source] = true
+		if strings.HasPrefix(u.Source, kindRun+":") {
+			skip[u.Run] = "its run is unread"
+		}
 	}
-	for i := 0; i < len(iv.Catalog.Sources); i++ {
-		s := iv.Catalog.Sources[i]
-		if handled[s.ID] {
+	for _, r := range iv.Record.Runs {
+		if r.Excluded {
+			skip[r.Run] = ""
+		}
+	}
+	stopped := func(s catalogSource) bool {
+		if err := ctx.Err(); err != nil {
+			iv.unread(s, false, fmt.Sprintf("the reading stopped before it read this source: %v", err))
+			return true
+		}
+		return false
+	}
+	var admitted []catalogSource
+	for _, s := range slices.Clone(iv.Catalog.Sources) {
+		if s.Kind != kindRun || handled[s.ID] {
 			continue
 		}
 		handled[s.ID] = true
-		if err := ctx.Err(); err != nil {
-			iv.unread(s, false, fmt.Sprintf("the reading stopped before it read this source: %v", err))
-			continue
+		switch {
+		case stopped(s):
+			skip[s.Run] = "its run is unread"
+		case co.admitRun(ctx, iv, s, skip):
+			admitted = append(admitted, s)
 		}
-		switch s.Kind {
-		case kindRun:
-			co.resolveRun(ctx, iv, s, handled)
-		case kindLeg:
-			co.readLeg(ctx, iv, s)
+	}
+	for _, kind := range []string{kindReport, kindLeg} {
+		for _, s := range iv.Catalog.Sources {
+			if s.Kind != kind || handled[s.ID] {
+				continue
+			}
+			handled[s.ID] = true
+			if reason, ok := skip[s.Run]; ok {
+				if reason != "" {
+					iv.unread(s, false, reason)
+				}
+				continue
+			}
+			switch {
+			case kind == kindLeg && iv.holds(*s.Artifact):
+			case stopped(s):
+			case kind == kindReport:
+				co.readReport(ctx, iv, s)
+			default:
+				co.readLeg(ctx, iv, s)
+			}
+		}
+	}
+	for _, s := range admitted {
+		if !stopped(s) {
+			co.settleRun(iv, s, held)
 		}
 	}
 }
@@ -424,89 +496,69 @@ func reportAttempt(name string) (int, bool) {
 	return attempt, strings.HasPrefix(name, reportPrefix) && err == nil && attempt > 0
 }
 
-// resolveRun resolves a run that published results in the interval. One still running is unread,
-// and one outside the reading's population has none to read. Otherwise the run's sources in the
-// interval are the population the interval owes: each leg artifact the run lists published in
-// it, and the artifact of each leg job of any attempt that ended in it whose tests ran (owesLeg).
-// It reads each ci-results report of the run published in the interval, of any attempt, and
-// catalogs each leg that no report it read holds, to read from its original. A leg job whose
-// artifact the run no longer lists and no report read holds (a later attempt's artifact of its
-// name replaced it) is unread for good. Its reports are read all or none: where one cannot be
-// read now, the run and its reports are unread, so the next reading resolves the run whole.
-func (co *collector) resolveRun(ctx context.Context, iv *loadedInterval, s catalogSource, handled map[string]bool) {
+// admitRun reads the run's inventory and says whether the interval reads its sources. A run whose
+// inventory cannot be read, one still running, and one of an attempt above reportAttempts (whose
+// later reports discovery cannot list) are unread, with their sources. One outside the reading's
+// population is excluded: none of its sources is read. skip takes the run of each source not read
+// and why; an excluded run's has no reason. A diagnosis catalogs each report and leg of the run.
+func (co *collector) admitRun(ctx context.Context, iv *loadedInterval, s catalogSource, skip map[int64]string) bool {
+	unread := func(final bool, reason string) bool {
+		iv.unread(s, final, reason)
+		skip[s.Run] = "its run is unread"
+		return false
+	}
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
-		iv.unread(s, false, fmt.Sprintf("its run could not be read: %v", err))
-		return
+		return unread(false, fmt.Sprintf("its run could not be read: %v", err))
 	}
 	run := inv.run
-	resolved := func(outcome string) {
-		iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: run.RunAttempt, Outcome: outcome})
-	}
 	switch {
 	case run.Status != "completed":
-		iv.unread(s, false, fmt.Sprintf("the run is %s", run.Status))
-		return
+		return unread(false, fmt.Sprintf("the run is %s", run.Status))
 	case !co.diagnostic && (run.Fork() || !inPopulation(*run)):
-		resolved(fmt.Sprintf("not of the reading's population: %s of %s", run.Event, run.HeadBranch))
-		return
+		iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: run.RunAttempt, Excluded: true,
+			Outcome: fmt.Sprintf("not of the reading's population: %s of %s", run.Event, run.HeadBranch)})
+		skip[s.Run] = ""
+		return false
+	case run.RunAttempt > reportAttempts:
+		return unread(true, fmt.Sprintf("its run_attempt %d is above %d, the attempts GitHub's limit of 50 re-runs allows, so discovery lists none of its reports after ci-results-%d",
+			run.RunAttempt, reportAttempts, reportAttempts))
 	}
-	var reports []catalogSource
+	if co.diagnostic {
+		for _, a := range inv.artifacts {
+			iv.catalogArtifact(a)
+		}
+	}
+	return true
+}
+
+// settleRun resolves an admitted run with the legs its jobs owe: each leg job of any attempt that
+// owes a leg (owesLeg) must have uploaded an artifact the run still lists, or one a report read in
+// the collection holds. Any other is unread for good: a later attempt's artifact of its name
+// replaced its own, or its upload failed, and no report holds its results.
+func (co *collector) settleRun(iv *loadedInterval, s catalogSource, held func(job int64) bool) {
+	inv := co.inventories[s.Run]
+	uploaded := map[int64]bool{}
 	for _, a := range inv.artifacts {
-		if attempt, ok := reportAttempt(a.Name); ok && co.inWindow(iv, a.CreatedAt) {
-			src := catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: s.Run, Attempt: attempt, Artifact: &a}
-			iv.Catalog.add(src)
-			handled[src.ID] = true
-			reports = append(reports, src)
+		if j, ok := inv.legJob(a); ok && strings.HasPrefix(a.Name, legPrefix) {
+			uploaded[j.ID] = true
 		}
 	}
-	read := loadedInterval{}
-	covered, uploaded := map[int64]bool{}, map[int64]bool{}
-	for _, src := range reports {
-		err := ctx.Err()
-		if err == nil {
-			var held reconciled
-			held, err = co.readReport(ctx, &read, src)
-			maps.Copy(covered, held.present)
-			for _, j := range held.jobs {
-				uploaded[j.ID] = true
-			}
-		}
-		if err != nil {
-			iv.unread(s, false, fmt.Sprintf("%s could not be read: %v", src.ID, err))
-			for _, r := range reports {
-				iv.unread(r, false, fmt.Sprintf("the reports of its run are read together, and %s could not be read: %v", src.ID, err))
-			}
-			return
-		}
-	}
-	iv.Rows = append(iv.Rows, read.Rows...)
-	iv.Record.Reports = append(iv.Record.Reports, read.Record.Reports...)
-	iv.Record.Superseded = append(iv.Record.Superseded, read.Record.Superseded...)
-	iv.Record.Unread = append(iv.Record.Unread, read.Record.Unread...)
-	legs := 0
-	for _, a := range inv.artifacts {
-		if !strings.HasPrefix(a.Name, legPrefix) {
-			continue
-		}
-		attempt := run.RunAttempt
-		if j, ok := inv.legJob(a); ok {
-			uploaded[j.ID], attempt = true, j.RunAttempt
-		}
-		if co.inWindow(iv, a.CreatedAt) && !covered[a.ID] &&
-			iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: s.Run, Attempt: attempt, Artifact: &a}) {
-			legs++
-		}
-	}
+	owed, missing := 0, 0
 	for _, j := range inv.jobs {
-		if !owesLeg(j) || uploaded[j.ID] || !co.inWindow(iv, j.CompletedAt) {
+		if !owesLeg(j) {
 			continue
 		}
+		owed++
+		if uploaded[j.ID] || held(j.ID) {
+			continue
+		}
+		missing++
 		iv.Record.Unread = append(iv.Record.Unread, unreadSource{Run: s.Run, Attempt: j.RunAttempt, Final: true,
-			Reason: fmt.Sprintf("job %d, %s of attempt %d, ended in the interval, and its run lists no artifact it uploaded and no report read holds one: a later attempt's artifact of its name replaced it, or its upload failed", j.ID, j.Name, j.RunAttempt)})
+			Reason: fmt.Sprintf("job %d, %s of attempt %d, owes a leg, and its run lists no artifact it uploaded and no report read holds one", j.ID, j.Name, j.RunAttempt)})
 	}
-	resolved(fmt.Sprintf("attempt %d: %d report(s) read or set aside, %d leg(s) held by a report read, %d leg(s) to read from their originals",
-		run.RunAttempt, len(reports), len(covered), legs))
+	iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: inv.run.RunAttempt,
+		Outcome: fmt.Sprintf("%d leg job(s) of its %d attempt(s) owe a leg; %d of them no listed artifact and no report read holds", owed, inv.run.RunAttempt, missing)})
 }
 
 // reportPart is one report.json and rows.jsonl of a ci-results archive: at its root, or in the
@@ -517,24 +569,25 @@ type reportPart struct {
 	hasRow bool
 }
 
-// readReport reads one ci-results report into iv and returns what it holds: each source a part
-// declares that is the run's artifact of that id and digest, uploaded by the API's job of that id,
-// name and attempt (reconcile). Its rows that the reading keeps are stamped with the report and
-// take their leg's and job's identities from the API. A report that cannot be read whole, or that
-// the API contradicts, is set aside and holds nothing, so its legs are read from their originals.
-// An error says the report could not be read now, and nothing was put in iv.
-func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) (reconciled, error) {
+// readReport reads one ci-results report into the interval: each source a part declares that is
+// the run's artifact of that id and digest, uploaded by the API's job of that id, name and attempt
+// (reconcile), is held, and the report's rows that the reading keeps are stamped with the report
+// and take their leg's and job's identities from the API. A report that cannot be read whole, or
+// that the API contradicts, is set aside and holds nothing, so its legs are read from their
+// originals. One that cannot be downloaded now is unread.
+func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) {
 	a := *s.Artifact
-	setAside := func(reason string) (reconciled, error) {
+	setAside := func(reason string) {
 		iv.Record.Superseded = append(iv.Record.Superseded, supersededReport{Artifact: identityOf(a), Reason: reason})
-		return reconciled{}, nil
 	}
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
-		return reconciled{}, fmt.Errorf("its run could not be read: %w", err)
+		iv.unread(s, false, fmt.Sprintf("its run could not be read: %v", err))
+		return
 	}
 	if a.Expired {
-		return setAside("the report expired")
+		setAside("the report expired")
+		return
 	}
 	parts := map[string]*reportPart{}
 	var corrupt error
@@ -570,7 +623,8 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 		return nil
 	})
 	if err != nil {
-		return reconciled{}, fmt.Errorf("the report could not be downloaded: %w", err)
+		iv.unread(s, false, fmt.Sprintf("the report could not be downloaded: %v", err))
+		return
 	}
 	if corrupt == nil && len(parts) == 0 {
 		corrupt = fmt.Errorf("the archive holds no %s", reportFile)
@@ -580,10 +634,14 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 		held, corrupt = reconcile(parts, a, s.Attempt, inv)
 	}
 	if corrupt != nil {
-		return setAside(corrupt.Error())
+		setAside(corrupt.Error())
+		return
 	}
 	id := identityOf(a)
 	iv.Record.Reports = append(iv.Record.Reports, id)
+	for _, artifact := range slices.Sorted(maps.Keys(held.artifacts)) {
+		iv.Record.Held = append(iv.Record.Held, heldSource{Report: a.ID, Artifact: held.artifacts[artifact], Job: held.jobs[artifact].ID})
+	}
 	for _, dir := range slices.Sorted(maps.Keys(parts)) {
 		p := parts[dir]
 		for _, u := range p.report.Unread {
@@ -601,15 +659,13 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 			}
 		}
 	}
-	return held, nil
 }
 
 // reconciled is what a report's sources are in GitHub's API: each declared leg's identity and its
-// job's, by artifact id, and the legs the run still lists, which the report holds.
+// job's, by artifact id.
 type reconciled struct {
 	artifacts map[int64]artifactIdentity
 	jobs      map[int64]jobIdentity
-	present   map[int64]bool
 }
 
 // reconcile holds each part of the report to GitHub's API. Its run is the API's run of the
@@ -626,7 +682,7 @@ func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv run
 	if run.HeadRepository != nil {
 		head = run.HeadRepository.FullName
 	}
-	held := reconciled{artifacts: map[int64]artifactIdentity{}, jobs: map[int64]jobIdentity{}, present: map[int64]bool{}}
+	held := reconciled{artifacts: map[int64]artifactIdentity{}, jobs: map[int64]jobIdentity{}}
 	for _, dir := range slices.Sorted(maps.Keys(parts)) {
 		p := parts[dir]
 		if p.report == nil || !p.hasRow {
@@ -657,15 +713,12 @@ func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv run
 				return reconciled{}, fmt.Errorf("%sthe source %s declares job %d (%s) of attempt %d, which GitHub's API does not name of run %d", dir, src.Artifact.Name, src.Job.ID, src.Job.Name, r.Run.Attempt, run.ID)
 			}
 			j := inv.jobs[i]
-			id, present, err := reconcileArtifact(src.Artifact, a.CreatedAt, j, inv)
+			id, err := reconcileArtifact(src.Artifact, a.CreatedAt, j, inv)
 			if err != nil {
 				return reconciled{}, fmt.Errorf("%s%w", dir, err)
 			}
 			held.artifacts[src.Artifact.ID], held.jobs[src.Artifact.ID], sources[src.Artifact.ID] = id,
 				jobIdentity{Token: token, ID: j.ID, Name: j.Name, RunnerName: j.RunnerName, Labels: j.Labels}, src
-			if present {
-				held.present[src.Artifact.ID] = true
-			}
 		}
 		for _, row := range p.rows {
 			src, ok := sources[row.Artifact.ID]
@@ -689,25 +742,25 @@ func ranIn(t time.Time, j gh.Job) bool {
 	return !t.Before(j.StartedAt) && (j.CompletedAt.IsZero() || !t.After(j.CompletedAt))
 }
 
-// reconcileArtifact is the API's identity of a source a report declares, and whether the run still
-// lists it: the run's artifact of that id, with the same name and digest, published while its job
-// ran. One the run no longer lists keeps the report's identity only where a later attempt replaced
-// it (an artifact of its name published after the report) and the report says it was published
-// while its job ran and before the report.
-func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, j gh.Job, inv runInventory) (artifactIdentity, bool, error) {
+// reconcileArtifact is the API's identity of a source a report declares: the run's artifact of
+// that id, with the same name and digest, published while its job ran. One the run no longer lists
+// keeps the report's identity only where a later attempt replaced it (an artifact of its name
+// published after the report) and the report says it was published while its job ran and before
+// the report.
+func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, j gh.Job, inv runInventory) (artifactIdentity, error) {
 	if i := slices.IndexFunc(inv.artifacts, func(o gh.Artifact) bool { return o.ID == recorded.ID }); i >= 0 {
 		api := inv.artifacts[i]
 		if api.Name != recorded.Name || api.Digest != recorded.Digest || !ranIn(api.CreatedAt, j) {
-			return artifactIdentity{}, false, fmt.Errorf("the report's source %s (%d, %s) is %s (%s, published %s) in GitHub's API, of job %d",
+			return artifactIdentity{}, fmt.Errorf("the report's source %s (%d, %s) is %s (%s, published %s) in GitHub's API, of job %d",
 				recorded.Name, recorded.ID, recorded.Digest, api.Name, api.Digest, api.CreatedAt.Format(time.RFC3339), j.ID)
 		}
-		return identityOf(api), true, nil
+		return identityOf(api), nil
 	}
 	replaced := slices.ContainsFunc(inv.artifacts, func(o gh.Artifact) bool { return o.Name == recorded.Name && o.CreatedAt.After(reportCreated) })
 	if replaced && ranIn(recorded.CreatedAt, j) && !recorded.CreatedAt.After(reportCreated) {
-		return recorded, false, nil
+		return recorded, nil
 	}
-	return artifactIdentity{}, false, fmt.Errorf("the report's source %s (%d) is not an artifact of its run, nor one a later attempt replaced", recorded.Name, recorded.ID)
+	return artifactIdentity{}, fmt.Errorf("the report's source %s (%d) is not an artifact of its run, nor one a later attempt replaced", recorded.Name, recorded.ID)
 }
 
 // readLeg reads one leg artifact from its original into the interval, as the run's report job

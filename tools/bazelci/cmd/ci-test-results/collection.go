@@ -32,9 +32,8 @@ const (
 
 func stamp(until time.Time) string { return until.UTC().Format(stampLayout) }
 
-// A catalog source is a ci-results report, a leg artifact read from its original (a run that
-// published no report for its last attempt, or a leg its report could not read), or a run whose
-// legs published results and whose report the listings did not show.
+// A catalog source is a ci-results report or a leg artifact published in the interval, as a name
+// listing found it, or a run one of them names, whose jobs say which legs it owes.
 const (
 	kindReport = "report"
 	kindLeg    = "leg"
@@ -72,11 +71,22 @@ func (c *catalog) add(s catalogSource) bool {
 	return true
 }
 
-// resolvedRun is a run source the reading resolved, and how.
+// resolvedRun is a run source the reading resolved, and how. Excluded says the reading reads none of
+// its results (a fork, or an event outside its population), so none of its sources is read.
 type resolvedRun struct {
-	Run     int64  `json:"run"`
-	Attempt int    `json:"attempt"`
-	Outcome string `json:"outcome"`
+	Run      int64  `json:"run"`
+	Attempt  int    `json:"attempt"`
+	Excluded bool   `json:"excluded,omitempty"`
+	Outcome  string `json:"outcome"`
+}
+
+// heldSource is a leg artifact that a report the interval read holds, as GitHub's API names it,
+// with the job that uploaded it. A held leg the run still lists with that id and digest is read
+// through the report, not from its original.
+type heldSource struct {
+	Report   int64            `json:"report"`
+	Artifact artifactIdentity `json:"artifact"`
+	Job      int64            `json:"job"`
 }
 
 // supersededReport is a report set aside for its run's original legs, and why.
@@ -85,21 +95,24 @@ type supersededReport struct {
 	Reason   string           `json:"reason"`
 }
 
-// intervalRecord is an interval's interval.json: the sources read, resolved or superseded, and those
-// left unread. BeforeProducer says the interval ended before producerStart: it has no catalog.
+// intervalRecord is an interval's interval.json: the sources read, held, resolved or superseded,
+// and those left unread. BeforeProducer says the interval ended before producerStart: it has no
+// catalog. ListingDisorderSeconds is the largest disorder its name listings saw (github.NamedListing).
 type intervalRecord struct {
-	Schema         int                `json:"schema"`
-	Repository     string             `json:"repository"`
-	From           time.Time          `json:"from"`
-	Until          time.Time          `json:"until"`
-	CatalogSHA256  string             `json:"catalog_sha256,omitempty"`
-	Reports        []artifactIdentity `json:"reports"`
-	Superseded     []supersededReport `json:"superseded"`
-	Legs           []artifactIdentity `json:"legs"`
-	Runs           []resolvedRun      `json:"runs"`
-	Unread         []unreadSource     `json:"unread"`
-	BeforeProducer bool               `json:"before_producer"`
-	Complete       bool               `json:"complete"`
+	Schema                 int                `json:"schema"`
+	Repository             string             `json:"repository"`
+	From                   time.Time          `json:"from"`
+	Until                  time.Time          `json:"until"`
+	CatalogSHA256          string             `json:"catalog_sha256,omitempty"`
+	Reports                []artifactIdentity `json:"reports"`
+	Held                   []heldSource       `json:"held"`
+	Superseded             []supersededReport `json:"superseded"`
+	Legs                   []artifactIdentity `json:"legs"`
+	Runs                   []resolvedRun      `json:"runs"`
+	Unread                 []unreadSource     `json:"unread"`
+	ListingDisorderSeconds int64              `json:"listing_disorder_seconds"`
+	BeforeProducer         bool               `json:"before_producer"`
+	Complete               bool               `json:"complete"`
 	// Origin is the reading run whose output first held the interval.
 	Origin int64 `json:"origin,omitempty"`
 }
@@ -107,7 +120,7 @@ type intervalRecord struct {
 func newInterval(repository string, from, until time.Time) loadedInterval {
 	return loadedInterval{
 		Record: intervalRecord{Schema: intervalSchema, Repository: repository, From: from, Until: until,
-			Reports: []artifactIdentity{}, Superseded: []supersededReport{}, Legs: []artifactIdentity{}, Runs: []resolvedRun{}, Unread: []unreadSource{}},
+			Reports: []artifactIdentity{}, Held: []heldSource{}, Superseded: []supersededReport{}, Legs: []artifactIdentity{}, Runs: []resolvedRun{}, Unread: []unreadSource{}},
 		Catalog: &catalog{Schema: intervalSchema, Repository: repository, From: from, Until: until, Sources: []catalogSource{}},
 	}
 }
@@ -127,7 +140,9 @@ type loadedInterval struct {
 	catalogDigest string
 }
 
-// processed are the ids of the catalog sources the interval read, superseded or resolved.
+// processed are the ids of the catalog sources the interval read, held, superseded or resolved: a
+// leg a report it read holds with the leg's listed id and digest, and every source of a run it
+// excluded, are among them.
 func (iv loadedInterval) processed() map[string]bool {
 	done := map[string]bool{}
 	for _, a := range iv.Record.Reports {
@@ -139,10 +154,24 @@ func (iv loadedInterval) processed() map[string]bool {
 	for _, a := range iv.Record.Legs {
 		done[sourceID(kindLeg, a.ID)] = true
 	}
+	excluded := map[int64]bool{}
 	for _, r := range iv.Record.Runs {
 		done[sourceID(kindRun, r.Run)] = true
+		excluded[r.Run] = excluded[r.Run] || r.Excluded
+	}
+	if iv.Catalog != nil {
+		for _, s := range iv.Catalog.Sources {
+			if excluded[s.Run] || (s.Kind == kindLeg && iv.holds(*s.Artifact)) {
+				done[s.ID] = true
+			}
+		}
 	}
 	return done
+}
+
+// holds says a report the interval read holds the leg, with its id and digest.
+func (iv loadedInterval) holds(a gh.Artifact) bool {
+	return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool { return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest })
 }
 
 // complete says the interval's discovery was whole and it left no source and no invocation unread.
