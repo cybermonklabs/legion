@@ -3402,8 +3402,8 @@ tells nothing: that completion decides the issue.
   issue's next handoff.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github` and
-  `-wake` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
+  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
@@ -3436,9 +3436,9 @@ tells nothing: that completion decides the issue.
     a start.
   - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
     a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
-    and that connection was not admitted. A hub's static configuration grants the daemon's user
-    every fresh name of its consumers; the NATS auth service grants such a connection that one
-    consumer. Nothing was deleted, and the next boot settles the step it left.
+    and that connection was not admitted. The connection presents the daemon's own credential and
+    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
+    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
     `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
     fixed name did not land, so the replace is still open and the stream still holds the fixed

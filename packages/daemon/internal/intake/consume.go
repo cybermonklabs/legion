@@ -465,45 +465,18 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if spec.ReadDispatchProjectEvent == nil {
 		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchProjectEvent, the reader project updates are read back by before they apply")
 	}
-	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
-		return nil, fmt.Errorf("open the intake consumers: %w", err)
-	}
 	spec, err := normalizedSpec(spec)
 	if err != nil {
 		return nil, err
 	}
-	// The fixed names open nothing over a converted store, so their boot reads the cutover marker
-	// before anything else (refuseConvertedStore); the naming is chosen below, once the stream is
-	// open.
-	if spec.Names == consumernames.ModeFixed {
-		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
-			return nil, err
-		}
-	}
-	stream, err := js.Stream(ctx, notificationStream)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
-	}
 	remade := &remadeFailures{}
+	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, dispatchConsumerName(spec.Project))
+	if err != nil {
+		return nil, err
+	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
 		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames)}
-	if spec.Names == consumernames.ModeFresh {
-		records, ok := pool.(Pool)
-		if !ok {
-			return nil, errors.New("intake consumers on fresh names need a pool that also reads one row outside a transaction (Pool), where their selection records are read and written: the daemon's guarded pool (store.Pool) is one")
-		}
-		names, err := newDurableNames(js, records, spec, remade)
-		if err != nil {
-			return nil, err
-		}
-		if err := names.requireStreamID(ctx, dispatchConsumerName(spec.Project)); err != nil {
-			return nil, err
-		}
-		consumers.names = names
-	} else {
-		consumers.names = newFixedNaming(js, stream, pool, spec, remade)
-	}
+		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names}
 	opened := false
 	defer func() {
 		if !opened {
@@ -535,6 +508,39 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
 	return consumers, nil
+}
+
+// openConsumerNaming applies the same version and cutover gates to every daemon durable, including
+// the separately opened hand-off consumer. logical identifies a failed fresh-name step in the log.
+func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, logical string) (jetstream.Stream, consumerNaming, error) {
+	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
+		return nil, nil, fmt.Errorf("open the intake consumers: %w", err)
+	}
+	if spec.Names == consumernames.ModeFixed {
+		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
+			return nil, nil, err
+		}
+	}
+	stream, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
+	}
+	if spec.Names == consumernames.ModeFixed {
+		return stream, newFixedNaming(js, stream, pool, spec, remade), nil
+	}
+	records, ok := pool.(Pool)
+	if !ok {
+		return nil, nil, errors.New("intake consumers on fresh names need a pool that also reads one row outside a transaction (Pool), where their selection records are read and written: the daemon's guarded pool (store.Pool) is one")
+	}
+	names, err := newDurableNames(js, records, spec, remade)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := names.requireStreamID(ctx, logical); err != nil {
+		names.close()
+		return nil, nil, err
+	}
+	return stream, names, nil
 }
 
 // Close closes the connections Consumers opened of its own: on fresh names, each generation's

@@ -988,3 +988,45 @@ func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 		t.Fatalf("the version refusal logged %v, want no name step: none ran", lines)
 	}
 }
+
+// The hand-off consumer is the daemon's fourth durable and takes the same naming as the other
+// three. On fresh names its first open creates a fresh name of legion-go-<token>-answers, which its
+// selection record selects, and creates no fixed name; on a converted store the fixed names refuse
+// it as they refuse OpenConsumers.
+func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
+	t.Parallel()
+	logical := handoffConsumerName(captureToken)
+	t.Run("fresh names", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		cutover(t, pool, consumernames.CutoverDone)
+		js, stream, _ := freshJetStream(t)
+		handoffs, err := OpenHandoffs(context.Background(), js, countedFixturePool(pool), freshSpec(t, &lockedBuffer{}, js))
+		if err != nil {
+			t.Fatalf("OpenHandoffs on fresh names: %v", err)
+		}
+		defer handoffs.Close()
+		current := currentName(t, pool, logical)
+		if consumernames.LogicalOf(current) != logical || current == logical {
+			t.Fatalf("the hand-off consumer's record selects %s, want a fresh name of %s", current, logical)
+		}
+		if heldInfo(t, stream, current) == nil {
+			t.Fatalf("the stream does not hold %s, the hand-off consumer's current", current)
+		}
+		if heldInfo(t, stream, logical) != nil {
+			t.Fatalf("the stream holds the fixed name %s on fresh names", logical)
+		}
+	})
+	t.Run("fixed names over a converted store", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		cutover(t, pool, consumernames.CutoverDone)
+		js, stream, _ := freshJetStream(t)
+		if _, err := OpenHandoffs(context.Background(), js, countedFixturePool(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, errStoreConverted) {
+			t.Fatalf("OpenHandoffs on fixed names over a converted store = %v, want the converted store's refusal", err)
+		}
+		if heldInfo(t, stream, logical) != nil {
+			t.Fatalf("the refused boot created the fixed name %s", logical)
+		}
+	})
+}

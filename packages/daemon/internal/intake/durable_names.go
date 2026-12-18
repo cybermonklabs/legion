@@ -23,7 +23,7 @@ import (
 )
 
 // The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each of the
-// three durables keeps its fixed name, legion-go-<project>-<kind>, as its logical name, and every
+// four durables keeps its fixed name, legion-go-<project>-<kind>, as its logical name, and every
 // creation of it is a physical name never made before, <logical>~<id>, its <id> a
 // consumernames.FreshName suffix, which the logical name's selection record in the daemon's own
 // Postgres selects (intake_consumers, pgstore.Store). A consumer state write that nats-server
@@ -83,7 +83,7 @@ func daemonStore(pool Pool, project string) (*pgstore.Store, error) {
 	return pgstore.New(family, pool)
 }
 
-// durableNames is the daemon's side of the protocol for its three durables on fresh names.
+// durableNames is the daemon's side of the protocol for each of its durables on fresh names.
 //
 // Every call on a physical name, <logical>~<generation>, goes on a NATS connection of its own,
 // named <logical>/<generation> (GenerationConnection), which carries that consumer's create,

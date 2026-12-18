@@ -3056,6 +3056,8 @@ PLUGIN_PACK = [
 # with no service, while every other part takes the target's nats_jetstream service.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
+    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
+    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
 # The kept-decision property test (daemon_kept_property_test), which no group holds and the race

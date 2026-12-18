@@ -114,18 +114,27 @@ func checkDispatchKey(logical string) error {
 	return nil
 }
 
-// daemonKey is the key rule of the store of project's daemon: legion-go-<project>-<kind> for a kind
-// of daemonKinds, which CheckKey passes; any other key, another project's durable among them, is
-// ErrInvalidKey naming it.
+// daemonKey fences the intake's project-key names and the hand-off consumer's project-token name.
+// The hand-off token keeps only lowercase ASCII letters and digits from the project, unlike the
+// other durables, which keep the project as written.
 func daemonKey(project string) func(logical string) error {
+	token := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(project))
 	return func(logical string) error {
 		for _, kind := range daemonKinds {
 			if logical == daemonDurablePrefix+project+"-"+kind {
 				return CheckKey(logical)
 			}
 		}
-		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "))
+		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
+			return CheckKey(logical)
+		}
+		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
+			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)
 	}
 }
 

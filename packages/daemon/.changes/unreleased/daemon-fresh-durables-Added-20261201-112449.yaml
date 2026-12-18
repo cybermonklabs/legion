@@ -2,7 +2,8 @@ kind: Added
 body: |-
     The `legion.yaml` key `consumer_names` (`fixed` or `fresh`; `fixed` when absent) says how the
     daemon names its durable consumers. `fixed` runs today's names. In `fresh` mode each creation of
-    each of the three durables, `legion-go-<project>-dispatch`, `-github` and `-wake`, is a new
+    each of the four durables, `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off
+    consumer `legion-go-<token>-answers`, is a new
     name, `<logical>~<id>`, which the record in the daemon's database selects. The table is
     `intake_consumers`, and migration `20261218072706_intake_consumers` creates it. Each call on
     such a name goes on a NATS connection of its own named `<logical>/<id>`, which ends in the
