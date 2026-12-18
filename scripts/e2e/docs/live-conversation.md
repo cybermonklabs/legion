@@ -643,17 +643,20 @@ Native voice stop closes only its socket; another native realtime session can co
 ### Two deliveries in one hook context
 
 Step 6 of c-sender-origin needs one PostToolUse context that carries both an agent's card and a person's Dispatch message, on the plugin built from `main` before #6995, which puts each delivery in the session's inbox as it comes.
-Codex runs a tool call's PostToolUse hook each time the call returns, and an `exec_command` returns at its yield even while its command runs, 10 s by default and 30 s at most (`default_exec_yield_time_ms` in `codex-rs/core/src/tools/handlers/unified_exec.rs` and `MAX_YIELD_TIME_MS` in `codex-rs/core/src/unified_exec/mod.rs` at rust-v0.171.0).
-So two deliveries sent while a turn runs can reach the inbox on either side of a return, and each is then taken by a hook of its own.
-[`lib/live-conversation-hook-hold.ts`](../lib/live-conversation-hook-hold.ts) holds them for one hook.
-The turn runs `heldCommand(gate)` as one `exec_command` call, with `yield_time_ms` 30000: a shell loop that ends once the file `gate` exists.
-`holdForOneHook({ inbox, rollout, gate, deliver, signal })` waits for that call in the thread's rollout, then calls `deliver`, which makes the two deliveries and answers the card's listener event id (`eventId`) and the message's Dispatch message id (`dispatchMessageId`).
-`inbox` is the session's inbox directory, `<PLUGIN_DATA>/codex-inbox/<thread id, URI-encoded>`, and `rollout` the thread's rollout file.
-Once both wait in `<inbox>/waiting/`, and no tool call of the turn has returned since the held call began, it writes `gate`, the call returns, and its hook takes both.
-It answers the held call, the two waiting items and the rollout row of the first hook context after the call's output.
-It throws where a tool call returned before both waited, since that call's hook could take one alone, and where that context does not hold the words of both or the hook did not take both into `<inbox>/taken/`.
-For the second context, the turn runs a second held call on another gate, and the driver calls it again.
-`A tool call held on its gate keeps an agent's card and a person's message waiting until one hook context carries both`, and the two rows that fail where each takes a context of its own and where a tool call returned before both waited, in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts), run it on a rollout and an inbox the test writes as Codex and the hook write them.
+Codex runs a tool call's PostToolUse hook each time the call returns, and an `exec_command` returns at its yield even while its command runs, 10 s by default and never later than 30 s (`default_exec_yield_time_ms` in `codex-rs/core/src/tools/handlers/unified_exec.rs`, and `MAX_YIELD_TIME_MS`, to which `clamp_yield_time` clamps any `yield_time_ms`, in `codex-rs/core/src/unified_exec/mod.rs` at rust-v0.171.0).
+A delivery can take 15 to 45 s to reach the inbox, so the two can reach it on either side of a return, and each is then taken by a hook of its own.
+[`lib/live-conversation-hook-hold.ts`](../lib/live-conversation-hook-hold.ts) holds them for one hook, in attempts.
+`holdForOneHook({ inbox, rollout, gates, hold, deliver, note, signal })` takes the session's inbox directory (`<PLUGIN_DATA>/codex-inbox/<thread id, URI-encoded>`), the thread's rollout file, a directory for the gates, and three functions of the caller's.
+Attempt `n` calls `hold(<gates>/gate-<n>)`, which has the running session run `heldCommand(gate)` as one `exec_command` call with `yield_time_ms` 30000: a shell loop that ends once the file `gate` exists.
+Once the rollout holds that call, and only then, the attempt starts the two deliveries, `deliver.card` and `deliver.message`, each of which makes a new delivery and answers its id: the card's listener event id and the person's message's Dispatch message id.
+It starts first the one that took longer to reach the inbox in the attempt before.
+Where both wait in `<inbox>/waiting/` while no tool call of the turn has returned since the held call began, the attempt is reached: it writes the gate, the call returns, and the first hook context after it must hold the words of both, which the hook took into `<inbox>/taken/`.
+Where a call returns first, the attempt is not reached, which counts neither as a pass nor as the defect: it writes the gate, waits until both deliveries have reached the inbox, to measure them, and the next attempt starts with a new gate and new deliveries, at most `HOLD_ATTEMPTS` (4).
+Each attempt, as it ends, goes to `note` and into the answer, with its gate, its held call, the order its deliveries started in, each delivery's id and, in ms from the held call's row, when it started and when it reached the inbox, when a call returned where one did, and whether it was reached, so a reading can tell which rows belong to which attempt.
+The verdict is `one context` where a reached attempt's context carried both, `split` where it did not, which is the defect, and `not reached`, with every attempt's timings, where no attempt had both waiting before its call returned; the answer also holds the reached attempt's items, its context's row, and how many of the two the context carried and the hook took.
+For the second context the caller calls it again.
+Before the next plugin runs, `removeTaken(inbox, { card, message }, destination)` moves out of `<inbox>/taken/` the files of that context's two deliveries, chosen by the card's event id and the message's Dispatch message id from its reached attempt, never by their words, so every earlier context's files stay.
+The rows of [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) that begin `A tool call held on its gate`, `Holding a card and a person's message for one hook`, `An attempt whose call returned before both deliveries waited` and `A context's taken files are removed` run each verdict, an attempt not reached followed by one reached with the slower delivery first, and the removal by ids, on a rollout and an inbox the test writes as Codex and the hook write them.
 
 ## The order of a person's Send
 
