@@ -2272,14 +2272,14 @@ func TestLean_NoObsoleteHold_settle_leaves_all(t *testing.T) {
 	regNoObsoleteHoldSettleAll.Check(t, "Workflow.NoObsoleteHold.settle_leaves_all")
 }
 
-var regNoObsoleteHoldProof = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldProof",
+var regNoObsoleteHoldProofAll = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldProof",
 	"Workflow.NoObsoleteHold.fact_keeps",
 	"Workflow.NoObsoleteHold.run_keeps")
 
 func TestLean_NoObsoleteHold_fact_keeps(t *testing.T) {
-	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.fact_keeps")
+	regNoObsoleteHoldProofAll.Check(t, "Workflow.NoObsoleteHold.fact_keeps")
 }
 
 func TestLean_NoObsoleteHold_run_keeps(t *testing.T) {
-	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.run_keeps")
+	regNoObsoleteHoldProofAll.Check(t, "Workflow.NoObsoleteHold.run_keeps")
 }
