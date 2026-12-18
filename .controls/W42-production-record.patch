@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
++++ b/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
+@@ -244,8 +244,6 @@
+   for (const member of members) {
+     // A plain file's name is the one its caller gave it, not the run's.
+     if (archived) countMatches(found, scanners, member.name);
+-    if (PRODUCTION_RECORDS[basename(member.name)] === true)
+-      found.set("production-record", (found.get("production-record") ?? 0) + 1);
+     if (!member.file) continue;
+     files += 1;
+     countMatches(found, scanners, member.content.toString("latin1"));

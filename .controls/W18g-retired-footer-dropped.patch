@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1912,7 +1912,6 @@
+       {typeof slots === "object"
+         ? createPortal(<ThreadHost hold={holdQuestion} />, slots.header)
+         : null}
+-      {typeof slots === "object" ? createPortal(<ThreadHost hold={hold} />, slots.footer) : null}
+     </div>
+   );
+ }
