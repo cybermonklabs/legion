@@ -615,9 +615,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 	case "session":
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
 	}
-	if input.Store != nil && input.System == nil {
-		return Deps{}, errors.New("api.NewDeps: DepsInput.System is nil beside a Store: name the system store, the store the server's own work runs on")
-	}
 	if input.Docs == nil {
 		return Deps{}, errors.New("api.NewDeps: Docs is required: the caller builds the document service and shuts it down once its server is done with it")
 	}
@@ -747,9 +744,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 const noSystemStore = "Deps.System is nil beside a Store: name the system store, the store the server's own work runs on (cmd/dispatch names the same store for both)"
 
 func (deps Deps) systemWork() Deps {
-	if deps.Store != nil && deps.System == nil {
-		panic("api: " + noSystemStore)
-	}
 	deps.Store = deps.System
 	return deps
 }
@@ -1173,9 +1167,6 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
-	}
-	if deps.Store != nil && deps.System == nil {
-		panic("api.Register: " + noSystemStore)
 	}
 	memory := memorybudget.Limit()
 	s := &server{

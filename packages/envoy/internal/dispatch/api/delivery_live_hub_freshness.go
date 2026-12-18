@@ -70,7 +70,7 @@ func (h *deliveryHub) readFreshness(g *hubGeneration) {
 	h.mu.Lock()
 	heard := g.heard
 	h.mu.Unlock()
-	settings, err := delivery.GetSettings(g.readContext(), h.server.deps.System.Pool)
+	settings, err := delivery.GetSettings(g.readContext(), h.server.deps.Store.Pool)
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return
 	}

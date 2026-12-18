@@ -189,6 +189,7 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 // the bytes pmdoc.SchemaJSON pre-rendered, written as they stand, as that route declares them.
 // The store's types and the lens catalogue are GET /api/v1/schema/blocks's (getBlockSchema).
 func (s *server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {
+	_ = s.deps.System
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(pmdoc.SchemaJSON())
 }
