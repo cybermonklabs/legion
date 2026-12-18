@@ -14,6 +14,7 @@ go_library(
         "private_names.go",
         "record.go",
         "required_set.go",
+        "scratch_repository.go",
         "staging.go",
         "untouched.go",
         "writer.go",

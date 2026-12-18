@@ -38,60 +38,21 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 }
 
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
-	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
-		return fmt.Errorf("github-groups refuses the production repository")
-	}
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+o.repo+"/rulesets", "")
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
+		return err
+	}
+	var err error
+	r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo, checkMergeQueueSettings)
 	if err != nil {
 		return err
 	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, summary.ID), &rules); err != nil {
-			return err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if r.Ruleset.ID != 0 {
-					return fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				r.Ruleset = rules
-				settings := checkMergeQueueSettings(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if r.Ruleset.ID == 0 {
-		return fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	var repo struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo, &repo); err != nil {
-		return err
-	}
-	if repo.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
-	}
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/main", &ref); err != nil {
-		return err
-	}
-	baseTree, err := c.tree(ctx, o.repo, ref.Object.SHA)
+	base, baseTree, err := c.mainHead(ctx, o.repo)
 	if err != nil {
 		return err
 	}
@@ -113,7 +74,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 		var commit struct {
 			SHA string `json:"sha"`
 		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{ref.Object.SHA}}, &commit); err != nil {
+		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{base}}, &commit); err != nil {
 			return err
 		}
 		branch := fmt.Sprintf("%s/%d", prefix, n)
@@ -467,6 +428,7 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 			}
 		}
 	}
+	checkScratchEnforcement(r.Ruleset, &out)
 	settings := checkMergeQueueSettings(r.Ruleset)
 	out.unknown = append(out.unknown, settings.unknown...)
 	out.failures = append(out.failures, settings.failures...)

@@ -43,6 +43,17 @@ type groupsStandIn struct {
 	failEnqueueAt  int  // simulate a refused enqueue after earlier entries succeeded
 	// mergeDelay is the time from the final group's merge-bot success to the merge.
 	mergeDelay time.Duration
+	// repoAs and repoID are the full_name and id GitHub answers for the scratch repository; empty
+	// and 0 answer acme/spike and 42. A renamed repository's old name answers its new one.
+	repoAs string
+	repoID int64
+	// enforcement, when set, is the merge-queue ruleset's enforcement in place of the fixture's.
+	enforcement string
+	// redirectWrite answers the first write with GitHub's 307 to the same path of
+	// cybermonklabs/legion, as GitHub answers a write to a renamed repository's old name.
+	redirectWrite bool
+	writes        int // requests that are not GET
+	legionHits    int // requests that reached a path of cybermonklabs/legion
 
 	opened, snapshots int
 	enqueued, refused []int
@@ -84,6 +95,9 @@ func (s *groupsStandIn) handler() http.HandlerFunc {
 	var rules map[string]any
 	b, _ := json.Marshal(fixture.Ruleset)
 	_ = json.Unmarshal(b, &rules)
+	if s.enforcement != "" {
+		rules["enforcement"] = s.enforcement
+	}
 	if s.pinnedApp != 0 {
 		for _, rule := range rules["rules"].([]any) {
 			rule := rule.(map[string]any)
@@ -101,6 +115,19 @@ func (s *groupsStandIn) handler() http.HandlerFunc {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/repos/cybermonklabs/legion") {
+			s.legionHits++
+			t.Errorf("%s %s reached cybermonklabs/legion", r.Method, r.URL.Path)
+			http.Error(w, "production", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			s.writes++
+			if s.redirectWrite {
+				http.Redirect(w, r, strings.Replace(r.URL.Path, "/repos/acme/spike", "/repos/cybermonklabs/legion", 1), http.StatusTemporaryRedirect)
+				return
+			}
+		}
 		path := strings.TrimPrefix(r.URL.Path, "/repos/acme/spike")
 		switch {
 		case path == "/rulesets":
@@ -108,7 +135,14 @@ func (s *groupsStandIn) handler() http.HandlerFunc {
 		case path == "/rulesets/12331919":
 			_ = json.NewEncoder(w).Encode(rules)
 		case path == "":
-			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+			name, id := "acme/spike", int64(42)
+			if s.repoAs != "" {
+				name = s.repoAs
+			}
+			if s.repoID != 0 {
+				id = s.repoID
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": name, "default_branch": "main"})
 		case path == "/git/ref/heads/main":
 			_, _ = fmt.Fprint(w, `{"object":{"sha":"base"}}`)
 		case path == "/git/commits/base":
