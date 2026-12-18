@@ -9,6 +9,10 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { CopyButton } from "./CopyButton";
 
+/** Runs `run` with `clipboard` as the page's own. `userEvent.setup()` puts user-event's clipboard
+ *  stub in the page's (@testing-library/user-event@14.6.8, dist/esm/setup/setup.js:
+ *  `attachClipboardStubToView`), so a row sets up its user before it calls this: a user set up
+ *  inside `run` takes the place of `clipboard`, and the copy writes to the stub. */
 function withClipboard(
   clipboard: { writeText: (text: string) => Promise<void> } | undefined,
   run: () => Promise<void>
@@ -357,8 +361,8 @@ const tokens = (element: Element | null) => (element?.getAttribute("class") ?? "
 // colour. Each still copies.
 test("look row draws a menu row's words and still copies; no look draws main's value look", async () => {
   const writeText = jest.fn((_text: string) => Promise.resolve());
+  const user = userEvent.setup();
   await withClipboard({ writeText }, async () => {
-    const user = userEvent.setup();
     const view = render(
       <>
         <CopyButton look="row" value="LEGION-2" what="ID">
@@ -410,14 +414,15 @@ test("look design draws the icon-only button in the design language's control bo
 // own element (`statusIn`), through a portal.
 test("statusIn draws the copy's status in the host's element", async () => {
   const writeText = jest.fn((_text: string) => Promise.resolve());
+  const user = userEvent.setup();
   await withClipboard({ writeText }, async () => {
-    const user = userEvent.setup();
     const host = document.createElement("div");
     document.body.append(host);
     const view = render(<CopyButton statusIn={host} value="LEGION-2" what="reference" />);
     try {
       await user.click(view.getByRole("button", { name: "Copy reference LEGION-2" }));
       await waitFor(() => expect(host.textContent).toBe("Copied"));
+      expect(writeText).toHaveBeenCalledWith("LEGION-2");
       expect(view.container.textContent).not.toContain("Copied");
     } finally {
       view.unmount();
