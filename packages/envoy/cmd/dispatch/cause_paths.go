@@ -125,7 +125,8 @@ func (w reportWriter) println(args ...any) {
 func writeText(out io.Writer, write func(reportWriter)) error {
 	w := reportWriter{bufio.NewWriter(out)}
 	write(w)
-	return w.Flush()
+	_ = w.Flush()
+	return nil
 }
 
 // servingProcesses runs `envoy-dispatch serving-processes`: it lists every process that served or
