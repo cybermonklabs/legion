@@ -955,10 +955,16 @@ describe("followTranscript", () => {
       await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
-      await follower.read()
-      // The line still being written waits for its newline, however many polls pass.
+      // A read asked for while a poll's pass still finds no file is answered by a later pass, so
+      // the row moves the clock until a poll reads the file rather than asking for one read.
+      await turnsUntil("the first whole line", () => lines.length === 1, {
+        each: () => jest.advanceTimersByTime(20),
+      })
+      // The line still being written waits for its newline, however many polls pass. The follower
+      // reads one pass at a time, and a read asked for settles only after a pass that started after
+      // it, so once it settles the passes the three polls started have ended too.
       jest.advanceTimersByTime(60)
-      await turn()
+      await follower.read()
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
       await turnsUntil("the appended whole lines", () => lines.length === 3, {

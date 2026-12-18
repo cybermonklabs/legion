@@ -297,9 +297,9 @@ def tree_checks_targets():
     # that the checkout holds the commit; git fetches the base's list as it reads it
     # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
     # writes a canary test file there for each configuration that runs the plugin, which it
-    # removes before it ends. cpu:4, as shellcheck_changed: the plugin spent 495 CPU-seconds over
-    # the 809 test files of main 3161ca6b, 126 s of a native arm64 Job of 4 CPUs, so it reserves a
-    # leg's four.
+    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
+    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
+    # four.
     harness_test(
         name = "check_biome_sleeps",
         size = "medium",

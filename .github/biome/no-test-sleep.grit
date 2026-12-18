@@ -363,12 +363,32 @@ pattern declares_resolver($resolver, $scope) {
 }
 
 // The nodes a sleep is named or bound at, listed so that Biome 2.5.15 matches each once: with `sleeps` called alone at
-// the top, it reports each call through a `const` that declares one name twice.
+// the top, it reports each call through a `const` that declares one name twice. A call and a declaration or assignment
+// are first read as text, which costs Biome far less than `sleeps` does: a call `sleeps` reports names the sleep's key
+// in its callee, and a declaration or assignment it reads holds that key, the sleep's object or its module's name.
+// Without that reading the plugin spent most of its time in `sleeps`, over calls that hold no sleep. An import's
+// specifier holds no module name, so each is read whole.
 or {
+  JsCallExpression(callee=$callee) as $node where {
+    $callee <: r"(?s).*(?:sleep|setTimeout|realTime).*",
+    $node <: or {
+      sleeps("bun"),
+      sleeps("timers"),
+      sleeps("fake-clock")
+    }
+  },
   or {
-    JsCallExpression(),
     JsVariableDeclarator(),
-    JsAssignmentExpression(),
+    JsAssignmentExpression()
+  } as $node where {
+    $node <: r"(?s).*(?:Bun|bun|timers|fake-clock|globalThis|sleep|setTimeout|realTime).*",
+    $node <: or {
+      sleeps("bun"),
+      sleeps("timers"),
+      sleeps("fake-clock")
+    }
+  },
+  or {
     JsShorthandNamedImportSpecifier(),
     JsNamedImportSpecifier(),
     JsDefaultImportSpecifier(),
@@ -382,6 +402,7 @@ or {
     }
   },
   JsCallExpression(callee=$callee) as $wait where {
+    $callee <: r"(?s).*waitForTimeout.*",
     $callee <: or {
       `$_.waitForTimeout`,
       `$_?.waitForTimeout`,
@@ -393,7 +414,9 @@ or {
   JsNewExpression(callee=`Promise`, arguments=JsCallArguments(args=[
     sleep_promise_executor()
   ])) as $wait where { sleep($wait, `a promise that only waits for setTimeout`) },
-  JsCallExpression(callee=set_timeout_callee(), arguments=$arguments) as $wait where {
+  JsCallExpression(callee=$callee, arguments=$arguments) as $wait where {
+    $callee <: r"(?s).*setTimeout.*",
+    $callee <: set_timeout_callee(),
     $arguments <: JsCallArguments(args=[gives_resolver($resolver, "none"), ...]),
     $resolver <: or {
       JsIdentifierExpression(),
