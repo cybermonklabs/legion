@@ -140,7 +140,7 @@
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
 #       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures [--codex]]
-#       [--real-sessions [--codex-plugins-from <rev>[,<rev>...]]]]
+#       [--real-sessions [--codex-plugins-from <rev>[,<rev>...]]] [--no-session-persistence]]
 #       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
@@ -285,6 +285,14 @@
 # on the same socket, done at `Codex restart complete:`, which says whether the plugin registered
 # the thread again within 90 s; one that has not registers it when Codex next runs the plugin's
 # SessionStart hook, at the thread's next prompt.
+#
+# --no-session-persistence, which only --serve takes, starts Claude Code with its own
+# --no-session-persistence, so Claude Code writes no transcript and claude-envoy's transcript
+# follower keeps looking for one that never comes: each row the plugin reports then goes out by a
+# path other than the follower's read of its line. The run refuses to serve if a transcript appears
+# for the session by the end of setup, waits for none, and the banner names none. `kill -USR1`
+# restarts nothing, since Claude Code cannot resume a session it did not save. It is not given with
+# --conversation-fixtures, whose driver reads the Claude Code transcript.
 #
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
@@ -433,6 +441,7 @@ native_attachments=""
 codex=""
 real_sessions=""
 codex_plugins_from=""
+no_session_persistence=""
 issue_topic_form=old
 while (($#)); do
   case $1 in
@@ -448,6 +457,7 @@ while (($#)); do
   --codex) codex=1; shift ;;
   --real-sessions) real_sessions=1; shift ;;
   --codex-plugins-from) [ $# -ge 2 ] || refuse "--codex-plugins-from needs revisions separated by commas"; codex_plugins_from=$2; shift 2 ;;
+  --no-session-persistence) no_session_persistence=1; shift ;;
   --native-attachments)
     [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
     native_attachments=$2
@@ -500,6 +510,10 @@ done
   refuse "--codex-plugins-from moves the real Codex thread across plugins; give it with --serve --real-sessions"
 [[ -z "$codex_plugins_from" || "$codex_plugins_from" =~ ^[^,[:space:]]+(,[^,[:space:]]+)*$ ]] ||
   refuse "--codex-plugins-from takes revisions separated by commas, not '$codex_plugins_from'"
+[[ -z "$no_session_persistence" || -n "$serve" ]] ||
+  refuse "--no-session-persistence starts the served Claude Code session with no transcript; give it with --serve"
+[[ -z "$no_session_persistence" || -z "$conversation_fixtures" ]] ||
+  refuse "--no-session-persistence leaves Claude Code no transcript, which the --conversation-fixtures driver reads; give one"
 [[ "$consumer_names" == fixed || "$consumer_names" == fresh ]] ||
   refuse "ENVOY_CONSUMER_NAMES is '$consumer_names': set fixed or fresh (unset means fixed)"
 # Test only whether a setting is present, so bash -x sees no RUM values.
@@ -1676,6 +1690,7 @@ start_cc() {
         --plugin-dir "${home[cc]}/diagnostics")
     fi
   fi
+  [[ -z "$no_session_persistence" ]] || runtime_args+=(--no-session-persistence)
   # Restore the session's TMPDIR for Claude Code so its temporary files stay on the issue volume.
   (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
     XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
@@ -1860,9 +1875,14 @@ else
   note "pi: $(session_view pi)"
   await cc "$(err_log cc)" 300 follows_and_holds cc
 fi
-cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
-add_transcript cc "$cc_file"
-note "cc: $(session_view cc); transcript ${transcript[cc]}"
+if [[ -n "$no_session_persistence" ]]; then
+  ! cc_file=$(cc_transcript) || fail "Claude Code wrote a transcript under --no-session-persistence: $cc_file"
+  note "cc: $(session_view cc); no transcript (--no-session-persistence)"
+else
+  cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
+  add_transcript cc "$cc_file"
+  note "cc: $(session_view cc); transcript ${transcript[cc]}"
+fi
 session_delivery_shown "both sessions registered"
 
 # ---- the Codex session (--codex) --------------------------------------------------------------
@@ -2014,7 +2034,11 @@ if [[ -n "$serve" ]]; then
   fi
   printf 'Claude Code session  %s\n' "${sid[cc]}"
   printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
-  printf '  transcript         %s\n' "${transcript[cc]}"
+  if [[ -n "$no_session_persistence" ]]; then
+    printf '  transcript         none: Claude Code runs with --no-session-persistence\n'
+  else
+    printf '  transcript         %s\n' "${transcript[cc]}"
+  fi
   if [[ -n "$real_sessions" ]]; then
     printf '  model              %s on %s, with no to-do setting (no\n' "$model" "$claude_reported"
     printf '                     CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS),\n'
@@ -2041,11 +2065,19 @@ if [[ -n "$serve" ]]; then
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
-  printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  if [[ -n "$no_session_persistence" ]]; then
+    printf 'restart Claude Code  not offered: Claude Code cannot resume a session it did not save\n'
+  else
+    printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  fi
   printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
+    if ((restart_cc_requested)) && [[ -n "$no_session_persistence" ]]; then
+      note "kill -USR1 ignored: Claude Code cannot resume a session it did not save (--no-session-persistence)"
+      restart_cc_requested=0
+    fi
     if ((restart_cc_requested)); then
       previous_cc_instance=$(instance_id cc) ||
         fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
