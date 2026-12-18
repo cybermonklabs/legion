@@ -2,47 +2,59 @@ package api
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withheldReplay is a session whose answer to a replay never comes: its Replay waits for the
-// context it is given to end.
-type withheldReplay struct{ agentstream.Source }
+// withheldReplay is a session whose answer to a replay never comes: its Replay hands the context
+// it is given to asked and waits for that context to end.
+type withheldReplay struct {
+	agentstream.Source
+	asked chan<- context.Context
+}
 
-func (withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+func (w withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+	w.asked <- ctx
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
 
-// A replay whose answer never comes ends at agentStreamReplayTimeout, whatever context the
-// viewer's socket gave it, and answers replayUnanswered, neither replayNoResponder nor an answer,
-// since a slow answer is not a missing one (replayAgentStream). This is the bound of Dispatch's
-// agent-stream replay that internal/measurebounds' replay row cannot see: that row calls the
-// transport's Replay under a context of its own.
+// A replay whose answer never comes ends at agentStreamReplayTimeout on the server's clock,
+// whatever context the viewer's socket gave it, and answers replayUnanswered, neither
+// replayNoResponder nor an answer, since a slow answer is not a missing one (replayAgentStream).
+// This is the bound of Dispatch's agent-stream replay that internal/measurebounds' replay row
+// cannot see: that row calls the transport's Replay under a context of its own.
 //
-// The control is this row with replayAgentStream's context.WithTimeout replaced by
-// context.WithCancel: the replay is still waiting when the row's wait ends.
+// The server's clock is a fake that only the test moves, so the bound is read where the replay
+// arms it, and the replay ends at the move to that deadline, however long a loaded machine takes.
+// A replay bounded by anything else arms no such deadline: replayAgentStream with its
+// context.WithTimeout replaced by context.WithCancel fails at the deadline's check.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	t.Parallel()
-	const margin = 3 * time.Second
+	fake := clocktest.New(time.Now())
+	began := fake.Now()
+	asked := make(chan context.Context, 1)
 	done := make(chan replayAnswer, 1)
-	started := time.Now()
 	go func() {
-		replay := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay")
+		replay := (&server{deps: Deps{Clock: fake}}).replayAgentStream(context.Background(), withheldReplay{asked: asked}, "ses_withheld_replay")
 		done <- replay.state
 	}()
-	select {
-	case state := <-done:
-		if took := time.Since(started); took < agentStreamReplayTimeout-time.Second || state != replayUnanswered {
-			t.Fatalf("the replay answered state %d after %s, want replayUnanswered (%d) at its bound %s", state, took, replayUnanswered, agentStreamReplayTimeout)
-		}
-	// This span is the row's subject, not a wait for a fact: the bound under test,
-	// agentStreamReplayTimeout, plus the row's margin, past which a replay that still waits has not
-	// ended at its bound.
-	case <-time.After(agentStreamReplayTimeout + margin):
-		t.Fatalf("the replay was still waiting %s after it began, past its bound %s", agentStreamReplayTimeout+margin, agentStreamReplayTimeout)
+	replaying := testwait.Receive(t, "the replay to ask the session", asked)
+	bound := began.Add(agentStreamReplayTimeout)
+	if armed := fake.Armed(); !slices.Equal(armed, []time.Time{bound}) {
+		t.Fatalf("the replay that asked the session armed %v on the server's clock, want its bound %s at %s", armed, agentStreamReplayTimeout, bound)
+	}
+	fake.Set(bound)
+	if err := replaying.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("at its bound the replay's wait for the session ended with %v, want its deadline", err)
+	}
+	if state := testwait.Receive(t, "the replay to answer once its bound ended its wait", done); state != replayUnanswered {
+		t.Fatalf("the replay answered state %d at its bound %s, want replayUnanswered (%d)", state, agentStreamReplayTimeout, replayUnanswered)
 	}
 }

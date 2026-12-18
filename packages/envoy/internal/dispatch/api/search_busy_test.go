@@ -476,7 +476,9 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 // One document edit's five new questions share the internal places: three meaning stages run at
 // once, an interactive search still takes the fourth slot, and the other two stages wait for a
 // place, so all five search by meaning. The held clock keeps their allowances live: this test
-// checks place ownership and ordering, not allowance expiration.
+// checks place ownership and ordering, not allowance expiration. The checks run on the test's
+// context, which ends before the cleanups join them, so a stage left waiting for a place ends
+// there rather than holding the cleanup past the test binary's deadline.
 func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
@@ -500,11 +502,12 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- srv.decisionBlockChecks(t.Context(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
 			})
 	}()
+	// t.Context() ends before these run, which ends a check still waiting; releaseAll runs first.
 	testcleanup.Add(t, func() { <-finished })
 	testcleanup.Add(t, releaseAll)
 	for range 3 {

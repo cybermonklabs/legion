@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
+// No writer that walks an issue's documents writes into a retired one.
 // Each reads the document's retirement under the document owner's lock, the lock
 // docs.RetireDocument takes (docs' retiredUnderOwnerLock), and skips a document it reads retired:
 // it writes nothing into it, refuses nothing, and goes on with the issue's other documents.
