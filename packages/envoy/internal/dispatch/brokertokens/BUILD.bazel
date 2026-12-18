@@ -12,7 +12,6 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/redact",
     ],
 )
