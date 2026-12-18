@@ -1588,6 +1588,25 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			"comments", comment.ID, list)
 	})
 
+	t.Run("upload, the two items a quote crosses made one item of two paragraphs", func(t *testing.T) {
+		rig := newAnchorRig(t, testServerOptions{}, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		comment := rig.comment(t, "On one Bravo.", "one Bravo", nil)
+
+		rig.upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
+
+		// Both paragraphs keep their stand-ins and still follow one another, but fewer tokens
+		// stand between them now, so the mark ends where it ended in the second paragraph's
+		// own content, not at the first one's offset carried over. The mark now lies in the one
+		// item, whose id the text read does not name, so the row takes it from the comment.
+		read := rig.readComment(t, comment.ID)
+		if read.Anchor == nil || read.Anchor.BlockID == nil {
+			t.Fatalf("after an upload made the two items one item of two paragraphs: the comment names no block, anchor %+v", read.Anchor)
+		}
+		item := *read.Anchor.BlockID
+		requirePlacement(t, "after an upload made the two items one item of two paragraphs", read.Anchor,
+			read.AnchorPosition, placement{quote: "one Bravo", block: new(item), anchorBlock: item})
+	})
+
 	t.Run("upload, Q then Q", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q then Q\n")
 		comment := rig.comment(t, "On the first Q.", "Q", new(0))
