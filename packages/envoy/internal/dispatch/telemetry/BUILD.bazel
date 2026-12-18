@@ -21,10 +21,14 @@ go_library(
 )
 
 # The cases that run the event store, a ClickHouse and a NATS server in containers of their own
-# (telemetrytest): telemetry_containers_test.
+# (telemetrytest): telemetry_containers_test. Every test of the package that starts the store
+# (migratedStore, telemetrytest.Start) is one, so telemetry_test, which loads no image, runs none.
 # keep
 CONTAINERS = [
+    "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
+    "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
     "TestTheMigrationsApplyBeforeTheCIStreamExists",
