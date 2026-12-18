@@ -94,19 +94,6 @@ async function drawDetails(
     }, drawing);
 }
 
-/** Stops the script that holds the renderer, once a row has read all it reads while the hold
- *  runs, so the row's context closes then rather than once the hold runs out: closing a page
- *  waits for its script to end. `Runtime.terminateExecution` ends the running script, or the next
- *  one where none runs. The stub project's browser is Chromium, which takes the command. */
-async function endHold(page: Page): Promise<void> {
-  const session = await page.context().newCDPSession(page);
-  try {
-    await session.send("Runtime.terminateExecution");
-  } finally {
-    await session.detach();
-  }
-}
-
 test("Details still opens when its click returns @pr", async ({ page }) => {
   // A busy click handler recovers inside `fast`'s click bound.
   await drawDetails(page, { blockForMs: recoveringHoldMs });
@@ -121,7 +108,6 @@ test("Details reports the renderer stopped answering when its click wedges the p
   await drawDetails(page, { blockForMs: wedgingHoldMs });
 
   await expect(openIssueDetails(page, fast)).rejects.toThrow("the renderer stopped answering");
-  await endHold(page);
 });
 
 // SLOW(>=2s): The click runs past `fast`'s completion bound, then its unchanged state is read for its judgment bound.
@@ -315,7 +301,6 @@ test("the generic click helper reports a renderer that stops answering @pr", asy
   await expect(clickWithRendererDiagnosis("Details", button, fast)).rejects.toThrow(
     "the renderer stopped answering"
   );
-  await endHold(page);
 });
 
 test("Details opens when its state arrives seconds after a completed click @pr", async ({
@@ -364,7 +349,6 @@ test("Details reports a renderer that stopped answering before its click, before
     fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs
   );
   expectSuiteBoundsUnderActionTimeout(testInfo);
-  await endHold(page);
 });
 
 test("the generic click helper retries once when a pre-dispatch delay ends its click @pr", async ({
@@ -444,7 +428,6 @@ test("Details reports a renderer that stopped answering before its state is read
     fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs
   );
   expectSuiteBoundsUnderActionTimeout(testInfo);
-  await endHold(page);
 });
 
 // A held control, as `components/held-press.ts` holds one while its write is out: actionable at
@@ -518,7 +501,6 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
     );
     expectSuiteBoundsUnderActionTimeout(testInfo);
     expect(attempts).toBe(2);
-    await endHold(page);
   });
 }
 
