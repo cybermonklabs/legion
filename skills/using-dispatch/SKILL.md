@@ -95,10 +95,9 @@ Add a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, a
 Each changes only the links it names and keeps every other link, so read no list first.
 To move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker.
 
-## 5. Store files outside Dispatch
+## 5. Put each file where it belongs
 
-Dispatch holds what a person reads.
 Code and scripts belong on a branch of their repository, under that repository's rules.
-Logs, evidence files, data, HTML, build inputs and outputs, and large files belong in storage the deployment names.
-Link those files from the work's Dispatch record.
-Neither a Dispatch upload nor a public gist substitutes for the repository branch or deployment storage.
+Attach a Markdown or text file, such as evidence, a log, query text or raw text output, to the work's Dispatch record, where search reads it.
+Put a large or binary file, such as an archive, an image or a log of gigabytes, in storage the deployment names, and link it from the work's Dispatch record: Dispatch keeps each upload in its database.
+A public gist substitutes for neither the repository branch nor the deployment's storage.
