@@ -1,13 +1,14 @@
 // agent_tokens_p0_test.go holds the personal tokens to G2 of dispatch://INFRA-5637: a personal
 // token holds p0 (model.ScopeP0) only where its maker gave it, at the mint or at a later change of
 // its scopes, and only a credential that holds p0 gives it. A mint that names no scopes gives every
-// scope its maker holds but p0. read and p0 never share a token. The tests need
+// scope its maker holds but p0 and issue-create. read and p0 never share a token. The tests need
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -35,23 +36,34 @@ func personalTokenID(t *testing.T, database *store.Store, token string) string {
 	return id
 }
 
+// decodeTokenAnswer decodes the answer of a personal-token route. A mint's answer holds the
+// token's plaintext, so a failure never prints the body or the decoder's error.
+func decodeTokenAnswer[T any](t *testing.T, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+		t.Fatal("personal-token API response is not valid JSON for the expected type")
+	}
+	return value
+}
+
 // listedTokenScopes is alice's tokens as GET /api/v1/me/agent-tokens lists them to her browser: the
 // scopes each one holds, by its id.
 func listedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, agentTokensPath, nil, "alice")
 	if listed.Code != http.StatusOK {
-		t.Fatalf("list alice's tokens: status=%d body=%s", listed.Code, listed.Body.String())
+		t.Fatalf("list alice's tokens: status %d, want %d", listed.Code, http.StatusOK)
 	}
 	scopes := map[string][]string{}
-	for _, token := range decodeBody[[]agentTokenRow](t, listed) {
+	for _, token := range decodeTokenAnswer[[]agentTokenRow](t, listed) {
 		scopes[token.ID] = token.Scopes
 	}
 	return scopes
 }
 
 // requireTokensUnchanged fails unless alice's tokens are listed as before, each holding the scopes
-// it held, and no token holds p0 that did not before.
+// it held, and no token holds a scope it did not hold before.
 func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[string][]string) {
 	t.Helper()
 	after := listedTokenScopes(t, handler)
@@ -59,8 +71,10 @@ func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[strin
 		t.Errorf("alice's tokens after the refused calls: %v, want them as they were: %v", after, before)
 	}
 	for id, scopes := range after {
-		if slices.Contains(scopes, model.ScopeP0) && !slices.Contains(before[id], model.ScopeP0) {
-			t.Errorf("token %s holds %q after the refused calls, and held %q before: a refused call gave it p0", id, scopes, before[id])
+		for _, scope := range scopes {
+			if !slices.Contains(before[id], scope) {
+				t.Errorf("token %s holds %q after the refused calls, and held %q before: a refused call gave it %s", id, scopes, before[id], scope)
+			}
 		}
 	}
 }
@@ -112,9 +126,9 @@ func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 			}
 			response := mint.by(t, http.MethodPost, agentTokensPath, body)
 			if response.Code != http.StatusCreated {
-				t.Fatalf("status=%d body=%s, want 201", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 201", response.Code)
 			}
-			minted := decodeBody[agentTokenResponse](t, response)
+			minted := decodeTokenAnswer[agentTokenResponse](t, response)
 			if !slices.Equal(minted.Scopes, mint.want) {
 				t.Errorf("the minted token holds %q, want %q", minted.Scopes, mint.want)
 			}
@@ -179,9 +193,9 @@ func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 			id := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
 			response := change.by(t, http.MethodPatch, agentTokensPath+"/"+id, map[string]any{"scopes": want})
 			if response.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 200", response.Code)
 			}
-			if changed := decodeBody[agentTokenRow](t, response); !slices.Equal(changed.Scopes, want) {
+			if changed := decodeTokenAnswer[agentTokenRow](t, response); !slices.Equal(changed.Scopes, want) {
 				t.Errorf("the changed token holds %q, want %q", changed.Scopes, want)
 			}
 			if listed := listedTokenScopes(t, handler)[id]; !slices.Equal(listed, want) {
@@ -202,9 +216,9 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 	writer := personalTokenID(t, database, personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
 	minted := browser(t, http.MethodPost, agentTokensPath, map[string]any{"name": "a reader", "scopes": []string{model.ScopeRead, model.ScopePerson}})
 	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint a read-only token as a person: status=%d body=%s", minted.Code, minted.Body.String())
+		t.Fatalf("mint a read-only token as a person: status=%d, want 201", minted.Code)
 	}
-	reader := decodeBody[agentTokenResponse](t, minted).ID
+	reader := decodeTokenAnswer[agentTokenResponse](t, minted).ID
 	before := listedTokenScopes(t, handler)
 	for _, attempt := range []struct {
 		name, method, path string
@@ -222,7 +236,7 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 		t.Run(attempt.name, func(t *testing.T) {
 			response := browser(t, attempt.method, attempt.path, attempt.body)
 			if response.Code >= http.StatusInternalServerError {
-				t.Fatalf("status=%d body=%s, want 400 and never a 5xx", response.Code, response.Body.String())
+				t.Fatalf("status=%d, want 400 and never a 5xx", response.Code)
 			}
 			requireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 		})

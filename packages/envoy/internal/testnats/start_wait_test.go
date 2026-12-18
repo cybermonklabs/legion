@@ -65,13 +65,13 @@ func TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart(t *testing.T
 	})
 	starts := 0
 	tornDown := false
-	startShared = func(t testing.TB, accounts int) *accountServer {
+	startShared = func(t testing.TB) *accountServer {
 		starts++
 		if starts == 1 {
 			t.Cleanup(func() { tornDown = true })
 			t.Fatalf("a planted failure of the shared server's start")
 		}
-		return startServer(t, accounts)
+		return startServer(t)
 	}
 	first := &fatalRecorder{TB: t}
 	done := make(chan struct{})

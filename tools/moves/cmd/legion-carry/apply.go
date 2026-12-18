@@ -32,6 +32,11 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) (err err
 	if err != nil {
 		return err
 	}
+	retry := "legion-carry -C " + vcs.ShellQuoted(co.Root()) + " apply " + vcs.ShellQuoted(id)
+	if onto != "" {
+		retry += " " + vcs.ShellQuoted(onto)
+	}
+	ctx = refuse.WithRetry(ctx, retry)
 	if err := co.Refuse(ctx); err != nil {
 		return err
 	}
@@ -64,8 +69,11 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) (err err
 			}
 		}
 	}
-	tree, err := transform.Apply(ctx, r, target+"^{tree}", loaded.Manifest)
+	tree, err := transform.Rejoin(ctx, r, target+"^{tree}", loaded.Manifest)
 	if err != nil {
+		return err
+	}
+	if tree, err = transform.Apply(ctx, r, tree, loaded.Manifest); err != nil {
 		return err
 	}
 	if err := stopBridge(); err != nil {

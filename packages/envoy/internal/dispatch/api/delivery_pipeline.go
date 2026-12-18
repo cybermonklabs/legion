@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deliveryPipelineResponse is GET /api/v1/delivery/pipeline and GET /api/v2/delivery/pipeline,
@@ -18,8 +18,8 @@ import (
 // workflow's staging end-to-end, staging deploy and production deploy jobs (the first two null
 // when the settings name none), the merge-to-production and open-to-merge lead times per merge
 // day, the targets the two lead-time cards are judged against, and the timeline's freshness.
-// Mirrors packages/contracts/src/dispatch-api.ts's DeliveryPipelineResponse exactly. It lives here
-// beside deliveryMeasuresResponse, since the measures package imports delivery.
+// The contracts package generates DeliveryPipelineResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts). This type stays here because measures imports delivery.
 type deliveryPipelineResponse struct {
 	Days              []string                       `json:"days"`
 	ComputedAt        time.Time                      `json:"computed_at"`
@@ -53,7 +53,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	at, err := parseOptionalRFC3339(r.URL.Query(), "at", time.Now().UTC())
+	at, err := parseOptionalRFC3339(r.URL.Query(), "at", s.clock().Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
@@ -68,7 +68,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(settings, population, at, time.Now().UTC()))
+	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(settings, population, at, s.clock().Now().UTC()))
 }
 
 // pipelinePopulation is every read the Pipeline page's answer for one `at` makes: the PR-checks
@@ -89,7 +89,7 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	from := measures.WindowStart(at)
 	to := from.AddDate(0, 0, measures.ShownDayCount)
 	var pop pipelinePopulation
-	if err := store.ReadSideBySide(ctx,
+	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			ci, err := delivery.ReadCIRows(ctx, s.deps.Store.Pool, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
 			pop.checks, pop.deploys = ci.Checks, ci.Deploys

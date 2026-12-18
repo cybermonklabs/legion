@@ -611,7 +611,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 				statement:    itemsOwedWindowsQuery(tables),
 				control:      itemsOwedWindowsAntiJoins(kind, tables),
 				driving:      tables.state,
-				blocks:       tables.blocks,
+				probed:       []string{tables.blocks},
 				owedIndex:    tables.state + "_windows_owed",
 				otherIndexes: []string{tables.state + "_pkey", tables.state + "_owed"},
 			})
@@ -630,14 +630,14 @@ func analyzeRelations(t *testing.T, database *store.Store, relations ...string) 
 
 // owedWindowsRead is one listing of the owners owed their windows, as the plan test reads it:
 // subject names the read in a failure, statement is the listing itself and control the shape
-// before the marker over the same rows, driving is the relation the listing walks and blocks
-// the one it probes for the owners that relation answered, owedIndex is the partial index on
+// before the marker over the same rows, driving is the relation the listing walks and probed the
+// relations it probes for the owners that relation answered, owedIndex is the partial index on
 // windows_owed_at the listing must be read through, and otherIndexes are the indexes of
 // driving it must not search.
 type owedWindowsRead struct {
 	subject, statement, control string
-	driving, blocks, owedIndex  string
-	otherIndexes                []string
+	driving, owedIndex          string
+	probed, otherIndexes        []string
 }
 
 // windowStateRelations is what the shape before the marker reads for every row of the driving
@@ -646,10 +646,11 @@ type owedWindowsRead struct {
 var windowStateRelations = []string{"embedding_window_states", "embeddings"}
 
 // requireOwedWindowsReadsThePartialIndex holds one owed-windows listing to the marker's partial
-// index. The listing reads the owed rows through that index and touches nothing else of the
-// deployment's size: one scan of the driving relation, through that index, running once, and no
-// scan at all of the stamps or of the window rows, which is what the marker bought. The blocks
-// are probed for the rows that index answered, not for every row of the driving relation.
+// index, and answers the listing's analyzed plan for a caller's own checks of it. The listing
+// reads the owed rows through that index and touches nothing else of the deployment's size: one
+// scan of the driving relation, through that index, running once, and no scan at all of the
+// stamps or of the window rows, which is what the marker bought. Each probed relation is probed
+// at most once for each row that index answered, not for every row of the driving relation.
 //
 // The control is the shape before the marker, read the same way over the same rows: it decides
 // owedness from state, so its plan reads the driving relation through some other index and
@@ -657,7 +658,7 @@ var windowStateRelations = []string{"embedding_window_states", "embeddings"}
 // proving nothing about the index this one is for.
 func requireOwedWindowsReadsThePartialIndex(
 	t *testing.T, connection *pgxpool.Conn, keys *explaintest.IndexKeys, read owedWindowsRead,
-) {
+) json.RawMessage {
 	t.Helper()
 	plan := analyzedPlan(t, connection, read.statement, uuidAfter(""), blockIndexWindowBatch)
 	scans := explaintest.Scans(t, plan)
@@ -685,7 +686,7 @@ func requireOwedWindowsReadsThePartialIndex(
 		}
 	}
 	for _, scan := range scans {
-		if scan.Relation == read.blocks && scan.Loops > driving.Rows {
+		if slices.Contains(read.probed, scan.Relation) && scan.Loops > driving.Rows {
 			t.Errorf("%s probe %s %.0f times for %.0f rows of %s, want at most one probe per marked row:\n%s",
 				read.subject, scan.Relation, scan.Loops, driving.Rows, read.driving, plan)
 		}
@@ -704,6 +705,7 @@ func requireOwedWindowsReadsThePartialIndex(
 				relation, read.subject, control)
 		}
 	}
+	return plan
 }
 
 // searchesIndex reports whether plan reads through the index named index anywhere.

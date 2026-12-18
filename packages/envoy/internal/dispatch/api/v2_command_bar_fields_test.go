@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 // GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
@@ -114,7 +115,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
 		}
-		var hit *model.SearchResult
+		var hit *displaymodel.SearchResult
 		for _, result := range decodeBody[searchResultsV2](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
 				hit = &result
@@ -139,9 +140,9 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	argument := func(fields []contracts.ToolField, name string) contracts.ToolField {
+	argument := func(fields []toolspec.ToolField, name string) toolspec.ToolField {
 		t.Helper()
-		at := slices.IndexFunc(fields, func(field contracts.ToolField) bool { return field.Name == name })
+		at := slices.IndexFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name })
 		if at < 0 {
 			t.Fatalf("dispatch_issue_update takes no %s: %+v", name, fields)
 		}

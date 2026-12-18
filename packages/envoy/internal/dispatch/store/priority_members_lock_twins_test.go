@@ -72,8 +72,9 @@ func (c catalogTrigger) writes() string {
 	return fmt.Sprintf("%s tgtype=%d columns=[%s] when=%s", c.table, c.timing, c.columns, c.when)
 }
 
-// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions and
-// triggers of a database with every migration applied. A deferred trigger whose function takes
+// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions, by
+// their text bodies (prosrc) and their stored ones (pg_get_function_sqlbody), and the triggers of a
+// database with every migration applied. A deferred trigger whose function takes
 // priority_members_lock exclusive (exclusiveLockFunctions) must have an immediate twin, a trigger
 // that runs priority_members_mark_exclusive, on the same table, with the same timing and events, the
 // same columns and the same WHEN condition: the twin marks the transaction on the very writes that
@@ -85,7 +86,7 @@ func (c catalogTrigger) writes() string {
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
 // three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
 // (20261205103100, 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and
-// the three of 20261206010101 and events_session_title not.
+// the three of 20261206010101, the rank's of 20261206095643 and events_session_title not.
 //
 // Negative control: 20261206010000 without priority_tuples_priority_members_exclusive, and the test
 // fails naming priority_tuples_priority_members as a trigger with no twin.
@@ -95,7 +96,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 	db := openMigratedTestStore(t, latestVersion)
 
 	rows, err := db.Pool.Query(ctx, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_language l on l.oid = p.prolang
 		where p.pronamespace = current_schema()::regnamespace and l.lanname in ('plpgsql', 'sql')`)
@@ -168,7 +169,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 			t.Errorf("the analysis does not read %s as a trigger that takes the lock exclusive; it reads these: %v", want, names(exclusiveTriggers))
 		}
 	}
-	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "events_session_title"} {
+	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "issues_priority_members_rank", "events_session_title"} {
 		if !slices.Contains(names(notExclusive), want) {
 			t.Errorf("the analysis does not read %s as a deferred trigger that takes the lock shared or not at all; it reads these as exclusive: %v", want, names(exclusiveTriggers))
 		}

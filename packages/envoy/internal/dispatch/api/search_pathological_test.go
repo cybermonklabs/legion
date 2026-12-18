@@ -43,21 +43,21 @@ import (
 // removal of the documents trigger can join one, is held by the row of the change that moves that
 // removal ahead of search_text, not by this one: no document here holds an ask block.
 //
-// pmdoc's Update wrote each new block with its own insert, and ygo walks a fragment from its first
-// child to the index each insert or delete names, so replacing a quote of n headings with a quote
-// of n rules took n²/2 steps: 3.9 to 4.3 s of CPU at 21,844 blocks against 0.68 to 0.69 s with one
-// insert for the run (2026-11-21). Update reads and changes a fragment's children through one
-// struct as it writes them, and the row reads each call its own writes make
-// (pmdoc.RecordChildEditsForTest): every read of a fragment's children and every positional delete
-// and insert, in the order ygo receives them. Each of its two writes of a document, the seed and
-// the replacement, must make exactly the positional calls seedChanges and replacementChanges name,
-// and as many reads at 5,461 and 21,840 replaced blocks as at 682. A write that deletes or inserts
-// the run one block at a time, or reads the quote's children once for each block, makes a call for
-// each block. Each of these documents begins with a paragraph that names it, which no other test
-// writes (manyBlocksMarker), and the recorder takes the calls of that document's writes alone
-// (recordChildEdits). So the tests beside this one, which write documents of their own, add no
-// call to its counts, where pmdoc's UpdateWork, which counts the items those same calls reach for
-// the whole process, counts theirs too.
+// A write that reads a fragment's children once for each block it replaces does work that grows
+// with the square of the blocks, since each read walks every child of the fragment; so does one
+// that inserts a run one block at a time into an element no document holds yet, as the seed's
+// quote is, since such an element copies the children it buffers on every insert. Update reads and
+// changes a fragment's children through one struct as it writes them, and the row reads each call
+// its own writes make (pmdoc.RecordChildEditsForTest): every read of a fragment's children and
+// every positional delete and insert, in the order ygo receives them. Each of its two writes of a
+// document, the seed and the replacement, must make exactly the positional calls seedChanges and
+// replacementChanges name, and as many reads at 5,461 and 21,840 replaced blocks as at 682. A
+// write that deletes or inserts the run one block at a time, or reads the quote's children once
+// for each block, makes a call for each block. Each of these documents begins with a paragraph
+// that names it, which no other test writes (manyBlocksMarker), and the recorder takes the calls
+// of that document's writes alone (recordChildEdits). So the tests beside this one, which write
+// documents of their own, add no call to its counts, where pmdoc's UpdateWork, which counts the
+// items those same calls reach for the whole process, counts theirs too.
 //
 // The largest save of each ladder is the most a caller can send, or near it: a mebibyte of
 // document, contracts.DispatchBlockUnits characters of comment, and a quote of 21,842 blocks beside
@@ -222,7 +222,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 					changes = append(changes, edit)
 				}
 				if !slices.Equal(changes, write.wantChanges) {
-					t.Fatalf("%s deleted and inserted by %s, want %s: each call walks the fragment it names from its first child",
+					t.Fatalf("%s deleted and inserted by %s, want %s: a run written one block at a time makes a call for each block",
 						write.what, childEditsText(changes), childEditsText(write.wantChanges))
 				}
 				// Equal reads at each size keep read work linear in the number of children.
@@ -250,8 +250,8 @@ func manyBlocksMarker(n int) string { return fmt.Sprintf("pathological row docum
 // blocks children into the quote it builds, neither of which a document holds yet, and then the
 // paragraph and the quote into the document. An empty heading and a rule have no children to
 // insert. It is exact on purpose, as replacementChanges is: a change to Update's writing that makes
-// other positional calls for this write must change it, and show that each call it makes still
-// walks the fragment once whatever blocks is.
+// other positional calls for this write must change it, and show that the number of calls it makes
+// does not grow with blocks.
 func seedChanges(blocks int) []pmdoc.ChildEdit {
 	return []pmdoc.ChildEdit{
 		{Kind: pmdoc.ChildInsert, Index: 0, Count: 1},
@@ -612,7 +612,7 @@ func sizeText(size int) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-// Ordinary text searches as it did before search_text: a title, a document, a comment, an ask
+// Ordinary text is searched through search_text: a title, a document, a comment, an ask
 // with its answer and a message are each found by a word they hold. A word joined to others by
 // underscores is still found by itself, and the snippet marks the match.
 func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {

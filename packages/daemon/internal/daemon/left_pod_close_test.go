@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -146,7 +147,7 @@ func parkChild(t *testing.T, rig *idleRig) {
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.issues.PutIssue(ctx, tx, parked); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.issues, parked, phase.Done); err != nil {
 			return err
 		}
 		for _, payload := range payloads {
@@ -504,6 +505,47 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	}
 }
 
+// A close's check whose read finds nothing finishes its own row in the transaction that forgets
+// the decline on record and queues the close's stops (store.Store.ReleaseIdleIssueTx), fenced on
+// the lease this run holds (record's FinishLeasedOutbox), as on main; the lane's own finish after
+// the check (outbox.finish) then deletes nothing. The test runs the check directly under such a
+// lease, so no lane's finish runs after it, and only the check's own finish can delete its row:
+// after the check no decline stands, the planner's stop and the Sandbox suspension are queued,
+// and the check's row is gone. The control is the same check whose transaction ends without
+// finishing its row (checkLeftPodWorkspace's last FinishLeasedOutbox replaced by a nil answer),
+// whose row stands after it, so the test fails on that row. The fenced half, a check whose lease
+// another lane holds, is TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing.
+func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newLeftPodRig(t, false)
+	row, check := queuedLeftPodCheck(t, rig)
+	if _, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, store.IdleReleaseDecline{
+		At: time.Now().UTC(), Role: claim.RolePlanner, Reason: pods.DeclineWorkspaceUnread}); err != nil {
+		t.Fatalf("record the decline the clean read forgets: %v", err)
+	}
+	row.LeaseToken = "this-run"
+	if _, err := rig.pool.Exec(ctx, `update outbox set lease_token = $2,
+		lease_until = now() + interval '5 minutes' where id = $1`, row.ID, row.LeaseToken); err != nil {
+		t.Fatalf("give the check's row a lease this run holds: %v", err)
+	}
+
+	var err error
+	queued := rig.queuedBy(t, func() { err = rig.runner.checkIssueWorkspace(ctx, row, check) })
+	if err != nil {
+		t.Fatalf("the clean check under this run's lease = %v, want nil", err)
+	}
+	if rig.declined(t) {
+		t.Error("the decline stands after a read that found nothing origin does not hold")
+	}
+	if !slices.Equal(queued, []string{"supervise:suspend", "issue_suspend"}) {
+		t.Errorf("the check queued %v, want the close's stop of the planner and its Sandbox suspension", queued)
+	}
+	if slices.ContainsFunc(rig.outboxRows(t), func(left idleRigRow) bool { return left.id == row.ID }) {
+		t.Errorf("rows after the check = %v, want the check's own row %d finished in the check's transaction", rig.rows(t), row.ID)
+	}
+}
+
 // A close's check whose lease another lane holds now (this run's lapsed, and the row was claimed
 // again) writes nothing of what its read found: what the check records commits with the finish of
 // its own row, which fences on the lease (record's FinishLeasedOutbox), so the lane that holds the
@@ -577,7 +619,7 @@ func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 		t.Fatalf("hand the check's lease to another lane: %v", err)
 	}
 
-	lane, err := rig.pool.BeginTx(ctx, pgx.TxOptions{})
+	lane, err := rig.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the lane's transaction: %v", err)
 	}

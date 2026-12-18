@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Room sync is how the envoy-dispatch processes on one Postgres learn of each other's document
@@ -27,7 +28,7 @@ import (
 //     it with its socket, so membership needs no heartbeat and nothing to collect.
 //   - one NOTIFY connection (roomSyncSender), which sends what a process announces outside a
 //     transaction of its own. It is not a connection of the shared pool, so a request holding one
-//     of that pool's transactions sends through it without taking a second (store.ErrNestedAcquire).
+//     of that pool's transactions sends through it without taking a second (poolguard.ErrNestedAcquire).
 //
 // A document's durable change is still announced inside the transaction that made it
 // (announceDocumentChange, appendUpdateTxClass, Ledger.announceAppends), not through the sender:
@@ -57,11 +58,13 @@ const (
 	// issueOpenChangedChannel carries the key of an issue that was closed or reopened, sent by the
 	// trigger migration 20261101181500 puts on issues.closed_at (Service.issueOpenChanged).
 	issueOpenChangedChannel = "dispatch_issue_open_changed"
-	// documentRemovedChannel carries the bare id of a document a removal has just deleted, sent
-	// inside that removal's own transaction (AnnounceDocumentRemoved), so every process closes
-	// its room of it (Service.documentRemoved). It is a close, not a change: the row has gone,
-	// and documentHeadChannel would announce a head of 0, which a catch-up reads as a room
-	// already at the stored head and closes nothing.
+	// documentRemovedChannel carries the bare id of a document whose row a removal has just
+	// deleted (api's removeArtifact), whose retirement has just retired it, or whose delete by an
+	// earlier build has just marked it, sent inside that write's own transaction
+	// (AnnounceDocumentRemoved), so every process closes its room of it (Service.documentRemoved).
+	// It is a close, not a change: none of the three stores a version, so no head announcement
+	// (documentHeadChannel) would reach a catch-up, and a catch-up of a room already at the stored
+	// head closes nothing.
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentQueryChannel carries one process's question about a room to every other member,
 	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
@@ -95,7 +98,7 @@ const roomSyncMembersStatement = `
 // through q, so a caller inside a transaction passes that transaction and takes no second
 // connection of the pool. A process whose hub is redialing is not a member until its next
 // LISTEN stands.
-func roomSyncMembers(ctx context.Context, q Queryer) ([]string, error) {
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, roomSyncMembersStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the room-sync members: %w", err)
@@ -227,7 +230,7 @@ func (r *roomSync) connected(ctx context.Context) {
 // gets a lane of its own, and what the hub calls - on its own goroutine, which must not block -
 // only queues work there.
 //
-// Each lane runs on a context with a pool hold mark of its own (store.ForConcurrentWorker). The
+// Each lane runs on a context with a pool hold mark of its own (poolguard.ForConcurrentWorker). The
 // pool's one-connection guard is per mark, so lanes sharing one would refuse each other: while
 // the catch-up lane held a transaction or an open cursor, the issue-open lane's read of the
 // issue would be taken for the same caller's second connection and refused, and the close or
@@ -256,7 +259,7 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	return func(ctx context.Context) {
 		var running sync.WaitGroup
 		for _, lane := range lanes {
-			laneCtx := store.ForConcurrentWorker(ctx)
+			laneCtx := poolguard.ForConcurrentWorker(ctx)
 			running.Add(1)
 			go func() {
 				defer running.Done()
@@ -482,8 +485,8 @@ var announceDocumentChangeStatement = `select ` + announceDocumentHead(
 // transaction wrote, never one before it.
 //
 // It is a statement, not a trigger on doc_updates, and there is no queue table: a trigger or a
-// table would need a migration, and Dispatch's pre-deploy census refuses a migration touching a
-// table at or above 1 GiB, which doc_updates is. Nothing durable is wanted either. What a process
+// table would need a migration that locks doc_updates, a table at or above 1 GiB. Nothing durable
+// is wanted either. What a process
 // does with this - catch up the room it holds - is worth nothing once that process is gone, so
 // rows nobody would ever read back are the whole cost of a table.
 func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
@@ -505,26 +508,24 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just deleted, or just retired (RetireDocument), whose row stays and
-// whose socket is refused from then on. The removal's transaction is package api's
-// (removeArtifact), so this is the seam it sends through: a package function taking that
-// transaction, as the other document work a removal or an upload runs inside its own transaction
-// is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
-// this process, which is what the API interface's methods are for.
+// document whose row tx deletes (api's removeArtifact, the removal of an untouched document) or
+// that tx just retired (RetireDocument), whose mark keeps its row and refuses its socket. The
+// removal's transaction is package api's, so this is the seam it sends through: a package
+// function taking that transaction, as other document work a route runs inside its own
+// transaction is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and
+// no state of this process, which is what the API interface's methods are for. The notification
+// is a write (write): queued on ctx's ledger when the caller joined one, so it goes in the
+// transaction's write phase in the order the caller made it, beside the removal's own writes.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a removal a
-// test refused, or one whose commit failed, closes nobody's room - nothing announces the removal
-// of a document the store still holds.
+// Postgres delivers a notification only if the transaction that sent it commits, so a removal
+// refused, or one whose commit failed, closes nobody's room - nothing announces the removal of a
+// document whose row is still live.
 //
 // The removing process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the removal evicts its own
-// room after the commit anyway (removeArtifact), which is the ordering the person at that process
-// is owed. Whichever close runs second finds the name holding no room and closes nothing
-// (Service.documentRemoved).
+// tolerated: it needs no process id in the payload and no filter, and the removal closes its own
+// room after the commit anyway (Service.Evict), which is the ordering the person at that process
+// is owed. Whichever close runs second finds the name holding no room and closes nothing.
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID); err != nil {
-		return fmt.Errorf("announce the document's removal: %w", err)
-	}
-	return nil
+	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

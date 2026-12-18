@@ -11,11 +11,12 @@ import (
 
 // callbackLineBound is how many lines one connection's writer (callbackLines) holds at once, the
 // line it is writing among them. Each event of a connection hands over only a few lines: a
-// disconnect, a reconnect, at most one failed reconnect attempt a minute (reconnectErrEvery), and an
-// async error for each KV watcher whose consumer misses its heartbeats while the connection is
-// down. So a sink that waits seconds on one write (up to 2.8 s measured on a loaded builds node)
-// leaves the writer holding far fewer lines than the bound. The bound caps what a sink that never
-// returns can pin: 1024 lines of a few attributes each, under a megabyte for one connection.
+// disconnect, a reconnect, at most one failed reconnect attempt per
+// natsconn.ReconnectErrorInterval, and an async error for each KV watcher whose consumer misses its
+// heartbeats while the connection is down. So a sink that waits seconds on one write (up to 2.8 s
+// measured on a loaded builds node) leaves the writer holding far fewer lines than the bound. The
+// bound caps what a sink that never returns can pin: 1024 lines of a few attributes each, under a
+// megabyte for one connection.
 const callbackLineBound = 1024
 
 // callbackLinesDropped is the WARN a writer writes once it has written the lines it held, when it

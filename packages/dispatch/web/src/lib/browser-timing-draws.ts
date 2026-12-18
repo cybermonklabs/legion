@@ -61,7 +61,11 @@ export function boundedDraw(lower: number, at: number): Draw {
   return { at, context: { render_bound_ms: at - lower, render_source: RENDER_SOURCE.frameBound } };
 }
 
-function firstVisibleTarget(root: ParentNode, selector: string, allowPendingMarkdown = false) {
+export function firstVisibleTarget(
+  root: ParentNode,
+  selector: string,
+  allowPendingMarkdown = false
+) {
   for (const element of root.querySelectorAll(selector)) {
     if (visible(element, allowPendingMarkdown)) return element;
   }

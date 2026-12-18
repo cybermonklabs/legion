@@ -1,15 +1,37 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
-import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { api } from "../../api/client";
-import type { Ask, AskRead, Comment, TextAsk } from "../../api/types";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  TextAsk,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReadTogether } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import {
@@ -158,28 +180,33 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 }
 
 // The block reaches the API only through the shared card; each test says what the server answers.
-// Every test file shares one process and one `api`, so these spies are put back once the file is
-// done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
-// same method hands back this spy with those calls already counted.
-const answerAsk = spyOn(api, "answerAsk");
+// Its writes are routes set before each test (`answerAskAnswers`, `answerIssueComments`,
+// `answerArtifactComments`), which the preload lets go after each one. Its read is a spy on
+// `api.getAsk`, and every test file shares one process and one `api`, so that spy is put back once
+// the file is done: one left on `api.getAsk` answers every later file's card, and a later `spyOn`
+// of the same method hands back this spy with those calls already counted.
+let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
-const createComment = spyOn(api, "createComment");
-const createArtifactComment = spyOn(api, "createArtifactComment");
+/** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */
+type PostComment = (on: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>;
+let createComment: Mock<PostComment>;
+let createArtifactComment: Mock<PostComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
+beforeEach(() => {
+  answerAsk = answerAskAnswers();
+  // Ask back is a comment of the ask's issue, or of its document, which each test answers.
+  createComment = answerIssueComments();
+  createArtifactComment = answerArtifactComments();
+});
+
 afterEach(() => {
-  answerAsk.mockReset();
   getAsk.mockReset();
-  createComment.mockReset();
-  createArtifactComment.mockReset();
 });
 
 afterAll(() => {
-  answerAsk.mockRestore();
   getAsk.mockRestore();
-  createComment.mockRestore();
-  createArtifactComment.mockRestore();
 });
 
 function renderCard({
@@ -192,6 +219,7 @@ function renderCard({
   rowResolution = false,
   served,
   thread = threadRead(indexed),
+  withPageReads = false,
 }: {
   ask?: Ask;
   /** Render as the server would before it has indexed the block: no ask row at all. */
@@ -206,6 +234,8 @@ function renderCard({
   served?: ServedAsk;
   /** What `GET /asks/{id}` answers for the block's ask. */
   thread?: AskRead;
+  /** Draw this block under the document view's reference loader. */
+  withPageReads?: boolean;
 }) {
   getAsk.mockResolvedValue(thread);
   const section = document.createElement("section");
@@ -218,19 +248,22 @@ function renderCard({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const user = userEvent.setup();
+  const card = (
+    <AskBlockCard
+      ask={hasIndexedAsk ? indexed : undefined}
+      host={host}
+      inBody={false}
+      onAnswered={onAnswered}
+      owner={owner}
+      readOnly={readOnly}
+      rowResolution={rowResolution}
+      served={served}
+    />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <AskBlockCard
-          ask={hasIndexedAsk ? indexed : undefined}
-          host={host}
-          inBody={false}
-          onAnswered={onAnswered}
-          owner={owner}
-          readOnly={readOnly}
-          rowResolution={rowResolution}
-          served={served}
-        />
+        {withPageReads ? <ReadTogether waiting={false}>{card}</ReadTogether> : card}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -238,11 +271,15 @@ function renderCard({
   return {
     header: within(header),
     footer: scoped,
+    queryClient,
     section,
     user,
-    /** The compact card's answer box, which stands in place. */
+    /** The compact card's answer box, which stands in place, by the name it has in either mode:
+     *  the answer's, or the question back's while the action asks one. */
     async answerField() {
-      return (await scoped.findByLabelText("Your answer")) as HTMLTextAreaElement;
+      return (await scoped.findByLabelText(
+        /^(Your answer|Ask a question back)$/
+      )) as HTMLTextAreaElement;
     },
     /** The option rows of the record under the block, which a reply in the same footer - a
      *  list item of its own - is no part of. */
@@ -257,6 +294,46 @@ function renderCard({
     },
   };
 }
+
+// The block's thread is the same ask-thread query as the margin's, not a title-only ask query.
+// Keep the batch outstanding to prove the block asks no single read beside it and draws its
+// options meanwhile - an open ask's options are the form's choices - then answer with two replies
+// and check both the query it fills and the thread the block draws.
+test("an in-document ask block reads its complete thread through the document's batch", async () => {
+  const thread = threadRead(ask, [reply("First complete reply."), reply("Second complete reply.")]);
+  const held = Promise.withResolvers<void>();
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    await held.promise;
+    return {
+      items: paths.map((read) => ({ body: thread, read, status: 200 })),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  const card = renderCard({ node: askNode({}), withPageReads: true });
+  try {
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    expect(reads.mock.calls).toEqual([[[`/api/v1/asks/${ask.id}`]]]);
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(card.footer.getByRole("radio", { name: "Ship Release it" })).toBeDefined();
+    expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
+    expect(card.queryClient.getQueryData<AskRead>(["ask-thread", ask.id])).toBeUndefined();
+    await act(async () => held.resolve());
+    await waitFor(() => {
+      expect(card.queryClient.getQueryData<AskRead>(["ask-thread", ask.id])).toEqual(thread);
+      for (const row of thread.replies ?? []) {
+        expect(card.footer.getByText(row.body)).toBeDefined();
+      }
+    });
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    held.resolve();
+    card.unmount();
+    card.queryClient.clear();
+    reads.mockRestore();
+  }
+});
 
 test.each([
   ["blocking", "Blocking"],
@@ -277,8 +354,8 @@ test.each([
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
       // The asker's button holds its name, its attribution follows, and its live link sits beside
-      // the button rather than inside it.
-      const asker = within(hosted).getByRole("button", { name: "Architect for CORE-1" });
+      // the button rather than inside it (`AskHeader` in the hosted card).
+      const asker = await within(hosted).findByRole("button", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
       const live = within(agent as HTMLElement).getByRole("link", {
@@ -290,7 +367,7 @@ test.each([
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in the card's metadata line, once.
+      // The reference copy control lives in the hosted card's header, once.
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
       expect(within(hosted).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
     } finally {
@@ -655,12 +732,13 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     })) as HTMLInputElement;
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Other" })).toBeDefined();
-    // Nothing chosen: nothing to submit yet. Answer stands in place under the box and refuses
-    // with its reason, focusable rather than disabled.
-    const refused = card.footer.getByRole("button", { name: "Answer" }) as HTMLButtonElement;
+    // Nothing chosen: the box holds a question back, and the action under it is Ask back, which
+    // refuses the empty box with its reason, focusable rather than disabled.
+    const refused = card.footer.getByRole("button", { name: "Ask back" }) as HTMLButtonElement;
     expect(refused.disabled).toBe(false);
     expect(refused.getAttribute("aria-disabled")).toBe("true");
-    expect(refused).toHaveAccessibleDescription("Pick an option or write an answer.");
+    expect(refused).toHaveAccessibleDescription("Write something first.");
+    expect(card.footer.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     await card.user.click(ship);
     expect(ship.checked).toBe(true);
     const submit = card.footer.getByRole("button", { name: "Answer" });
@@ -763,7 +841,7 @@ test("a decision with no options answers in words alone", async () => {
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]).toEqual([
       "ask-1",
-      { expected_edited_at: null, selected: [], text: "Go." },
+      { expected_edited_at: null, selected: [], text: " Go. " },
       keyedAttempt,
     ]);
   } finally {
@@ -786,6 +864,8 @@ test("until the server has indexed the block into an ask, the block shows its op
   }
 });
 
+// A decision offers options, so while none is picked the action asks back: one press sends the
+// box as a question back.
 test("Ask back on an issue document's decision posts a clarification on the issue, shows it under the block, and leaves the decision open", async () => {
   const posted = reply("Ship to which environment?");
   createComment.mockResolvedValue(posted);
@@ -812,8 +892,8 @@ test("Ask back on an issue document's decision posts a clarification on the issu
     // The composer clears for the next turn and the exchange stays visible under the block.
     await waitFor(() => expect(field.value).toBe(""));
     await waitFor(() => expect(card.footer.getByText("Ship to which environment?")).toBeDefined());
-    // A clarification is not an answer: the composer is still here.
-    expect(card.footer.getByRole("button", { name: "Answer" })).toBeDefined();
+    // A clarification is not an answer: the composer is still here, still asking back.
+    expect(card.footer.getByRole("button", { name: "Ask back" })).toBeDefined();
     expect(card.section.querySelector("form")).not.toBeNull();
   } finally {
     card.unmount();
@@ -853,20 +933,17 @@ test("Ask back on a project document's decision posts the clarification on the d
   }
 });
 
-test("a question-shaped answer with no option chosen offers Ask back instead, as the Inbox card does", async () => {
+test("a question typed with no option chosen goes back in one press of Ask back, as the Inbox card's does", async () => {
   createComment.mockResolvedValue(reply("Which release train?"));
   const card = renderCard({ node: askNode({ urgency: "med" }) });
   try {
     await card.user.click(await card.answerField());
     await card.user.paste("Which release train?");
-    const submit = card.footer.getByRole("button", { name: "Answer" });
-    expect((submit as HTMLButtonElement).disabled).toBe(false);
-    await card.user.click(submit);
-    const instead = card.footer.getByRole("button", { name: "Ask back instead" });
-    expect(instead).toHaveFocus();
-    expect(card.footer.getByRole("button", { name: "Answer with it anyway" })).toBeDefined();
-    expect(answerAsk).not.toHaveBeenCalled();
-    await card.user.click(instead);
+    expect(card.footer.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    await card.user.click(card.footer.getByRole("button", { name: "Ask back" }));
+    expect(
+      card.footer.queryByRole("group", { name: "Your answer reads as a question" })
+    ).not.toBeInTheDocument();
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     expect(createComment.mock.calls[0]).toEqual([
       "CORE-1",
@@ -933,7 +1010,7 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
   });
   try {
     const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
-    const meta = within(hosted).getByText("asked").parentElement as HTMLElement;
+    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {
