@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -32,13 +34,28 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
-// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more objects.
+// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more
+// objects. The probe runs once per test binary (allHeadsGit), and each caller then skips or fails
+// by what it answered, in its own test.
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
-	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
-			err, strings.TrimSpace(string(out)))
+	allHeadsGit.once.Do(func() {
+		if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
+			allHeadsGit.refusal = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+	})
+	if allHeadsGit.refusal != "" {
+		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %s",
+			allHeadsGit.refusal)
 	}
+}
+
+// allHeadsGit is what the one probe of a test binary answered (requireAllHeadsGit): "" where this
+// machine's git takes --no-lazy-fetch, and otherwise why not. The git does not change while the
+// binary runs, so the tests that ask share one answer.
+var allHeadsGit struct {
+	once    sync.Once
+	refusal string
 }
 
 func newAllHeadsDisk(t *testing.T) *allHeadsDisk {

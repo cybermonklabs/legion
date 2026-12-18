@@ -224,7 +224,7 @@ func watchmanEnv(env []string, sock string) []string {
 // after each end (watchmanRestartDelay), and answers its socket, which every generation is told
 // (watchmanEnv), and a channel closed once its loop has returned, so Run can wait for it. It serves
 // none, says why in one line and answers no socket and a closed channel where the launcher is not
-// its container's first process (containerInit: only PID 1 holds the pod's life), where its working
+// its container's first process (firstProcess: only PID 1 holds the pod's life), where its working
 // directory, the issue's workspace in a pod (Config.Workspace in a test), is no workspace of the
 // layout provisioning lays out (the controller's pod), where the image has no watchman, or where it
 // has no directory for watchman's socket (Config.WatchmanDir in a test, WatchmanDir otherwise). A
@@ -237,7 +237,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		close(done)
 		return "", done
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		return off("the launcher is pid %d, not the container's first process, so it does not hold the pod's life", os.Getpid())
 	}
 	dir := cfg.Workspace
@@ -266,7 +266,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	// Read here, in the caller's own goroutine, and not in the loop's: a package variable a test
 	// replaces, which a goroutine still reading it after the test restored it would race.
 	delay, launch := watchmanRestartDelay, watchmanLaunch
-	run := WatchmanConfig{RoleCover: roleCoverFor(cfg.RolesDir), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
+	run := WatchmanConfig{RoleCover: cfg.roleCover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)
 		wait := delay

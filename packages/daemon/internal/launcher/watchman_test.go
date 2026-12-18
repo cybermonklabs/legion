@@ -28,8 +28,8 @@ func init() {
 }
 
 // watchmanHelperPlan is what the init of a case's watchman is given on the command line in a pod
-// (WatchmanConfig), and the root the image's own paths are taken from, which the child must be told
-// since it is a process of its own.
+// (WatchmanConfig), and the root the image's own paths are taken from (the cover's systemRoot,
+// which JSON does not carry), which the child must be told since it is a process of its own.
 type watchmanHelperPlan struct {
 	Config     WatchmanConfig `json:"config"`
 	SystemRoot string         `json:"systemRoot"`
@@ -47,10 +47,9 @@ func useWatchmanHelper(t *testing.T) string {
 		t.Fatal(err)
 	}
 	tmp := namespaceScratch(t, "")
-	root := roleSystemRoot
 	previous := watchmanLaunch
 	watchmanLaunch = func(cfg WatchmanConfig) ([]string, []string, error) {
-		body, err := json.Marshal(watchmanHelperPlan{Config: cfg, SystemRoot: root})
+		body, err := json.Marshal(watchmanHelperPlan{Config: cfg, SystemRoot: cfg.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -79,7 +78,7 @@ func TestWatchmanHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "watchman: what this init was given:", err)
 		os.Exit(WatchmanSetupFailedExit)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Config.systemRoot = plan.SystemRoot
 	// The image's runtime user cannot write watchman's default state directory, which a machine
 	// whose directory anyone can write would hide from the case: here it is a read-only filesystem,
 	// in this init's own mount namespace. A machine without the directory cannot make it either.
@@ -129,8 +128,7 @@ func watchmanClock(t *testing.T, ws string) string {
 // is empty, so a trigger any client of the socket registers, which watchman runs as itself, reads
 // no role's files. A watchman that ends is started again, and the launcher's end ends it.
 func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing.T) {
-	// Not parallel: it writes the package variables watchmanLaunch, containerInit, the role layout
-	// and watchmanRestartDelay.
+	// Not parallel: it writes the package variables watchmanLaunch and watchmanRestartDelay.
 	requireRoleNamespaces(t)
 	program := requireWatchman(t)
 	tmp := useWatchmanHelper(t)
@@ -168,7 +166,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	sock, done := serveWatchman(ctx, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	sock, done := serveWatchman(ctx, launcherFor(t, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -351,7 +349,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 // A launcher that is not its container's first process, or whose working directory is no issue
 // workspace, serves no watchman: it says why in one line and tells its generations no socket.
 func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit.
+	t.Parallel()
 	for _, tc := range []struct {
 		name, says string
 		first      bool
@@ -363,7 +361,7 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			useContainerInit(t, tc.first)
 			log := &lockedBuffer{}
-			sock, done := serveWatchman(context.Background(), Config{RolesDir: t.TempDir(), Workspace: tc.workspace, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+			sock, done := serveWatchman(context.Background(), launcherFor(t, Config{RolesDir: t.TempDir(), Workspace: tc.workspace, WatchmanDir: t.TempDir()}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
 			select {
 			case <-done:
 			default:

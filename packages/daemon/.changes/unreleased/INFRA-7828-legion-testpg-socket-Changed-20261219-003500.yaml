@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  The worker image's `legion-testpg` also serves a DSN with no host,
+  `postgres://<user>@/<database>?host=<its socket directory>`, on its cluster's
+  own socket directory alone, binding no TCP port, and refuses such a DSN that
+  names any other directory or query parameter. A DSN naming the loopback is
+  served as before. internal/launcher's tests run beside each other: each test
+  sets its own launcher's seams (unexported Config fields) in place of package
+  variables.
+time: 2026-12-19T00:35:00Z
+custom:
+    Issue: INFRA-7828

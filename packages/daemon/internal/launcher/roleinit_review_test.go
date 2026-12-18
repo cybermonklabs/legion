@@ -228,9 +228,9 @@ type reviewStage struct {
 }
 
 // layOutReviewStage lays out the stage of plan, as an issue pod's roles container holds it, on a
-// memory filesystem of its own over plan.Mount, and has role-init run as the stage's copy of this
-// test binary (roleInitHelperLaunch). Each of copies, a path under plan.Mount, is another copy of
-// the binary, written with the stage's own.
+// memory filesystem of its own over plan.Mount. Its callers run role-init as the stage's copy of
+// this test binary (roleInitHelperLaunch). Each of copies, a path under plan.Mount, is another
+// copy of the binary, written with the stage's own.
 func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*reviewStage, error) {
 	if err := privateMounts(); err != nil {
 		return nil, err
@@ -336,7 +336,6 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 		name, _, _ := strings.Cut(pair, "=")
 		return slices.Contains(podsafety.ScratchVariables, name)
 	})
-	roleInitLaunch = roleInitHelperLaunch(t, self)
 	return s, nil
 }
 
@@ -387,7 +386,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	generation := func(role, label, workspaceDir, head string) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
-			Argv: []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			launch: roleInitHelperLaunch(t, s.self),
 		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
@@ -680,7 +680,8 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	var stdout, stderr bytes.Buffer
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: s.cover, Role: "reviewer", Generation: 1, MicroVM: plan.MicroVM,
-		Argv: []string{filepath.Join(plan.Mount, "no-such-shim")},
+		Argv:   []string{filepath.Join(plan.Mount, "no-such-shim")},
+		launch: roleInitHelperLaunch(t, s.self),
 	}, s.roleEnv(s.located.Dir, head, told...), &stdout, &stderr)
 	if err != nil {
 		return err
