@@ -383,7 +383,7 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 }
 
 // anEnsureWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
 // ends at its bound, its info answers not found, and Ensure retires it and reserves a fresh
 // candidate. The holds are released at that reservation (Config.Reserved, before the fresh
 // candidate's create is sent), so the held candidate is applied after all, beside the fresh one.

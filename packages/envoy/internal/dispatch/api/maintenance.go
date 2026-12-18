@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
 
 // MaintenanceSweepInterval is how often one process deletes the Idempotency-Keys and spent DPoP
@@ -29,14 +30,14 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep makes one attempt to install the write counts' triggers on embeddings where
 // they are not there yet (installWriteCountsTriggers), deletes every Idempotency-Key past its window
 // (sweepRequestKeys) and every spent DPoP proof past its acceptance window
-// (store.DPoPProofs.Sweep), ends every answer run past its window that stored no terminal event,
-// states gone every run past the hour and removes its rows (sweepGoingRequests), repairs up to 100
-// queued meaning-vector owners, deletes the oldest search records past their 90 days with their
-// opened hits, at most 1,000 a pass (sweepSearchRecords), folds the write counts of embeddings older
-// than two hours into hours and deletes the hours that ended more than 35 days ago, consuming at
-// most 10,000 rows for each in a pass (store.SweepEmbeddingsWriteCounts), and then sends every
-// delivery a process that died left owed (resumeDeliveries, the server's resumeOwedDeliveries).
-// resumeDeliveries is nil where nothing delivers. It stops when ctx is done.
+// (dpopreplay.DPoPProofs.Sweep), ends every answer run past its window that stored no terminal
+// event, states gone every run past the hour and removes its rows (sweepGoingRequests), repairs up
+// to 100 queued meaning-vector owners, deletes the oldest search records past their 90 days with
+// their opened hits, at most 1,000 a pass (sweepSearchRecords), folds the write counts of
+// embeddings older than two hours into hours and deletes the hours that ended more than 35 days
+// ago, consuming at most 10,000 rows for each in a pass (store.SweepEmbeddingsWriteCounts), and
+// then sends every delivery a process that died left owed (resumeDeliveries, the server's
+// resumeOwedDeliveries). resumeDeliveries is nil where nothing delivers. It stops when ctx is done.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows
@@ -86,7 +87,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
-	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
+	if _, err := dpopreplay.NewDPoPProofs(pool).Sweep(ctx); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {

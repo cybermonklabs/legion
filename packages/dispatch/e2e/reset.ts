@@ -50,8 +50,10 @@ const tables = [
   "deploys",
   "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
+  // foreign key into issues); branch_commits and ci_merged_head_runs carry none, so they are
+  // named here.
   "branch_commits",
+  "ci_merged_head_runs",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -450,7 +452,6 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
-  search_items_bm25_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -526,9 +527,10 @@ const kept: Readonly<Record<string, string>> = {
 // plans such a query and, from its sixth run, keeps one generic plan for it until something
 // invalidates that plan, such as an ANALYZE of the table the query reads. A worker's psql is one
 // session for the whole run, so the plan it keeps was made at an earlier reset, when those tables
-// held a few rows and a sequential scan was the cheaper plan. The reset after the largest copy
-// (e2e/issue-page-n-header.e2e.ts, 45,738 blocks) then reads all of document_blocks once for each
-// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
+// held a few rows and a sequential scan was the cheaper plan. The reset after a large copy (the
+// seeds that write by SQL, `e2e/scale-seed.ts`'s head lists them) then reads all of
+// document_blocks once for each of the copy's nodes, unless autovacuum has analyzed the table
+// since the copy was written. So the
 // block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
 // again for the tables as the reset finds them.
 //
@@ -828,7 +830,8 @@ ${rewrites
  */
 export async function resetDatabase(): Promise<void> {
   // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
-  // serving an override web dist, so restore both before quiescing documents across them.
+  // running on an override web dist, binary or settle delay, so restore both before quiescing
+  // documents across them.
   if (
     harnessProcessCount === 2 &&
     !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
