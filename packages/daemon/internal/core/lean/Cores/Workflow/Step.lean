@@ -964,13 +964,14 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if own' then return startApproval st d rv
   return st
 
-/-- A change of a pull request of the task, as the event carries it: the task's own takes the place of the state's,
-the fields the core alone writes kept (its approval and the reviews it consumed, LEGION's Q5), and moves its approval
-(`approvalOnHead`); a linked one takes its place among `Linked`, its decision kept and taken back where it no longer
-stands at the head (INFRA-3570 spec v109, R27, "Linked pull requests"; N5). -/
+/-- A change of a pull request of the task, as the event carries it: the task's own (`ownPullRequest`, which the core
+derives from `State.PullRequest`; S1) takes the place of the state's, the fields the core alone writes kept (its
+approval and the reviews it consumed, LEGION's Q5), and moves its approval (`approvalOnHead`); a linked one takes its
+place among `Linked`, its decision kept and taken back where it no longer stands at the head (INFRA-3570 spec v109,
+R27, "Linked pull requests"; N5). -/
 def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.run do
   let pr := p.pullRequest
-  if p.own then
+  if ownPullRequest st.s pr then
     let old := st.s.pullRequest
     let st := { st with s.pullRequest := { pr with approval := old.approval, seenAt := old.seenAt, seenId := old.seenId } }
     return approvalOnHead st ti

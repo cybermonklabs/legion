@@ -105,7 +105,7 @@ def passedBefore (pull : String) : State :=
       { (default : Row) with task := "b", place := 1, role := Implementer, claim := "i", commit := "b1", completed := 50 }] }
 
 def prEvent : Event :=
-  NewPullRequest 200 { task := "b", pullRequest := (passedBefore PullRequestMerged).pullRequest, own := true, tells := false }
+  NewPullRequest 200 { task := "b", pullRequest := (passedBefore PullRequestMerged).pullRequest, tells := false }
 
 /-- `s` with task `b`'s own pull request merged. -/
 def markMerged (s : State) : State :=

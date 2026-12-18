@@ -46,7 +46,7 @@ def appReview (state : String) (entry : Int64) : Review :=
 
 /-- The review event of `rv` on task `a`'s own pull request, at `h2`, GitHub's merge state `mergeState`. -/
 def reviewEvent (rv : Review) (mergeState : String) : Event :=
-  NewPullRequest 300 { task := "a", pullRequest := pull "h2" mergeState, own := true, tells := false,
+  NewPullRequest 300 { task := "a", pullRequest := pull "h2" mergeState, tells := false,
                        cause := CauseReview, review := rv }
 
 /-- Task `a` at its merge, with the approval `approval` of its own pull request open at `h2`. -/
