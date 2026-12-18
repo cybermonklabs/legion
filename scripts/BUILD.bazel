@@ -488,6 +488,8 @@ filegroup(
         "//scripts/dispatch:all_files",
         "//scripts/e2e/lib:all_files",
         "//scripts/github-apps:all_files",
+        "//scripts/owner-proxy:all_files",
+        "//scripts/owner-proxy-audit:all_files",
         "//scripts/red-at-base:all_files",
         "//scripts/search-measure:all_files",
         "//scripts/sessions:all_files",
