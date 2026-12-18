@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -190,6 +191,13 @@ func newRig(t *testing.T) *rig {
 		EnvoyAccountTokenFile: accountToken,
 		Docs:                  documents,
 		Events:                broker,
+		// A clock whose timers never fire, whose Now is the wall clock's: each listener lookup a
+		// comment's creation makes is answered as the stand-in answers it, however loaded the
+		// machine. On the real clock a lookup still unanswered at its bound (250 ms) leaves the
+		// mention unresolved, and comment_mentions then names no resolved session. No timer here
+		// has to fire: the stand-in answers every call, and no send fails in a way a later try
+		// outlasts, so none waits out a take-over's backoff.
+		Clock: clocktest.Held(),
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
