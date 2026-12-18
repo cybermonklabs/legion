@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ProvisionNotifications makes the notification stream as Provision does and ProvisionCI the CI
@@ -104,4 +105,51 @@ func TestDurableOf(t *testing.T) {
 			t.Errorf("DurableOf(%q) = %q, %q, %t; want %q, %q, %t", row.subject, stream, durable, ok, row.stream, row.durable, row.ok)
 		}
 	}
+}
+
+// ProvisionCI makes the CI stream as the topology table's row declares it, the row the webhook
+// listener's start creates it from (topology.CIEventsStream): its subject, retention, storage,
+// discard, age, byte limit and two-minute duplicate window. The one field a test server cannot
+// take is the row's three copies, so it holds the copies Settings names, one by default. It makes
+// CIDurable on it over the row's subject, the durable the event store's reader reads.
+func TestProvisionCIMakesTheStreamTheTopologyRowDeclares(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	settings := testnatsstream.Settings{Environment: testnats.SeedOnly("")}
+	_, err := testnatsstream.ProvisionNotifications([]string{url}, settings)
+	require.NoError(t, err)
+	require.NoError(t, testnatsstream.ProvisionCI([]string{url}, settings))
+	conn, err := natsgo.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	info, err := js.StreamInfo(testnatsstream.CIStream)
+	require.NoError(t, err)
+
+	var row natsgo.StreamConfig
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.CIEventsStream {
+			row = store.Config()
+		}
+	}
+	require.Equal(t, topology.CIEventsStream, row.Name, "the topology table declares no %s", topology.CIEventsStream)
+	require.Equal(t, topology.CIEventsStream, testnatsstream.CIStream)
+	require.Equal(t, []string{topology.CIEventsSubjects}, []string{testnatsstream.CIFilter})
+	held := info.Config
+	require.Equal(t, row.Subjects, held.Subjects)
+	require.Equal(t, row.Retention, held.Retention)
+	require.Equal(t, row.Storage, held.Storage)
+	require.Equal(t, row.Discard, held.Discard)
+	require.Equal(t, row.MaxAge, held.MaxAge)
+	require.Equal(t, row.MaxBytes, held.MaxBytes, "the byte limit")
+	require.Equal(t, row.Duplicates, held.Duplicates, "the duplicate window")
+	require.Equal(t, 1, held.Replicas)
+	consumer, err := js.ConsumerInfo(testnatsstream.CIStream, testnatsstream.CIDurable)
+	require.NoError(t, err)
+	filters := consumer.Config.FilterSubjects
+	if consumer.Config.FilterSubject != "" {
+		filters = append(filters, consumer.Config.FilterSubject)
+	}
+	require.Equal(t, row.Subjects, filters, "the durable's filters")
 }
