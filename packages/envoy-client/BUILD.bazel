@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -48,7 +48,7 @@ _LONG = [
 # cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -56,7 +56,8 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
+    overlay = API_GENERATED,
     data = _TEST_DATA + _LONG,
     env = {
         "LEGION_E2E": "1",
@@ -69,14 +70,15 @@ bun_test(
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
-# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# held as for bun_test (API_GENERATED). Its two files answer each request from a server they start
 # on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
+    overlay = API_GENERATED,
     data = _TEST_DATA,
     script = "test:long",
     tmpdir_left_empty = True,
@@ -185,14 +187,14 @@ bun_test(
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
+# test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    before = GEN_API,
+    overlay = API_GENERATED,
     bun_args = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",

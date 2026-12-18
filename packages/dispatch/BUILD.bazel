@@ -1,6 +1,6 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
@@ -70,7 +70,7 @@ _WEB_DATA = _LANE_DATA + glob([
 # web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
 # packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
 # of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
-# copy first (GEN_API).
+# copy (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -81,7 +81,8 @@ bun_test(
         ],
         exclude = ["web/src/app-sign-out.test.tsx"],
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
+    overlay = API_GENERATED,
     bun_args = [
         "web/src",
         "--path-ignore-patterns",
@@ -99,7 +100,8 @@ bun_test(
     name = "bun_test_web_sign_out",
     timeout = "long",
     srcs = ["web/src/app-sign-out.test.tsx"],
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
+    overlay = API_GENERATED,
     bun_args = [
         "--timeout",
         "410000",
@@ -123,7 +125,7 @@ bun_test(
 # into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
 # tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# the committed entries, so the copy holds it (API_GENERATED).
 _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
@@ -142,7 +144,8 @@ bun_test(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    overlay = API_GENERATED,
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -254,12 +257,12 @@ bun_build(
     script = "typecheck:declarations",
 )
 
-# The `before` of a target whose program references others: gen-api.ts, then the declarations put
-# where the program's references name them, in a writable copy. The declarations hold no
-# .tsbuildinfo (the script deletes it), so each target works out its own program's declaration
-# diagnostics: with the --noCheck build's record there, tsc would reuse that build's diagnostics
-# for every file the record says is unchanged.
-_WITH_DECLARATIONS = GEN_API + """
+# The `before` of a target whose program references others: the declarations put where the
+# program's references name them, in a writable copy, which holds the API's generated modules
+# (API_GENERATED). The declarations hold no .tsbuildinfo (the script deletes it), so each target
+# works out its own program's declaration diagnostics: with the --noCheck build's record there, tsc
+# would reuse that build's diagnostics for every file the record says is unchanged.
+_WITH_DECLARATIONS = """
 cd packages/dispatch
 mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
@@ -268,7 +271,7 @@ chmod -R u+w .tsbuild
 # Job test-arm64: the app program, which references none.
 bun_script_test(
     name = "typecheck_app",
-    before = GEN_API + "\n",
+    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -285,6 +288,7 @@ bun_script_test(
 bun_script_test(
     name = "typecheck_scripts",
     before = _WITH_DECLARATIONS,
+    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -301,6 +305,7 @@ bun_script_test(
 bun_script_test(
     name = "typecheck_test",
     before = _WITH_DECLARATIONS,
+    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
@@ -317,6 +322,7 @@ bun_script_test(
 bun_script_test(
     name = "typecheck_e2e",
     before = _WITH_DECLARATIONS,
+    overlay = API_GENERATED,
     command = [
         "bun",
         "x",
