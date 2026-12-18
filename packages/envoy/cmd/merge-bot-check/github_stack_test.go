@@ -393,6 +393,15 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"moved-head refused with HTTP 409 as already pending", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"http_status": 409, "status": "", "uuid": "", "message": "A merge request is already pending for this pull request.", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
 		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: A merge request is already pending"}},
+		{"moved-head refused for a missing merge-bot at its tested head's sha", func(r map[string]any) {
+			stackSet(r, `Required status check "merge-bot" is expected at 87d286cd5aed59fbfb922922e1625f04cf186743.`, "negatives", 2, "merge_async", "result_message")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: Required status check \"merge-bot\""}},
+		{"moved-head refused for merge-bot and a modified head together", func(r map[string]any) {
+			stackSet(r, "Repository rule violations found\n\n"+probeRefusal+"\n\n"+headModified, "negatives", 2, "merge_async", "result_message")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin"}},
+		{"moved-head refused for a missing approval at its head sha", func(r map[string]any) {
+			stackSet(r, approvalRefusal+" The head sha is 87d286cd5aed59fbfb922922e1625f04cf186743.", "negatives", 2, "merge_async", "result_message")
+		}, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + approvalRefusal}},
 		{"x7: rules that require two approvals", func(r map[string]any) {
 			stackSet(r, 2, "main_rules", 0, "parameters", "required_approving_review_count")
 		}, nil, 3, []string{"required_approving_review_count 2"}},
