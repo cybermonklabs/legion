@@ -36,9 +36,9 @@ function reactAttributes(shape: GlyphShape): Readonly<Record<string, string>> {
 /** A status's rings icon (`status-glyph.ts`), 16 px square: the mark every issue status draws,
  *  the same markup as `statusGlyphElement` builds, apart from its `data-list-form`. By default an
  *  image named by the status's words, in the status's colour. `decorative` is for a place whose
- *  words beside it say the status already - the issue page's status pill, its Details row, the
+ *  words beside it say the status already - a status pill, the issue page's Details row, the
  *  icon of its Status row: the icon is hidden from assistive technology and takes its slot's
- *  colour. */
+ *  colour, which a pill sets to the status's own (`TonedGlyph`). */
 export function StatusGlyph({
   decorative = false,
   status,
@@ -68,10 +68,20 @@ export function StatusGlyph({
   );
 }
 
-/** A status as a pill: its rings icon and the words beside it, which say the status, so the icon
- *  is decorative and takes the pill's own colour (`StatusGlyph`). `status` is the status the
- *  words name; `children` the words a caller draws, in its own vocabulary and cut as its row
- *  needs. */
+/** A decorative rings icon in its status's colour, inside a slot of another colour - a pill's
+ *  or a column heading's ink - so work in progress reads yellow there as it does on a
+ *  reference. */
+function TonedGlyph({ status }: { readonly status: string }): ReactNode {
+  return (
+    <span className={`inline-flex shrink-0 ${statusTone(status)}`}>
+      <StatusGlyph decorative status={status} />
+    </span>
+  );
+}
+
+/** A status as a pill: its rings icon in the status's colour and the words beside it, which say
+ *  the status, so the icon is decorative. `status` is the status the words name; `children` the
+ *  words a caller draws, in its own vocabulary and cut as its row needs. */
 export function StatusPill({
   children,
   status,
@@ -86,7 +96,7 @@ export function StatusPill({
       data-list-form="pill"
       tone="status"
     >
-      <StatusGlyph decorative status={status} />
+      <TonedGlyph status={status} />
       {children}
     </Pill>
   );
@@ -131,7 +141,7 @@ export function StatusSelectPill({
     >
       {children(
         <span className="flex items-center gap-2">
-          <StatusGlyph decorative status={status} />
+          <TonedGlyph status={status} />
           {statusText(status)}
         </span>
       )}
@@ -185,7 +195,7 @@ export function StatusRail({ status }: { status: IssueStatus }): ReactNode {
       data-list-part="status"
       data-list-form="rail"
     >
-      <StatusGlyph decorative status={status} />
+      <TonedGlyph status={status} />
       <span style={{ writingMode: "vertical-rl" }}>{statusLabel(status)}</span>
     </span>
   );

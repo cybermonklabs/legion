@@ -225,7 +225,8 @@ async function expectReferenceIcons(
   expect(drawn.size, `${where}: one icon for each status`).toBe(SHOWN.length);
 }
 
-// The Issues list's Status column draws each row's status as a pill holding its rings icon.
+// The Issues list's Status column draws each row's status as a pill holding its rings icon, in
+// the status's own tone (yellow while the work moves).
 async function expectListIcons(page: Page, where: string): Promise<void> {
   await page.goto("/projects/CORE/issues");
   const table = page.getByRole("table", { name: "Project issues table" });
@@ -244,6 +245,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
     expect
       .soft(await mark.getAttribute("data-testid"), `${where}: ${status}'s row`)
       .toBe(`status-icon-rings-${status}`);
+    const colour = await drawnColour(mark, "color");
+    expect
+      .soft(toneOf(colour), `${where}: ${status}'s row icon is ${TONES[status]} (${said(colour)})`)
+      .toBe(TONES[status]);
     read.push(status);
   }
   // The list's default view leaves out at most one status of the nine.
@@ -400,8 +405,9 @@ test("the Issues list's status bar draws no blue: grey before the work, yellow w
 
 // Triage fix 17 on the part this pull request owns: the issue page's priority "+" in Details
 // (`features/priorities/IssuePriorityLine.tsx`) is a ghost control at the design language's one
-// control height - 28 px with a mouse, 36 px with a finger - with no border and no fill at rest,
-// where `main` drew an outlined 22 px square among ghost controls.
+// control height, which the pointer sets and not the window's width - 28 px with a mouse, in a
+// narrow window too, and 36 px with a finger, on a wide screen too - with no border and no fill
+// at rest, where `main` drew an outlined 22 px square among ghost controls.
 async function expectGhostPlus(
   page: Page,
   issue: string,
@@ -435,17 +441,21 @@ async function expectGhostPlus(
   expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
 }
 
-test(`the issue page's priority "+" is a ghost control of the one control height at 1440 px @pr`, async ({
+test(`the issue page's priority "+" is a ghost control of the one control height with a mouse at 1440 and 390 px @pr`, async ({
   page,
   scene,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.fine, "1440 px");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.fine, `${width} px with a mouse`);
+  }
 });
 
-test(`the issue page's priority "+" is a ghost control of the one control height with a finger at 390 px @phone @phone-only @pr`, async ({
+test(`the issue page's priority "+" is a ghost control of the one control height with a finger at 390 and 1024 px @phone @phone-only @pr`, async ({
   page,
   scene,
 }) => {
-  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "390 px");
+  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "390 px with a finger");
+  await page.setViewportSize({ height: 768, width: 1024 });
+  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
 });

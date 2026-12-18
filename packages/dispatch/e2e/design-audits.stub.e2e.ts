@@ -219,6 +219,21 @@ test("with a finger at 390 px, a 36 px design control with its press square pass
     audits
   );
   expect(fired(short)).toEqual(["controls"]);
+  // Every control takes the press square, not a design control alone: a plain 36 px button that
+  // draws none fails, and a field whose label carries the square passes, since a press on a label
+  // is its field's.
+  const plain = await read(page, narrow(pageOf({ button: "height: 36px" })), audits);
+  expect(fired(plain)).toEqual(["presses"]);
+  expect((plain.presses ?? []).join("\n")).toContain("presses on its 44 px square miss it");
+  await page.setContent(
+    narrow(
+      `${PRESS_SQUARE_STYLE}${pageOf().replace(
+        /<button [^>]*>Save<\/button>/u,
+        '<label class="ds-control" style="display: inline-flex; height: 36px"><input aria-label="Name" style="height: 36px; width: 120px; border: 0; padding: 0 8px; font-size: 14px" /></label>'
+      )}`
+    )
+  );
+  expect(await designFindings(page, ROOT, "presses")).toEqual([]);
   // A part that draws no control has no press square to read, and the audit says so rather than
   // passing on nothing.
   await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));
