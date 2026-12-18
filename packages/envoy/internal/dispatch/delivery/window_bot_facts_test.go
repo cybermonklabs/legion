@@ -134,8 +134,9 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 // The snapshot carries the contexts of the commit statuses at the head its checks were read at,
 // sorted, beside the lists that merge them with the check runs of the same name: the merge bot's
 // gate reads them to tell a check CI proves that a status shares its name. A head with no status
-// carries none, and the snapshot's JSON, which the window's fingerprint hashes, then holds no
-// trace of the field, so a release that adds it judges no input again for it.
+// carries none, and its pull request's JSON, which the window's fingerprint hashes with the rest of
+// the snapshot, is byte for byte the JSON of a pull request type without the field, the build
+// before it: a release that adds it judges no input again for it.
 func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 	t.Parallel()
 	t.Run("statuses at the head", func(t *testing.T) {
@@ -163,14 +164,38 @@ func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 		if len(s.PullRequests) != 1 || s.PullRequests[0].ChecksHead != "h1" || s.PullRequests[0].StatusContexts != nil {
 			t.Fatalf("the snapshot's pull requests = %+v, want #7 read at h1 with no status context", s.PullRequests)
 		}
-		encoded, err := json.Marshal(s)
+		pr := s.PullRequests[0]
+		encoded, err := json.Marshal(pr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(encoded), "StatusContexts") {
-			t.Fatalf("the snapshot of a head with no status encodes the field: %s", encoded)
+		if before := encodedWithoutStatusContexts(t, pr); string(encoded) != string(before) {
+			t.Fatalf("the snapshot's #7 with no status encodes as\n%s\nwhere a pull request without the field encodes as\n%s", encoded, before)
 		}
 	})
+}
+
+// encodedWithoutStatusContexts is the JSON of pr as a type of every exported field of
+// mergewindow.PullRequest but StatusContexts, with its tags, encodes it: the JSON of the build
+// before that field.
+func encodedWithoutStatusContexts(t *testing.T, pr mergewindow.PullRequest) []byte {
+	t.Helper()
+	value := reflect.ValueOf(pr)
+	var fields []reflect.StructField
+	for index := range value.NumField() {
+		if field := value.Type().Field(index); field.IsExported() && field.Name != "StatusContexts" {
+			fields = append(fields, field)
+		}
+	}
+	before := reflect.New(reflect.StructOf(fields)).Elem()
+	for _, field := range fields {
+		before.FieldByName(field.Name).Set(value.FieldByName(field.Name))
+	}
+	encoded, err := json.Marshal(before.Interface())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 // windowSnapshotPull is acme/widgets#number as the window's snapshot holds it, the pull request

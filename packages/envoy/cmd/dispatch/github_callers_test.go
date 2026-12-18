@@ -132,14 +132,14 @@ import (
 //     merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
 //     window's judgement, and Bot.stagingReadyAtConclusion, for each member of a staging whose run
 //     ended. The read at a head answers each check CI proves from the window's snapshot and lists
-//     no check run, so the read's calls to GitHub are the comparison's alone: those of its ordinary
-//     read, which it makes where a check names branches. The merge_bot_issue_results and
-//     merge_bot_staging_readiness rows drive each of those two tags through Bot.Step, on a pull
-//     request of the bot's issue, whose check names its branch; the merge_bot_results row drives
-//     ResultsAt on a context it tags so, and its comparison's read stands for the acceptance
-//     carry's contents-token mint (GateReader.contentsToken) on the same context. The
-//     merge_bot_issue_results and merge_bot_results rows also hold the read to no listing of check
-//     runs.
+//     no check run, so its calls to GitHub are those of its ordinary read, which it makes where a
+//     check names branches, and of the acceptance carry's contents-token mint. The
+//     merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those two tags
+//     through Bot.Step, on a pull request of the bot's issue, whose check names its branch; the
+//     merge_bot_results row drives ResultsAt on a context it tags so, and its comparison's read
+//     stands for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same
+//     context. The merge_bot_issue_results and merge_bot_results rows also hold the read to no
+//     listing of check runs.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
