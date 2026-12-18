@@ -27,7 +27,7 @@ import (
 // the revoke can reach the broker at any moment after it, and a Google identity token minted
 // before the address moved stays valid for an hour.
 
-// IssuerSubject is one account of an identity provider: its issuer, as oidc.CanonicalIssuer spells
+// IssuerSubject is one account of an identity provider: its issuer, as idtoken.CanonicalIssuer spells
 // it, and its `sub`. The zero value names no account: a row written before migration 0047, or a
 // machine login whose approval an older Dispatch relayed without the approving account.
 type IssuerSubject struct {

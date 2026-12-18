@@ -10,7 +10,7 @@ import (
 )
 
 // Principal is the immutable account a verified browser sign-in named: the identity provider
-// that verified it, Issuer, in its canonical spelling (oidc.CanonicalIssuer), and the account's
+// that verified it, Issuer, in its canonical spelling (idtoken.CanonicalIssuer), and the account's
 // subject there, Subject, the `sub` of the verified token. It is what a linked GitHub account
 // belongs to. An email names no Principal: a provider can give an address to another account, and
 // that account's sign-in names another subject. Only a verified sign-in's token and a verified

@@ -60,7 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -143,7 +143,7 @@ func iapAssertion(t *testing.T, keys *oidctest.Issuer, key *oidctest.Key, audien
 	t.Helper()
 	now := time.Now()
 	return keys.Mint(t, key, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
+		"iss": idtoken.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "A.Person@" + hd, "hd": hd, "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
 	})
 }
@@ -169,7 +169,7 @@ func TestResolveBootConfigReadsIAPIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve boot config: %v", err)
 	}
-	if boot.IAPAudience != testIAPAudience || boot.IAPKeySetURL != oidc.IAPKeySetURL || boot.SignInDomain != "example.com" ||
+	if boot.IAPAudience != testIAPAudience || boot.IAPKeySetURL != idtoken.IAPKeySetURL || boot.SignInDomain != "example.com" ||
 		boot.IdentityHeader != "" || boot.SignInIssuer != "" {
 		t.Fatalf("boot = %#v, want IAP identity for %s over IAP's own key set, admitting example.com", boot, testIAPAudience)
 	}
@@ -1212,8 +1212,8 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	signInIssuer.EnableCodeFlow(signInIssuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret")
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
-		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		signIn:        idtoken.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", idtoken.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: idtoken.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", idtoken.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)

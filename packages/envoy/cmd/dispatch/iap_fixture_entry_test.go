@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -35,7 +35,7 @@ const iapFixtureKeySetEnv = "DISPATCH_E2E_IAP_KEY_SET_URL"
 // iapBoot sets in the package's in-process IAP tests: IAP's keys are read from the harness's
 // loopback key set instead of Google's. Everything else IAP verification checks stays
 // production's: IAP's issuer, the DISPATCH_IAP_AUDIENCE audience, ES256 alone and the expiry
-// with IAP's skew (oidc.NewIAPVerifier). It refuses a key set that is not a loopback http URL, and
+// with IAP's skew (idtoken.NewIAPVerifier). It refuses a key set that is not a loopback http URL, and
 // a process whose settings name no IAP identity, before anything connects. Only this test binary
 // holds it: a production build has no entry that names a key set.
 func serveIAPFixture() {
@@ -80,7 +80,7 @@ func TestTheIAPFixtureTakesALoopbackKeySetAlone(t *testing.T) {
 	}
 	for _, value := range []string{
 		"",
-		oidc.IAPKeySetURL,
+		idtoken.IAPKeySetURL,
 		"https://127.0.0.1:43641/_iap/keys",
 		"http://localhost:43641/_iap/keys",
 		"http://10.0.0.5:43641/_iap/keys",
@@ -161,7 +161,7 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		return (response.Code == http.StatusFound || response.Code == http.StatusSeeOther) &&
 			strings.Contains(response.Header().Get("Location"), "/login/oauth/authorize")
 	}
-	valid := iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute))
+	valid := iapAssertionAs(t, keys, signing, idtoken.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute))
 	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
 		if response := ask(http.MethodGet, path, "", valid, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unlinked"`) {
 			t.Fatalf("GET %s with a valid assertion: %d %s, want 200 naming an unlinked account", path, response.Code, response.Body.String())
@@ -181,10 +181,10 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		headers   map[string]string
 	}{
 		"wrong issuer":   {iapAssertionAs(t, keys, signing, "https://accounts.google.com", testIAPAudience, subject, email, now.Add(9*time.Minute)), nil},
-		"wrong audience": {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, "/projects/123456789012/global/backendServices/1", subject, email, now.Add(9*time.Minute)), nil},
-		"forged key":     {iapAssertionAs(t, keys, forger, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute)), nil},
-		"expired":        {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(-2*time.Minute)), nil},
-		"no subject":     {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, "", email, now.Add(9*time.Minute)), nil},
+		"wrong audience": {iapAssertionAs(t, keys, signing, idtoken.IAPIssuer, "/projects/123456789012/global/backendServices/1", subject, email, now.Add(9*time.Minute)), nil},
+		"forged key":     {iapAssertionAs(t, keys, forger, idtoken.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute)), nil},
+		"expired":        {iapAssertionAs(t, keys, signing, idtoken.IAPIssuer, testIAPAudience, subject, email, now.Add(-2*time.Minute)), nil},
+		"no subject":     {iapAssertionAs(t, keys, signing, idtoken.IAPIssuer, testIAPAudience, "", email, now.Add(9*time.Minute)), nil},
 		"unsigned headers": {"", map[string]string{
 			"X-Goog-Authenticated-User-Email": "accounts.google.com:" + email,
 			"X-Goog-Authenticated-User-Id":    subject,

@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -619,13 +619,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// other credential (dispatchenvoy.Client.do). The rig's listener keeps the wall clock, so
 		// the tokens the other rows present stay live.
 		verifierClock := clocktest.New(time.Now())
-		keys, err := oidc.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+		keys, err := idtoken.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatalf("read the issuer's discovery document: %v", err)
 		}
 		expiring := apiAuth(listenerAPIAuth{
 			token:    rigSharedToken,
-			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), oidc.WithWaitArm(testwait.BoundArm(t))),
+			verifier: idtoken.DiscoveredVerifier(idtoken.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), idtoken.WithWaitArm(testwait.BoundArm(t))),
 			accounts: []string{rigDispatchPrincipal},
 			logger:   listenerRigLogger(t, "listener auth on the row's clock"),
 		}, v1Routes(t, rig.cold))

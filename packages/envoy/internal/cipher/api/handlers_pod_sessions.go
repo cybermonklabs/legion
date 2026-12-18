@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // thumbprintShape is an RFC 7638 SHA-256 thumbprint as a registrar sends it: 32 bytes,
@@ -61,7 +61,7 @@ type podSessionResponse struct {
 	// The generation of the write that last set the registration, as it now stands: a write of a
 	// lower one is answered the row it did not change. Absent for one no registrar gave a
 	// generation, so a registrar that sends none, as the session watch does, is answered exactly
-	// the fields it was answered before generations existed (R9); a reader takes absent as 0.
+	// the fields it can read, with no generation. A reader treats an absent generation as 0.
 	Generation int64 `json:"generation,omitempty"`
 	// When the broker stops honouring the registration unless it is written again.
 	ExpiresAt time.Time `json:"expires_at"`
@@ -148,8 +148,8 @@ type podSessionResponse struct {
 // stored, and the thumbprint it replaced when it took a key off the row, by binding the row to
 // another key or by taking whole a released row, or a row of another registrar or of none
 // (oauthstore.Store.RegisterPodSession); one that names no key and no generation, of a row that
-// held no key and names neither after it, logs the line it logged before either existed (R9), the
-// registrar included in neither. A write the generation rule refused changed nothing, so it is
+// held no key and names neither after it, logs only its service, account, pod and session.
+// It omits the registrar to keep that log shape. A write the generation rule refused changed nothing, so it is
 // not logged as registered: it logs a line of its own at Warn, naming the registrar and what it
 // sent beside the row it left as it was.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
@@ -159,10 +159,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	}
 	claims, err := s.podSessionToken(r.Context(), body.PodToken)
 	switch {
-	case errors.Is(err, oidc.ErrExpired):
+	case errors.Is(err, idtoken.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired")
 		return
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the pod's ServiceAccount token", err)
 		return
 	case err != nil:
@@ -230,10 +230,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // BROKER_K8S_OIDC_AUDIENCE lists (Deps.Enroll.Pod) and, where BROKER_POD_REGISTRATION_AUDIENCE is
 // set, at that audience too (Deps.PodRegistrationTokens). A token either verifier accepts is
 // answered its claims. Any other is answered the error of the verifier whose audience it carries:
-// an oidc.ErrAudience from one verifier yields to the other's error. A verifier judges a token's
+// an idtoken.ErrAudience from one verifier yields to the other's error. A verifier judges a token's
 // audience before its expiry, so an expired token of any of those audiences answers
-// oidc.ErrExpired, and the daemon retries it; a token of none of them answers the second
-// verifier's oidc.ErrAudience. registerPodSession is the one caller, so no other route accepts a
+// idtoken.ErrExpired, and the daemon retries it; a token of none of them answers the second
+// verifier's idtoken.ErrAudience. registerPodSession is the one caller, so no other route accepts a
 // token of the registration audience.
 func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	claims, err := s.deps.Enroll.Pod.VerifyAccount(ctx, raw)
@@ -244,7 +244,7 @@ func (s *server) podSessionToken(ctx context.Context, raw string) (identity.Acco
 	switch {
 	case registrationErr == nil:
 		return registration, nil
-	case errors.Is(err, oidc.ErrAudience):
+	case errors.Is(err, idtoken.ErrAudience):
 		return identity.AccountClaims{}, registrationErr
 	default:
 		return identity.AccountClaims{}, err

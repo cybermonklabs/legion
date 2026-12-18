@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // tradeKinds is every kind of trade the exchange mints a token for, under the subject token type
@@ -244,7 +244,7 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 	t.Helper()
 	switch kind {
 	case "person-sign-in":
-		issuer, subject := oidc.CanonicalIssuer(f.googleIssuer.URL()), "109"+person
+		issuer, subject := idtoken.CanonicalIssuer(f.googleIssuer.URL()), "109"+person
 		if answer.AccountIssuer != issuer || answer.AccountSubject != subject {
 			t.Errorf("the sign-in's token answers the account %q %q, want %q %q, the account its person token named",
 				answer.AccountIssuer, answer.AccountSubject, issuer, subject)

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -18,7 +18,7 @@ func withTwoIssuers(t *testing.T, svc *Service) (first, second *oidctest.Issuer,
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey = first.PublishKey(t, "first-key"), second.PublishKey(t, "second-key")
-	svc.Issuers = []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
+	svc.Issuers = []idtoken.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, Audiences: []string{testAudience}})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -36,9 +36,9 @@ func withTwoIssuers(t *testing.T, svc *Service) (first, second *oidctest.Issuer,
 func TestATokenLoginsCredentialIsHeldToTheIssuersItsEntryNames(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
-	first := oidc.NamedIssuer{Name: "first", URL: "https://first.example"}
-	second := oidc.NamedIssuer{Name: "second", URL: "https://second.example"}
-	svc.Issuers = []oidc.NamedIssuer{first, second}
+	first := idtoken.NamedIssuer{Name: "first", URL: "https://first.example"}
+	second := idtoken.NamedIssuer{Name: "second", URL: "https://second.example"}
+	svc.Issuers = []idtoken.NamedIssuer{first, second}
 	svc.ServiceLogins = map[string]ServiceLogin{}
 	login := func(t *testing.T, subject, issuer string) string {
 		t.Helper()
@@ -165,12 +165,12 @@ func TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
 		name    string
-		issuers func(firstURL string) []oidc.NamedIssuer
+		issuers func(firstURL string) []idtoken.NamedIssuer
 	}{
-		{"Issuers omits the token's issuer", func(firstURL string) []oidc.NamedIssuer {
-			return []oidc.NamedIssuer{{Name: "first", URL: firstURL}}
+		{"Issuers omits the token's issuer", func(firstURL string) []idtoken.NamedIssuer {
+			return []idtoken.NamedIssuer{{Name: "first", URL: firstURL}}
 		}},
-		{"Issuers is nil", func(string) []oidc.NamedIssuer { return nil }},
+		{"Issuers is nil", func(string) []idtoken.NamedIssuer { return nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			svc := newService(t)

@@ -67,7 +67,7 @@ type SignInTrade struct {
 	// MachineAccount is the Google account of the machine, as BROKER_VM_SERVICES lists it.
 	MachineAccount string
 	// Account is the account the person's own Google identity token was minted for: its `iss`,
-	// as oidc.CanonicalIssuer spells it, and its `sub`. Every trade names one.
+	// as idtoken.CanonicalIssuer spells it, and its `sub`. Every trade names one.
 	Account IssuerSubject
 	// EndUnrecorded is whether a live row of this person and key from before migration 0047,
 	// which records no account, is ended so this trade writes a row of its own: true where the
@@ -155,7 +155,7 @@ type SignInState struct {
 // which is the one taken before that revoke committed.
 //
 // person is stored and compared as its caller wrote it: every caller passes a login the one ASCII
-// fold made (oidc.WorkspaceLogin for the trade, record.CanonicalLogin for the list and the
+// fold made (idtoken.WorkspaceLogin for the trade, record.CanonicalLogin for the list and the
 // revoke), and Postgres's lower() folds Unicode, which would store U+212A KELVIN SIGN's login as
 // another person's k. The table's check refuses any login that is not lowercase. machineAccount,
 // a service account's address, is lowered here as it always was.

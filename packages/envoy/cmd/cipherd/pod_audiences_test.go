@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -558,7 +558,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	// readKeys is issuerKeys, the broker's own read of an issuer's key set at boot, recording each
 	// issuer it is asked for.
 	var asked []string
-	readKeys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+	readKeys := func(ctx context.Context, issuer string) (*idtoken.Keys, error) {
 		asked = append(asked, issuer)
 		return issuerKeys(ctx, issuer)
 	}
@@ -571,7 +571,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 			t.Fatal(err)
 		}
 		tokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-		if want := []oidc.NamedIssuer{{URL: cluster.URL()}}; len(asked) != 0 || !slices.Equal(identities.Issuers, want) {
+		if want := []idtoken.NamedIssuer{{URL: cluster.URL()}}; len(asked) != 0 || !slices.Equal(identities.Issuers, want) {
 			t.Fatalf("the boot read the key sets of %v through keysFor and holds the issuers %v, want no key set read there and %v, the Kubernetes provider's issuer set, which every verifier of the cluster's tokens reads", asked, identities.Issuers, want)
 		}
 		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
@@ -588,15 +588,15 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 			if claims, err := identities.Pods.VerifyAccount(t.Context(), mint(audience)); err != nil || claims.Subject != operatorAccount {
 				t.Errorf("the pod verifier answered a token of the listed audience %s %+v, %v; want %s's claims", audience, claims, err, operatorAccount)
 			}
-			if _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
-				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
+			if _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, idtoken.ErrAudience) {
+				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want idtoken.ErrAudience", audience, err)
 			}
-			if _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
-				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
+			if _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, idtoken.ErrAudience) {
+				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want idtoken.ErrAudience", audience, err)
 			}
 		}
-		if _, err := identities.Pods.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, oidc.ErrAudience) {
-			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want oidc.ErrAudience", natsAudience, err)
+		if _, err := identities.Pods.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, idtoken.ErrAudience) {
+			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want idtoken.ErrAudience", natsAudience, err)
 		}
 		if caller, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
 			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)

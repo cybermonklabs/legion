@@ -13,7 +13,7 @@ import (
 // answers how many rows of each table it wrote: the launcher credentials of Kubernetes token
 // logins, whose subject is a ServiceAccount's (oauthwire.AccountSubjectPrefix), and the
 // enrollments of pods. A row a broker from before migration 0058 wrote records none, and it is
-// read as the first issuer's (oidc.IssuerName); once it records that issuer's URL, a later reorder
+// read as the first issuer's (idtoken.IssuerName); once it records that issuer's URL, a later reorder
 // of the list leaves the issuer it is read as where it was. Every other credential, a Google
 // machine's, a person's sign-in's or a machine login's, and every enrollment of another kind keep
 // recording none. A row that records an issuer is left as it is.

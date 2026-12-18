@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -413,7 +413,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	// launcher, exactly as the recorder's rig did.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	issuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
+	issuers := []idtoken.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuers:  issuers,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},

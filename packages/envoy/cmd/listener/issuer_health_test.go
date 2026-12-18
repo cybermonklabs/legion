@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -26,7 +26,7 @@ import (
 // stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
-	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
+	auth := listenerAPIAuth{verifier: idtoken.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
 	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
 	var starting atomic.Pointer[listenerDeps]
 	waiting := &missingBuckets{}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // issuerNamePattern is the form of an issuer's name in BROKER_K8S_OIDC_ISSUER: lowercase letters,
@@ -28,12 +29,12 @@ var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 // one URL, whose two names it names; and a bare URL beside other entries, which would leave an
 // issuer no account entry can name. Each name a refusal quotes has passed issuerNamePattern first.
 // Empty answers no issuer.
-func parseIssuers(setting, value string) ([]oidc.NamedIssuer, error) {
+func parseIssuers(setting, value string) ([]idtoken.NamedIssuer, error) {
 	if value == "" {
 		return nil, nil
 	}
 	texts := strings.Split(value, ",")
-	var issuers []oidc.NamedIssuer
+	var issuers []idtoken.NamedIssuer
 	for i, text := range texts {
 		text = strings.TrimSpace(text)
 		entry := fmt.Sprintf("%s entry %d", setting, i+1)
@@ -48,7 +49,7 @@ func parseIssuers(setting, value string) ([]oidc.NamedIssuer, error) {
 			if err := oidc.IssuerRefusal(setting, text); err != nil {
 				return nil, err
 			}
-			return []oidc.NamedIssuer{{URL: text}}, nil
+			return []idtoken.NamedIssuer{{URL: text}}, nil
 		}
 		if err := oidc.IssuerRefusal(entry, issuer); err != nil {
 			return nil, err
@@ -65,7 +66,7 @@ func parseIssuers(setting, value string) ([]oidc.NamedIssuer, error) {
 				return nil, fmt.Errorf("%s entries %d and %d name one issuer URL, as %s and as %s; each issuer is one entry, so name it once", setting, j+1, i+1, other.Name, name)
 			}
 		}
-		issuers = append(issuers, oidc.NamedIssuer{Name: name, URL: issuer})
+		issuers = append(issuers, idtoken.NamedIssuer{Name: name, URL: issuer})
 	}
 	return issuers, nil
 }
@@ -83,7 +84,7 @@ func httpURL(value string) bool {
 }
 
 // issuerNames lists issuers' names, in order, for a refusal of a name the list does not hold.
-func issuerNames(issuers []oidc.NamedIssuer) string {
+func issuerNames(issuers []idtoken.NamedIssuer) string {
 	names := make([]string, 0, len(issuers))
 	for _, issuer := range issuers {
 		names = append(names, issuer.Name)
@@ -92,8 +93,8 @@ func issuerNames(issuers []oidc.NamedIssuer) string {
 }
 
 // issuerIndex answers the index in issuers of the issuer named name, and -1 where none has it.
-func issuerIndex(issuers []oidc.NamedIssuer, name string) int {
-	return slices.IndexFunc(issuers, func(issuer oidc.NamedIssuer) bool { return issuer.Name == name })
+func issuerIndex(issuers []idtoken.NamedIssuer, name string) int {
+	return slices.IndexFunc(issuers, func(issuer idtoken.NamedIssuer) bool { return issuer.Name == name })
 }
 
 // EntryIssuers answers the names of the issuers whose tokens an account of setting's entry text is
@@ -115,7 +116,7 @@ func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
 // the entry's text: any name while issuers is empty, BROKER_K8S_OIDC_ISSUER unset, so that no
 // issuer has it; any name while issuers is one bare URL, which has no name to give; a name given
 // twice in the entry; and a name issuers does not hold.
-func accountIssuers(setting, text string, names []string, issuers []oidc.NamedIssuer) ([]string, error) {
+func accountIssuers(setting, text string, names []string, issuers []idtoken.NamedIssuer) ([]string, error) {
 	switch {
 	case len(issuers) == 0 && names == nil:
 		return nil, nil
@@ -144,7 +145,7 @@ func accountIssuers(setting, text string, names []string, issuers []oidc.NamedIs
 // unclear: value set with no audience, value left out beside two or more issuers, any name while
 // issuers is one bare URL, an empty name, a name issuers does not hold, and a name given twice.
 // LoadConfig has refused an audience with no issuers already.
-func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc.NamedIssuer, error) {
+func exchangeIssuers(value, audience string, issuers []idtoken.NamedIssuer) ([]idtoken.NamedIssuer, error) {
 	switch {
 	case audience == "" && value != "":
 		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names the token exchange's issuers, %q, which needs BROKER_EXCHANGE_K8S_AUDIENCE, the audience their pods' tokens carry; set both, or neither", value)
@@ -153,11 +154,11 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 	case value == "" && len(issuers) > 1:
 		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER is required with BROKER_EXCHANGE_K8S_AUDIENCE when BROKER_K8S_OIDC_ISSUER names %d issuers: name the issuers whose tokens the exchange takes, separated by commas, of %s", len(issuers), issuerNames(issuers))
 	case value == "":
-		return []oidc.NamedIssuer{issuers[0]}, nil
+		return []idtoken.NamedIssuer{issuers[0]}, nil
 	case !namedIssuers(issuers):
 		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names %q, but BROKER_K8S_OIDC_ISSUER is one bare issuer URL, which has no name: leave BROKER_EXCHANGE_K8S_ISSUER out, and the exchange takes that issuer", value)
 	}
-	var taken []oidc.NamedIssuer
+	var taken []idtoken.NamedIssuer
 	for name := range strings.SplitSeq(value, ",") {
 		name = strings.TrimSpace(name)
 		held := issuerIndex(issuers, name)
@@ -176,7 +177,7 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 
 // namedIssuers reports whether issuers is a named list of BROKER_K8S_OIDC_ISSUER entries rather
 // than unset or one bare issuer URL.
-func namedIssuers(issuers []oidc.NamedIssuer) bool {
+func namedIssuers(issuers []idtoken.NamedIssuer) bool {
 	return len(issuers) > 0 && issuers[0].Name != ""
 }
 
@@ -185,7 +186,7 @@ func namedIssuers(issuers []oidc.NamedIssuer) bool {
 // after its session gives (exchange.EntryIssuerFields); beside one bare issuer URL or none, with
 // no issuer field, the session everything after the entry's (want-1)th "=", and names nil
 // (exchange.EntryFields). parseAccounts, parseReadAccounts and parseJobAccounts share it.
-func exchangeEntryFields(text string, want int, issuers []oidc.NamedIssuer) (fields, names []string, ok bool) {
+func exchangeEntryFields(text string, want int, issuers []idtoken.NamedIssuer) (fields, names []string, ok bool) {
 	if namedIssuers(issuers) {
 		return exchange.EntryIssuerFields(text, want)
 	}
@@ -234,7 +235,7 @@ var (
 // notOfForm is the refusal of setting's entry text, not of the setting's form beside issuers,
 // naming setting and the entry: the bare form beside one bare issuer URL or none, and beside named
 // issuers the named form and the field that holds an entry's issuers.
-func (f exchangeIssuerForm) notOfForm(setting, text string, issuers []oidc.NamedIssuer) error {
+func (f exchangeIssuerForm) notOfForm(setting, text string, issuers []idtoken.NamedIssuer) error {
 	if namedIssuers(issuers) {
 		return fmt.Errorf("%s must be %s: %s, got %q", setting, f.named, f.field, text)
 	}
@@ -253,7 +254,7 @@ func (f exchangeIssuerForm) notOfForm(setting, text string, issuers []oidc.Named
 // and gives no issuer field reads the session's last part as issuer names, and lists the issuers
 // BROKER_EXCHANGE_K8S_ISSUER names. With no exchange issuers it answers none, and LoadConfig
 // refuses the entry for the audience it needs.
-func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names []string, issuers, exchangeTakes []oidc.NamedIssuer) ([]string, error) {
+func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names []string, issuers, exchangeTakes []idtoken.NamedIssuer) ([]string, error) {
 	if len(exchangeTakes) == 0 {
 		return nil, nil
 	}
@@ -284,7 +285,7 @@ func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names
 // first issuer alone: the refusal names the session the entry reads and says where its issuers go,
 // form.afterEmptySession. parseAccounts and parseJobAccounts share it, so both settings refuse such
 // an entry in one sentence, each naming its own form.
-func exchangeEntryIssuers(setting, text, session string, form exchangeIssuerForm, names []string, issuers, exchangeTakes []oidc.NamedIssuer) ([]string, error) {
+func exchangeEntryIssuers(setting, text, session string, form exchangeIssuerForm, names []string, issuers, exchangeTakes []idtoken.NamedIssuer) ([]string, error) {
 	if names == nil && sessionNamesIssuers(session, issuers) {
 		return nil, fmt.Errorf(`%s gives the entry %q no issuer field, so the entry reads %q, which names issuers of BROKER_K8S_OIDC_ISSUER, as its session: write its issuers in %s, or, for a session of that text, write the issuer field after it`, setting, text, session, form.afterEmptySession)
 	}
@@ -296,7 +297,7 @@ func exchangeEntryIssuers(setting, text, session string, form exchangeIssuerForm
 // name its issuers and left out its empty session field, <service account>=<project>=<person>=
 // <issuer names>, or <service account>=<projects>=<issuer names> for a job entry, reads as its
 // session. One bare issuer URL has no name, so no session names it.
-func sessionNamesIssuers(session string, issuers []oidc.NamedIssuer) bool {
+func sessionNamesIssuers(session string, issuers []idtoken.NamedIssuer) bool {
 	if !namedIssuers(issuers) {
 		return false
 	}

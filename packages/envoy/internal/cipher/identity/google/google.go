@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind is this provider's kind.
@@ -56,7 +56,7 @@ type Config struct {
 	Issuer string
 	// Keys is the issuer's one key set, shared with every verifier of this issuer; the identity
 	// registry reads it at boot (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys *idtoken.Keys
 	// BROKER_GOOGLE_OIDC_AUDIENCE: the audience a machine's Google identity token must carry,
 	// for a caller listed in BROKER_API_ACCOUNTS, for an edge listener a google: entry of
 	// BROKER_NATS_SERVICES names, and at the RFC 8693 token exchange, where it is a subject token
@@ -91,7 +91,7 @@ type Config struct {
 	PersonAudience string
 	// SignInDomain is BROKER_SIGNIN_DOMAIN, the Workspace a signing-in person must belong to,
 	// which config hands this provider with its own settings. An empty one admits nobody
-	// (oidc.WorkspaceLogin).
+	// (idtoken.WorkspaceLogin).
 	SignInDomain string
 	// NamedAsCaller is whether an API account (BROKER_API_ACCOUNTS) or an edge-listener entry
 	// (BROKER_NATS_SERVICES) names a Google account, which the broker's own settings know and

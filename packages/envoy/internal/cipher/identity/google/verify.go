@@ -7,7 +7,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // token is one verified Google identity token: the identity claims it carries (ReadIdentity, the
@@ -22,7 +22,7 @@ type token struct {
 
 // tokens verifies Google identity tokens against one OIDC verifier and reads the email and Compute
 // Engine claims from the verified token.
-type tokens struct{ verifier *oidc.Verifier }
+type tokens struct{ verifier *idtoken.Verifier }
 
 // verify verifies raw's issuer, audience, signature and expiry and reads the identity claims of
 // the verified token: the account, whether the address is verified, and the Compute Engine
@@ -30,7 +30,7 @@ type tokens struct{ verifier *oidc.Verifier }
 // account, an unverified address and a token minted on no instance are each a value it answers,
 // since what each means is its caller's rule — so every error it returns is an OIDC verifier error
 // or a malformed token. Every claim it answers is read from the payload the verified signature
-// covers (oidc.Verifier.VerifyClaims), never from the token's text.
+// covers (idtoken.Verifier.VerifyClaims), never from the token's text.
 func (v tokens) verify(ctx context.Context, raw string) (token, error) {
 	var registered jwt.Claims
 	var private map[string]any
@@ -68,7 +68,7 @@ func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 		return nil
 	}
 	// NewWithKeysFor refuses only an empty list, which is checked above.
-	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
+	verifier, _ := idtoken.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
 	return callerVerifier{issuer: p.config.Issuer, tokens: tokens{verifier: verifier}}
 }
 

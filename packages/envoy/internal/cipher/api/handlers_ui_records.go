@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 func sessionResp(s requests.Session) wire.RecordSessionResp {
@@ -255,7 +255,7 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 	}
 	account := store.IssuerSubject{Subject: body.ApproverSubject}
 	if account.Recorded() {
-		account.Issuer = oidc.CanonicalIssuer(body.ApproverIssuer)
+		account.Issuer = idtoken.CanonicalIssuer(body.ApproverIssuer)
 	}
 	_, credentialID, err := s.deps.MachineLogin.ApplyDecision(r.Context(), recordID, approve, body.Approver, *body.Code, account, body.ApproverSessionGeneration, body.Scopes)
 	var refusal *oauth.Refusal

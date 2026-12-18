@@ -9,8 +9,8 @@ import (
 )
 
 // A callback whose ID-token check meets a sign-in issuer's key set that cannot be read reached no
-// verdict on the person: the code flow reads its keys through oidc.Keys, so the exchange fails as
-// the issuer unavailable (oidc.ErrIssuerUnavailable), and the callback answers 503
+// verdict on the person: the code flow reads its keys through idtoken.Keys, so the exchange fails as
+// the issuer unavailable (idtoken.ErrIssuerUnavailable), and the callback answers 503
 // SIGNIN_UNAVAILABLE and no session, as it answers a token endpoint that cannot answer, never the
 // 502 of a sign-in that failed. An ID token signed by another key under the published key id, while
 // the set reads, is a sign-in that failed: 502, as before.

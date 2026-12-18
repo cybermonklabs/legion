@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // What GET /signin/status answers about this page is written from here: a sign-in that
@@ -40,14 +40,14 @@ const (
 	// The issuer could not be asked or could not answer: its discovery document could not be read,
 	// its token endpoint answered the code exchange a 5xx, a 408 or a 429 (oauthrefusal.Outage),
 	// with a body cut off, or not at all, or the key set the ID token is checked against could not
-	// be read, each oidc.ErrIssuerUnavailable.
+	// be read, each idtoken.ErrIssuerUnavailable.
 	codeIssuerUnreachable = "issuer_unreachable"
-	// From the ID token's own verification (oidc.Reason's classes) and its nonce.
+	// From the ID token's own verification (idtoken.Reason's classes) and its nonce.
 	codeBadIssuer    = "bad_issuer"
 	codeBadAudience  = "bad_audience"
 	codeBadSignature = "bad_signature"
 	codeBadNonce     = "bad_nonce"
-	// From the Workspace rule the verified token is then held to (oidc.WorkspaceLogin).
+	// From the Workspace rule the verified token is then held to (idtoken.WorkspaceLogin).
 	codeNotInDomain      = "not_in_domain"
 	codeEmailNotVerified = "email_not_verified"
 )
@@ -55,7 +55,7 @@ const (
 // signInFailureCode is the code for err, and "" for a failure none of the codes names.
 func signInFailureCode(err error) string {
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		return codeIssuerUnreachable
 	case oauthrefusal.Refusal(err) != "":
 		// The token endpoint's own error code, kept only when it is one of the four named here:
@@ -68,17 +68,17 @@ func signInFailureCode(err error) string {
 		case codeInvalidClient, codeUnauthorizedClient, codeRedirectURIMismatch, codeInvalidGrant:
 			return code
 		}
-	case errors.Is(err, oidc.ErrIssuer):
+	case errors.Is(err, idtoken.ErrIssuer):
 		return codeBadIssuer
-	case errors.Is(err, oidc.ErrAudience):
+	case errors.Is(err, idtoken.ErrAudience):
 		return codeBadAudience
-	case errors.Is(err, oidc.ErrSignature):
+	case errors.Is(err, idtoken.ErrSignature):
 		return codeBadSignature
-	case errors.Is(err, oidc.ErrNonce):
+	case errors.Is(err, idtoken.ErrNonce):
 		return codeBadNonce
-	case errors.Is(err, oidc.ErrNotInDomain):
+	case errors.Is(err, idtoken.ErrNotInDomain):
 		return codeNotInDomain
-	case errors.Is(err, oidc.ErrEmailNotVerified):
+	case errors.Is(err, idtoken.ErrEmailNotVerified):
 		return codeEmailNotVerified
 	}
 	return ""

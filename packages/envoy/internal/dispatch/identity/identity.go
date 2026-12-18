@@ -19,7 +19,7 @@ var ErrNoIdentity = errors.New("no identity")
 // ErrCredentialExpired means a request's credential has expired and nothing else is wrong with it:
 // an Identity-Aware Proxy assertion past its exp that IAP signed, whose signature IAP's key set
 // verifies, for this deployment's audience, naming a person Rule still admits (IAPIdentity,
-// oidc.IAPExpiredError). An expired assertion wrong in any other way is plain ErrNoIdentity. It is
+// idtoken.IAPExpiredError). An expired assertion wrong in any other way is plain ErrNoIdentity. It is
 // ErrNoIdentity to every caller, so WriteError answers it 401 NO_IDENTITY and it admits nobody. A
 // websocket's heartbeat re-checks the assertion its upgrade verified, and reads this as the end of
 // that assertion's life rather than of the person's: the socket closes with a code on which the

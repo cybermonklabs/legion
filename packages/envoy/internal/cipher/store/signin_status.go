@@ -27,7 +27,7 @@ import (
 // SignInStatus is the signin_status row. Every field is nil for a fact that has never happened.
 type SignInStatus struct {
 	// ClientCheckState is what the last client check found: "ready", "client_rejected" or
-	// "issuer_unreachable" (oidc.ClientCheck's words).
+	// "issuer_unreachable" (idtoken.ClientCheck's words).
 	ClientCheckState *string
 	// ClientCheckedAt is when that check was taken.
 	ClientCheckedAt *time.Time

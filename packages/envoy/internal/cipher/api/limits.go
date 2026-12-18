@@ -37,7 +37,7 @@ import (
 // request, the one bucket it reached: the Legion daemon retries such a login through the outage,
 // and the broker decided nothing about its request, so there is nothing to slow, and a key set
 // that cannot be read is read at most once per its FailureSpacing however many tokens arrive
-// (oidc.Keys), so the request given back costs the issuer no extra read. Every other token login
+// (idtoken.Keys), so the request given back costs the issuer no extra read. Every other token login
 // spends every bucket it reached: a refused credential (any 4xx), since the limit exists to slow
 // guessing, and any other 5xx before the token verified, since the address's bucket guards the
 // verifier's fetches of the issuer's keys. A daemon behind an address
@@ -471,7 +471,7 @@ func edgeAddressKey(addr netip.Addr) string {
 // verified. Otherwise it answers giveBack, which returns the request to the bucket at the time it
 // is called: tokenLogin calls it for a login whose token verified and that the broker then could
 // not complete (5xx), and for one whose token check reached no verdict because the issuer's
-// discovery document or key set could not be read (503 ISSUER_UNAVAILABLE), a set oidc.Keys reads
+// discovery document or key set could not be read (503 ISSUER_UNAVAILABLE), a set idtoken.Keys reads
 // at most once per its FailureSpacing however many tokens arrive, so the give-back costs the
 // issuer no extra read. Every other failure before the token verified, a refusal or any other
 // 5xx, keeps the request it spent.

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames: a listed account's token is taken only
@@ -18,12 +18,12 @@ import (
 // ErrAccountNotListed, as an account no entry lists is. The credential a login issues records the
 // URL of the issuer whose token made it, and authenticates.
 func TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
-	first := oidc.NamedIssuer{Name: "first", URL: "https://first.example"}
-	second := oidc.NamedIssuer{Name: "second", URL: "https://second.example"}
+	first := idtoken.NamedIssuer{Name: "first", URL: "https://first.example"}
+	second := idtoken.NamedIssuer{Name: "second", URL: "https://second.example"}
 	for _, c := range []struct {
 		name   string
 		names  []string
-		issuer oidc.NamedIssuer
+		issuer idtoken.NamedIssuer
 		listed bool
 	}{
 		{"the first issuer's token, its entry naming the first", []string{"first"}, first, true},
@@ -33,7 +33,7 @@ func TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			svc := newFixture(t)
 			ctx := context.Background()
-			svc.Enroll.Issuers = []oidc.NamedIssuer{first, second}
+			svc.Enroll.Issuers = []idtoken.NamedIssuer{first, second}
 			svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{
 				Subject: daemonTokenAccount, IssuedAt: time.Now(), Expiry: time.Now().Add(time.Hour), Issuer: c.issuer.Name,
 			}}
@@ -79,13 +79,13 @@ func TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 // an error and writes no launcher credential, rather than storing NULL for
 // launcher_credentials.issuer.
 func TestTokenLoginRefusesAnIssuerNameNotInIssuers(t *testing.T) {
-	first := oidc.NamedIssuer{Name: "first", URL: "https://first.example"}
+	first := idtoken.NamedIssuer{Name: "first", URL: "https://first.example"}
 	ctx := context.Background()
 	for _, c := range []struct {
 		name    string
-		issuers []oidc.NamedIssuer
+		issuers []idtoken.NamedIssuer
 	}{
-		{"Issuers omits the token's issuer", []oidc.NamedIssuer{first}},
+		{"Issuers omits the token's issuer", []idtoken.NamedIssuer{first}},
 		{"Issuers is nil", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

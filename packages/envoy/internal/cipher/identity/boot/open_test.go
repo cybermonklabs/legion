@@ -14,21 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
+// countingKeys reads each issuer's keys through idtoken.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
 }
 
-func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
+func (k *countingKeys) keys(ctx context.Context, issuer string) (*idtoken.Keys, error) {
 	k.mu.Lock()
 	k.reads[issuer]++
 	k.mu.Unlock()
-	return oidc.NewKeys(ctx, issuer)
+	return idtoken.NewKeys(ctx, issuer)
 }
 
 // issuers is one stand-in issuer for each provider's tokens.
@@ -202,15 +202,15 @@ func localClusterURL(t *testing.T) string {
 // source of its own for each, reading nothing.
 type discovery struct {
 	asked []string
-	keys  map[string]*oidc.Keys
+	keys  map[string]*idtoken.Keys
 }
 
-func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
+func (d *discovery) keysFor(_ context.Context, issuer string) (*idtoken.Keys, error) {
 	d.asked = append(d.asked, issuer)
 	if d.keys == nil {
-		d.keys = map[string]*oidc.Keys{}
+		d.keys = map[string]*idtoken.Keys{}
 	}
-	d.keys[issuer] = &oidc.Keys{}
+	d.keys[issuer] = &idtoken.Keys{}
 	return d.keys[issuer], nil
 }
 

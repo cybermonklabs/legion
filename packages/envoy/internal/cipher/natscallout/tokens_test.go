@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -97,7 +97,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	first, second := oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey := first.PublishKey(t, "first-key"), second.PublishKey(t, "second-key")
 	provider, err := kubernetes.New(kubernetes.Config{
-		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
+		Issuers:   []idtoken.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{"broker-pods"},
 	})
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	keys, err := idtoken.NewKeys(ctx, issuer.URL())
 	require.NoError(t, err)
 	provider, err := google.New(google.Config{Issuer: issuer.URL(), Keys: keys, Audience: "envoy-nats-google"})
 	require.NoError(t, err)

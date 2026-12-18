@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // identityFields is the providers' own fields of GET /v1/settings, built from the environment a
@@ -70,7 +70,7 @@ func identityFields(t *testing.T) map[string]string {
 	}
 	// No token is verified here, so the issuer's keys are never read: the registry asks for them
 	// once per issuer, and this answers an empty set rather than reaching Google.
-	built, err := boot.Open(t.Context(), settings, func(context.Context, string) (*oidc.Keys, error) { return &oidc.Keys{}, nil })
+	built, err := boot.Open(t.Context(), settings, func(context.Context, string) (*idtoken.Keys, error) { return &idtoken.Keys{}, nil })
 	if err != nil {
 		t.Fatalf("boot.Open: %v", err)
 	}

@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -159,7 +159,7 @@ func TestAListedCallersOrdinaryTrafficIsNotRefused(t *testing.T) {
 // floodTokens is how many forged tokens a flood below sends, one from each source address. It is
 // well past the burst any one address's bucket holds at the tight size the per-address test uses,
 // and past floodKeys, so neither the bucket nor a single key id can be what bounds the reads
-// counted; sixty loopback requests take a small fraction of oidc.DefaultKeysMinRefresh.
+// counted; sixty loopback requests take a small fraction of idtoken.DefaultKeysMinRefresh.
 const floodTokens = 60
 
 // floodKeys is how many distinct key ids a flood's tokens name, none of them ever published. More
@@ -172,7 +172,7 @@ const floodKeys = 4
 // expensive, and these keys are never published: the verifier never checks a signature with their
 // private halves, since a forgery misses on its key id first. The keys stay RS256, the algorithm
 // of every key the issuers publish, so a forgery reaches the key cache's key-id comparison
-// (internal/oidc/keys.go selectKey) rather than missing on its algorithm.
+// (internal/oidc/idtoken/keys.go selectKey) rather than missing on its algorithm.
 var floodSigningKeys = newFloodSigningKeys()
 
 func newFloodSigningKeys() []*oidctest.Key {
@@ -258,7 +258,7 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 	// failure below if it ever does not — and cost nothing. 1 + 0 = 1. Without the window it would
 	// be floodTokens, which is what the sibling test below measures.
 	if got := ts.podIssuer.JWKSFetches() - fetchesBefore; got != 1 {
-		t.Fatalf("the issuer's key set was read %d times for %d forged tokens from %d addresses in %s, want exactly 1: oidc.DefaultKeysMinRefresh is %s, so the first miss costs one read and the rest fall inside its window", got, floodTokens, floodTokens, elapsed, oidc.DefaultKeysMinRefresh)
+		t.Fatalf("the issuer's key set was read %d times for %d forged tokens from %d addresses in %s, want exactly 1: idtoken.DefaultKeysMinRefresh is %s, so the first miss costs one read and the rest fall inside its window", got, floodTokens, floodTokens, elapsed, idtoken.DefaultKeysMinRefresh)
 	}
 }
 
@@ -272,9 +272,9 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	t.Parallel()
 	issuer := oidctest.New(t)
 	published := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+		t.Fatalf("idtoken.NewKeys: %v", err)
 	}
 	keys.MinRefresh = 0
 

@@ -3,7 +3,7 @@ package identity
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // The person a Cognito username carries is its email with the ASCII letters lowered and nothing
@@ -15,7 +15,7 @@ func TestPersonLowersTheUsernamesASCIILettersAlone(t *testing.T) {
 		{"a Kelvin sign is not the k of the listed address", "ExampleIdP_\u212aate@d.example", "\u212aate@d.example"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			email, err := dispatchMembers.Person(oidc.Claims{
+			email, err := dispatchMembers.Person(idtoken.Claims{
 				Username:  tc.username,
 				Groups:    []string{"dispatch-members"},
 				Providers: []string{"ExampleIdP"},

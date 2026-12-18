@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -21,9 +21,9 @@ import (
 // lists accounts and reads in place of the fixture's entries.
 func namedClusters(others map[string]*oidctest.Issuer, order []string, accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry) func(*identities) {
 	return func(id *identities) {
-		id.clusters = []oidc.NamedIssuer{{Name: "cluster", URL: id.cluster.URL}}
+		id.clusters = []idtoken.NamedIssuer{{Name: "cluster", URL: id.cluster.URL}}
 		for _, name := range order {
-			id.clusters = append(id.clusters, oidc.NamedIssuer{Name: name, URL: others[name].URL()})
+			id.clusters = append(id.clusters, idtoken.NamedIssuer{Name: name, URL: others[name].URL()})
 		}
 		id.accounts, id.reads = accounts, reads
 	}

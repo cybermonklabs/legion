@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -231,7 +231,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("router", func(t *testing.T) {
 			issuer := oidctest.New(t)
 			key := issuer.PublishKey(t, "service-token-key")
-			verifier, err := oidc.New(context.Background(), issuer.URL(), "dispatch")
+			verifier, err := idtoken.New(context.Background(), issuer.URL(), "dispatch")
 			if err != nil {
 				t.Fatalf("build the service-account token verifier: %v", err)
 			}

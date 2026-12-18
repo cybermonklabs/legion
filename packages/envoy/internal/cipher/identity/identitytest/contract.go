@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,7 +35,7 @@ type TradeFixture struct {
 // Claims the contract does not read: the contract refuses a fixture that says one and a provider
 // that is the other.
 type Fixture struct {
-	New func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
+	New func(t *testing.T, issuer string, keys *idtoken.Keys, audience string) identity.Provider
 	// Kind is the kind the provider answers.
 	Kind     identity.Kind
 	Audience string
@@ -69,7 +69,7 @@ func Contract(t *testing.T, f Fixture) {
 	key := issuer.PublishKey(t, "contract-key")
 	// The key-set reads end at the test's give-up (testwait.BoundArm) in place of FetchTimeout:
 	// the contract holds what a provider decides, not how long the issuer may take to answer.
-	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	keys, err := idtoken.NewKeys(testwait.Context(t), issuer.URL(), idtoken.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("identitytest: read the issuer's keys: %v", err)
 	}
@@ -113,8 +113,8 @@ func Contract(t *testing.T, f Fixture) {
 	})
 	t.Run("a token for another audience is refused", func(t *testing.T) {
 		claims := issuer.Claims(f.Subject, "https://elsewhere.example")
-		if _, err := verify(token(claims)); !errors.Is(err, oidc.ErrAudience) {
-			t.Errorf("VerifyCaller(another audience's token) = %v, want oidc.ErrAudience", err)
+		if _, err := verify(token(claims)); !errors.Is(err, idtoken.ErrAudience) {
+			t.Errorf("VerifyCaller(another audience's token) = %v, want idtoken.ErrAudience", err)
 		}
 	})
 	t.Run("a token of another issuer is refused", func(t *testing.T) {
@@ -122,15 +122,15 @@ func Contract(t *testing.T, f Fixture) {
 		otherKey := other.PublishKey(t, "contract-key")
 		merged := other.Claims(f.Subject, f.Audience)
 		maps.Copy(merged, f.Claims)
-		if _, err := verify(other.Mint(t, otherKey, merged)); !errors.Is(err, oidc.ErrIssuer) {
-			t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
+		if _, err := verify(other.Mint(t, otherKey, merged)); !errors.Is(err, idtoken.ErrIssuer) {
+			t.Errorf("VerifyCaller(another issuer's token) = %v, want idtoken.ErrIssuer", err)
 		}
 	})
 	t.Run("a token past its expiry is refused", func(t *testing.T) {
 		claims := issuer.Claims(f.Subject, f.Audience)
 		claims["iat"], claims["exp"] = time.Now().Add(-2*time.Hour).Unix(), time.Now().Add(-time.Hour).Unix()
-		if _, err := verify(token(claims)); !errors.Is(err, oidc.ErrExpired) {
-			t.Errorf("VerifyCaller(an expired token) = %v, want oidc.ErrExpired", err)
+		if _, err := verify(token(claims)); !errors.Is(err, idtoken.ErrExpired) {
+			t.Errorf("VerifyCaller(an expired token) = %v, want idtoken.ErrExpired", err)
 		}
 	})
 	contractTypesAndTrades(t, p, f, issuer.URL())

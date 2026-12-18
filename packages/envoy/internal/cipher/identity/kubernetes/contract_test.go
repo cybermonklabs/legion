@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 const contractAccount = "system:serviceaccount:example-ns:example-worker"
@@ -16,7 +16,7 @@ const contractAccount = "system:serviceaccount:example-ns:example-worker"
 // reads itself rather than through the key set the contract read.
 func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, _ *oidc.Keys, audience string) identity.Provider {
+		New: func(t *testing.T, issuer string, _ *idtoken.Keys, audience string) identity.Provider {
 			c, err := kubernetes.LoadConfig(getenv(map[string]string{
 				"BROKER_K8S_OIDC_ISSUER":       issuer,
 				"BROKER_K8S_OIDC_AUDIENCE":     "https://broker.example/pods",

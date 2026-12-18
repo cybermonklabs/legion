@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // pendingSignIn is a sign-in in progress, held in the browser's signInCookie between the redirect
@@ -51,7 +52,7 @@ func (p *Page) beginSignIn(w http.ResponseWriter, r *http.Request, recordID, hin
 	pending := pendingSignIn{State: randomValue(), Nonce: randomValue(), Verifier: oauth2.GenerateVerifier(), Next: approvePrefix + recordID}
 	// The one failure here is the provider's discovery document, which the sign-in's code flow
 	// reads when it is first needed; nothing is written to the browser until it has succeeded.
-	authURL, err := p.signIn.OnlineAuthURL(r.Context(), p.redirectURL, oidc.OnlineSignIn{
+	authURL, err := p.signIn.OnlineAuthURL(r.Context(), p.redirectURL, idtoken.OnlineSignIn{
 		State: pending.State, Nonce: pending.Nonce, Verifier: pending.Verifier, LoginHint: hint, SelectAccount: selectAccount,
 	})
 	if err != nil {
@@ -91,11 +92,11 @@ func readPending(r *http.Request) (pendingSignIn, bool) {
 // page, a code longer than oidc.MaxCallbackCode, which it sends the provider no request for, a
 // code the provider will not exchange with the sign-in's PKCE verifier, an ID token that does not
 // verify (issuer, audience, signature, expiry, nonce), a person outside the Workspace domain or
-// with an unverified email (oidc.WorkspaceLogin), and a Google account that no longer holds the
+// with an unverified email (idtoken.WorkspaceLogin), and a Google account that no longer holds the
 // person's address, which Dispatch named replaced when another account took it
 // (store.ErrSubjectReplaced). Otherwise it mints a fresh random session secret into
 // the session cookie, stores only its SHA-256 with the session's expiry and the account that
-// signed in (the ID token's issuer, as oidc.CanonicalIssuer spells it, and its `sub`), ends the
+// signed in (the ID token's issuer, as idtoken.CanonicalIssuer spells it, and its `sub`), ends the
 // session the browser held before (no fixation, no lingering session), and answers 303 to the
 // sign-in's page. The account is what a revoke of a replaced account ends the session by, and the
 // replaced account's refusal is read under the person's lock in the transaction that writes the
@@ -144,7 +145,7 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 			"This sign-in's code is not one the sign-in provider issues, so it was refused. Open the request again to sign in."))
 		return
 	}
-	claims, err := p.signIn.OnlineExchange(r.Context(), p.redirectURL, code, oidc.OnlineSignIn{
+	claims, err := p.signIn.OnlineExchange(r.Context(), p.redirectURL, code, idtoken.OnlineSignIn{
 		State: pending.State, Nonce: pending.Nonce, Verifier: pending.Verifier,
 	})
 	if err != nil {
@@ -152,7 +153,7 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 		// is an exchange that failed, and the status says so (issuer_unreachable); the person
 		// reads that the broker could not reach the provider rather than that they were refused.
 		p.recordFailedSignIn(r.Context(), err)
-		if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 			p.writeSignInUnavailable(w, err)
 			return
 		}
@@ -161,7 +162,7 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 			"The sign-in provider's answer did not verify, so you are not signed in. Open the request again to sign in."))
 		return
 	}
-	login, err := oidc.WorkspaceLogin(claims, p.cfg.SignIn.Domain)
+	login, err := idtoken.WorkspaceLogin(claims, p.cfg.SignIn.Domain)
 	if err != nil {
 		slog.Warn("approval sign-in refused", "login", login, "error", err)
 		p.recordFailedSignIn(r.Context(), err)
@@ -172,7 +173,7 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 	lifetime := p.cfg.SignIn.SessionLifetime
 	in := store.BrowserSignIn{
 		Hash: sha256.Sum256(secret), Login: login,
-		Account: store.IssuerSubject{Issuer: oidc.CanonicalIssuer(claims.Issuer), Subject: claims.Subject},
+		Account: store.IssuerSubject{Issuer: idtoken.CanonicalIssuer(claims.Issuer), Subject: claims.Subject},
 		Expires: time.Now().Add(lifetime),
 	}
 	if old, ok := sessionSecret(r); ok {
@@ -195,12 +196,12 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 	redirect(w, http.StatusSeeOther, pending.Next)
 }
 
-// workspaceRefusal is what the page tells a person oidc.WorkspaceLogin refused.
+// workspaceRefusal is what the page tells a person idtoken.WorkspaceLogin refused.
 func workspaceRefusal(err error, domain string) string {
 	switch {
-	case errors.Is(err, oidc.ErrNotInDomain):
+	case errors.Is(err, idtoken.ErrNotInDomain):
 		return "Only an account of the " + domain + " Workspace may sign in to the secrets broker."
-	case errors.Is(err, oidc.ErrEmailNotVerified):
+	case errors.Is(err, idtoken.ErrEmailNotVerified):
 		return "Your account's email address is not verified, so you may not sign in to the secrets broker."
 	}
 	return "The sign-in provider named no account the secrets broker can sign in."

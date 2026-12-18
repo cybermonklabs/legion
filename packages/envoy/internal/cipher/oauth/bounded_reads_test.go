@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // boundedTokenEndpoint serves provider's token endpoint as the broker's API port serves POST
@@ -189,10 +189,10 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
-	var keys *oidc.Keys
+	var keys *idtoken.Keys
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		set = newHangingKeySet(t, id.githubIssuer.URL)
-		keys = oidc.NewKeysAt(set.url)
+		keys = idtoken.NewKeysAt(set.url)
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
 		id.githubIssuer.Keys = keys
 	})

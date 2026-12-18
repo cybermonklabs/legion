@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -422,7 +422,7 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 // the user sent is refused service_not_listed, whatever other entry its account has. The entry is
 // picked by the account and the user before the token's issuer is judged, so the two entries of
 // one account may name different issuers: the entry picked takes a Kubernetes token only from an
-// issuer it names (oidc.NamesIssuer), an edge listener's and the operator's as every other's,
+// issuer it names (idtoken.NamesIssuer), an edge listener's and the operator's as every other's,
 // since the same account name in another cluster is another ServiceAccount, and a token of
 // another issuer is refused as one whose account has no entry for the user sent. A
 // proof-frontier entry admits only a verified Kubernetes ServiceAccount, an account of the pod
@@ -435,7 +435,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		// The cause names which: a wrong audience, an expired token, an issuer this broker takes no
 		// NATS token from, or a key set it could not fetch. The verifiers' errors carry no token
-		// (internal/oidc), so the cause is safe to log; it is never answered.
+		// (internal/oidc/idtoken), so the cause is safe to log; it is never answered.
 		return Decision{}, refuse(labelServiceToken, "service token not verified").because(err)
 	}
 	if caller.Expiry.Sub(caller.IssuedAt) > longestServiceToken {
@@ -451,7 +451,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
+	if entry == nil || !idtoken.NamesIssuer(entry.Issuers, caller.Issuer) || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

@@ -34,9 +34,9 @@ type BrowserSessionRef struct {
 type BrowserSignIn struct {
 	// Hash is the SHA-256 of the new session's cookie secret.
 	Hash [sha256.Size]byte
-	// Login is the person's canonical login, as oidc.WorkspaceLogin folds it.
+	// Login is the person's canonical login, as idtoken.WorkspaceLogin folds it.
 	Login string
-	// Account is the account the sign-in's ID token names: its `iss`, as oidc.CanonicalIssuer
+	// Account is the account the sign-in's ID token names: its `iss`, as idtoken.CanonicalIssuer
 	// spells it, and its `sub`. Every sign-in names one.
 	Account IssuerSubject
 	// Expires is the session's absolute expiry, never extended.

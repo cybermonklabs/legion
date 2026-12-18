@@ -35,7 +35,7 @@ import {
   upstreamUrl,
 } from "./http-relay";
 
-/** The issuer every assertion IAP signs names (oidc.IAPIssuer). */
+/** The issuer every assertion IAP signs names (idtoken.IAPIssuer). */
 const iapIssuer = "https://cloud.google.com/iap";
 const keyId = "iap-e2e-key";
 

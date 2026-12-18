@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,7 +30,7 @@ func TestAPIAuth(t *testing.T) {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "listener-test-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience, idtoken.WithWaitArm(testwait.BoundArm(t)))
 
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 
@@ -192,7 +192,7 @@ func TestAPIAuth(t *testing.T) {
 				request.Header.Set("Authorization", tc.authorize)
 			}
 
-			var configured *oidc.LazyVerifier
+			var configured *idtoken.LazyVerifier
 			if tc.oidc {
 				configured = verifier
 			}
@@ -348,7 +348,7 @@ func assertRejectionLines(t *testing.T, logged, message, wantReason, wantAccount
 func TestValidateListenerAPIAuth(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience)
 	google := newGoogleStandIn(t, listenerGoogleAccount)
 
 	cases := []struct {

@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // PrincipalIdentity is an Identity that also names the verified browser principal of a request
@@ -26,10 +26,10 @@ type PrincipalIdentity interface {
 }
 
 // VerifiedPrincipal is the principal the claims of a verified token or assertion name: its
-// issuer, in the spelling a subject is recorded and compared under (oidc.CanonicalIssuer), and its
+// issuer, in the spelling a subject is recorded and compared under (idtoken.CanonicalIssuer), and its
 // subject. ok is false where either is empty, which names no account.
-func VerifiedPrincipal(claims oidc.Claims) (auth.Principal, bool) {
-	principal := auth.Principal{Issuer: oidc.CanonicalIssuer(claims.Issuer), Subject: claims.Subject}
+func VerifiedPrincipal(claims idtoken.Claims) (auth.Principal, bool) {
+	principal := auth.Principal{Issuer: idtoken.CanonicalIssuer(claims.Issuer), Subject: claims.Subject}
 	return principal, principal.Valid()
 }
 

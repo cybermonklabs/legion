@@ -415,7 +415,7 @@ func TestPersonSaysWhichRefusalItIs(t *testing.T) {
 
 // TestAnEmptySignInDomainAdmitsNobody: a provider built with no domain refuses every person,
 // whatever their token says, rather than taking every account outside any Workspace. It is the
-// rule oidc.WorkspaceLogin states, and the one a broker told about no domain has to follow.
+// rule idtoken.WorkspaceLogin states, and the one a broker told about no domain has to follow.
 func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
 	set, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: poolAccount, Service: poolService}}})
 	if err != nil {

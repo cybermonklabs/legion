@@ -387,7 +387,7 @@ func TestRevokingASignInThatIsNotThePersonsIsAnUnknownId(t *testing.T) {
 // blank machine account are refused by Postgres and never reach a person's own list. A machine
 // account the caller spells in capitals is lowercased by the writer, Google writing a service
 // account's address in lower case. A login is not: every caller passes the one folded form
-// (fold.ASCII, through oidc.WorkspaceLogin or record.CanonicalLogin), and Postgres's lower() would
+// (fold.ASCII, through idtoken.WorkspaceLogin or record.CanonicalLogin), and Postgres's lower() would
 // fold more than that form does (TestAKelvinLoginIsRefusedNotFoldedOntoAnother).
 func TestPersonSignInsRefusesAValueOutsideItsVocabulary(t *testing.T) {
 	st := storetest.Open(t)

@@ -27,7 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -234,10 +234,10 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 
 	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
 	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
-	verifier := oidc.NewLazyVerifier(issuer, testMintAudience)
+	verifier := idtoken.NewLazyVerifier(issuer, testMintAudience)
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
-		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (oidc.Claims, error) {
+		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (idtoken.Claims, error) {
 			return verifier.Verify(ctx, run.tokens[subject])
 		})
 		if err != nil {
@@ -249,16 +249,16 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}
 
 	other := mintSubjects(t, issuer, testDispatchSubject)
-	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify of a token of another run's key", func() (oidc.Claims, error) {
+	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify of a token of another run's key", func() (idtoken.Claims, error) {
 		return verifier.Verify(ctx, other.tokens[testDispatchSubject])
-	}); !errors.Is(err, oidc.ErrSignature) {
+	}); !errors.Is(err, idtoken.ErrSignature) {
 		t.Errorf("a token of a key the issuer does not serve was answered %v, not a signature failure", err)
 	}
-	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience")
+	elsewhere := idtoken.NewLazyVerifier(issuer, "another-audience")
 	issuerRead(t, "a verifier of another audience to discover the copy's issuer", func() error { return elsewhere.Discover(ctx) })
-	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (oidc.Claims, error) {
+	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (idtoken.Claims, error) {
 		return elsewhere.Verify(ctx, run.tokens[testDispatchSubject])
-	}); !errors.Is(err, oidc.ErrAudience) {
+	}); !errors.Is(err, idtoken.ErrAudience) {
 		t.Errorf("a minted token at a verifier of another audience was answered %v, not an audience failure", err)
 	}
 
@@ -302,7 +302,7 @@ type issuerAnswer[T any] struct {
 // %w). Such a read is no verdict, since a loaded machine can end it, and the row asks again. Every
 // other answer is the issuer answering and is returned at once: the refusals this row reads, and a
 // fault the issuer answered, such as a discovery document or a key set served at the wrong path,
-// that does not parse, or that names another issuer. oidc.ErrIssuerUnavailable is not the class to
+// that does not parse, or that names another issuer. idtoken.ErrIssuerUnavailable is not the class to
 // ask again on, because discovery wraps every one of those answered faults in it as well. The wait's
 // one bound is the test binary's deadline.
 func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T, error) {

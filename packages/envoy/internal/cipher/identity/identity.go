@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind names one identity provider: "kubernetes", "google", "github".
@@ -50,7 +50,7 @@ type CallerVerifier interface {
 	// TakesIssuer reports whether iss, a token's iss read without trusting it, is the URL of an
 	// issuer whose tokens this verifier checks, which the NATS auth service picks a verifier by.
 	TakesIssuer(iss string) bool
-	// VerifyCaller verifies raw for this verifier's audience. An error matching oidc.ErrIssuer
+	// VerifyCaller verifies raw for this verifier's audience. An error matching idtoken.ErrIssuer
 	// is another issuer's token; *NoAccountError is a sound token that names no account.
 	VerifyCaller(ctx context.Context, raw string) (Caller, error)
 }
@@ -63,9 +63,9 @@ type NoAccountError struct{ Reason, Brief string }
 
 func (e *NoAccountError) Error() string { return e.Reason }
 
-// KeySource answers the public key a token's header names: *oidc.Keys is one, reading the
+// KeySource answers the public key a token's header names: *idtoken.Keys is one, reading the
 // issuer's published set.
-type KeySource = oidc.KeySource
+type KeySource = idtoken.KeySource
 
 // Launcher says what launcher credential a trade of a token type mints beside its access token.
 type Launcher int

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -20,7 +20,7 @@ func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oi
 	firstKey, secondKey = first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
 	var err error
 	p, err = kubernetes.New(kubernetes.Config{
-		Issuers: []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
+		Issuers: []idtoken.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -59,14 +59,14 @@ func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 		}
 
 		before := issuerReadsCount(second)
-		if _, err := verifier.VerifyAccount(ctx, second.Mint(t, secondKey, first.Claims(workerAccount, routingAudience))); !errors.Is(err, oidc.ErrSignature) {
+		if _, err := verifier.VerifyAccount(ctx, second.Mint(t, secondKey, first.Claims(workerAccount, routingAudience))); !errors.Is(err, idtoken.ErrSignature) {
 			t.Fatalf("VerifyAccount(first's iss signed by second) = %v, want ErrSignature", err)
 		}
 		if got := issuerReadsCount(second); got != before {
 			t.Fatalf("a token naming the first issuer read the second: reads went from %v to %v", before, got)
 		}
 
-		if _, err := verifier.VerifyAccount(ctx, first.Mint(t, firstKey, first.Claims(workerAccount, "another-audience"))); !errors.Is(err, oidc.ErrAudience) {
+		if _, err := verifier.VerifyAccount(ctx, first.Mint(t, firstKey, first.Claims(workerAccount, "another-audience"))); !errors.Is(err, idtoken.ErrAudience) {
 			t.Fatalf("VerifyAccount(another audience) = %v, want ErrAudience", err)
 		}
 	})
@@ -96,7 +96,7 @@ func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 		third := oidctest.New(t)
 		thirdKey := third.PublishKey(t, "signing-key")
 		verifier := p.PodVerifier([]string{routingAudience})
-		if _, err := verifier.VerifyAccount(ctx, third.Mint(t, thirdKey, third.Claims(workerAccount, routingAudience))); !errors.Is(err, oidc.ErrIssuer) {
+		if _, err := verifier.VerifyAccount(ctx, third.Mint(t, thirdKey, third.Claims(workerAccount, routingAudience))); !errors.Is(err, idtoken.ErrIssuer) {
 			t.Fatalf("VerifyAccount(unnamed issuer) = %v, want ErrIssuer", err)
 		}
 		for name, issuer := range map[string]*oidctest.Issuer{"first": first, "second": second, "third": third} {
@@ -114,7 +114,7 @@ func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 			"a payload not base64url": "e30.!!!.c2ln",
 			"a payload not JSON":      "e30.bm90IGpzb24.c2ln",
 		} {
-			if _, err := verifier.VerifyAccount(ctx, raw); !errors.Is(err, oidc.ErrMalformed) {
+			if _, err := verifier.VerifyAccount(ctx, raw); !errors.Is(err, idtoken.ErrMalformed) {
 				t.Errorf("%s (%q) = %v, want ErrMalformed", name, raw, err)
 			}
 		}
@@ -127,7 +127,7 @@ func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 		p, first, second, firstKey, secondKey := twoClusterProvider(t)
 		first.FailDiscovery(http.StatusServiceUnavailable)
 		verifier := p.PodVerifier([]string{routingAudience})
-		if _, err := verifier.VerifyAccount(ctx, first.Mint(t, firstKey, first.Claims(workerAccount, routingAudience))); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if _, err := verifier.VerifyAccount(ctx, first.Mint(t, firstKey, first.Claims(workerAccount, routingAudience))); !errors.Is(err, idtoken.ErrIssuerUnavailable) {
 			t.Fatalf("VerifyAccount(unreadable issuer) = %v, want ErrIssuerUnavailable", err)
 		}
 		if claims, err := verifier.VerifyAccount(ctx, second.Mint(t, secondKey, second.Claims(workerAccount, routingAudience))); err != nil || claims.Issuer != "second" {

@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//:pgx",

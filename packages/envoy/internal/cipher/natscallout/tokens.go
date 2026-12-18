@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 type PlatformTokens struct {
@@ -16,10 +16,10 @@ type PlatformTokens struct {
 // Verify answers the caller raw names once the verifier that takes its issuer has verified it:
 // the account, the name of the issuer that signed it, and when the token was issued and expires.
 // The issuer is read before that, with every space removed, as the verifiers read raw
-// (oidc.UnverifiedIssuer), and only picks the verifier. A sound token naming no account its kind
+// (idtoken.UnverifiedIssuer), and only picks the verifier. A sound token naming no account its kind
 // reads one from (*identity.NoAccountError) is refused in the verifier's brief words.
 func (p PlatformTokens) Verify(ctx context.Context, raw string) (identity.Caller, error) {
-	issuer, err := oidc.UnverifiedIssuer(raw)
+	issuer, err := idtoken.UnverifiedIssuer(raw)
 	if err != nil {
 		return identity.Caller{}, fmt.Errorf("natscallout: the service token's claims do not decode: %w", err)
 	}
