@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -584,6 +585,67 @@ func TestAnOwnerIsToldTheRolesItsRepositorysFilesDefine(t *testing.T) {
 	if got, err := newTestRoleFiles(github, nil, &logs).definedRoles(ctx, widgets, "release/v7.1"); err == nil || !strings.Contains(err.Error(), "acme/widgets") {
 		t.Errorf("definedRoles of a reader that holds no listing while GitHub refuses = %+v, %v; want a failure naming the repository", got, err)
 	}
+}
+
+// The listing of `.legion/roles` that bounds the role-file reads keeps every file a direct read
+// would find (repositoryRoles.listRoleFilesAt): an entry GitHub lists as a symlink is read as a
+// file, as GitHub's read of the path follows it; a `.legion/roles` that is a file, which GitHub
+// answers as one object rather than a list, lists no role and fails nothing; and where GitHub
+// lists 1,000 entries, the most it lists of a directory, a name the listing lacks is read directly.
+// The owner's list of the repository's roles (definedRoles) reads no file the listing sizes over
+// prompts.MostRoleFileBytes, and logs it.
+func TestTheRoleFileListingKeepsEveryFileADirectReadFinds(t *testing.T) {
+	t.Parallel()
+	const dir = "/repos/acme/widgets/contents/.legion/roles"
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	fuzzer := "---\ntype: testing\n---\n# Fuzzer\n"
+	wantFuzzer := []stepplan.PlanRole{{Name: "fuzzer", Type: stepplan.TypeTesting, Prompt: "# Fuzzer\n"}}
+	t.Run("a symlink is read as a file", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{dir: `[{"name":"fuzzer.md","type":"symlink","size":24}]`, dir + "/fuzzer.md": fuzzer})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
+		if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, wantFuzzer) {
+			t.Fatalf("definitions of fuzzer, a listed symlink = %+v, %+v, %v; want %+v", defined, refused, err, wantFuzzer)
+		}
+	})
+	t.Run("a .legion/roles that is a file lists no role", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{dir: `{"name":"roles","type":"file","size":7}`})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
+		if err != nil || len(refused) != 0 || len(defined) != 0 {
+			t.Fatalf("definitions of fuzzer where .legion/roles is a file = %+v, %+v, %v; want no role and no failure", defined, refused, err)
+		}
+	})
+	t.Run("a name a full listing lacks is read directly", func(t *testing.T) {
+		entries := make([]string, 1000)
+		for i := range entries {
+			entries[i] = fmt.Sprintf(`{"name":"other%04d.md","type":"file","size":30}`, i)
+		}
+		github := newRoleFileGitHub(t, map[string]string{dir: "[" + strings.Join(entries, ",") + "]", dir + "/fuzzer.md": fuzzer})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent"})
+		if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, wantFuzzer) {
+			t.Fatalf("definitions of fuzzer and absent over a listing of 1,000 others = %+v, %+v, %v; want %+v", defined, refused, err, wantFuzzer)
+		}
+	})
+	t.Run("the owner's list reads no file listed over the bound", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{
+			dir:                `[{"name":"fuzzer.md","type":"file","size":32},{"name":"huge.md","type":"file","size":70000}]`,
+			dir + "/fuzzer.md": fuzzer,
+			dir + "/huge.md":   "---\ntype: testing\n---\n" + strings.Repeat("p", 70000),
+		})
+		var logs bytes.Buffer
+		got, err := newTestRoleFiles(github, nil, &logs).definedRoles(ctx, widgets, "release/v7.1")
+		if err != nil || !reflect.DeepEqual(got, wantFuzzer) {
+			t.Fatalf("definedRoles = %+v, %v; want %+v", got, err, wantFuzzer)
+		}
+		for _, read := range github.contentsReads() {
+			if read.path == dir+"/huge.md" {
+				t.Fatalf("definedRoles read %s, which the listing sizes at 70000 bytes", read.path)
+			}
+		}
+		if !strings.Contains(logs.String(), ".legion/roles/huge.md") {
+			t.Errorf("the log = %q, want the file over the bound named", logs.String())
+		}
+	})
 }
 
 // hold has GitHub hold trees and blobs (roleFileGitHub's trees and blobs).

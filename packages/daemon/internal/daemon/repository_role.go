@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -107,21 +108,28 @@ type repositoryRoles struct {
 	// heads is the commit each branch a launch read stands at, by roleBranchKey, held from the
 	// branch's first read, so the pushes of a branch no launch reads hold nothing.
 	heads map[string]roleBranchHead
-	// listings is the last listing of each branch's role files GitHub answered (definedRoleNames),
+	// listings is the last listing of each branch's role files GitHub answered (definedRoleListing),
 	// by roleBranchKey.
 	listings map[string]roleListing
 }
 
 // roleListing is one listing of a branch's role files: the names of the roles they define at
-// commit, each file's size in bytes as GitHub lists it (sizes), and whether GitHub's 404 for the
-// directory said neither that the commit holds no such directory nor that GitHub knows no such
-// commit (unsure), a listing none keeps (definedRoleNames).
+// commit, each file's size in bytes as GitHub lists it (sizes; unsized for a symlink, whose listed
+// size is its target's name), whether the listing holds as many entries as GitHub lists of a
+// directory and so may leave files out (full), and whether GitHub's 404 for the directory said
+// neither that the commit holds no such directory nor that GitHub knows no such commit (unsure), a
+// listing none keeps (definedRoleListing).
 type roleListing struct {
 	commit string
 	names  []claim.Role
 	sizes  map[claim.Role]int
+	full   bool
 	unsure bool
 }
+
+// unsized is a listed file's size where the listing does not give it: a symlink's. Its file is
+// read, and its prompt held to prompts.MostRoleFileBytes once read.
+const unsized = -1
 
 // roleFileHeadTrust is how long a launch takes the commit the daemon learned a branch stands at
 // without reading the branch's head again. A push the daemon never hears would otherwise leave
@@ -319,7 +327,8 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 // a push during the read cannot give one plan the files of two commits. The directory
 // `.legion/roles` is listed once at that commit (listRoleFilesAt), and only a name the listing
 // holds is read, so the files the repository holds bound the reads, however many names a plan
-// gives: a name the listing lacks defines nothing and costs no read. No file is answered from a
+// gives: a name the listing lacks defines nothing and costs no read, unless the listing is full
+// (GitHub lists at most mostListedEntries of a directory), when it is read directly. No file is answered from a
 // copy kept from an earlier read: the plan records the role it defines, so a copy GitHub did not
 // answer for this read would record a file the repository may have changed since. Each is read
 // as the role it defines (prompts.ParseRepositoryRoleDefinition); a file the listing gives more
@@ -363,7 +372,7 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		role := claim.Role(name)
 		size, listed := listing.sizes[role]
 		switch {
-		case !listed:
+		case !listed && !listing.full:
 			continue
 		case size > prompts.MostRoleFileBytes:
 			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: it is %d bytes, more than the %d a role file may hold.",
@@ -423,18 +432,24 @@ func (w *workflowRuntime) repositoryRoleDefinitions() func(ctx context.Context, 
 }
 
 // definedRoles is each role repo's role files define at the commit branch stands at, in name order,
-// as an owner's launch tells it (DeploymentRolesFragment): the names its files bear
-// (definedRoleNames), each file read as a launch reads a role file (readFile) and read as the role
-// it defines (prompts.ParseRepositoryRoleDefinition). A file that defines no role, or that GitHub
-// answers missing, is left out and logged, since register_plan refuses a plan that names it with
+// as an owner's launch tells it (DeploymentRolesFragment): the files the listing names
+// (definedRoleListing), each read as a launch reads a role file (readFile) and read as the role it
+// defines (prompts.ParseRepositoryRoleDefinition). A file the listing sizes over
+// prompts.MostRoleFileBytes is not read, and is logged; so is a file that defines no role, or that
+// GitHub answers missing, which is left out, since register_plan refuses a plan that names it with
 // the reason. A read that fails is the error, as a launch's read of its own role file is.
 func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error) {
-	names, err := r.definedRoleNames(ctx, repo, branch)
+	listing, err := r.definedRoleListing(ctx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
-	roles := make([]stepplan.PlanRole, 0, len(names))
-	for _, name := range names {
+	roles := make([]stepplan.PlanRole, 0, len(listing.names))
+	for _, name := range listing.names {
+		if size := listing.sizes[name]; size > prompts.MostRoleFileBytes {
+			r.log.Warn("legion launch tells an owner no role of a repository role file over the bound",
+				"repo", repo.String(), "path", repositoryRolePath(name), "commit", listing.commit, "bytes", size, "bound", prompts.MostRoleFileBytes)
+			continue
+		}
 		file, err := r.readFile(ctx, repo, branch, name)
 		if err != nil {
 			return nil, err
@@ -453,29 +468,30 @@ func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Reposito
 	return roles, nil
 }
 
-// definedRoleNames is the names of the roles repo's role files define at the commit branch stands
-// at: each file `.legion/roles/<name>.md` of that commit whose name is of the role grammar
-// (claim.IsRoleName) and none of Legion's (stepplan.IsLegionName), in name order (listRoleFiles).
+// definedRoleListing is the listing of repo's role files at the commit branch stands at: each file
+// `.legion/roles/<name>.md` of that commit whose name is of the role grammar (claim.IsRoleName) and
+// none of Legion's (stepplan.IsLegionName), in name order, with its listed size (listRoleFiles).
 // The listing is kept by branch and commit, so a launch at a commit the daemon holds a listing of
 // reads none. A read GitHub fails is answered from the listing last kept, logged, and is the error
-// where none is.
-func (r *repositoryRoles) definedRoleNames(ctx context.Context, repo ghrepo.Repository, branch string) ([]claim.Role, error) {
+// where none is. A full listing (roleListing.full) names the files GitHub lists, which is all an
+// owner is told.
+func (r *repositoryRoles) definedRoleListing(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
 	key := roleBranchKey(repo.String(), branch)
 	head := r.knownHead(repo, branch)
 	r.mu.Lock()
 	kept, held := r.listings[key]
 	r.mu.Unlock()
 	if held && head != "" && kept.commit == head {
-		return kept.names, nil
+		return kept, nil
 	}
 	listing, err := r.listRoleFiles(ctx, repo, branch, head)
 	if err != nil {
 		if !held || ctx.Err() != nil {
-			return nil, fmt.Errorf("list the role files of %s: %w", repo, err)
+			return roleListing{}, fmt.Errorf("list the role files of %s: %w", repo, err)
 		}
 		r.log.Warn("legion launch tells an owner the roles of the role files it last listed, where GitHub refuses the listing",
 			"repo", repo.String(), "branch", branch, "commit", kept.commit, "err", err)
-		return kept.names, nil
+		return kept, nil
 	}
 	if !listing.unsure {
 		r.mu.Lock()
@@ -485,7 +501,7 @@ func (r *repositoryRoles) definedRoleNames(ctx context.Context, repo ghrepo.Repo
 	if head == "" {
 		r.learnHead(repo, branch, listing.commit)
 	}
-	return listing.names, nil
+	return listing, nil
 }
 
 // listRoleFiles is GitHub's listing of the role files of repo at commit, the commit branch stands
@@ -504,26 +520,30 @@ func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Reposit
 	return r.listRoleFilesAt(ctx, github, repo, commit)
 }
 
+// mostListedEntries is the most entries GitHub's contents API lists of one directory: a listing
+// of that many may leave files out (roleListing.full).
+const mostListedEntries = 1000
+
 // listRoleFilesAt is the contents of the directory `.legion/roles` of repo at commit
 // (/contents/.legion/roles?ref=<commit>), asked once more after roleFileRecheckWait where GitHub
-// says it knows no such commit, as a role file is (readRoleFileAt). GitHub's 404 for a directory the
-// commit does not hold (roleFileMissing) lists none, and so does a 404 that says neither that nor
-// that GitHub knows no such commit, which is unsure and kept by no listing, as a role file's is
-// (fetch). Any other refusal fails the read.
+// says it knows no such commit, as a role file is (readRoleFileAt). It keeps every file a direct
+// read of its path would find: an entry of type symlink is a file, since GitHub's read of the path
+// follows it, and its size, the length of its target's name, is not the file's (unsized); a
+// `.legion/roles` that is a file, which GitHub answers as one object, lists none; and a listing of
+// mostListedEntries entries is full, so its reader reads a name it lacks directly. GitHub's 404
+// for a directory the commit does not hold (roleFileMissing) lists none, and so does a 404 that
+// says neither that nor that GitHub knows no such commit, which is unsure and kept by no listing,
+// as a role file's is (fetch). Any other refusal fails the read.
 func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string) (roleListing, error) {
 	listing := roleListing{commit: commit, sizes: map[claim.Role]int{}}
-	var entries []struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-		Size int    `json:"size"`
-	}
+	var answer json.RawMessage
 	dir := "/contents/" + repositoryRolesDir + "?ref=" + url.QueryEscape(commit)
-	err := github.Get(ctx, dir, &entries)
+	err := github.Get(ctx, dir, &answer)
 	if commitUnknown(err) {
 		if err := r.recheckWait(ctx); err != nil {
 			return roleListing{}, err
 		}
-		err = github.Get(ctx, dir, &entries)
+		err = github.Get(ctx, dir, &answer)
 	}
 	_, is404 := roleFileNotFound(err)
 	switch {
@@ -538,13 +558,29 @@ func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest
 	case err != nil:
 		return roleListing{}, fmt.Errorf("list %s of %s at %s: %w", repositoryRolesDir, repo, commit, err)
 	}
+	if trimmed := bytes.TrimSpace(answer); len(trimmed) == 0 || trimmed[0] != '[' {
+		return listing, nil
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+		Size int    `json:"size"`
+	}
+	if err := json.Unmarshal(answer, &entries); err != nil {
+		return roleListing{}, fmt.Errorf("list %s of %s at %s: %w", repositoryRolesDir, repo, commit, err)
+	}
+	listing.full = len(entries) >= mostListedEntries
 	for _, entry := range entries {
 		name, isFile := strings.CutSuffix(entry.Name, ".md")
-		if entry.Type != "file" || !isFile || !claim.IsRoleName(name) || stepplan.IsLegionName(name) {
+		if (entry.Type != "file" && entry.Type != "symlink") || !isFile || !claim.IsRoleName(name) || stepplan.IsLegionName(name) {
 			continue
 		}
 		listing.names = append(listing.names, claim.Role(name))
-		listing.sizes[claim.Role(name)] = entry.Size
+		size := entry.Size
+		if entry.Type == "symlink" {
+			size = unsized
+		}
+		listing.sizes[claim.Role(name)] = size
 	}
 	slices.Sort(listing.names)
 	return listing, nil
