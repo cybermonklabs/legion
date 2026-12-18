@@ -101,13 +101,8 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 }
 
 // advertisedIDs takes distinct full object ids from ls-remote, in the order Git printed them.
-// A line whose first field is no object id (commitid.Valid: 40 or 64 lower-case hex digits, a full
-// SHA-1 or SHA-256 as Git prints it, so a revision name, a revision expression, a sha in capitals
-// and a sha shorter than 40 digits hold nothing) holds nothing. The rule cannot tell the two hashes
-// apart, and cat-file reads a full-length id of the other hash as something else: 64 digits in a
-// SHA-1 repository as a ref name, and 40 digits in a SHA-256 repository as a ref name or an
-// abbreviated id; commitTips's echo comparison keeps both out of the exclusions. byBranch marks whether
-// at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
+// A line whose first field is no whole object id (commitid.Valid) holds nothing. byBranch marks
+// whether at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
 func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	byBranch = map[string]bool{}
 	for line := range strings.Lines(out) {

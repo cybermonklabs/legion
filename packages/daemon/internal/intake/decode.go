@@ -1034,7 +1034,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
 	case !commitid.Valid(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: 40 lowercase hex digits, or 64 for a SHA-256 repository", payload.Head)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: %s", payload.Head, commitid.Words)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):

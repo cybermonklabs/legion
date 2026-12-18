@@ -16,9 +16,8 @@ import (
 
 // DefectReportRequest is report_defect's body (`POST /legion/v1/defects/report`, the
 // defect-calls entry): the role's grant, the issue whose change holds the defect, the defect
-// with its evidence, the head of the pull request the role saw it at, as a whole commit id (40
-// lowercase hex digits, or 64 for a SHA-256 repository), and
-// optionally the block id of the check it is about.
+// with its evidence, the head of the pull request the role saw it at, as a whole commit id
+// (commitid.Valid), and optionally the block id of the check it is about.
 type DefectReportRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -105,7 +104,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !commitid.Valid(req.Head) {
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED",
-			"head is required: the whole commit id of the pull request's head where you saw the defect, 40 lowercase hex digits, or 64 for a SHA-256 repository; nothing was recorded")
+			"head is required: the whole commit id of the pull request's head where you saw the defect, "+commitid.Words+"; nothing was recorded")
 		return
 	}
 	if why := defectCheckInvalid(req.Check); why != "" {

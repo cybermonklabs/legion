@@ -9,10 +9,9 @@ package api
 // refuses it below, where the daemon would answer that 400. Why: Legion records the pull requests
 // an issue links in a SHA-256 repository (theorem-labs/verified-software-internal), and a role can
 // see a defect at one of their heads. No other route, request, key or value moves: the review
-// assignment's head stays 40 digits (`400 INVALID_HEAD`), since a reviewer's launch reads its
-// commits through the review object store, which is a SHA-1 repository (reviewround.IsHead), and
-// the merged heads a workspace read is sent stay 40 digits, since the workspace read is jj's in
-// the issue's SHA-1 clone.
+// assignment's head stays 40 digits (`400 INVALID_HEAD`; reviewround.IsHead says why), and the
+// merged heads a workspace read is sent stay 40 digits, since the workspace read is jj's in the
+// issue's SHA-1 clone.
 const sha256DefectHeadsContract = 20261217215649
 
 func init() {

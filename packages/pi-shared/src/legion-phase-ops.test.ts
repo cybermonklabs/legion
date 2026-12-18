@@ -1973,10 +1973,10 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is no whole commit id: 40 lower-case hex characters, or 64 for a
- * SHA-256 repository. */
+/** The refusal of a head that is no whole commit id, in the contracts' words for the rule
+ * (COMMIT_ID_RULE_WORDS), written out here so the test reads the words a role sees. */
 const HEAD_REFUSAL =
-  "report_defect's head is the whole lower-case commit id the pull request's head stood at when you saw the defect: 40 hex characters, or 64 for a SHA-256 repository";
+  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
