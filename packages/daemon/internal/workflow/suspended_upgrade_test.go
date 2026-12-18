@@ -134,7 +134,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 				Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 				Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				// Any contract the machine accepts: the decision under test reads none.
-				PluginContract: 1, PluginFloor: 1,
+				PluginContract: 1,
 			}, released)
 			if err != nil {
 				t.Fatalf("build the released claim's machine: %v", err)

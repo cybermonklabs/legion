@@ -1098,17 +1098,17 @@ What brings a root's architect back depends on where its tree stands:
 `legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
 budgets, or on a new one once supervise's `forgetSession` has dropped that, and retries a failed
 phase worker whose issue is held for that worker's own role by applying the held phase's retry,
-as its architect's `retry_or_escalate` would. It reaches a retired claim as well as a failed one,
-whatever retired it (`legion claims stop` retires the claim it stops), and how it starts a stopped
-phase worker is api's `retryStart` to decide (through the issue's phase by `restartWorkedPhase`
-where that phase is the worker's). Every other state is refused and named: a queued claim is
-spawned rather than retried, and the daemon's own controller is its keeper's to retry, which the
-refusal says. A retry that leaves the issue held, as a lingering tree's does, is
-refused naming the issue.
+as its architect's `retry_or_escalate` would. It reaches a queued claim whose session ended as
+well as a failed one, whatever ended that session (`legion claims stop` leaves the claim it stops
+queued with its session kept), and how it starts a stopped phase worker is api's `retryStart` to
+decide (through the issue's phase by `restartWorkedPhase` where that phase is the worker's). Every
+other state is refused and named, and the daemon's own controller is its keeper's to retry, which
+the refusal says. A retry that leaves the issue held, as a lingering tree's does, is refused
+naming the issue.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
-claim, which is retired rather than failed, so name that one with `--claim`.
+claim, which is queued rather than failed, so name that one with `--claim`.
 
 A held issue has one more release, and it costs nothing.
 `legion issue status <KEY> todo --sequence <last_seq>` on the tree's own root, with the root's
@@ -1162,7 +1162,7 @@ no agent to ask; for the project's own controller claim, which `--fresh-session`
 whose keeper ends its turn only once that turn has stayed open longer than
 `controller_turn_bound_minutes` (90 by default, `0` off), it names
 `legion claims stop --claim <token>`, which waits for no bound, after which the keeper retries
-the retired controller.
+the stopped controller.
 A handoff Oh My Pi refused — one asked for in a turn, a session with nothing to hand off — or
 answered with no document, or with a result that is not an object (`Oh My Pi gave a handoff
 result that is not an object. The daemon cannot say if the session changed.`), is printed with

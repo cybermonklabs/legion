@@ -327,7 +327,7 @@ func TestAFreshSessionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 			pacer.Join(wakepace.Second) // Spend the burst.
 			h.must(RequestSpawn{Claim: h.token})
 			waiting := waitingPlace(t, h.m)
-			later := pacer.Join(wakepace.Second, wakepace.Rank{})
+			later := pacer.Join(wakepace.Second)
 
 			if tc.fresh {
 				h.must(RequestFreshSession{Claim: h.token, By: AskedByController})

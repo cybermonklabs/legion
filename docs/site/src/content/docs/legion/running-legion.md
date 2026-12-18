@@ -1861,14 +1861,16 @@ Closing the terminal leaves the project without one, and the daemon logs
    legion claims retry --config legion.yaml --operator-token-file operator-token --claim <token>
    ```
 
-   A stop ends the agent at once, a turn it is in included, and retires its claim; the retry
-   starts it again in the session its claim recorded, with fresh budgets, and a phase worker
-   through its issue's current phase. Every `legion claims` subcommand takes a `--wait`, one
-   minute by default, that bounds the whole call: a call that reaches it is refused with a line
-   naming the bound, and the daemon goes on with what it began under its own deadlines. The
-   retried agent continues the same conversation. It comes back in the issue's pod where that pod
-   is still there, with the workspace as the issue's roles left it. Let the agent push before you
-   stop it.
+   A stop ends the agent at once, a turn it is in included, and leaves its claim queued with its
+   session kept; the retry starts it again in that session, with fresh budgets, and a phase worker
+   through its issue's current phase. A stop keeps nothing off: a later message for the agent's
+   role, a held notice or its issue's next phase start starts it again, a tree root's architect
+   included. To keep an issue's agents off, move the issue to `backlog`. Every `legion claims`
+   subcommand takes a `--wait`, one minute by default, that bounds the whole call: a call that
+   reaches it is refused with a line naming the bound, and the daemon goes on with what it began
+   under its own deadlines. The retried agent continues the same conversation. It comes back in
+   the issue's pod where that pod is still there, with the workspace as the issue's roles left it.
+   Let the agent push before you stop it.
 
    The daemon keeps every role of an open issue live and idle between phases and while the root
    waits on a person.
@@ -1878,10 +1880,10 @@ Closing the terminal leaves the project without one, and the daemon logs
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   When an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
+   When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
    another tree, for the checking role when a look of a production check ends, at a project pause
-   and at a root agent's exit, the daemon ends the session or retires the claim; when the desired
-   state wants the agent again, it starts it, resuming its saved conversation where one is kept.
+   and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
+   wants the agent again, it starts it, resuming its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
 5. **Restart the controller** with the new binary and plugins.
 

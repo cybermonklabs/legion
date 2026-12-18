@@ -19,17 +19,17 @@ import (
 func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		status     string
-		given      int64
-		want       string
-		starts     int
-		notStopped bool
+		name         string
+		status       string
+		given        int64
+		want         string
+		starts       int
+		stopRecorded bool
 	}{
-		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1},
-		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1},
-		{name: "not stopped by this pause", status: "in_progress", given: seededEntry, notStopped: true},
-		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1},
+		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1, stopRecorded: true},
+		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1, stopRecorded: true},
+		{name: "with no stop of this pause recorded", status: "in_progress", given: seededEntry, starts: 1},
+		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1, stopRecorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
