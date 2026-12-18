@@ -127,7 +127,7 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 // Clone gives the test a worktree with every named fixture commit, every commit Commit or Push put
 // on the origin before the call, and the origin's branches as remote-tracking refs, as a clone
 // sets them: it copies the clone of the test binary's origin into a directory of the test's,
-// points the copy's origin remote at this origin and fetches its refs (fetchFixtures), which
+// points the copy's origin remote at this origin and fetches its refs (fetchRefs), which
 // brings what the test put there.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
@@ -137,28 +137,28 @@ func (o *Origin) Clone(t testing.TB) string {
 		t.Fatalf("copy the template clone: %v", err)
 	}
 	o.Git(t, work, "config", "remote.origin.url", o.URL()+"/o/r.git")
-	if err := o.fetchFixtures(t.Context(), work); err != nil {
+	if err := o.fetchRefs(t.Context(), work); err != nil {
 		t.Fatal(err)
 	}
 	return work
 }
 
 // clone clones o/r of the origin into work, running in work's parent directory, with no worktree
-// checked out, then fetches every fixture ref into it (fetchFixtures).
+// checked out, then fetches the origin's refs into it (fetchRefs).
 func (o *Origin) clone(ctx context.Context, work string) error {
 	if _, err := o.run(ctx, filepath.Dir(work), nil, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
 		return err
 	}
-	return o.fetchFixtures(ctx, work)
+	return o.fetchRefs(ctx, work)
 }
 
-// fetchFixtures fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
+// fetchRefs fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
 // where origin.sh, Commit and Push put each commit and which a clone's default refspec leaves out,
 // and each branch of the origin into refs/remotes/origin/, as a clone sets them: a copy of the
 // binary's clone holds the branches the binary's origin had, and a test may have moved the
 // origin's main since (cmd/dispatch's merge bot runtime rows, whose staging check reads
 // origin/main).
-func (o *Origin) fetchFixtures(ctx context.Context, work string) error {
+func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*", "+refs/heads/*:refs/remotes/origin/*")
 	return err
 }
@@ -195,7 +195,7 @@ func (o *Origin) GitWithEnv(t testing.TB, dir string, env []string, args ...stri
 }
 
 // run is GitWithEnv answering the command's error, with its output, rather than failing a test,
-// for a caller with no test (Run) or one that fails it itself.
+// for a caller with no test (buildTemplate) or one that fails it itself.
 func (o *Origin) run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	out, err := o.command(ctx, dir, env, args...).CombinedOutput()
 	if err != nil {

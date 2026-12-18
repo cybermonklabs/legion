@@ -6,6 +6,3 @@ var (
 	MapRunConclusionPtr = mapRunConclusionPtr
 	MapJobConclusion    = mapJobConclusion
 )
-
-// TestParallelism is deliveryTestParallelism, for the external package's TestMain (main_test.go).
-const TestParallelism = deliveryTestParallelism

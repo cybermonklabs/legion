@@ -22,8 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestMain silences the default logger and runs the tests through mergewindowtest.Main: the first
-// test that makes an origin builds the binary's one, and each test's copies it.
+// TestMain silences the default logger and runs the tests through mergewindowtest.Main.
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	os.Exit(mergewindowtest.Main(m))

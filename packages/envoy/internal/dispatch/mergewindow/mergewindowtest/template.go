@@ -9,64 +9,52 @@ import (
 	"testing"
 )
 
-// origins is the origin of this test binary, which the first test that makes one builds: set by
+// template is the origin of this test binary, which the first test that makes one builds: set by
 // Run for as long as the binary's tests run, nil outside Run. A run of testdata/origin.sh takes
 // seconds, most of the time of a test that makes an origin, so NewOrigin and Clone copy the one
 // origin rather than build their own.
-var origins *binaryOrigin
-
-// binaryOrigin is the origin Run lets the binary's tests build once (requireTemplate), in a
-// directory of its own: built is that origin and err why it could not be built, both set once.
-// dir is the directory the build made, "" where no test made an origin or the directory could not
-// be made.
-type binaryOrigin struct {
-	once  sync.Once
-	dir   string
-	built *originTemplate
-	err   error
-}
-
-// template builds the binary's origin the first time a test asks for it and answers it, or why
-// it could not be built, to every test. A test that asks while the build runs waits for it.
-func (b *binaryOrigin) template() (*originTemplate, error) {
-	b.once.Do(func() {
-		dir, err := os.MkdirTemp("", "mergewindowtest-origin-")
-		if err != nil {
-			b.err = fmt.Errorf("make the directory of the template origin: %w", err)
-			return
-		}
-		b.dir = dir
-		if b.built, err = buildTemplate(dir); err != nil {
-			b.err = fmt.Errorf("build the template origin in %s: %w", dir, err)
-		}
-	})
-	return b.built, b.err
-}
+var template *originTemplate
 
 // requireTemplate is the origin of this test binary, built by the first test that asks, and fails
-// t where Run lets no test build one or the build failed. A test that ran testdata/origin.sh for
-// itself took from 25 to 65 s on a loaded runner, and the merge bot's tests, 14 of which made
-// origins, ran past Bazel's 300 s (INFRA-7852), so no origin is built for one test alone.
+// t where Run lets no test build one or the build failed. A test that asks while the build runs
+// waits for it. A test that ran testdata/origin.sh for itself took from 25 to 65 s on a loaded
+// runner, and the merge bot's tests, 14 of which made origins, ran past Bazel's 300 s
+// (INFRA-7852), so no origin is built for one test alone.
 func requireTemplate(t testing.TB) *originTemplate {
 	t.Helper()
-	if origins == nil {
+	built := template
+	if built == nil {
 		t.Fatal("mergewindowtest: this test binary can build no origin: its TestMain runs the tests through neither mergewindowtest.Main nor mergewindowtest.Run")
 	}
-	built, err := origins.template()
-	if err != nil {
-		t.Fatalf("mergewindowtest: %v", err)
+	built.once.Do(func() {
+		dir, err := os.MkdirTemp("", "mergewindowtest-origin-")
+		if err != nil {
+			built.err = fmt.Errorf("make the directory of the template origin: %w", err)
+			return
+		}
+		built.dir = dir
+		if built.shas, err = buildTemplate(dir); err != nil {
+			built.err = fmt.Errorf("build the template origin in %s: %w", dir, err)
+		}
+	})
+	if built.err != nil {
+		t.Fatalf("mergewindowtest: %v", built.err)
 	}
 	return built
 }
 
-// originTemplate is the binary's origin: in dir, the tree testdata/origin.sh writes (server/ is
-// the origin server NewOrigin copies, its repository packed by buildTemplate) and work/, the clone
-// of o/r Clone copies. shas is the script's commits by name, which every Origin made from the
-// template shares: no method writes it, and origin.sh fixes every commit's author and committer
-// date, so every build of the script names the same commits.
+// originTemplate is the binary's origin, which the first test that asks builds once
+// (requireTemplate): in dir, the tree testdata/origin.sh writes (server/ is the origin server
+// NewOrigin copies, its repository packed by buildTemplate) and work/, the clone of o/r Clone
+// copies. shas is the script's commits by name, which every Origin made from the template shares:
+// no method writes it, and origin.sh fixes every commit's author and committer date, so every
+// build of the script names the same commits. err is why the build failed; dir is "" where no
+// test made an origin or the directory could not be made.
 type originTemplate struct {
+	once sync.Once
 	dir  string
 	shas map[string]string
+	err  error
 }
 
 // Main runs the package's tests with one origin for them all, which each NewOrigin copies.
@@ -90,23 +78,23 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // test's alarm ends before run returns leaves its directory under TMPDIR, as storetest leaves a
 // binary's own templates on its server.
 func Run(run func() int) int {
-	binary := &binaryOrigin{}
-	origins = binary
+	built := &originTemplate{}
+	template = built
 	code := run()
-	origins = nil
-	if binary.dir != "" && !removeTemplate(binary.dir) && code == 0 {
+	template = nil
+	if built.dir != "" && !removeTemplate(built.dir) && code == 0 {
 		code = 1
 	}
 	return code
 }
 
 // buildTemplate runs testdata/origin.sh into dir, packs the origin's repository (server/o/r.git),
-// and clones its o/r into dir/work, with the commands Clone runs, under dir/work-home as HOME. The
-// script leaves a file for each object and each ref it writes, which each NewOrigin would copy;
-// the repository packed is a few files: one pack of every object, with no bitmap index, which a
-// repack of a bare repository writes by default, and one file of packed refs. It serves the same
-// commits under the same refs.
-func buildTemplate(dir string) (*originTemplate, error) {
+// and clones its o/r into dir/work, with the commands Clone runs, under dir/work-home as HOME, and
+// answers the script's commits by name. The script leaves a file for each object and each ref it
+// writes, which each NewOrigin would copy; the repository packed is a few files: one pack of every
+// object, with no bitmap index, which a repack of a bare repository writes by default, and one
+// file of packed refs. It serves the same commits under the same refs.
+func buildTemplate(dir string) (map[string]string, error) {
 	shas, err := buildOrigin(dir)
 	if err != nil {
 		return nil, err
@@ -124,7 +112,7 @@ func buildTemplate(dir string) (*originTemplate, error) {
 	if err := o.clone(context.Background(), filepath.Join(dir, "work")); err != nil {
 		return nil, fmt.Errorf("clone the template origin: %w", err)
 	}
-	return &originTemplate{dir: dir, shas: shas}, nil
+	return shas, nil
 }
 
 // removeTemplate removes dir, the template's directory, and answers whether it could, printing

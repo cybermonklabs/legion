@@ -10,8 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestMain runs the tests through Main: the first test that makes an origin builds the binary's
-// one, and each test's origins copy it.
+// TestMain runs the tests through Main.
 func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
 // Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
@@ -104,9 +103,7 @@ func TestACloneHoldsTheOriginsBranchesAsTheyStand(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	repository := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
 	moved := o.SHA("p11")
-	if out, err := git(o, repository, "update-ref", "refs/heads/main", moved); err != nil {
-		t.Fatalf("move the origin's main: %v\n%s", err, out)
-	}
+	o.Git(t, repository, "update-ref", "refs/heads/main", moved)
 	work := o.Clone(t)
 	if got, err := git(o, work, "rev-parse", "refs/remotes/origin/main"); err != nil || got != moved {
 		t.Fatalf("the clone's origin/main is %q (%v), want the origin's main as it stands, %s", got, err, moved)
