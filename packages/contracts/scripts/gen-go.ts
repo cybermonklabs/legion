@@ -997,7 +997,8 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 // update that only waits for a predecessor, or a value the decoder could not decode. A later
 // refusal of a parked part closes no page. It sends the ask-block-kept reason for an update from
 // a socket a broker-issued token opened that takes the block of an ask it may not take out of the
-// document, or retypes it. No server sends the other reasons yet.
+// document, or retypes it, or waits for what the document has not received. No server sends the
+// other reasons yet.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
 // Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,

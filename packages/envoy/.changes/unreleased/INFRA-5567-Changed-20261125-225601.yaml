@@ -17,6 +17,8 @@ body: |-
   whole, stores and relays none of it, and closes the socket with `4413` and the reason
   `DOC_ASK_BLOCK_KEPT`. Moving the block is not refused, and a person's browser and a socket
   whose token holds the `person` scope take an answered ask's block out as that person's removal.
+  A token's socket may not send an update that inserts or deletes what the document has not
+  received either: it would wait and land later, unjudged, so the room refuses it the same way.
 
   A token's socket reads its room's project as `GET /api/v1/artifacts/{id}` reads it for the same
   token: with the token's own list, never as the browser of the token's person. A room the token

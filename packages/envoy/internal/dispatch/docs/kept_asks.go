@@ -24,15 +24,19 @@ import (
 // settlement retracts the open ask of a block that leaves the document there, and records the
 // person's removal of an answered one (holdRoomRemovals).
 
-// keptAsks is what one page apply must leave in its document (keptAsksCheck): each ask whose block
-// the room held as an ask block when the update arrived and that the socket may not take out, by
-// its block's id.
+// keptAsks is what one page apply of a token's socket must leave in its document (keptAsksCheck):
+// each ask whose block the room held as an ask block when the update arrived and that the socket
+// may not take out, by its block's id, possibly none; and the ids the update inserts and deletes,
+// none of which may wait outside the apply the check judges.
 type keptAsks struct {
 	blocks map[string]keptAsk
-	// inserts is what the update inserts (crdt.ContentIDs), which the check reads to refuse an
-	// update of this socket that parks: nothing of such an update may wait outside the apply this
-	// check judges (keptAsksCheck).
-	inserts *crdt.IDSet
+	// inserts and deletes are what the update inserts and deletes (crdt.ContentIDs), which the
+	// check reads to refuse an update of this socket that parks (parkedBy): ygo keeps a struct
+	// whose predecessor the room does not hold in its pending or guarded queue, and a delete range
+	// whose clocks the room does not hold in its pending delete set, and lands either in a later
+	// apply's retry or drain, which this check judges neither of, and the room relays the update to
+	// other pods, which apply it as a relay. So nothing of such an update may wait.
+	inserts, deletes *crdt.IDSet
 }
 
 // keptAsk is one ask an apply must keep: its ask's id, "" for an open ask (openAskBlocks reads
@@ -42,22 +46,24 @@ type keptAsk struct {
 	answered bool
 }
 
-// keptAsksOf is the asks a peer's update must keep, read before ygo applies it on the peer's read
+// keptAsksOf is what a peer's update must keep, read before ygo applies it on the peer's read
 // loop, which holds no lock of the service's or of the document's, so it may read the store. It is
-// nil for a socket a person's sign-in opened (a person's own editor, kind user) and for a room that
-// holds no such ask's block. Every other update of a token's socket is read for, whatever it
-// carries: a block leaves the document not only by a deletion but by a rename of its id, which
-// writes the element's blockId attribute, and ygo deletes the key's previous value itself while
-// integrating the new one, so that update's own delete set is empty (crdt's Item.integrate). A
-// socket a broker-issued token opened keeps every open ask, read as the edits route reads them
-// (openAskBlocks), and every answered ask unless its writes are the person's own
-// (personsOwnWrite), read from the store (answeredAskRows). Of those, the asks whose block the
-// room holds as an ask block now are kept: an ask whose block an earlier write took out is lost to
-// no update of this one. An ask opened or answered between this read and the apply is not kept for
+// nil for a socket a person's sign-in opened (a person's own editor, kind user), and for every other
+// socket it is the update's inserts and deletes, for the parked refusal, beside whatever asks it
+// must keep, possibly none: a parked struct or delete range can name an ask block a person adds
+// later. Every update of a token's socket is read for, whatever it carries: a block leaves the
+// document not only by a deletion but by a rename of its id, which writes the element's blockId
+// attribute, and ygo deletes the key's previous value itself while integrating the new one, so that
+// update's own delete set is empty (crdt's Item.integrate). An update of such a socket that this
+// read cannot decode is refused here (its error closes the peer), not left to the apply, so none is
+// applied unjudged. A room whose tree holds no ask block keeps none, and the store is not read for
+// it. Otherwise a socket a broker-issued token opened keeps every open ask, read as the edits route
+// reads them (openAskBlocks), and every answered ask unless its writes are the person's own
+// (personsOwnWrite), read from the store (answeredAskRows). Of those, the asks whose block the room
+// holds as an ask block now are kept: an ask whose block an earlier write took out is lost to no
+// update of this one. An ask opened or answered between this read and the apply is not kept for
 // this one update; the next update reads it. A read of the store that fails refuses the update (its
-// error closes the peer), so no update of such a socket is applied unjudged. A room whose tree
-// cannot be read keeps every ask read. The ids the update inserts are kept beside them, for the
-// refusal of an update that parks (keptAsksCheck).
+// error closes the peer). A room whose tree cannot be read keeps every ask read.
 func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 	if info.Context == nil {
 		return nil, nil
@@ -66,18 +72,34 @@ func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 	if connection == nil || connection.caller.Actor.Kind == "user" {
 		return nil, nil
 	}
-	// An update this read cannot decode is the apply's to refuse.
 	ids, err := crdt.ContentIDsFromUpdateV1(info.Update)
 	if err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("decode a token socket's update to document %s before its apply: %w", info.Room, err)
 	}
-	asks := map[string]keptAsk{}
+	kept := &keptAsks{blocks: map[string]keptAsk{}, inserts: ids.Inserts, deletes: ids.Deletes}
+	var held map[string]struct{}
+	readable := false
+	if err := s.readLive(info.Doc, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+		if tree, err := pmdoc.ReadInView(view, fragment); err == nil {
+			held, readable = openAskBlockIDs(tree), true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if readable && len(held) == 0 {
+		return kept, nil
+	}
+	keep := func(blockID string, ask keptAsk) {
+		if _, standing := held[blockID]; standing || !readable {
+			kept.blocks[blockID] = ask
+		}
+	}
 	open, err := s.openAskBlocks(info.Context, info.Room)
 	if err != nil {
 		return nil, fmt.Errorf("read the open asks of document %s before a socket's update: %w", info.Room, err)
 	}
 	for blockID := range open {
-		asks[blockID] = keptAsk{}
+		keep(blockID, keptAsk{})
 	}
 	if !personsOwnWrite(connection.caller.Actor, connection.caller.PersonScoped) {
 		answered, err := answeredAskRows(info.Context, s.store.Pool, info.Room, false)
@@ -85,44 +107,26 @@ func (s *Service) keptAsksOf(info websocket.PeerUpdateInfo) (*keptAsks, error) {
 			return nil, fmt.Errorf("read the answered asks of document %s before a socket's update: %w", info.Room, err)
 		}
 		for _, ask := range answered {
-			asks[ask[1]] = keptAsk{ask: ask[0], answered: true}
+			keep(ask[1], keptAsk{ask: ask[0], answered: true})
 		}
-	}
-	if len(asks) == 0 {
-		return nil, nil
-	}
-	var held map[string]struct{}
-	if err := s.readLive(info.Doc, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
-		if tree, err := pmdoc.ReadInView(view, fragment); err == nil {
-			held = openAskBlockIDs(tree)
-		}
-	}); err != nil {
-		return nil, err
-	}
-	kept := &keptAsks{blocks: map[string]keptAsk{}, inserts: ids.Inserts}
-	for blockID, ask := range asks {
-		if _, standing := held[blockID]; standing || held == nil {
-			kept.blocks[blockID] = ask
-		}
-	}
-	if len(kept.blocks) == 0 {
-		return nil, nil
 	}
 	return kept, nil
 }
 
 // keptAsksCheck is the room's apply check (installPageUpdateCheck): check, the membership check,
-// and then, for a page apply that must keep asks (keptAsksOf, recorded on pageApplies), the refusal
-// of an update that leaves any of them without its block - one after which the document holds no
-// block under the ask's block id as an ask block, because the update removed the block or a block
-// holding it, renamed its blockId, or put a block of another type under that id. A move, which
-// removes the block's element and inserts one under the same id, keeps it. It also refuses an
-// update of such a socket that parks, one any struct of which this apply left waiting for a struct
-// the room has not received (parkedBy): what parks lands in a later apply's drain, which this check
-// does not judge (ApplyView.Drained), and a rename or a deletion that landed there would take an
-// ask's block out unjudged. A refusal rolls the whole update back (crdt's checkApply), so nothing
-// of it is applied, parked, stored or relayed, and no later drain can carry a part of it. A tree
-// the view cannot read is refused, since the check cannot tell what it keeps.
+// and then, for a page apply of a token's socket (keptAsksOf, recorded on pageApplies), two
+// refusals. First, of an update that parks: one that inserts a struct or deletes a range whose
+// clocks the document does not hold once this apply is done (parkedBy). ygo would keep that part
+// waiting and land it in a later apply's retry or drain, which this check judges neither of
+// (ApplyView.Drained), and the room relays the update to other pods, which apply it as a relay, so
+// a parked rename, struct or delete range could take an ask's block out unjudged, one a person adds
+// later among them. This runs for every such update, whatever asks the room keeps. Second, of an
+// update that leaves a kept ask without its block - one after which the document holds no block
+// under the ask's block id as an ask block, because the update removed the block or a block holding
+// it, renamed its blockId, or put a block of another type under that id. A move, which removes the
+// block's element and inserts one under the same id, keeps it. A refusal rolls the whole update
+// back (crdt's checkApply), so nothing of it is applied, parked, stored or relayed. A tree the view
+// cannot read is refused, since the check cannot tell what it keeps.
 func (s *Service) keptAsksCheck(fragment *crdt.YXmlFragment, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
 	return func(origin any, view *crdt.ApplyView) error {
 		if err := check(origin, view); err != nil {
@@ -136,8 +140,12 @@ func (s *Service) keptAsksCheck(fragment *crdt.YXmlFragment, check func(any, *cr
 		if kept == nil {
 			return nil
 		}
-		if parkedBy(kept.inserts, view.StateVector()) {
+		sv := view.StateVector()
+		if parkedBy(kept.inserts, sv) || parkedBy(kept.deletes, sv) {
 			return &askBlockDropped{parked: true}
+		}
+		if len(kept.blocks) == 0 {
+			return nil
 		}
 		tree, err := pmdoc.ReadInView(view, fragment)
 		var held map[string]struct{}
@@ -167,15 +175,18 @@ func (s *Service) keptAsksCheck(fragment *crdt.YXmlFragment, check func(any, *cr
 	}
 }
 
-// parkedBy reports whether any of inserts, the ids an update inserts, is outside sv, the state
-// vector of the document the apply has just judged: a struct the apply did not integrate waits for
-// one the room has not received. An update that inserts nothing parks nothing.
-func parkedBy(inserts *crdt.IDSet, sv crdt.StateVector) bool {
-	if inserts == nil {
+// parkedBy reports whether any of ids, the ids an update inserts or the ranges it deletes, reaches
+// beyond sv, the state vector of the document the apply has just judged: a struct the apply did not
+// integrate waits for one the room has not received, and a delete range whose clocks the room does
+// not hold waits in its pending delete set. An update's deletions of its own inserts are within sv
+// once it is applied. An update that inserts nothing parks no struct, and one that deletes nothing
+// parks no range.
+func parkedBy(ids *crdt.IDSet, sv crdt.StateVector) bool {
+	if ids == nil {
 		return false
 	}
-	for _, client := range inserts.Clients() {
-		for _, run := range inserts.Ranges(client) {
+	for _, client := range ids.Clients() {
+		for _, run := range ids.Ranges(client) {
 			if sv.Clock(client) < run.Clock+run.Len {
 				return true
 			}
@@ -185,8 +196,8 @@ func parkedBy(inserts *crdt.IDSet, sv crdt.StateVector) bool {
 }
 
 // askBlockDropped is keptAsksCheck's refusal: the asks an update would leave without their block,
-// in the order of their block ids, or an update of a socket that must keep asks which parked
-// (parked), whose parts no later drain may land.
+// in the order of their block ids, or an update of a token's socket that parked (parked), whose
+// parts no later apply may land.
 type askBlockDropped struct {
 	asks   []droppedAsk
 	parked bool
@@ -204,7 +215,7 @@ type droppedAsk struct {
 
 func (e *askBlockDropped) Error() string {
 	if e.parked {
-		return "this socket's update waits for an update the document has not received: a socket that must keep ask blocks sends none that parks"
+		return "this socket's update inserts or deletes what the document has not received: a broker token's socket sends no update that waits"
 	}
 	refusals := make([]string, len(e.asks))
 	for index, dropped := range e.asks {
