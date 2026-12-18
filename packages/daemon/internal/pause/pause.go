@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -292,13 +293,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
 		made, stops := pause, asked
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logPaused(made, stops, tell)
 			s.owed.pauseCommitted(made, stops)
 		})
@@ -372,7 +373,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		ended, rows := resumed.Pause, held
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
 			s.owed.resumeCommitted(ended)
 		})
@@ -510,7 +511,7 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 // shape. A row keyed by the project names the claim's issue in its payload
 // (record.SuperviseRequest.Issue), which the executor reads its claim from. The row names the
 // claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed): two
-// claims of one issue can hold one role (record.WorkerClaim), and a row naming none stops the role's own claim
+// claims of one issue can hold one role (record.Run.Claim), and a row naming none stops the role's own claim
 // (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)

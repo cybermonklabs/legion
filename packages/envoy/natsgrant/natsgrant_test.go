@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,8 +202,8 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
-// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events
-// (dispatch://INFRA-3931), which DispatchDurables names after the two the fixture holds, so its
+// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events,
+// which DispatchDurables names after the two the fixture holds, so its
 // four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
 // listener state and last-seen buckets' subjects and the known-session purge are
 // withStateBuckets's and sinceMergeBase's.
@@ -324,7 +325,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 			_, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
 			adminConn := testnats.Connect(t, uri)
 			t.Cleanup(adminConn.Close)
-			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
+			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, bus.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
 			require.NoError(t, err)
 			_, err = adminStore.Write(ctx, "ses-measured", consumernames.Record{Current: "session~N", Start: 7}, 0)
 			require.NoError(t, err)
@@ -351,7 +352,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 
 			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			record, _, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
+			record, _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: conn}).Read(readCtx, "ses-measured")
 			if !tc.reads {
 				require.Error(t, err, "the grant without the leader read read the record")
 				refused(leaderRead)
@@ -383,12 +384,13 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 }
 
 // subscribes reports whether grant lets a client hold a plain subscription, one with no queue
-// group, to subject, as nats-server 2.15.1 decides it (server/client.go, canSubscribeInternal and
-// loadMsgDenyFilterIfNeeded): an allow entry covers it, and no deny entry overlaps it. A deny entry
-// that matches the subscription refuses it, and one that only overlaps it drops the deliveries it
-// covers; this helper reads any overlap as a refusal, the stricter answer. An entry with a queue
-// group admits or denies that group alone, which this helper does not model, so it fails the test
-// on one rather than answer for it.
+// group, to subject, as nats-server 2.15.4 decides it (server/client.go, canSubscribeInternal,
+// which checks the subscription against each list as a filter, :3474-3507, and
+// loadMsgDenyFilterIfNeeded, :3525-3545): an allow entry covers it, and no deny entry overlaps it.
+// A deny entry that covers the subscription refuses it, and one that only overlaps it drops the
+// deliveries it names (checkDenySub, :3688-3703); this helper reads any overlap as a refusal, the
+// stricter answer. An entry with a queue group admits or denies that group alone, which this
+// helper does not model, so it fails the test on one rather than answer for it.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -966,8 +968,7 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane and GitHub's lane (check l5 of dispatch://INFRA-3589), and it has
-// no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane and the CI lane, and it has no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)
@@ -975,7 +976,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }
@@ -1023,7 +1024,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) for the edge: Edge takes a dotted machine id, such as a
+// For the edge: Edge takes a dotted machine id, such as a
 // fully qualified host name, and spells it in its inbox prefix and its receipt family as the
 // listener spells it in its durable (bus.ListenerSpelling): each dot as %2E, so each name is one
 // subject token. An id that holds none of the characters the spelling escapes keeps its prefix
@@ -1316,13 +1317,14 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
+	// its package (bazel/go/defs.bzl, test_files).
+	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	files := token.NewFileSet()
 	declared := map[string]string{}
-	for _, entry := range entries {
-		path := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(files, path, nil, 0)

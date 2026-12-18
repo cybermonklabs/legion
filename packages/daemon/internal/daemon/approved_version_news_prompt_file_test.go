@@ -58,8 +58,8 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 				if err := os.WriteFile(file, []byte(tc.prompt(writeBaseRoleText(t, dir, layout))), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
-				child.Env = append(os.Environ(), promptFileChildEnv+"="+dir)
+				evidence := t.TempDir()
+				child := promptFileChildCommand(dir, append(os.Environ(), stepModelsEvidenceEnv+"="+evidence))
 				out, err := child.CombinedOutput()
 				if failed := err != nil; failed != tc.fails {
 					t.Fatalf("the base arm's check of a pane launched with %s failed %t, want %t; the child said:\n%s", tc.name, failed, tc.fails, out)
@@ -70,6 +70,13 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 }
 
 const promptFileChildEnv = "APPROVED_VERSION_NEWS_PROMPT_FILE_CHILD"
+
+// The child checks one pane, not the outer chain that must write passed.txt.
+func promptFileChildCommand(directory string, environ []string) *exec.Cmd {
+	child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
+	child.Env = append(environ, promptFileChildEnv+"="+directory, stepModelsEvidenceEnv+"=")
+	return child
+}
 
 // promptFileParts gives each part of the base reviewer's legacy composition a distinct text.
 var promptFileParts = map[string]string{

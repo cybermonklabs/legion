@@ -155,9 +155,11 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
-  refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
-  deliveries and its CI settlements alike.
+  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
+  create the `ENVOY_CI_EVENTS` stream. Every other set denies GitHub's lane, and every other set
+  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
+  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
+  its CI-lane publishes alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -597,7 +599,18 @@ is singular: `1 message a minute`, `after 1 second`. The request's log line has 
 
 A counted message costs one when the listener stores it, may have stored it (any answer after an
 earlier forward of the same role send, or a `503` after the listener sent the message to the
-stream and the write's acknowledgement did not arrive in time) or reports a wake for it. A role
+stream and no acknowledgement came: the write's did not arrive in time, or the connection's loss
+took it and no resend answered) or reports a wake for it. When the connection's loss takes a
+publish's acknowledgement, the bus sends the publish again under the same `Nats-Msg-Id` once the
+connection is back, within the request's budget, so the stream keeps one copy. A write under an
+expected sequence and a write with no `Nats-Msg-Id` are sent once and answer the loss. Under a
+held lock, or on the session consumers' client, whose callers all hold one, the caller sends the
+publish again itself once the connection is back; a send there that went to a connection the
+client had already replaced sent nothing, and is made at once on the current connection when it is
+up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
+answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
+event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
+landed. Otherwise it stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. The listener does not tell a `504` that forwarded nothing from one whose forward
 the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
@@ -605,8 +618,9 @@ a `503` before the listener sent anything (one while it waits for NATS to reconn
 nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
 repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-A `duplicate` that answers the listener's own second send, made after its connection to NATS
-closed under the first, costs one, since the first may have stored the message. A role send's
+A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
+loss took the first send's answer or a publish made again after an unanswered send was refused as
+still in process, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The clients show the sentence and do not send the message again by themselves, except
@@ -923,6 +937,14 @@ settlements alike, until the input is set. The auth service answers a connection
 sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
 lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
 webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
+`ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
+`HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
+`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open (see
+[Permission sets](../README.md#permission-sets)). That changes the rendered users of every hub with
+a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
+VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
