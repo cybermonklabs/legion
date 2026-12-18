@@ -9,7 +9,7 @@
 // does not hold, and a target the run did not drive fail whatever else the run shows.
 // R1, R2 and R3 are the requirements of dispatch://LINUX-2878/spec, as short-transactions.ts
 // names them: R1's groups, R2's 5 s bound and R3's long-transaction log.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -357,6 +357,8 @@ const SCRIPT = join(import.meta.dir, "short-transactions.ts");
 
 let work: string;
 let runs = 0;
+/** The entries of work beforeAll made, which every test reads and none removes. */
+let shared: Set<string>;
 /** The file --production-io names and the base run --compared-run names, under work. */
 let PRODUCTION_IO: string;
 let BASE_RUN: string;
@@ -410,6 +412,18 @@ beforeAll(() => {
   // base run a head run is compared with.
   writeFileSync(PRODUCTION_IO, JSON.stringify(PRODUCTION_READS));
   writeBaseRun(BASE_RUN, inputs, RESOURCES);
+  shared = new Set(readdirSync(work));
+});
+
+// Every test writes under work, tens of MB each: kept until the file ends, a whole-file run would
+// hold every test's files at once, more than a build node's disk. So each test's own entries go when
+// it ends; the shared ones beforeAll made stay, and so does the directory of a stand-in whose
+// processes afterAll ends.
+afterEach(() => {
+  for (const name of readdirSync(work)) {
+    const path = join(work, name);
+    if (!shared.has(name) && !standInDirs.has(path)) rmSync(path, { recursive: true, force: true });
+  }
 });
 
 afterAll(() => {
@@ -26251,4 +26265,20 @@ test("MH15: B2 builds no graph: it takes the fixture's staged copy of its projec
     body.indexOf('alter database :"db" with allow_connections false;')
   );
   expect(shell).toContain('  stage-meaning-graph) st_stage_meaning_graph "$@" ;;\n');
+});
+
+let leftByMH16: string | undefined;
+
+test("MH16: a test's own files under work go when it ends, so a whole-file run holds one test's files at a time", () => {
+  leftByMH16 = join(work, `mh16-${runs++}`);
+  mkdirSync(leftByMH16);
+  writeFileSync(join(leftByMH16, "log"), "x");
+  expect(existsSync(leftByMH16)).toBe(true);
+});
+
+test("MH16: the next test finds the last one's files gone and beforeAll's shared files still there", () => {
+  expect(leftByMH16).toBeDefined();
+  expect(existsSync(leftByMH16 ?? work)).toBe(false);
+  expect(existsSync(PRODUCTION_IO)).toBe(true);
+  expect(existsSync(BASE_RUN)).toBe(true);
 });
