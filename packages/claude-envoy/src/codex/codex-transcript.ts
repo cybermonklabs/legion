@@ -657,6 +657,67 @@ const DEVELOPER_SENDERS_NOT_RECORDED =
 /** The source heading of a context of this plugin's own SessionStart hooks. */
 const PLUGIN_HOOK = "Codex hook"
 
+/** The source heading of Codex's record of a goal change from its user-facing goal API
+ *  (`thread/goal/set` with origin User, as Codex's `/goal` sends it), which Codex records under
+ *  its own kind and never for a goal the model or a tool created
+ *  (core/src/context/user_goal.rs:1-24 at rust-v0.171.0). */
+const PERSON_GOAL = "A person's Codex goal"
+const isPersonGoal = (kind: string | undefined): boolean =>
+  kind === "user.goal" || kind === "user.goal.omitted"
+const PERSON_GOAL_OPEN = '<codex_internal_context source="user_goal">'
+const PERSON_GOAL_CLOSE = "</codex_internal_context>"
+
+/** The words of a goal change inside the tags Codex wraps them in: Codex's own sentence naming
+ *  the objective or the status (core/src/context/user_goal.rs:92-118 at rust-v0.171.0). */
+function personGoalWords(words: string): string {
+  const trimmed = words.trim()
+  return trimmed.startsWith(PERSON_GOAL_OPEN) && trimmed.endsWith(PERSON_GOAL_CLOSE)
+    ? trimmed.slice(PERSON_GOAL_OPEN.length, -PERSON_GOAL_CLOSE.length).trim()
+    : trimmed
+}
+
+/** The sentences that say a `model.instructions` item replaces or removes the base instructions
+ *  (core/src/context/model_instructions.rs:8-11 at rust-v0.171.0). */
+const BASE_INSTRUCTIONS_CHANGED = [
+  "The following instructions replace the previous base instructions:",
+  "The previous base instructions no longer apply. No replacement base instructions are active.",
+]
+const CURRENT_MODEL = "The current model is "
+const MODEL_INSTRUCTIONS_TAG = "<model_instructions>"
+
+/** Codex's record of a change of model or of base instructions (`model.instructions`), whose first
+ *  line names the model (core/src/context/model_instructions.rs:43-52 at rust-v0.171.0). The model
+ *  shows; replacement instructions are a prompt, so they show only as a change, as
+ *  `model_switch.instructions` does (`holdsPrompt`). */
+function modelInstructionsRow(words: string, id: string, at: number): CodexTranscriptEvent {
+  const start = words.trimStart()
+  const body = (
+    start.startsWith(MODEL_INSTRUCTIONS_TAG) ? start.slice(MODEL_INSTRUCTIONS_TAG.length) : start
+  ).trimStart()
+  const first = body.split("\n", 1)[0] ?? ""
+  const changed = BASE_INSTRUCTIONS_CHANGED.some((notice) => body.includes(notice))
+  return {
+    at,
+    id,
+    kind: "event",
+    origin: changed ? "Codex instructions changed" : "Codex model",
+    ...(first.startsWith(CURRENT_MODEL) && { content: first }),
+  }
+}
+
+/** The names of the tools an `additional_tools` item declares, each namespace's own tools in its
+ *  place (protocol/src/models.rs:1141-1150 at rust-v0.171.0); a declaration's description and
+ *  schema are not a sender's words, so they stay out. */
+function declaredToolNames(tools: unknown): string[] {
+  if (!Array.isArray(tools)) return []
+  return tools.flatMap((tool) => {
+    const declared = record(tool)
+    if (Array.isArray(declared?.["tools"])) return declaredToolNames(declared["tools"])
+    const name = text(declared?.["name"])
+    return name === undefined ? [] : [name]
+  })
+}
+
 /** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: what the
  *  live view shows of the card (`agentStreamCard`, which every host shares), its sender and the
  *  words of a sender, else the card whole; or, where the words read as no card, the words under
@@ -1031,8 +1092,10 @@ function permissionsPaths(words: string): string[] {
  *    `attachment-notes`, for that UserMessage to tell apart (`attachmentNote`). A `user.audio`
  *    item is the person's sound, which has no text and so no row, or the text Codex puts in its
  *    place when it could not prepare it (utils/audio/src/lib.rs:90-101), which shows as Codex
- *    context.
- *  - An item that holds a prompt shows only its heading.
+ *    context. A goal change from Codex's goal API (`user.goal`) has no UserMessage, so it shows
+ *    in its place under `PERSON_GOAL`.
+ *  - An item that holds a prompt shows only its heading, and a change of model or of base
+ *    instructions shows the model's name alone (`modelInstructionsRow`).
  *  - A developer item is a hook's context or Codex instructions, except the marker of an
  *    interrupted turn, which is named by its kind as its user item is. A hook's context that the
  *    session's inbox handed Codex shows each message the inbox kept of it (`hookEvents`), and one
@@ -1058,6 +1121,12 @@ function contextEvents(
     const kind = kinds?.[index]
     const words = text(record(item)?.["text"])
     const itemId = items.length === 1 ? id : `${id}:${index}`
+    // A goal change is the one user item no UserMessage repeats, so it shows here.
+    if (role === "user" && isPersonGoal(kind)) {
+      return words === undefined
+        ? []
+        : [{ at, content: personGoalWords(words), id: itemId, kind: "event", origin: PERSON_GOAL }]
+    }
     if (kind?.startsWith("user.") && kind !== "user.audio") {
       return role === "user" &&
         kind === "user.text" &&
@@ -1067,6 +1136,13 @@ function contextEvents(
         : []
     }
     if (words === undefined) return []
+    if (
+      role === "developer" &&
+      (kind === "model.instructions" ||
+        (kind === undefined && words.trimStart().startsWith(MODEL_INSTRUCTIONS_TAG)))
+    ) {
+      return [modelInstructionsRow(words, itemId, at)]
+    }
     if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
@@ -1261,6 +1337,10 @@ function lineEvents(
       // An encrypted compaction keeps no words a person can read: it is a divider alone.
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
         return event("Codex compaction", undefined, "compaction")
+      }
+      if (kind === "additional_tools") {
+        const names = declaredToolNames(payload["tools"])
+        return names.length === 0 ? [] : event("Codex tools", `Added tools: ${names.join(", ")}.`)
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])

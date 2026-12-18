@@ -605,6 +605,27 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   msg_pinned_done: [{ role: "assistant", text: "DONE" }],
+  // Codex 0.171.0's record of a goal its user set, which no UserMessage repeats
+  // (core/src/context/user_goal.rs at rust-v0.171.0).
+  "person-goal": [
+    {
+      origin: "A person's Codex goal",
+      text: 'User set the goal: "Count the letters of a.txt"\nUser set goal status: "active".',
+    },
+  ],
+  // The tools a recorded 0.171.0 session declared (smoke/rollout-0.171.0-tui.jsonl, line 3).
+  "at_01a24e2c-9594-7013-a50a-6b05cc69879e": [
+    {
+      origin: "Codex tools",
+      text: "Added tools: exec, wait, request_user_input, request_user_input_async, send_message_to_user_async, sleep, followup_task, interrupt_agent, list_agents, send_message, spawn_agent, wait_agent.",
+    },
+  ],
+  // A change of model alone, and one that replaces the base instructions, whose prompt stays out
+  // (core/src/context/model_instructions.rs at rust-v0.171.0).
+  "model-only": [{ origin: "Codex model", text: "The current model is gpt-5.5." }],
+  "model-instructions": [
+    { origin: "Codex instructions changed", text: "The current model is gpt-5.5." },
+  ],
 }
 
 const cases = rollout.map((line, index) => {
