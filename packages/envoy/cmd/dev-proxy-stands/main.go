@@ -100,10 +100,12 @@
 // report names that address (github_answer_url), and until a check calls it the stand answers
 // each token request what its body asked for, with metadata at read beside it, as GitHub grants
 // that with every installation token. Each token lasts --github-token-lifetime, an hour unless
-// set, so a check can make the broker mint a scope's token again within a run. The stand also
-// serves git over HTTP for each bare repository under the directory the report names
-// (github_git_root), to x-access-token:<a token it minted>, and answers a job's log 302 to S by
-// its address. GET <records URL>/calls/github (github_calls_url) answers every call it answered:
+// set, so a check can make the broker mint a scope's token again within a run, and every route
+// refuses it 401 once that has passed. The stand also serves git over HTTP for each bare
+// repository under the directory the report names (github_git_root), to x-access-token:<a token
+// it minted> that holds contents at read for a clone or a fetch and at write for a push, and
+// answers a job's log 302 to S by its address for a token that holds actions at read.
+// GET <records URL>/calls/github (github_calls_url) answers every call it answered:
 // the host, method and path, the credential's SHA-256, whether it minted that credential, the
 // validators sent and the status.
 //
