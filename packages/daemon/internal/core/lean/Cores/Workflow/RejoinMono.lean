@@ -399,9 +399,9 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
   unfold reads
   rw [hneeds, visitReads_rej h]
 
-theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
-    containsAttestationHeads sb t = containsAttestationHeads sa t := by
-  unfold containsAttestationHeads
+theorem heldAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+    heldAttestationHeads sb t = heldAttestationHeads sa t := by
+  unfold heldAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
   simp only [reads_rej h.tasks]
   congr 3
@@ -414,6 +414,11 @@ theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) 
   dsimp only at hok hv ⊢
   subst hok
   rcases hv with rfl | rfl <;> rfl
+
+theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+    containsAttestationHeads sb t = containsAttestationHeads sa t := by
+  unfold containsAttestationHeads
+  rw [heldAttestationHeads_rej h t]
 
 theorem rejoinLe_all2 : ∀ (a b : List Task), RejoinLe a b → All2 (fun u v => u = v ∨ u = Rejoined v) b a
   | [], [], _ => All2.nil

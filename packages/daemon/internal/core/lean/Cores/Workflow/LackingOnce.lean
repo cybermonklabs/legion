@@ -635,9 +635,9 @@ theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b
   unfold reads
   rw [hneeds, visitReads_low h]
 
-theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
-    (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
-  unfold containsAttestationHeads
+theorem heldAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+    (he : sb.evidence = sa.evidence) (t : Task) : heldAttestationHeads sb t = heldAttestationHeads sa t := by
+  unfold heldAttestationHeads
   rw [implementationInputs_low ht t, he]
   simp only [reads_low ht]
   congr 3
@@ -652,6 +652,11 @@ theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.t
   rcases hv with hv | hv
   · rw [hv]
   · rw [hv.2.2.2.1]
+
+theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+    (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
+  unfold containsAttestationHeads
+  rw [heldAttestationHeads_low ht he t]
 
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by

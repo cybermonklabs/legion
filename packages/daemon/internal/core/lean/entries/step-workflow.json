@@ -5558,9 +5558,39 @@
       "test": "TestLean_LackingOnce_returnLacking_again"
     },
     {
-      "name": "Workflow.Witnesses.SiblingTesters.route_stalls",
+      "name": "Workflow.Witnesses.SiblingTesters.route_finishes",
       "module": "Cores.Workflow.Witnesses.SiblingTesters",
-      "test": "TestLean_Witnesses_SiblingTesters_route_stalls"
+      "test": "TestLean_Witnesses_SiblingTesters_route_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.SiblingTesters.sD_finishes",
+      "module": "Cores.Workflow.Witnesses.SiblingTesters",
+      "test": "TestLean_Witnesses_SiblingTesters_sD_finishes"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.fence_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_fence_scope"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.fence_kept",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_fence_kept"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.complete_iff_of_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_complete_iff_of_scope"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.tester_finishes",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_tester_finishes"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.readFound_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_readFound_scope"
     }
   ],
   "faults": [
@@ -7290,6 +7320,16 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "sibling-heads-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SiblingHeadsWait",
+      "refutes": "Workflow.AttestHeadScope.tester_finishes",
+      "witness": "Workflow.Faults.SiblingHeadsWait.refutes",
+      "test": "TestLean_Faults_SiblingHeadsWait_refutes",
+      "valid": "Workflow.Faults.SiblingHeadsWait.control",
+      "valid_test": "TestLean_Faults_SiblingHeadsWait_control"
     }
   ]
 }
