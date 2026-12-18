@@ -936,13 +936,16 @@ func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Deli
 	}
 }
 
-// confirmedTask is a task of a finished phase whose turn confirmed it, as a daemon that stopped
-// before a settle retired it leaves the task: the next decision of a claim that is not working
-// retires it in the settle before the decision's row (supervise's settle: its turn is over).
+// confirmedTask is a task of a finished phase whose turn confirmed it, with its prompt's result
+// recorded (Ran), as a daemon that stopped before a settle retired it leaves the task: the next
+// decision of a claim that is not working retires it in the settle before the decision's row
+// (supervise's settle: its turn is over). Without Ran the boot's rebuild leaves the confirmation in
+// doubt (supervise.AwaitsResultLine), and the claim's write then carries the delivery ahead of
+// that retirement.
 func confirmedTask() supervise.Delivery {
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	return supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:41", Prompted: true, ConfirmedAt: at}
+		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:41", Prompted: true, ConfirmedAt: at, Ran: true}
 }
 
 // taskNews is the news of the approved design a start carried (record.DeliveryNews, encoded JSON),
