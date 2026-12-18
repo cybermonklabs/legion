@@ -4023,15 +4023,15 @@ A passing check does not establish the runner's public-schema requirement: check
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
 
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
-The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
-UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
+The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one `CREATE INDEX CONCURRENTLY IF NOT EXISTS` or `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
+A build without `CONCURRENTLY` or without `IF NOT EXISTS`, unique or not, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
 A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a marked migration the database has not applied is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
-For a build it reads the statement's head and takes the index's name and table from it; a drop runs as written and needs no name fields.
+For a build it reads the statement's head and takes from it the index's name and table and whether it is unique; a drop runs as written and needs no name fields.
 `pgmigrate.ExecNonTransactional` refuses an empty file or a file with multiple statements before it runs SQL.
-The scanner requires either the build head `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
+The scanner requires either the build head `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
 Postgres refuses the rest of what `Load` refuses when it runs the statement, after a build's leftover check below.
 Either refusal comes at the migration's turn, after the pending migrations before it have been applied.
-`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique index, in lower case and in capitals, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
+`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set and on unique builds, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique build without `CONCURRENTLY` or without `IF NOT EXISTS`, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
 Its DROP rows also check that missing flags, `CASCADE` and multiple indexes are refused.
 The loader, at a start as in that test, refuses, naming the line, a file that holds the marker as a comment of its own on any other line, as one does with a replaces line written above it: that file would run in a transaction, and its concurrent build or drop would fail on a fresh database.
 The runner owns and closes that connection and holds the session-level advisory lock on the same migration key through the statement and its separate version insert, excluding transactional runners and schema-version readers too.
@@ -4040,6 +4040,8 @@ That holds at each of the three places a boot waits for the key (`prepareVersion
 If recording the version fails after a successful build or drop, the next boot safely repeats the idempotent statement.
 An INVALID index of the migration's own index name, on the table the migration builds on, is the runner's own leftover, from a build its lock bound cancelled or a boot that was killed mid-build: the runner drops it with `drop index concurrently if exists`, logged at WARN, and builds the index again, so one failed build no longer stops every later boot.
 An index of that name on another table, valid or INVALID, is refused with a schema-qualified `DROP INDEX CONCURRENTLY` recovery command, because `IF NOT EXISTS` skips on any relation of that name in the schema and the index would never be built on the target table.
+A unique build refuses, with the same command, a valid index of that name on the target table that is not unique, which `IF NOT EXISTS` would skip over as if it were the unique index.
+A unique build that meets two rows sharing a key fails with Postgres's unique violation, to which the runner adds Postgres's detail naming the key; its version is not recorded, and its INVALID index is the leftover the next attempt drops (`internal/dispatch/store/README.md`, "A unique index on a large table is built concurrently too").
 A relation of that name that is no index at all is refused by name, with its relkind, to be renamed or removed: `DROP INDEX` on a table fails, so the runner does not offer it.
 An index of another name, INVALID or not, is neither dropped nor refused.
 A marked drop needs no such step: its `IF EXISTS` makes a repeat drop nothing, and a drop that failed part-way, after Postgres had marked the index INVALID, is finished by the next attempt's drop of the same index.
@@ -5529,7 +5531,7 @@ By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index c
 Migration `20261207134734_event_write_ids` creates `event_write_ids`, one row for each UUID a marked status write (`POST /api/v2/issues/{key}/status-writes`, in the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)) stored on its event, so Dispatch stores a given UUID on at most one event.
 A row names the UUID, its primary key, the `issue.updated` or `issue.closed` that carries it (`event_id`, unique, a foreign key to `events` with `on delete cascade`), that event's issue and `created_at`.
 The route's write inserts the row in the transaction that appends the event, right after the event's insert, and a write whose UUID a row holds, on any issue, fails on the primary key and answers `409 WRITE_ID_TAKEN` with no event.
-The rule is a table of its own because `events` is large: a unique index on it built in the runner's transaction would hold off its writes for the whole build, and the loader refuses a concurrent unique index (`internal/dispatch/store/README.md`).
+The rule is a table of its own because `events` is large: a unique index on it built in the runner's transaction would hold off its writes for the whole build, and when this migration was written the loader refused a concurrent unique index, which it now admits (`internal/dispatch/store/README.md`).
 A new table: nothing existing is read or rewritten, and the previous release neither reads nor writes it; the foreign key takes `SHARE ROW EXCLUSIVE` on `events` for its catalog write, so a write of `events` waits for that moment and a read does not.
 Rolling back past it is an image rollback alone: the table and its version row stay.
 By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
@@ -7140,7 +7142,7 @@ An ordered scan of `search_items_bm25` for candidate scores stays out of the rea
 the index's scores are the float4 scores described above, so they can order candidates apart from their texts.
 The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
-The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
+The read of those indexes is a statement of its own at the top level of its query, run before the capped count and the statement that ranks the page in the same REPEATABLE READ, READ ONLY transaction, so the three read one snapshot (`searchBM25ReadSQL`, `readBM25`, `countBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`searchParameters.readScan`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
@@ -7249,19 +7251,23 @@ It is the one thing the page a person searches from decides, so the bar can sear
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each list keeps its best `contracts.SearchKindDepth` (100) hits of each kind, and `reachable` counts the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
-A search of the present counts in `total`, up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, which it reads through the GIN index on `search_items.search` (`search_items_search`), or, where it ranks by no word (`the -ferry`), those that meet its conditions, which it reads by a scan of `search_items`, since the index has no word to look up; either read stops one item past the cap (`searchBM25Totals`).
+A search of the present counts in `total`, up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, which it reads through the GIN index on `search_items.search` (`search_items_search`), or, where it ranks by no word (`the -ferry`), those that meet its conditions, which it reads by a scan of `search_items`, since the index has no word to look up; either read stops one item past the cap (`searchBM25CountSQL`).
 A question with neither counts no item.
 The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
 an issue named by key alone, and a hit the meaning list alone found.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 A search at a past time counts every match in `total`, with no cap.
+The count is a statement of its own, run after the bm25 read in the search's transaction (`countBM25`), and the page statement binds its answer; while the GIN index is missing, the page statement counts the fused hits inside itself instead, which reads no bitmap.
+A write between the count and the page statement changes neither the total nor the page (`TestAWriteBetweenTheCountAndThePageChangesNeither`).
+The count runs under what the read left of the search's 15-second bound, and the page statement under what the count left of it.
 The count tests each row's project label first, before its owner, access and visibility tests, in its read through the GIN index and in its count of the fused hits alone while that index is missing (`TestTheCappedCountTestsItsRowsProjectLabelFirst`, `TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout`); the words are the GIN index's condition, so the count still reads each row of another project that holds one, at one comparison.
-A search of the present that names a project, or several, also sets `work_mem` to 16 MB (`searchCountWorkMemSize` and `searchParameters.readScan` in `api/search.go`), so the count's bitmap stays exact: at production's default of 4 MB it goes lossy, and the count then tests the words again on every row of each lossy block.
+For a search of the present that names a project, or several, the count statement alone runs at a `work_mem` of 16 MB (`searchCountWorkMemSize` in `api/search.go`, `countBM25` in `api/search_bm25.go`), set right before it and set back to the default right after it, in one round trip, so the count's bitmap stays exact: at production's default of 4 MB it goes lossy, and the count then tests the words again on every row of each lossy block.
 On production on 2026-12-17 the count was 97 to 99% of the meaning statement of a search of a small project ([the plans](dispatch://INFRA-8556/artifact/infra8556-meaning-explain-production-txt)); in second runs of the count alone, eight searches of JASON (537 items) and VLX (20,771) took 5.18 to 7.50 s, 1.56 to 2.36 s with the label first ([measurement](dispatch://INFRA-8556/artifact/infra8556-count-explain-production-txt)), and 0.17 to 0.31 s with it at 16 MB ([measurement](dispatch://INFRA-8556/artifact/infra8556-workmem-explain-production-txt)), with the same answers; 32 and 64 MB were no faster, and 8 MB was not measured.
-A search of every project, a search at a cut and a related-item check keep the server's `work_mem`.
-An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not; a filtered one, or one by a member who sees few projects, waits on a measurement of its walks, since the setting lasts the whole transaction and so also raises the scan-memory cap of the meaning arms' HNSW walks (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first).
-On production that cap changed nothing for scoped searches: [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
-`work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement: at 16 MB a meaning statement's ceiling is about 1 GB, and production ran at most 36 searches at once ([from its records](dispatch://INFRA-8556/artifact/infra8556-search-concurrency-txt)).
+The bm25 read, the page statement and every other statement of a search run at the server's `work_mem`, as do a search of every project's count, a search at a cut and a related-item check (`TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem`).
+An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not; a filtered one, or one by a member who sees few projects, waits on a measurement of its count.
+The meaning arms' HNSW walks, whose scan memory `work_mem` caps (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first), run at the default: on production [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
+`work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement, and Postgres frees a statement's nodes when it ends.
+So a scoped search takes at most 16 MB for one node, the count's bitmap, in a statement that ends before the page statement starts, and every node of its other statements at most the default: its ceiling is the page statement's at 4 MB.
 A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is the count's bitmap: about 7.5 MB at the largest measured, 118,177 pages, against about 262,000 that 16 MB holds exactly.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
@@ -7829,13 +7835,13 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
 ```
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
 Its caller, host and addresses are the request's.
-It carries no `db_ms`, `db_calls`, `db_wait_ms` or `roster_wait_ms`: the request's own line counts the member's store time.
+It carries no `db_ms`, `db_calls`, `db_wait_ms`, `roster_wait_ms` or `github_calls`: the request's own line counts the member's store time and its requests to GitHub.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 
@@ -7944,6 +7950,15 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent reading the listener's session list for a `route_status` or an agents list (`readRouteRoster`): its read of the stored copy every process shares, and any wait for a fetch from the listener when that copy is older than 5 s.
   `0` when the request read no roster, as a list with no routed issue does.
   The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
+
+- `github_calls`
+
+  How many requests the request sent to GitHub on its own context, through each of Dispatch's GitHub clients (`accesslog.GitHubTransport`): the App's REST and GraphQL calls, its installation lookups and token mints, the web app's GitHub reads (`/api/github/rest/`), and the account link's code exchange, refresh, `/user` read and revocation.
+  A redirect the client follows is two requests, and a revalidation GitHub answers `304` is one; an answer a client serves from its cache, and a request a rate limit holds before it is sent, count none.
+  A cached lookup's shared fetch counts on the line of the request that started it, and on none of those that wait on it, while that request still waits on it.
+  The fetch runs on after that request stops waiting, its client gone or its deadline passed, and a request it sends once that request's line is written counts on no line.
+  The download of an artifact from the storage GitHub redirects to is no request to GitHub, and counts none.
+  `0` when the request sent none; work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 
 - `credential`
 
