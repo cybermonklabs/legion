@@ -311,7 +311,7 @@ func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
 	}
 }
 
-func TestReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
+func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok"}
 	required := []string{"ci-ok", "pr-title"}
