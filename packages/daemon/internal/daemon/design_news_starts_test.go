@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,7 +427,7 @@ func TestAnAcceptingChildsNewsPassesOverItsExitedArchitect(t *testing.T) {
 					t.Fatalf("the root architect's task = %q, want it to say %q", task, want)
 				}
 			}
-			if !slices.Contains(news.Items, heldItem(reconcileChild, 4)) || !slices.Contains(news.Items, own4) || len(news.Items) != 2 {
+			if want := []record.DeliveryNewsItem{own4, heldItem(reconcileChild, 4)}; !reflect.DeepEqual(news.Items, want) {
 				t.Fatalf("the root architect's task carries %+v, want its own item and the accepting child's", news.Items)
 			}
 		})

@@ -3635,7 +3635,9 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 }
 
 // A production check has no later wake after the role that works it exhausts a failed launch. The
-// architect receives the launch failure immediately instead of waiting for the look's bound.
+// architect receives the launch failure immediately instead of waiting for the look's bound. The
+// implementer's claim is queued over the session it kept, so the check start provisions its
+// workspace before it relaunches it (outbox's supervise), as every start of such a claim does.
 func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3650,7 +3652,10 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	sup.OnDurableState(active.claimDurableState)
 	_, _ = queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
+		}}}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err == nil {
 		t.Fatal("check start succeeded after the implementer's launch failed")

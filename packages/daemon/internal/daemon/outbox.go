@@ -2570,14 +2570,18 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
 // behind an earlier notice of its tree that is held for the same architect, so each architect is
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
-// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
-// topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
-// can hold its role again — relaunching, a suspended root, or the architect of a catch-up's own
-// issue suspended while that issue is in the workflow, which its next start starts again — the
-// row is held for it; once
-// nobody will hold that role for this notice — the claim has failed or retired, or its tree lingers
-// or has closed — the row finishes
-// undelivered with one log line. So does a row whose architect cannot be resolved from the record
+// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). The
+// architect that owns an issue is the nearest one up the tree whose claim holds its role for the
+// owner walk (ownerRuns), so a notice passes over a child's architect whose session ended (its exit,
+// a stop by the controller or a person, or the daemon's end of it) while no start that brings it
+// work is queued, and goes to the architect above; a catch-up and an owner-step stay with the
+// architect of their own issue. A role topic with no live holder refuses the publish
+// (notify.ErrNoHolder): while the architect's claim can hold its role again — relaunching, a root
+// whose session ended, a child's architect whose session ended while a start that brings it work
+// is queued, or the architect of a catch-up's own issue whose session ended while that issue is in
+// the workflow, which its next start starts again — the row is held for it; once nobody will hold
+// that role for this notice — the claim has failed, or its tree lingers or has closed — the row
+// finishes undelivered with one log line. So does a row whose architect cannot be resolved from the record
 // (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
 // changes request the person's approval followed while it waited (changesSuperseded), a row whose
 // architect stopped with its finished tree (stoppedWithTree), and a child's catch-up while the
