@@ -1441,17 +1441,13 @@ export class ConversationPage {
       const runs = thread
         .getByTestId("agent-tool-group-toggle")
         .and(thread.locator('button[aria-expanded="false"]'));
-      while ((await runs.count()) > 0) {
-        await runs.first().click({ timeout: budget.remaining() });
-      }
+      await openEach(runs, budget);
       // A card's header opens its result, and then its raw arguments' toggle and an execute
       // call's lines past its terminal's first twenty each open their own.
       const collapsed = thread
         .getByTestId("agent-tool-call")
         .locator('button[aria-expanded="false"]');
-      while ((await collapsed.count()) > 0) {
-        await collapsed.first().click({ timeout: budget.remaining() });
-      }
+      await openEach(collapsed, budget);
     }
     if (eventIds.size > 0) {
       const collapsed = thread
@@ -1482,8 +1478,25 @@ export class ConversationPage {
     const foldedReasoning = thread
       .getByTestId("agent-reasoning-toggle")
       .and(thread.locator('[aria-expanded="false"]'));
-    while ((await foldedReasoning.count()) > 0) {
-      await foldedReasoning.first().click({ timeout: budget.remaining() });
+    await openEach(foldedReasoning, budget);
+  }
+}
+
+/** How long one click of a fold's toggle may wait for its target before the fold is counted again. */
+const FOLD_CLICK_MS = 1_000;
+
+/**
+ * Clicks the first of `folded` while any is on the page, on `budget`'s deadline. A toggle can leave
+ * the page between the count and the click, as the thread draws a row again or windows it out, and
+ * a click whose target never comes would wait out the whole budget: so each click waits a second at
+ * most, and a click that times out counts the folds again.
+ */
+async function openEach(folded: Locator, budget: Budget): Promise<void> {
+  while ((await folded.count()) > 0) {
+    try {
+      await folded.first().click({ timeout: Math.min(FOLD_CLICK_MS, budget.remaining()) });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
     }
   }
 }
