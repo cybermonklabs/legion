@@ -184,11 +184,10 @@ each issue's pod (every role of it alike) and the image probe's.
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
-- **The pace of the wakes the daemon causes** is off unless a deployment sets `worker_wakes_per_minute` in `legion.yaml`.
-  With no key, or a value of 0, every wake leaves when it is due.
-  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`).
-  `worker_wake_burst` (1 by default) is how many wakes may leave at once before that rate holds the next one back.
-  A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
+- **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
+  `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
+  Each wake has its session read its whole context again, which the provider charges as uncached input:
+  a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of 1,327,888, measured over the 261 sessions one roll woke in a single moment on 2026-11-04.
   The rate is a ceiling and not the rate a wave keeps:
   each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
   The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
@@ -258,14 +257,8 @@ each issue's pod (every role of it alike) and the image probe's.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
-  - A `catch-up` names `row` right after `claim`: the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-    A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
-
-  - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
-    The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-    It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
-    A row that a newer catch-up dropped before its join writes none.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

@@ -323,7 +323,10 @@ async function tradeAnswer(request: Request): Promise<Response> {
   const key = proofKey(request.headers.get("DPoP"));
   if (key === undefined) {
     return Response.json(
-      { error: "invalid_dpop_proof", error_description: "the trade carries no DPoP proof whose header holds a key" },
+      {
+        error: "invalid_dpop_proof",
+        error_description: "the trade carries no DPoP proof whose header holds a key",
+      },
       { status: 400 }
     );
   }

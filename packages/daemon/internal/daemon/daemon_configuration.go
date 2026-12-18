@@ -577,14 +577,7 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
-	// started is the moment this daemon process began, on clock, which run takes before it opens
-	// the store. The stale-plugin lane reads it (supervise.Deps.Started,
-	// supervise.RelaunchesWithoutATask): a stale claim in a turn that began before it is relaunched
-	// at that turn's end, and one in a turn that began after it, with no confirmed task, waits for
-	// its next task. The zero time, in a supervision a test builds without run, holds no turn's
-	// start before it.
-	started     time.Time
-	orphanSweep time.Duration
+	orphanSweep   time.Duration
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.

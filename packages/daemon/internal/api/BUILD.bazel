@@ -106,8 +106,6 @@ go_library(
         "contract_20261218082830_review-submission.go",
         "contract_20261218082831_wait-id-without-slash.go",
         "contract_20261218082832_completion-core-answers.go",
-        "contract_20261218082833_pause-without-pacing.go",
-        "contract_20261218082834_lazy-plugin-relaunch.go",
         "contract_20261218082835_no-round-count.go",
         "contracts.go",
         "controller.go",
@@ -580,7 +578,6 @@ go_test_part(
 exports_files(
     [
         "state_golden_test.go",
-        "testdata/stale-registration.txt",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

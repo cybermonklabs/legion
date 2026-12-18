@@ -7,6 +7,10 @@
     "archive": "Cores.Core.Link"
   },
   "go": {
-    "packages": ["./internal/core/leancodec", "./internal/core/leancopy", "./internal/core/leanlink"]
+    "packages": [
+      "./internal/core/leancodec",
+      "./internal/core/leancopy",
+      "./internal/core/leanlink"
+    ]
   }
 }
