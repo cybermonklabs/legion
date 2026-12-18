@@ -49,7 +49,7 @@ notice, and at event 7 a controller session takes the controller's copy. -/
 theorem refutes : ¬ ExactlyOneAtController step := by
   intro h
   have htimes : ∀ e ∈ evs, e.time < 27 := by decide
-  have hkeeps : EnvoyKeeps l evs 4 1 .controller 12 27 := by
+  have hkeeps : EnvoyKeeps step l evs 4 1 .controller 12 27 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
       fun j a w te _ he => ?_, by decide⟩
     · have := List.mem_of_getElem? he
@@ -69,7 +69,7 @@ theorem refutes : ¬ ExactlyOneAtController step := by
   exact (h l evs 2 1 1 0 4 2 (.expired 1 r1 12) 27 6 (.tick 22) 7
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
     hfirst hkeeps (by decide) (by decide) (by decide) hfirst2 (by decide)
-    ⟨24, by decide⟩).2.2 (by decide)
+    (Or.inr ⟨24, by decide⟩)).2.2 (by decide)
 
 /--
 info: 'Notice.Faults.E4ControllerKeepClock.refutes' depends on axioms: [propext, Quot.sound]

@@ -75,7 +75,7 @@ the kept copy. -/
 theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
   intro h
   have htimes : ∀ e ∈ evs, e.time < 15 := by decide
-  have hkeeps : EnvoyKeeps l evs 2 1 r1 0 15 := by
+  have hkeeps : EnvoyKeeps step l evs 2 1 r1 0 15 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
       fun j a w te _ he => ?_, by decide⟩
     · have := List.mem_of_getElem? he
@@ -90,7 +90,7 @@ theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
   have h2 : effectsAt step l evs 2 = [.deliver 1 1 1] := by decide
   exact (h l evs 2 1 1 .plain 0 15 4 (.tick 10) 5 (monotone_of_pairwise (by decide)) (by decide)
     (by decide) hkeeps (by decide) (by decide) (by decide) first (by decide)
-    ⟨12, by decide⟩).2.2 (by decide)
+    (Or.inr ⟨12, by decide⟩)).2.2 (by decide)
 
 /--
 info: 'Notice.Faults.E1KeepClock.refutes_taken' depends on axioms: [propext, Quot.sound]

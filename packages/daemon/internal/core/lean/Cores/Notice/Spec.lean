@@ -473,13 +473,24 @@ def EscalatedAtMostOnce (step : StepFn) : Prop :=
     i ≤ k → k < k' → Effect.escalate n a ∈ effectsAt step l evs k →
     Effect.escalate n a' ∈ effectsAt step l evs k' → FailedAt step l evs k' n)
 
-/-- At event `j`, Envoy's receipt tells that a session of target `t` took notice `n`. Envoy sends it
-only once the session's consumer acknowledged the frame (LEGION for #10420, 2026-12-18 15:35Z and
-15:58Z), whether the frame came from the holder's agent subject or from the role's kept lane, so
-it is the one input that says a session of `t` took `n`. Restated from "or Envoy's `reached` answer
-to a publish to `t`": that answer is the 200 `holder` answer (`Outcome.stored`), which says only
-that the stream stored the publish on the holder's subject. -/
-def TakeAt (evs : List Event) (j : Nat) (n : Id) (t : Target) : Prop :=
+/-- The publish of attempt `a` of notice `n` to target `t`. -/
+def publishOf (n : Id) (a : Nat) : Target → Effect
+  | .role r => .deliver n r a
+  | .controller => .escalate n a
+
+/-- At event `j`, Envoy hands a frame of notice `n` to a session of target `t`: its 200 `holder`
+answer (`Outcome.stored`) to a publish `a` the core made to `t` at an event `p` from `i` on, which
+says the stream stored the frame on the holder's agent subject, whether or not the core still
+waits on that publish; or its receipt that a session of `t` took `n`, which Envoy sends once the
+session's consumer acknowledged the frame (LEGION, 2026-12-18 08:25Z; for #10420, 15:35Z and
+15:58Z). Only the receipt says a session took the notice (`ReachedBy`); the exactly-one statements
+forbid both after a move on a dead letter or at the bound, so neither a frame on a holder's subject
+nor a take follows such a move. The first disjunct is the earlier `reached` answer's, under its
+name for #10420; the statements that use `TakeAt` cover the same events as before. -/
+def TakeAt (step : StepFn) (l : Limits) (evs : List Event) (i j : Nat) (n : Id) (t : Target) :
+    Prop :=
+  (∃ a tk p, evs[j]? = some (.result n a .stored tk) ∧ i ≤ p ∧ p < j ∧
+    publishOf n a t ∈ effectsAt step l evs p) ∨
   ∃ tk, evs[j]? = some (.taken n t tk)
 
 /-- Envoy's contract for the copy of notice `n` it keeps for target `t`, published from event `i` on,
@@ -488,11 +499,12 @@ head `2d385593`). The copy is each frame of the publish Envoy holds for `t`: on 
 subject (a publish answered `stored`), on the role's kept lane, or a takeover's copy of a frame the
 holder did not acknowledge before it lost the role.
 
-1. A session of `t` takes the copy only before its end, and the daemon hears of the take before it:
-   a walk forwards a copy only inside its keep window (`keptCopyExpired`, `role_keep.go:78-84`), the
-   drop's claim on the lane's cursor ends its forwards (`endKeptCopyWithPublish`,
-   `role_keep.go:2621-2680`), and Envoy's receipt of a take reaches the daemon inside the lag
-   (LEGION's NoticeCore lane builds the receipt; today's listener sends none, `role_keep.go:1631`).
+1. Envoy hands a frame of the copy to a session of `t` only before its end, and the daemon hears of
+   it before then. A walk forwards a copy only inside its keep window (`keptCopyExpired`,
+   `role_keep.go:78-84`), the drop's claim on the lane's cursor ends its forwards
+   (`endKeptCopyWithPublish`, `role_keep.go:2621-2680`), a publish's answer comes within its request
+   (`requestTimeout`), and Envoy's receipt of a take reaches the daemon inside the lag (LEGION's
+   NoticeCore lane builds the receipt; today's listener sends none, `role_keep.go:1631`).
 2. Its dead letter comes no earlier than its end: the drop's claim is written before the dead
    letter is published (`role_keep.go:2655-2658`), and the daemon receives it after that.
 3. A refused publish leaves Envoy no copy a session takes: a role send the holder's delivery mode
@@ -501,9 +513,9 @@ holder did not acknowledge before it lost the role.
    (`Limits.lag`, which the code does not bound; see `State.lean`). A republish after a failed one
    asks Envoy for no more than the keep left, and a takeover's copy keeps no longer than the frame
    it copies, so each ends by the same time. -/
-def EnvoyKeeps (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t : Target) (tb d : Time) :
-    Prop :=
-  (∀ j e, i ≤ j → TakeAt evs j n t → evs[j]? = some e → e.time < d) ∧
+def EnvoyKeeps (step : StepFn) (l : Limits) (evs : List Event) (i : Nat) (n : Id) (t : Target)
+    (tb d : Time) : Prop :=
+  (∀ j e, i ≤ j → TakeAt step l evs i j n t → evs[j]? = some e → e.time < d) ∧
   (∀ j te, i ≤ j → evs[j]? = some (.expired n t te) → d ≤ te) ∧
   (∀ j a w te, i ≤ j → evs[j]? = some (.result n a (.refused w) te) → d ≤ te) ∧
   d ≤ tb + l.keep + l.lag
@@ -518,9 +530,9 @@ that move on 2026-12-18 07:39Z; `ExactlyOneOnExpiry` is the pair as it holds. -/
 def RecipientNotAfterController (step : StepFn) : Prop :=
   ∀ l evs i n r kd tm d k j, Monotone evs → evs[i]? = some (.raise n (.role r) kd tm) →
     heldAt step l evs i n = none → (∀ i', i < i' → i' ≤ j → ¬ RaisedFresh step l evs i' n) →
-    EnvoyKeeps l evs i n (.role r) tm d → i ≤ k → k < j →
+    EnvoyKeeps step l evs i n (.role r) tm d → i ≤ k → k < j →
     (Effect.outage n ∈ effectsAt step l evs k ∨ ∃ f ∈ effectsAt step l evs k, f.escalates n = true) →
-    ¬ TakeAt evs j n (.role r)
+    ¬ TakeAt step l evs i j n (.role r)
 
 /-- `exactly_one_on_expiry` (LEGION, 2026-12-18 04:39Z: "Envoy has already dropped the copy by then,
 so no session can take it after the controller got it, and the two clocks become one"; LEGION,
@@ -534,11 +546,11 @@ notice. So no session of the recipient's role takes the notice after a move on t
 at the bound, nor after any later publish to the controller or outage write. -/
 def ExactlyOneOnExpiry (step : StepFn) : Prop :=
   ∀ l evs i n r kd tm d k ek j, Monotone evs → evs[i]? = some (.raise n (.role r) kd tm) →
-    heldAt step l evs i n = none → EnvoyKeeps l evs i n (.role r) tm d → i ≤ k →
+    heldAt step l evs i n = none → EnvoyKeeps step l evs i n (.role r) tm d → i ≤ k →
     evs[k]? = some ek → MovesOn n (.role r) kd (effectsAt step l evs k) →
     (∀ m', i ≤ m' → m' < k →
       ¬ MovesOn n (.role r) kd (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' n) →
-    k < j → TakeAt evs j n (.role r) →
+    k < j → TakeAt step l evs i j n (.role r) →
     ¬ ExpiredAt evs k n (.role r) ∧ ek.time < tm + l.bound (.role r) ∧
       ¬ MayWait (stateAt step l evs (k + 1)) (.role r) kd
 
@@ -557,10 +569,10 @@ def ExactlyOneAtController (step : StepFn) : Prop :=
     evs[k]? = some ek →
     (∀ k', i ≤ k' → k' < k → ¬ (∃ f ∈ effectsAt step l evs k', f.escalates n = true) ∧
       Effect.outage n ∉ effectsAt step l evs k' ∧ ¬ ReachedAt step l evs k' n) →
-    EnvoyKeeps l evs k n .controller ek.time d →
+    EnvoyKeeps step l evs k n .controller ek.time d →
     k ≤ m → evs[m]? = some em → Effect.outage n ∈ effectsAt step l evs m →
     (∀ m', k ≤ m' → m' < m → Effect.outage n ∉ effectsAt step l evs m' ∧ ¬ ReachedAt step l evs m' n) →
-    m < j → TakeAt evs j n .controller →
+    m < j → TakeAt step l evs k j n .controller →
     ¬ ExpiredAt evs m n .controller ∧ em.time < ek.time + l.bound .controller ∧
       ¬ Takes (stateAt step l evs (m + 1)).controller
 

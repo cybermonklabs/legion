@@ -37,16 +37,17 @@ theorem expiredAt_event {evs : List Event} {m : Nat} {n : Id} {t : Target}
     exact ⟨te, he⟩
   · exact h.elim
 
-theorem takeAt_event {evs : List Event} {j : Nat} {n : Id} {t : Target} (h : TakeAt evs j n t) :
-    ∃ e, evs[j]? = some e := by
-  obtain ⟨tk, hj⟩ := h
-  exact ⟨_, hj⟩
+theorem takeAt_event {l : Limits} {evs : List Event} {i j : Nat} {n : Id} {t : Target}
+    (h : TakeAt step l evs i j n t) : ∃ e, evs[j]? = some e := by
+  rcases h with ⟨a, tk, p, hj, -⟩ | ⟨tk, hj⟩
+  · exact ⟨_, hj⟩
+  · exact ⟨_, hj⟩
 
 /-- Under Envoy's contract, a move from the target at an event no later than a take of its copy is
 no dead letter of that copy and no refusal, and comes before the copy's end. -/
 theorem before_end {l : Limits} {evs : List Event} {i : Nat} {n : Id} {t : Target} {tb d : Time}
-    {m j : Nat} {em : Event} (hm : Monotone evs) (hkeeps : EnvoyKeeps l evs i n t tb d)
-    (him : i ≤ m) (hmm : evs[m]? = some em) (hmj : m < j) (htake : TakeAt evs j n t) :
+    {m j : Nat} {em : Event} (hm : Monotone evs) (hkeeps : EnvoyKeeps step l evs i n t tb d)
+    (him : i ≤ m) (hmm : evs[m]? = some em) (hmj : m < j) (htake : TakeAt step l evs i j n t) :
     em.time < d ∧ ¬ ExpiredAt evs m n t ∧ ¬ RefusedAt step l evs m n := by
   obtain ⟨htakes, hexp, hrefd, -⟩ := hkeeps
   obtain ⟨ej, hej⟩ := takeAt_event htake
