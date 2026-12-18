@@ -529,6 +529,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
+			// A group of one member or one unit cannot split: on readable evidence that is not
+			// complete, with no member named alone, the failure is its own, as a batch of one's is.
+			if cause.Unknown == "" && !cause.Complete {
+				numbers := make([]int, len(s.Members))
+				for i, m := range s.Members {
+					numbers[i] = m.Number
+				}
+				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
+			}
 			reason := cause.Unknown
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
