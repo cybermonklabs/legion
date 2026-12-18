@@ -1994,19 +1994,21 @@ function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
 }
 
 /** Steps the paint a task at a time until a batch puts the element past `before` paragraphs, and
- *  answers how many it then holds. A step is a task, so the wait stops on the first batch, where a
- *  poll on an interval can miss the whole paint; it counts no tasks, since how many tasks a batch
- *  takes is each task's budget of this machine's time (`useRenderedMarkdown`'s `SLICE_MS`). */
+ *  answers how many it held when the wait read that. A step is a task, so the wait stops on the
+ *  first batch, where a poll on an interval can miss the whole paint. The row's deadline bounds
+ *  it, since how many tasks a batch takes is each task's budget of this machine's time
+ *  (`useRenderedMarkdown`'s `SLICE_MS`). */
 async function firstRepaintBatch(container: HTMLElement, before: number): Promise<number> {
+  let held = 0;
   await turnsUntil(
     `a batch of the paint past ${before} paragraphs landed`,
-    () => topParagraphs(container).length > before,
-    {
-      state: () => `the element holds ${topParagraphs(container).length}`,
-      turn: () => act(nextTask),
-    }
+    () => {
+      held = topParagraphs(container).length;
+      return held > before;
+    },
+    { state: () => `the element holds ${held}`, turn: () => act(nextTask) }
   );
-  return topParagraphs(container).length;
+  return held;
 }
 
 /**
@@ -2355,7 +2357,6 @@ describe("A long body parsed in the worker", () => {
       expect(topParagraphs(view.container).length).toBeLessThan(original.length + added);
 
       const count = await firstRepaintBatch(view.container, original.length);
-      expect(count).toBeGreaterThan(original.length);
       expect(count).toBeLessThan(original.length + added);
       expect(pendingMark(view.container)).toBe("true");
       await waitFor(() =>
@@ -2427,7 +2428,6 @@ describe("A long body parsed in the worker", () => {
       );
       await act(() => worker.answer(1));
       const count = await firstRepaintBatch(view.container, paragraphs + 1);
-      expect(count).toBeGreaterThan(paragraphs + 1);
       expect(count).toBeLessThan(paragraphs + 1 + added);
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(lead);
@@ -2481,7 +2481,6 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
       const landed = await firstRepaintBatch(view.container, 0);
-      expect(landed).toBeGreaterThan(0);
       expect(landed).toBeLessThan(paragraphs + 1);
 
       // The frame arrives in the middle of that paint.
@@ -2861,18 +2860,17 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(2));
 
       // Each task leaves the whole prior body or a growing part of its replacement: what the
-      // element holds is read before each task, a task at a time, until the replacement is whole.
+      // element holds is read as each task is taken, then the whole body the wait ends on.
       const seen: number[] = [];
-      const holds = (): number => {
-        const count = topParagraphs(view.container).length;
-        seen.push(count);
-        return count;
-      };
-      await turnsUntil("the replacing paint's body whole", () => holds() === paragraphs + 101, {
-        state: () => `the element held ${seen.at(-1)} paragraphs after ${seen.length - 1} tasks`,
-        turn: () => act(nextTask),
+      const held = (): number => topParagraphs(view.container).length;
+      await turnsUntil("the replacing paint's body whole", () => held() === paragraphs + 101, {
+        state: () => `the element held ${held()} paragraphs after ${seen.length} tasks`,
+        turn: () => {
+          seen.push(held());
+          return act(nextTask);
+        },
       });
-      expect(seen.at(-1)).toBe(paragraphs + 101);
+      seen.push(paragraphs + 101);
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
       expect(seen.slice(0, filling)).toEqual(seen.slice(0, filling).map(() => paragraphs + 1));
       expect(seen.slice(filling)).toEqual([...seen.slice(filling)].sort((a, b) => a - b));
@@ -2922,7 +2920,6 @@ describe("A long body parsed in the worker", () => {
       );
       await act(() => worker.answer(1));
       const count = await firstRepaintBatch(view.container, original.length + 50);
-      expect(count).toBeGreaterThan(original.length + 50);
       expect(count).toBeLessThan(original.length + added);
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(original[1]);
