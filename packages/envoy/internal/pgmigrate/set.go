@@ -111,7 +111,7 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
 // compiles nothing and reads a build's head or a concurrent drop of one index. Before the
 // statement runs, the scanner refuses a text that holds no statement, a statement whose head is
-// neither CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
+// neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
 // CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
 // rest of what Load refuses when it runs the statement, after a build's leftover check.
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each

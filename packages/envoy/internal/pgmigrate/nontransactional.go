@@ -130,9 +130,10 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // heap to compile at its first parse in a process, and about ten times that time under -race: a
 // runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
 // migration gets at a boot. It refuses, before it touches the session, a text that holds no
-// statement, every statement whose head is neither CREATE INDEX CONCURRENTLY IF NOT EXISTS
-// <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every
-// second statement. A build's head gives the index's name and table for the leftover check below.
+// statement, every statement whose head is neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
+// EXISTS <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and
+// every second statement. A build's head gives the index's name and table, and whether it is
+// unique, for the leftover check below.
 // The rest of what Load refuses, Postgres refuses when it runs the statement.
 // It takes no first lock: neither statement can run inside a transaction that holds one.
 // Its own lock waits, and those of the drop of a build's leftover below, run under l's
