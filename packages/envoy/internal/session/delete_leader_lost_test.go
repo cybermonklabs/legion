@@ -42,7 +42,7 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
-	registry := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	registry := openBindingRegistry(t, client, WithSessionTTL(0))
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
