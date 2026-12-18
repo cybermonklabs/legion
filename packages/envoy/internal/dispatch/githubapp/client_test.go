@@ -498,7 +498,7 @@ func TestACallThatNamesNoLimitReadsWithinTheDefaultBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := prefix + strings.Repeat("x", tc.size-len(prefix)-2) + `"}`
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, answer)
+				_, _ = fmt.Fprint(w, answer)
 			}))
 			t.Cleanup(server.Close)
 			_, pemText := githubtest.Key(t)
