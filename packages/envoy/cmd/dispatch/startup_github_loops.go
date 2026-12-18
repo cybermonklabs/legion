@@ -152,6 +152,17 @@ func (startup *startupState) startGitHubLoops() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
+		// The CI gate's label writer goes through the secrets broker's GITHUB_MERGE_WINDOW_LABEL
+		// profile, which a gated repository needs served at start: a gate that cannot write stops
+		// the start rather than leave held pull requests unlabelled.
+		if len(boot.MergeWindowCIGate) > 0 {
+			labels, err := newMergeWindowLabels(ctx, boot.MergeBotBroker, boot.GitHubAPIBase, boot.MergeWindowCIGate)
+			if err != nil {
+				slog.Error("dispatch: the merge window's CI gate", "error", err)
+				os.Exit(1)
+			}
+			evaluator.CIGate, evaluator.Labels = boot.MergeWindowCIGate, labels
+		}
 		bot.QueueLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.QueuePass(ctx, mergeWindowLeases, pass)
 		}
