@@ -1,8 +1,9 @@
 kind: Added
 body: |-
-  `POST /api/v1/asks/{id}/rewrites` and its `/api/v2` twin take an optional body
-  `{"instructions": …}`: the person's own instructions, which the rewrite follows within the rules
-  of what a rewrite keeps. More than 2,000 characters, counted as code points once trimmed, is
+  `POST /api/v1/asks/{id}/instructed-rewrites` and its `/api/v2` twin are a Rewrite with the
+  person's own instructions, body `{"instructions": …}`, which the rewrite follows within the rules
+  of what a rewrite keeps; they answer as `POST /asks/{id}/rewrites` does, which takes no body. More
+  than 2,000 characters, counted as code points once trimmed, is
   `400 REWRITE_INSTRUCTIONS_TOO_LONG`. An ask read's `rewrite` gains optional `instructions`, and
   the `reason` of a rewrite's `ask.edited` holds them.
 time: 2026-12-18T01:50:21Z

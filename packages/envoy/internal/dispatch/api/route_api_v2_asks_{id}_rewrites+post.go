@@ -6,32 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// rewriteInstructionsMax is the most characters a Rewrite's instructions hold, counted as code
-// points once the white space at both ends is trimmed: about 400 words, room for a long
-// instruction that stays small beside the record the model call sends.
-const rewriteInstructionsMax = 2_000
-
-// askRewriteInput is the optional body of POST /asks/{id}/rewrites: the person's own instructions,
-// which the rewrite follows within the rules of what a rewrite keeps.
-type askRewriteInput struct {
-	Instructions string `json:"instructions,omitempty"`
-}
-
-var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsOverBound, Code: apicode.RewriteInstructionsTooLong}
-
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
-			"ask read carries it: rewriting while the rewrite runs. The optional body {instructions} holds the person's own " +
-			"instructions, which the rewrite follows within the rules of what a rewrite keeps; no body, or instructions of " +
-			"white space alone, rewrites with none, and more than " +
-			routeDescriptionNumbers.Sprintf("%d", rewriteInstructionsMax) + " characters, counted as code points once the " +
-			"white space at both ends is trimmed, is 400 REWRITE_INSTRUCTIONS_TOO_LONG before any run starts. A run's " +
-			"instructions are its rewrite's instructions in every ask read, and the reason of its applied rewrite's " +
-			"ask.edited; a run with instructions that a rule of what a rewrite keeps stopped has a reason that starts " +
-			"with that rule. One rewrite of an ask runs at a time: a request while one runs starts none " +
+			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
+			"/asks/{id}/instructed-rewrites. One rewrite of an ask runs at a time: a request while one runs starts none " +
 			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied as soon as the " +
 			"model answers. Where the session that asked it is live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
@@ -52,13 +33,12 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.rewriteAsk,
 		Resource: "rewrites", Kind: kindCollection,
 		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Body:        requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, rewriteInstructionsRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal,
 		},
 	}
 })

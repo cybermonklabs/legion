@@ -28,9 +28,10 @@ import (
 )
 
 // ask_rewrite.go serves POST /asks/{id}/rewrites at /api/v1 and /api/v2, a person's Rewrite of an
-// open question; GET /asks/{id}/rewrites/stream, its draft as the model writes it, and the run's
-// writer of that draft are ask_rewrite_stream.go's. The route answers at once and the rewrite runs
-// in the background:
+// open question, and POST /asks/{id}/instructed-rewrites, the same with the person's own
+// instructions; GET /asks/{id}/rewrites/stream, its draft as the model writes it, and the run's
+// writer of that draft are ask_rewrite_stream.go's. Each Rewrite route answers at once and the
+// rewrite runs in the background:
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a run still runs
 //     (stoppedRun) starts none and is answered that run's state, so a second press gets the
@@ -54,8 +55,12 @@ import (
 // The run emits ask.rewriting when it starts, then ask.edited or ask.rewrite_failed, all quiet:
 // no session gets them as a card, and the browser's live socket carries them.
 
-// rewriteRequestedRoute is the route a Rewrite request's writing_check_events row names.
-const rewriteRequestedRoute = "/api/v1/asks/{id}/rewrites"
+// The routes a Rewrite request's writing_check_events row names: a Rewrite's, and one with the
+// person's instructions.
+const (
+	rewriteRequestedRoute           = "/api/v1/asks/{id}/rewrites"
+	instructedRewriteRequestedRoute = "/api/v1/asks/{id}/instructed-rewrites"
+)
 
 // sideQuestionPoll is how often a run looks for the asking session's answer to its side question.
 const sideQuestionPoll = 250 * time.Millisecond
@@ -93,23 +98,32 @@ type waitingSideQuestion struct {
 	deadline          time.Time
 }
 
-// The refusals of POST /asks/{id}/rewrites beside its path's and its caller's.
+// The refusals of the Rewrite routes beside their path's and their caller's.
 var (
 	rewriteModelRefusal    = apicode.Refusal{Condition: apicode.RewriteModelUnconfigured, Code: apicode.RewriteNoModel}
 	rewriteNotOpenRefusal  = apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen}
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites. Its optional body's instructions, more than their bound
-// once trimmed, are refused before the ask is read. Every other request for an ask that exists is
-// recorded, whatever came of it, once its transaction has ended.
+// rewriteAsk is POST /asks/{id}/rewrites, a Rewrite with no instructions.
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
+	s.serveAskRewrite(w, r, person, "", rewriteRequestedRoute)
+}
+
+// rewriteAskWithInstructions is POST /asks/{id}/instructed-rewrites: its body's instructions,
+// more than their bound once trimmed, are refused before the ask is read.
+func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
+	person, ok := s.actingPerson(w, r)
+	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return
+	}
 	var input askRewriteInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	instructions, err := rewriteInstructions(input.Instructions)
@@ -117,6 +131,13 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.serveAskRewrite(w, r, person, instructions, instructedRewriteRequestedRoute)
+}
+
+// serveAskRewrite starts person's Rewrite of the path's ask with instructions, "" for none, or
+// answers the run that holds it. Every request for an ask that exists is recorded under route,
+// whatever came of it, once its transaction has ended.
+func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person model.Actor, instructions, route string) {
 	var base reviewer.Model
 	if s.deps.RewriteDefine != nil {
 		base = s.deps.RewriteDefine.config.Model
@@ -128,7 +149,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), instructions, chosen)
 	if found {
-		s.recordRewriteRequest(person, project)
+		s.recordRewriteRequest(person, project, route)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -270,11 +291,11 @@ func (s *server) postContext() context.Context {
 	return poolguard.WithTransactionTracking(lifetime)
 }
 
-// recordRewriteRequest records one Rewrite request in writing_check_events: rewrite_requested,
-// with the person who asked as its reader, and the ask's project.
-func (s *server) recordRewriteRequest(person model.Actor, project string) {
+// recordRewriteRequest records one Rewrite request of route in writing_check_events:
+// rewrite_requested, with the person who asked as its reader, and the ask's project.
+func (s *server) recordRewriteRequest(person model.Actor, project, route string) {
 	event := store.WritingCheckEvent{
-		Route: rewriteRequestedRoute, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
+		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
 	}
 	if person.Act != nil {

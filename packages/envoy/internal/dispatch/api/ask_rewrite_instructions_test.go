@@ -15,10 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// rewriteWith is alice's Rewrite of the ask id with body, answered as the route answers it.
+// rewriteWith is alice's Rewrite of the ask id with the instructions body, answered as POST
+// /asks/{id}/instructed-rewrites answers it; rewriteWithout is her Rewrite with none, as POST
+// /asks/{id}/rewrites answers it.
 func (rig *rewriteRig) rewriteWith(id string, body any) *httptest.ResponseRecorder {
 	rig.t.Helper()
-	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", body, "alice")
+	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/instructed-rewrites", body, "alice")
+}
+
+func (rig *rewriteRig) rewriteWithout(id string) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 }
 
 // instructionsOf is what the ask id's ask_rewrites row holds as its run's instructions, nil for
@@ -39,8 +46,8 @@ func instructionsBlock(instructions string) string {
 
 // A Rewrite's instructions hold at most 2,000 characters, counted as code points once the white
 // space at both ends is trimmed: 2,001 are refused before any run starts, and 2,000 start one,
-// which keeps them trimmed. No body, an empty one and instructions of white space alone each start
-// a run with none.
+// which keeps them trimmed. A Rewrite with no instructions, an instructed one with an empty body
+// and one of white space alone each start a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
@@ -72,14 +79,16 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 
 	for _, request := range []struct {
 		name string
-		body any
+		send func(id string) *httptest.ResponseRecorder
 	}{
-		{"no body", nil},
-		{"an empty body", map[string]any{}},
-		{"white space alone", map[string]any{"instructions": " \n\t "}},
+		{"a Rewrite with no instructions", rig.rewriteWithout},
+		{"an empty body", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, map[string]any{}) }},
+		{"white space alone", func(id string) *httptest.ResponseRecorder {
+			return rig.rewriteWith(id, map[string]any{"instructions": " \n\t "})
+		}},
 	} {
 		asked := rig.ask(rewriteQuestion)
-		response := rig.rewriteWith(asked, request.body)
+		response := request.send(asked)
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s, want 202", request.name, response.Code, response.Body.String())
 		}
