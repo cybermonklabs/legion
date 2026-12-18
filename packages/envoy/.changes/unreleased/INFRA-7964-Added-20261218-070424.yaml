@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The merge bot's land mode merges each passed group into the default branch itself, with no
+  merge queue. For each unit, in staged order, it reads the unit's pull requests (open, unmerged,
+  at the tested head, on the expected base), rereads the readiness of every member not merged yet,
+  and reads the default branch: before the group's first merge it must hold the tree the staging
+  was built on, and before each later merge it must be the commit the last merge made. It
+  journals each merge with that commit, posts `merge-bot` success on the unit's heads, then
+  squash-merges a pull request through `PUT /repos/{owner}/{repo}/pulls/{number}/merge` with the
+  tested head as `sha`, or a GitHub stack's unit through one `merge-async` call on its top layer,
+  with no `merge_action`. A merge found done at the tested head on the journalled commit, after a
+  lost answer or by GitHub's auto-merge, counts as the bot's own. After the last merge the
+  default branch must be that merge's commit and hold the tested tree. A stop sets `merge-bot`
+  back to failure on each head where the bot posted success and has no confirmed merge, and each
+  staging step does the same for a success an earlier landing or process left. The merges use
+  the App's Contents: write token. The merge journal (`merge_bot_merges`, migration
+  `20261218051635`) is read at `GET /api/v2/merge-bot/journal`, whose entries name the staging,
+  number, head, commit, stack_top, failure, at, confirmed_at and revoked_at.
+time: 2026-12-18T07:04:24Z
+custom:
+  Issue: INFRA-7964
