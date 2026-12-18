@@ -251,8 +251,10 @@ function piQueued(
 }
 
 /**
- * The ids of the deliveries the bridge's log `log` says wait for the turn's next step, in the order
- * it logged them: a Send's stored Dispatch message id, a card's listener event id.
+ * The ids the bridge's log `log` gives the deliveries that wait for the turn's next step, in the
+ * order it logged them: each the id claude-envoy wrote the delivery's inbox line under, which is
+ * the plugin's own and names neither the Send's Dispatch message nor the card's event
+ * (`createInboxNotifier` in `packages/claude-envoy/src/legion-inbox.ts`).
  */
 export function bridgeWaiting(log: string): string[] {
   return log
@@ -280,16 +282,16 @@ export type PaneHeld = { accepted_as: unknown; accepted_at: string; bridgeWaitin
 
 /**
  * What Claude Code's pane holds of case 2's Send before the restart, once Dispatch's attempt of the
- * Send (`attempt`) is accepted with the peer's card (`peerEvent`) among the deliveries the bridge's
- * log (`log`) says wait for the turn's next step, and undefined until then. claude-envoy hands the
- * bridge one delivery at a time, each once Claude Code took the one before
+ * Send (`attempt`) is accepted with the peer's card's inbox line (`peerLine`) among the deliveries
+ * the bridge's log (`log`) says wait for the turn's next step, and undefined until then.
+ * claude-envoy hands the bridge one delivery at a time, each once Claude Code took the one before
  * (`createChannelDelivery` in `packages/claude-envoy/src/envoy-channel-server.ts`), so the Send
  * waits in its queue behind that card, which the held call keeps untaken, and the bridge logs no
  * line of the Send before the restart.
  */
-export function paneHolds(log: string, peerEvent: string, attempt: Fields): PaneHeld | undefined {
+export function paneHolds(log: string, peerLine: string, attempt: Fields): PaneHeld | undefined {
   const waiting = bridgeWaiting(log);
-  if (!waiting.includes(peerEvent) || typeof attempt.accepted_at !== "string") return undefined;
+  if (!waiting.includes(peerLine) || typeof attempt.accepted_at !== "string") return undefined;
   return {
     accepted_as: attempt.accepted_as,
     accepted_at: attempt.accepted_at,
@@ -1156,15 +1158,20 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     // stands after the press and before the card, where it tells the card's place from the press
     // time after a reload.
     const peer = `${prefix}-PEER`;
+    // The bridge logs the peer's card under the inbox line's own id, so the card's line is the
+    // first delivery it logs as waiting after the card is sent: nothing else is in flight then.
+    const waitsBefore = runner.label === "cc" ? await bridgeWaits(runner) : 0;
     const peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
     evidence.peerEvent = peerEvent;
+    let peerLine = "";
     if (runner.label === "cc") {
-      await waitFor(
+      peerLine = await waitFor(
         "the bridge's line that the peer's message waits for the next step",
-        async () => (bridgeWaiting(await bridgeLog(runner)).includes(peerEvent) ? true : undefined),
+        async () => bridgeWaiting(await bridgeLog(runner))[waitsBefore],
         60000,
         signal
       );
+      evidence.peerLine = peerLine;
     }
     const pressed = (await runner.journal.read()).length;
     const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
@@ -1193,7 +1200,7 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
         async () =>
           paneHolds(
             await bridgeLog(runner),
-            peerEvent,
+            peerLine,
             await attemptTo(rig, send.stored, runner.runtime.id)
           ),
         60000,

@@ -1,7 +1,8 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+index f490b07..35d1746 100644
 --- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
 +++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-@@ -334,6 +334,22 @@ function mergeTranscript(
+@@ -397,6 +397,22 @@ function mergeTranscript(
        timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
        return;
      }
@@ -24,7 +25,7 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
      local.set(
        slot.rowKey,
        sendRow(
-@@ -394,8 +410,8 @@ function mergeTranscript(
+@@ -454,8 +470,8 @@ function mergeTranscript(
      }
      // A take this tab saw before its frame left the replay places the stored copy where that take
      // frame did (`sendTakes`); native history brings the frame itself back.
@@ -35,10 +36,10 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
      const content =
        outputs === undefined && echo === undefined
          ? [{ text: message.body, type: "text" as const }]
-@@ -456,6 +472,12 @@ function mergeTranscript(
+@@ -531,6 +547,12 @@ function mergeTranscript(
+       taken.add(source.id);
        continue;
      }
-     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
 +    // Mutant for the c-send-order case-3 control: a paged take of a Send whose take this tab kept
 +    // does not place it; its stored copy stands at its stored `created_at`.
 +    if (knownTakes.has(source.id)) {
