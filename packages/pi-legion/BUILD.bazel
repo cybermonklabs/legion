@@ -196,8 +196,9 @@ _RIG_ENV = dict(
 # (rig-test-fixtures.ts PREBUILT_PROGRAMS), the tests' Dispatch parser of this checkout
 # (:repository_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts repositoryParser),
 # which thirteen of bun_test's files open at module load or in a hook, and label-features.go
-# (:label_features, read by scripts/skill-scenarios/label-features.ts labelFeaturesCommand),
-# which `go run` loaded and linked again for each read. Linked at test time, each
+# (:label_features, read by scripts/skill-scenarios/label-features.ts labelFeaturesCommand in
+# bun_test's own process; the rig's children, which PREBUILT_PROGRAMS does not give it, keep
+# `go run`), which `go run` loaded and linked again for each read. Linked at test time, each
 # compiled from the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the
 # Dispatch server passed the rows' 300 s guard, the tester pane's daemon-pane.go its 240 s bound on
 # a loaded machine, and the parser's one build held every other worker on its lock for minutes at
@@ -209,7 +210,7 @@ _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
-    "SKILL_SCENARIOS_LABEL_FEATURES": ":label_features",
+    "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
     "SKILL_SCENARIOS_REPOSITORY_PARSERS": ":repository_parsers",
 }
 

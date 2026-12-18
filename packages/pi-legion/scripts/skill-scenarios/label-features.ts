@@ -188,11 +188,12 @@ function command(label: string, argv: string[], env: Environment) {
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
 /** The command that runs label-features.go: the build Bazel makes of it where the run names one
- * (SKILL_SCENARIOS_LABEL_FEATURES: //packages/pi-legion:bun_test names :label_features, read
- * through prebuiltProgram, which refuses a path that does not exist), else `go run` of the source
- * at each read, in the label. */
+ * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
+ * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
+ * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
+ * label's feature record that owner-cases-run.ts reads. */
 export function labelFeaturesCommand(): string[] {
-  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES");
+  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
   return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
 }
 
