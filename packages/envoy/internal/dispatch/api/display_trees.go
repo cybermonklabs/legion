@@ -211,7 +211,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
-	a.NamedDocument = model.NamedDocumentOf(a.Ask.Scope)
+	a.NamedDocument = model.NamedDocumentOf(a.Scope)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -396,7 +396,7 @@ type shapedComment struct {
 // block (newReplyBlockRead).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
-	c.NamedDocument = model.NamedDocumentOf(c.Comment.Scope)
+	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
@@ -437,7 +437,7 @@ type shapedMessage struct {
 // request's reader, each in its mode as a comment's are (shapedComment.shape).
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
-	m.NamedDocument = model.NamedDocumentOf(m.Message.Scope)
+	m.NamedDocument = model.NamedDocumentOf(m.Scope)
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 

@@ -51,14 +51,6 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 	return address
 }
 
-// sameText is whether two nullable texts are the same text, or both null.
-func sameText(left, right *string) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return *left == *right
-}
-
 // The evidence of a source's scope (ScopeEvidence) moves with each thing that source's scope is
 // read from, for a reader who may see it and for one who may not, and with nothing else. Each step
 // below moves one such thing, with no event and no write of a comment: the visibility of the
@@ -92,7 +84,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// The marking triggers are deferred to the commit, and this transaction never commits: each
 	// fires at the end of its statement instead, so each step's marks are read after it.
 	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {

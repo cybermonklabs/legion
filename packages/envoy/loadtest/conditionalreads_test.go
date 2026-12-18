@@ -31,7 +31,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			return
 		}
 		w.Header().Set("ETag", etag)
-		fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
 	last := func(t *testing.T) sent {
@@ -154,7 +154,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 			default:
 				w.Header().Set("ETag", `"synthetic"`)
-				fmt.Fprint(w, `{}`)
+				_, _ = fmt.Fprint(w, `{}`)
 			}
 		}))
 		defer srv.Close()

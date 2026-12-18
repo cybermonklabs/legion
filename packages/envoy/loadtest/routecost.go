@@ -165,7 +165,7 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	if err != nil {
 		return routeCostReport{}, nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only: Close reports nothing the read did not
 
 	rows := make(map[string]*routeCostTally, len(routeCostRoutes))
 	for _, name := range routeCostRoutes {

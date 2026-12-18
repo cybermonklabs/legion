@@ -1162,7 +1162,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the sources: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	first := insertScopeAsk(t, tx, document.issue, "", nil)
 	second := insertScopeAsk(t, tx, document.issue, "", nil)
 	if err := tx.Commit(ctx); err != nil {
