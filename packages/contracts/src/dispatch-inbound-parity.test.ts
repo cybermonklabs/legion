@@ -1330,3 +1330,27 @@ test("released and current bus readers take a message whose delivery carries wit
     expect(NEW[name].parse(frame)).toEqual(OLD[name].parse(frame));
   }
 });
+
+test("released and current bus readers preserve attribution moves with and without reasons", () => {
+  const retained = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    from: "CORE-1",
+    to: "CORE-2",
+    source: "title_body",
+  };
+  for (const payload of [
+    retained,
+    { ...retained, reason: 'the body\'s trailer "Dispatch: CORE-2"' },
+  ]) {
+    const frame = {
+      issue_key: "CORE-1",
+      type: "issue.pull_request_attribution_changed",
+      actor: { kind: "system", id: "delivery-attribution" },
+      payload,
+    };
+    expect(OldDispatchEventSchema.parse(frame)).toEqual(frame);
+    expect(DispatchEventSchema.parse(frame)).toEqual(frame);
+  }
+});

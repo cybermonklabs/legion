@@ -18,11 +18,11 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
+  type DispatchRunWait,
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
-import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
-import type { ToolImage } from "../dispatch-pictures";
+import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -58,10 +58,9 @@ export interface ExecuteDispatchToolInput {
   readonly args: ToolArguments;
   readonly cwd: string;
   /**
-   * The bytes of an upload's `--path` file the CLI already read, sent in place of a read: those
-   * AskGate's check digested where it read them, so the upload sends exactly those bytes, and
-   * otherwise those of a Markdown file as the CLI read and checked them once the flags were read
-   * (`documentFileRead`), so the call reads the file no second time.
+   * The bytes of an upload's Markdown `--path` file as the CLI read and checked them once the
+   * flags were read (`documentFileRead`), sent in place of a read, so the call reads the file no
+   * second time.
    */
   readonly uploadBytes?: Uint8Array;
   readonly host: DispatchHost;
@@ -82,6 +81,8 @@ export interface ExecuteDispatchToolInput {
   /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
    *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
+  /** Told once when a write waits for a run Dispatch may still be making of it. */
+  readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
   /** The topics the session's Envoy subscriptions hold, or null when they cannot be read (Envoy
    *  off, or no answer from its listener); called only by a write that would name its owner as
@@ -108,9 +109,8 @@ export interface DispatchToolResult {
    *  each line to stderr. The text already says what the reader needs. */
   readonly warnings?: readonly string[];
   /** The call was answered and did nothing: Dispatch refused the write and the text says so.
-   *  A tool reads the text, so this rides beside it; the dispatch CLI exits 1 on it, which is
-   *  what `skill://dispatch` promises a refusal is, so a script that reads the status is not
-   *  told a create happened. */
+   *  The dispatch CLI exits 1 on it, so a script that reads the status is not told a create
+   *  happened. */
   readonly refused?: boolean;
 }
 
@@ -145,12 +145,10 @@ export interface DryRunContext {
   readonly deadlineMs: number;
 }
 
-/** How long a dry run waits on Dispatch for its step's answer (`DispatchCommand.dryRun`): well
- *  inside the 20 s an AskGate older than DISPATCH_DRY_RUN_LOCAL gives a dry run, so a slow Dispatch
- *  passes that gate's dry run with a warning rather than failing it. AskGate now sets the
- *  variable, under which no step runs. The call of `dispatch artifact` asks its check of a
- *  Markdown file within the same bound, through the same client options as its dry run
- *  (`askOnceWithinDryRun`). */
+/** How long a dry run waits on Dispatch for its step's answer (`DispatchCommand.dryRun`): a dry
+ *  run whose step gets no answer within it passes with a warning rather than failing. The call of
+ *  `dispatch artifact` asks its check of a Markdown file within the same bound, through the same
+ *  client options as its dry run (`askOnceWithinDryRun`). */
 export const DRY_RUN_DEADLINE_MS = 5_000;
 
 /**
@@ -182,6 +180,11 @@ export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
+  /** Set where Dispatch's answer of the document said its retirement record holds it at the
+   *  read's cut (`Dispatch-Document-Retired`, `DocumentRead.retired`); a read command finds such a
+   *  document by its slug or its whole id (`resolveArtifact`'s `retired`). Never set because a
+   *  list left the document out. */
+  readonly retired?: true;
 }
 export interface OwnerResolution {
   readonly args: ToolArguments;
@@ -416,11 +419,11 @@ export type ReadingContext<C extends SessionContext> = C & { readonly reading: R
 export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolResult>;
 
 /** One `DispatchClient` of `input`'s server, credential and fetch, with its signal, its write
- *  pacing, its sleep and its `User-Agent`, and `options` laid over them. */
+ *  pacing, its sleep, its `User-Agent` and its run-wait notice, and `options` laid over them. */
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent"
+    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -429,6 +432,7 @@ export function dispatchClientFor(
     writeRetry: input.writeRetry,
     sleep: input.sleep,
     userAgent: input.userAgent,
+    onRunWait: input.onRunWait,
     ...options,
   });
 }

@@ -1,9 +1,10 @@
-# The S3 bucket behind Legion CI's Bazel remote cache, the roles that GitHub Actions jobs and
-# Legion's check pods assume to reach it, and the four Actions secrets that name them.
+# An S3 bucket that no CI job uses (CI's Bazel remote cache is R2, deploy/cloudflare/ci-cache), its
+# access-log bucket, the cost allocation tag that names both on the bill, and the roles that GitHub
+# Actions jobs and Legion's check pods may assume to reach them.
 # README.md in this directory says how to run it.
 name: legion-ci-cache
 runtime: yaml
-description: Legion CI's Bazel remote cache bucket, its IAM roles and its Actions secrets.
+description: An S3 bucket for Legion CI's Bazel remote cache that no job uses, and its IAM roles.
 
 # State lives in an S3 bucket of the owner's AWS account, named by PULUMI_BACKEND_URL (README.md,
 # "State and secrets"), so this public file names no bucket of that account.
@@ -13,6 +14,7 @@ config:
   #   awsAccount: the AWS account that holds the cache; the provider refuses to run against any
   #     other.
   #   bucket: the cache bucket's name.
+  #   logsBucket: the name of the bucket that receives the cache bucket's server access logs.
   #   writerRole, readerRole, checkRole: the three roles' names.
   #   checkRoleGoogleSubject: the unique id of the Google service account that Legion's check pods
   #     read AWS with; the check role trusts Google ID tokens of that account alone.
@@ -24,7 +26,6 @@ config:
 
 variables:
   region: us-east-1
-  repository: legion
   # GitHub's OIDC subject for this repository: it holds the owner's and the repository's numeric
   # ids, since the repository sets use_immutable_subject
   # (GET /repos/cybermonklabs/legion/actions/oidc/customization/sub).
@@ -49,22 +50,130 @@ resources:
     options:
       version: 7.55.0
 
-  github:
-    type: pulumi:providers:github
-    properties:
-      owner: cybermonklabs
-    options:
-      version: 6.15.1
-
   # The bucket. Versioning stays off and it has no bucket policy: each reader and writer gets in
   # through a role below.
   cache:
     type: aws:s3:Bucket
     properties:
       bucket: ${unpublished.bucket}
+      # The cost allocation tag by which Legion's check pods, through the check role, read the
+      # cache's charges from the bill (cost-tag).
+      tags:
+        legion-ci-cache: cache
     options:
       provider: ${aws}
       protect: true
+
+  # S3 writes the cache bucket's server access logs here, one object per batch of requests, under
+  # the cache bucket's name and the day of each request. A log destination must be in the same
+  # account and region, must use SSE-S3, and with BucketOwnerEnforced takes the logging service's
+  # writes through its bucket policy alone.
+  logs:
+    type: aws:s3:Bucket
+    properties:
+      bucket: ${unpublished.logsBucket}
+      tags:
+        legion-ci-cache: cache
+    options:
+      provider: ${aws}
+      protect: true
+
+  logs-public-access:
+    type: aws:s3:BucketPublicAccessBlock
+    properties:
+      bucket: ${logs.id}
+      blockPublicAcls: true
+      ignorePublicAcls: true
+      blockPublicPolicy: true
+      restrictPublicBuckets: true
+    options:
+      provider: ${aws}
+
+  logs-ownership:
+    type: aws:s3:BucketOwnershipControls
+    properties:
+      bucket: ${logs.id}
+      rule:
+        objectOwnership: BucketOwnerEnforced
+    options:
+      provider: ${aws}
+
+  logs-encryption:
+    type: aws:s3:BucketServerSideEncryptionConfiguration
+    properties:
+      bucket: ${logs.id}
+      rules:
+        - applyServerSideEncryptionByDefault:
+            sseAlgorithm: AES256
+    options:
+      provider: ${aws}
+
+  logs-lifecycle:
+    type: aws:s3:BucketLifecycleConfiguration
+    properties:
+      bucket: ${logs.id}
+      rules:
+        - id: expire-logs
+          status: Enabled
+          filter:
+            prefix: ""
+          expiration:
+            days: 45
+    options:
+      provider: ${aws}
+
+  # The logging service may write here for the cache bucket of this account alone.
+  logs-policy:
+    type: aws:s3:BucketPolicy
+    properties:
+      bucket: ${logs.id}
+      policy:
+        fn::toJSON:
+          Version: "2012-10-17"
+          Statement:
+            - Sid: S3ServerAccessLogsPolicy
+              Effect: Allow
+              Principal:
+                Service: logging.s3.amazonaws.com
+              Action:
+                - s3:PutObject
+              Resource: ${logs.arn}/*
+              Condition:
+                ArnLike:
+                  "aws:SourceArn": ${cache.arn}
+                StringEquals:
+                  "aws:SourceAccount": ${unpublished.awsAccount}
+    options:
+      provider: ${aws}
+      dependsOn:
+        - ${logs-public-access}
+
+  cache-logging:
+    type: aws:s3:BucketLogging
+    properties:
+      bucket: ${cache.id}
+      targetBucket: ${logs.id}
+      targetPrefix: ${cache.bucket}/
+      targetObjectKeyFormat:
+        partitionedPrefix:
+          partitionDateSource: EventTime
+    options:
+      provider: ${aws}
+      dependsOn:
+        - ${logs-policy}
+        - ${logs-encryption}
+        - ${logs-ownership}
+
+  # Turns the tag both buckets carry into a column of the bill and a filter of Cost Explorer. AWS
+  # refuses a key its billing data has not shown yet, up to 24 hours after a resource first carries
+  # it.
+  cost-tag:
+    type: aws:costexplorer:CostAllocationTag
+    properties:
+      tagKey: legion-ci-cache
+      status: Active
+    options:
+      provider: ${aws}
 
   cache-public-access:
     type: aws:s3:BucketPublicAccessBlock
@@ -96,53 +205,20 @@ resources:
     options:
       provider: ${aws}
 
-  # A rule deletes an object only when the upload job tagged it legion-expire=yes, so no rule
-  # deletes a failure entry or its index row. Days count from an object's creation.
+  # No job reads the bucket, and S3 bills each GB it holds, so every object expires one day after
+  # its creation, whatever its prefix or tags, and an upload left incomplete is aborted after one
+  # day.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
       bucket: ${cache.id}
       rules:
-        - id: expire-ac-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: ac/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 30
-        - id: expire-cas
-          status: Enabled
-          filter:
-            and:
-              prefix: cas/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 31
-        - id: expire-index-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: index/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 45
-        - id: expire-scratch
-          status: Enabled
-          filter:
-            and:
-              prefix: scratch/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 7
-        - id: abort-multipart
+        - id: expire-all
           status: Enabled
           filter:
             prefix: ""
+          expiration:
+            days: 1
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
     options:
@@ -157,8 +233,11 @@ resources:
     options:
       provider: ${aws}
 
-  # Only the upload workflow at main can write. AWS cannot test event_name, so cache-upload.yaml
-  # keeps only the workflow_run and workflow_dispatch triggers.
+  # The role that may read and write the bucket. This stack writes no Actions secret, so no workflow
+  # holds its ARN and no job assumes it. A branch whose setup-bazel reads only the S3 secrets finds
+  # them empty and starts no remote cache. The trust admits ci.yaml, docs-site.yaml,
+  # dispatch-browser.yaml, worker-image.yaml and cache-upload.yaml at main. A fork's run gets no
+  # OIDC token.
   writer:
     type: aws:iam:Role
     properties:
@@ -175,11 +254,16 @@ resources:
               Condition:
                 StringEquals:
                   "token.actions.githubusercontent.com:aud": sts.amazonaws.com
-                  "token.actions.githubusercontent.com:sub": ${subjectPrefix}:ref:refs/heads/main
                   "token.actions.githubusercontent.com:repository_id": ${repositoryId}
                   "token.actions.githubusercontent.com:repository_owner_id": ${ownerId}
-                  "token.actions.githubusercontent.com:ref": refs/heads/main
-                  "token.actions.githubusercontent.com:job_workflow_ref": cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
+                StringLike:
+                  "token.actions.githubusercontent.com:sub": "${subjectPrefix}:*"
+                  "token.actions.githubusercontent.com:job_workflow_ref":
+                    - cybermonklabs/legion/.github/workflows/ci.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
+                    - cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
     options:
       provider: ${aws}
 
@@ -206,10 +290,9 @@ resources:
     options:
       provider: ${aws}
 
-  # The jobs of ci.yaml, and of the ci-job-*.yaml workflows it calls, read on this repository's pull
-  # requests, merge groups, main and scratch/ branches. A job inside a called workflow carries the
-  # called file's job_workflow_ref, and ci.yaml keeps its shards in called files to stay under
-  # GitHub's size limit for a workflow file. A fork's run gets no OIDC token.
+  # A read-only role. No workflow holds its ARN, so no job assumes it. Its trust admits the same CI
+  # workflows as the writer's, without cache-upload.yaml, on this repository's pull requests, merge
+  # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
   reader:
     type: aws:iam:Role
     properties:
@@ -234,9 +317,12 @@ resources:
                     - ${subjectPrefix}:ref:refs/heads/gh-readonly-queue/main/*
                     - ${subjectPrefix}:ref:refs/heads/main
                     - ${subjectPrefix}:ref:refs/heads/scratch/*
+                    - ${subjectPrefix}:ref:refs/heads/automation/merge-bot/*
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
-                    - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
     options:
       provider: ${aws}
 
@@ -285,8 +371,8 @@ resources:
     options:
       provider: ${aws}
 
-  # Reads the bucket, its settings, the three roles and the OIDC provider, and may delete objects
-  # until checkDeleteUntil.
+  # Reads the bucket, its settings, the three roles and the OIDC provider, may delete objects until
+  # checkDeleteUntil, and reads the access logs and the bill.
   check-policy:
     type: aws:iam:RolePolicy
     properties:
@@ -330,47 +416,28 @@ resources:
             - Effect: Allow
               Action: iam:GetOpenIDConnectProvider
               Resource: ${github-actions-oidc.arn}
+            - Effect: Allow
+              Action:
+                - s3:GetBucketLogging
+                - s3:GetBucketTagging
+              Resource: ${cache.arn}
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+                - s3:GetBucketPolicy
+                - s3:GetLifecycleConfiguration
+                - s3:GetBucketPublicAccessBlock
+                - s3:GetBucketOwnershipControls
+                - s3:GetEncryptionConfiguration
+              Resource: ${logs.arn}
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: ${logs.arn}/*
+            - Effect: Allow
+              Action: ce:GetCostAndUsage
+              Resource: "*"
     options:
       provider: ${aws}
-
-  # The Actions secrets that ci.yaml and cache-upload.yaml read. They are secrets, not variables:
-  # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
-  # plain text, and these values name the account, the bucket and the roles.
-  secret-bucket:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_BUCKET
-      value: ${cache.bucket}
-    options:
-      provider: ${github}
-
-  secret-region:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_REGION
-      value: ${region}
-    options:
-      provider: ${github}
-
-  secret-reader-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_READER_ROLE
-      value: ${reader.arn}
-    options:
-      provider: ${github}
-
-  secret-writer-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_WRITER_ROLE
-      value: ${writer.arn}
-    options:
-      provider: ${github}
 
 outputs:
   bucket: ${cache.bucket}
@@ -378,3 +445,4 @@ outputs:
   writerRoleArn: ${writer.arn}
   readerRoleArn: ${reader.arn}
   checkRoleArn: ${check.arn}
+  logsBucket: ${logs.bucket}

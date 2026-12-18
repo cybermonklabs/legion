@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -427,7 +428,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	// begins its first batch, which the gate holds at its first statement.
 	gate := newKeywordBatchGate(t)
 	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
-	t.Cleanup(gate.release)
+	testcleanup.Add(t, gate.release)
 	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
 	pause := newKeywordFillClock(t, fake)
 	wrote := len(fill.Lines(t, ""))
@@ -632,7 +633,7 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	deps.AnswersLatency = latency
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
 }
 

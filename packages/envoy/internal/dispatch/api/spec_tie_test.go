@@ -361,7 +361,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	if held := requireShapedFrom(t, database, "after the fourth requirement went", spec.address("r4"), ask)[ask]; held.Seq != fourth.Seq {
 		t.Fatalf("after the fourth requirement went the store states %s into it, want the ask's tie %s still asserted", tuplesText([]graphstore.Tuple{held}), tuplesText([]graphstore.Tuple{fourth}))
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, spec.address("r4"))
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, spec.address("r4"))
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the fourth requirement's node is held %t in the state %q (%v), want it gone", held, node.State, err)
 	}

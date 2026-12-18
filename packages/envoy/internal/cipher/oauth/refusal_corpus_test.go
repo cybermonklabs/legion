@@ -53,6 +53,7 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
@@ -126,6 +127,7 @@ var corpusSessionRule = fmt.Sprintf(corpusSessionRuleFormat, exchange.MaxSession
 var policyRefusals = []policyRefusal{
 	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}, kubernetesSource},
 	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
+	{"%w: the entry of %s names the issuers %q, and its token is of %q", []any{exchange.ErrIssuerNotNamed, corpusAccount, []string{"home", "other"}, "third"}, kubernetesSource},
 	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
 	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
 	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.DaemonSessionRule}, kubernetesSource},
@@ -191,6 +193,7 @@ var corpusCodes = map[string]*oauth2.RFC6749Error{
 }
 
 func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "refusal-codes.json")
 	var want []string
 	for _, value := range corpusCodes {
@@ -220,6 +223,7 @@ func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 }
 
 func TestEveryLibraryErrorTheTokenEndpointReturnsIsInTheCodeCorpus(t *testing.T) {
+	t.Parallel()
 	used := regexp.MustCompile(`oauth2\.(Err[A-Z][A-Za-z]*)`)
 	found := 0
 	for _, source := range []string{"exchange.go", "provider.go", "clientauth.go"} {
@@ -314,6 +318,7 @@ func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) strin
 // TestDispatchSignInOffIsTheCorpusRefusal: the one refusal every step of a Dispatch sign-in answers
 // on a broker that serves none is the corpus's, code and words, and is invalid_scope.
 func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
+	t.Parallel()
 	refusal := oauth.DispatchSignInOff()
 	if refusal.Code != brokerRefusals[0].code || refusal.Message != brokerRefusals[0].format || refusal.OAuthError != "invalid_scope" || refusal.Status != 400 {
 		t.Fatalf("oauth.DispatchSignInOff() = %+v, want 400 invalid_scope %s %q", refusal, brokerRefusals[0].code, brokerRefusals[0].format)
@@ -321,6 +326,7 @@ func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 }
 
 func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "refusal-descriptions.json")
 	want := corpusDescriptions(t)
 	if os.Getenv("UPDATE_REFUSAL_CORPUS") == "1" {
@@ -346,6 +352,7 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 }
 
 func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
+	t.Parallel()
 	sources := map[string]string{}
 	read := func(path string) string {
 		text, ok := sources[path]
@@ -399,6 +406,7 @@ func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
 // readCIRun reads from the token to must fill a row too, and the forms are read off ParseCIRun
 // itself, one claim of a run broken at a time (runClaimRefusal).
 func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
+	t.Parallel()
 	withheld := map[string]bool{"%w: the subject token is not a person's Google identity token (%v)": true}
 	listed := map[string]bool{}
 	for _, refusal := range policyRefusals {

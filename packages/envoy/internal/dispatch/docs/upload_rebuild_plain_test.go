@@ -4,8 +4,8 @@
 // compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
 // test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
 // rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. envoy-go-race-impossible's step "Test what the race
-// build cannot run at all or at full size" runs it at full size.
+// parallel tests of upload_rebuild_test.go. docs_norace_test, a plain build (BUILD.bazel), runs it
+// at full size.
 
 package docs
 
@@ -118,7 +118,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
-	keptID := before.Children[0].Attrs[pmdoc.BlockIDAttr]
+	keptID := before.Children[0].Attrs.BlockID
 	before = nil
 
 	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
@@ -176,7 +176,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the rebuilt tree: %v", err)
 	}
-	if id := after.Children[0].Attrs[pmdoc.BlockIDAttr]; id != keptID {
+	if id := after.Children[0].Attrs.BlockID; id != keptID {
 		t.Fatalf("the kept paragraph's block id is %v after the rebuild, want %v", id, keptID)
 	}
 	if !holdsMark(after, MarkComment, commentID) {

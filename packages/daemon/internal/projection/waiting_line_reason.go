@@ -13,8 +13,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingForRank is the reason for a member without a current decision.
+// waitingForRank is the reason for a member of a line that no decision ranks any of: admission
+// starts nothing from it until a decision is read.
 const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+
+// unrankedLineReason is the reason for a member that Dispatch's last decision does not rank, in a
+// line where that decision ranks others: admission starts those, in its order, and this member
+// waits behind them until the next decision ranks it (record.LineFacts.RankRanked).
+func unrankedLineReason(ranked int) string {
+	return fmt.Sprintf("Dispatch's last delivery rank decision does not rank it, so it waits behind the %s "+
+		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
+}
+
+// waitingWithNoRankRoute is the reason for a member of a line whose Dispatch serves no
+// delivery-rank route (record.LineFacts.RankFallback), which takes the order before the reader
+// release (record.LineBeforeRank) and starts from it.
+const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."
+
+// fallbackLineReason is the reason of a member of such a line, with the clause that tells a
+// member holding its slot, or one the promotion passes over while its wait lasts, what it waits
+// for, as waitingLineReason tells it.
+func fallbackLineReason(entry record.LineEntry) string {
+	switch {
+	case entry.Holds:
+		return waitingWithNoRankRoute + holdsItsSlot
+	case entry.Kind == record.LineWaitingOnIssue && len(entry.Waits) > 0:
+		return waitingWithNoRankRoute + waitsItsTurn
+	}
+	return waitingWithNoRankRoute
+}
 
 // waitingLineReason describes the member's wait and its place within the part. partLength counts
 // the members of its own band and part, and returnedLength the returned part of its own band.

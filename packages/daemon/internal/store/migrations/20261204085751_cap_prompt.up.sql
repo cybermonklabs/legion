@@ -11,21 +11,16 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped and before the earlier image is pinned, in a rollback to a release that does
--- not hold this migration. Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration that the store recorded and that release does not hold, newest first, with the
--- blocks of 20261201223437_done_by_checks where that migration's header runs them. Run this one
--- after the ways back of the migrations above it that the rollback runs, before the way back of
--- 20261204000500_stacked_merge_snapshots and every migration below it that the rollback runs, and
--- so before the way back of 20261203030347_outbox_kinds, which drops outbox_kinds, since the ways
--- back of a rollback run newest first. It deletes the queued cap_prompt rows first, since the
--- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
--- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the
--- kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each
--- agent it was for. Each statement runs again with no error.
+-- database stopped and before the earlier image is pinned, in its place among the ways back of a
+-- rollback to a release that does not hold this migration ("The ways back a rollback runs" in
+-- docs/kubernetes.md). It deletes from outbox_kinds, which the way back of
+-- 20261207062440_drop_outbox_kinds puts back and the way back of 20261203030347_outbox_kinds drops:
+-- the store applied the one after this migration and the other before it, so this way back runs
+-- between the two. It deletes the queued cap_prompt rows first, since the foreign key from
+-- outbox.kind refuses the delete of a kind a row still carries, then the kind's row of
+-- outbox_kinds, and this migration's schema_version row, so the roll forward inserts the kind
+-- again. A prompt deleted so reaches no agent; the cap's message on the issue names each agent it
+-- was for. Each statement runs again with no error.
 --
 -- begin;
 -- delete from outbox where kind = 'cap_prompt';

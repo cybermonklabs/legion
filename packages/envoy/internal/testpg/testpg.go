@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -20,11 +21,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Image is the pgvector server image CI uses for Dispatch's Postgres service: pgvector 0.8.7 on
-// PostgreSQL 18 (tag 0.8.7-pg18), as ghcr.io/cybermonklabs/legion/ci holds it, the copy of
-// pgvector/pgvector (.github/ci-images.yaml). The envoy-infra-go job pulls it before the natslive
-// tests run, so a test does not fetch it in the middle of a lane.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+// Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1
+// preloaded (.github/ci-images.yaml's pgvector-textsearch row). CI's test-arm64 job reads this
+// declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
+// the test container images"), so no test fetches it mid-run; keep it a single-line string
+// constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+
+// imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
+// records no registry digest, so Image would make that Docker pull, which it cannot.
+const imageEnv = "LEGION_TEST_PG_IMAGE"
+
+// A loaded tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl). One that
+// does not end in Image's means the target loads another image than Image, so its cached pass says
+// nothing of the image testpg.URL's other callers start.
+func image(t testing.TB) string {
+	t.Helper()
+	loaded := os.Getenv(imageEnv)
+	if loaded == "" {
+		return Image
+	}
+	if want := "-" + Image[strings.LastIndex(Image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
+		t.Fatalf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
+	}
+	return loaded
+}
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
@@ -38,14 +59,14 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // dropped when the test ends. It is reached two ways.
 //
 // With DISPATCH_TEST_DATABASE_URL set, the database is created on the server that variable names
-// — the Postgres service the envoy-go job of .github/workflows/ci.yaml already runs — and
-// dropped from it afterwards. That variable is
-// storetest's own, reused rather than doubled: it is how every Postgres-backed Dispatch test is
-// already told which server CI provides, and a second name would have to be set beside it on every
-// job and in every developer's shell for the same answer. Its database path is ignored exactly as
-// storetest ignores it: the admin connection uses the postgres database.
+// and dropped from it afterwards: a job's Postgres service, or the target's own
+// //bazel/postgres:server when its go_test opts into bazel/go/defs.bzl's postgres service.
+// That variable is storetest's own, reused rather than doubled: it is how every Postgres-backed
+// Dispatch test is already told which server it has, and a second name would have to be set
+// beside it on every job, target and developer's shell for the same answer. Its database path is
+// ignored exactly as storetest ignores it: the admin connection uses the postgres database.
 //
-// With it unset, Image is started as a container and the whole server ends with the test. A
+// With it unset, image(t) is started as a container and the whole server ends with the test. A
 // developer with a container runtime and no server therefore needs no setup, and a lane that has
 // a server needs no runtime.
 func URL(t testing.TB) string {
@@ -70,14 +91,21 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL starts Image, waits for Postgres to finish its first initialization and be ready
+// containerURL starts image(t), waits for Postgres to finish its first initialization and be ready
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
-func containerURL(t testing.TB) string {
+// command, where given, replaces the image's own command, as a CI service's `command:` line does
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
+// the command disables compression, which the pinned image leaves on.
+func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
+	if len(command) == 0 {
+		command = []string{"postgres", "-c", "pg_textsearch.compress_segments=off"}
+	}
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        Image,
+			Image:        image(t),
+			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
 			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image

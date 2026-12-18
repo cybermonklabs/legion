@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
-// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. This
-// module is no export of the package: a test of another package reaches it only through those two
-// and `./fake-clock`.
+// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. The
+// package exports this module as `./deadline` (`package.json`).
 
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
@@ -136,6 +135,25 @@ export function useRowGuard(ms: number): void {
     const { at } = deadlineFor(newestMark, "the row-deadline preload");
     markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
   }
+}
+
+/**
+ * Counts a guard of `ms` for the row's waits from this call, as `useRowGuard` would from the row's
+ * mark: for a row whose subject starts only after a setup it does not test, such as a cold role
+ * pane's start. The setup runs under the guard the row set first; the subject's waits then end by
+ * this call plus `ms`, less the margin, so the subject's bound holds whatever the setup took. The
+ * row passes `test`/`it` both guards' sum as its third argument, which Bun's per-test kill reads.
+ * Without the row-deadline preload each wait counts from its own start anyway, so this sets the
+ * guard alone. It is forgotten at the next mark, as `useRowGuard`'s is.
+ */
+export function restartRowGuard(ms: number): void {
+  if (!Number.isInteger(ms) || ms <= 0) {
+    throw new Error(
+      `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
+    );
+  }
+  if (newestMark !== undefined) newestMark = performance.now();
+  useRowGuard(ms);
 }
 
 /**

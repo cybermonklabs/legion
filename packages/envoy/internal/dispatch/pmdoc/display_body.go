@@ -168,7 +168,7 @@ func readAsBody(node *Node) {
 			}
 			continue
 		}
-		value, _ := child.Attrs["value"].(string)
+		value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
 		shown := bodyRawHTML(value)
 		if shown == "" {
 			if kept == nil {
@@ -177,7 +177,7 @@ func readAsBody(node *Node) {
 			continue
 		}
 		if shown != value {
-			child.Attrs["value"] = shown
+			child.Attrs.Core = HTMLAttrs{Value: Some(shown)}
 		}
 		if kept != nil {
 			kept = append(kept, child)

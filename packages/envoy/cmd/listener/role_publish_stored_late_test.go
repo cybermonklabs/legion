@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -21,8 +22,11 @@ import (
 // withdrawal finds (withdrawLateForward): 504 when its withdrawal mark landed first, 200 when a
 // takeover's copy landed first, and 503 maybe_stored when no mark can be published at all. In each
 // row the route resolves A, passes the fence, and its forward waits inside the listener's forward
-// (holdForward) while B takes the role and the listener's clock moves on; released, the stream
-// stores the forward on A's own subject, where it stays.
+// (holdForward) while B takes the role, the claim's own pass and handover end (crashRig.idle) and
+// the listener's clock moves on; released, the stream stores the forward on A's own subject,
+// where it stays. The claim's pass has ended before the release, so in no row does it copy the
+// forward: on a loaded machine it ran late, copied the forward first, and a "withdrawn" row read
+// the "taken first" answer.
 //
 //   - "withdrawn", at 56 and at 65 minutes: the mark stores first, the send is answered 504
 //     naming A and roles.ErrForwardStoredTooLate, and the mark stays on the kept lane. The
@@ -36,6 +40,9 @@ import (
 //     the frame. It returns 503 maybe_stored with Retry-After. No withdrawal mark is stored.
 //     The sender's retry, which that answer invites, then reaches B a second time under a new
 //     event id: the duplicate this branch accepts in place of a loss nothing reports.
+//
+// What B received is read up to a marker on its own subject once no handover runs
+// (crashRig.throughHandover), with no quiet window.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -52,6 +59,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newCrashRig(t)
 			const a, b, role = "ses_publate_a", "ses_publate_b", "publate"
 			const message = "a publish whose forward waits past its fence"
@@ -75,7 +83,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
-			crashAwait(t, held, 10*time.Second, "the publish's forward to "+a+" passing its fence and waiting")
+			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
 			// B's claim starts a handover in a goroutine of its own (runTakenRoleDrain), whose pass
 			// copies A's subject to the kept lane. The row waits for it to end while the forward is
@@ -84,12 +92,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			rig.idle(rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
-			var first *httptest.ResponseRecorder
-			select {
-			case first = <-answered:
-			case <-time.After(2 * time.Minute):
-				t.Fatal("the held publish was not answered within 2 minutes of its release")
-			}
+			first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 			if withdrawals != 1 {
 				t.Fatalf("the route withdrew the late forward %d times, want once: the row tests nothing", withdrawals)
 			}
@@ -137,7 +140,6 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 				}
 				return delivered.EventID
 			}
-			isMessage := func(frame relayedFrame) bool { return frame.item.PayloadSummary == message }
 			wantEvent := eventID
 			if tc.wantStatus == http.StatusGatewayTimeout {
 				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
@@ -145,17 +147,17 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			}
 			rig.sweep(rig.cfg(), role)
 			rig.sweep(rig.cfg(), role)
-			// Wait for the expected frame, then watch for any extra deliveries.
-			got := crashAwaitEvents(t, next, []string{wantEvent}, isMessage, "the role's holder "+b)
-			got = append(got, crashDrain(next, 3*time.Second)...)
+			got := rig.throughHandover(next, b, role)
+			heardUnder(t, got, message, wantEvent, "the role's holder "+b)
 			received := len(framesOf(got, message))
 			if received != 1 {
 				t.Fatalf("the role's holder %s received the message %d times (frames %v), want exactly once", b, received, frameEvents(got))
 			}
 			if tc.wantStatus == http.StatusServiceUnavailable {
 				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
-				again := crashAwaitEvents(t, next, []string{retryEventID(retry)}, isMessage, "the role's holder "+b+", from the retry")
-				again = append(again, crashDrain(next, 3*time.Second)...)
+				retryEvent := retryEventID(retry)
+				again := rig.throughHandover(next, b, role)
+				heardUnder(t, again, message, retryEvent, "the role's holder "+b+", from the retry")
 				events := map[string]bool{}
 				for _, frame := range framesOf(append(got, again...), message) {
 					events[frame.item.EventID] = true
@@ -171,7 +173,8 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 // A late-stored forward whose holder still holds the role is not withdrawn: the holder reads it
 // from its own subject, and a takeover copies it should the holder lose the role. So the send is
 // answered 200, no mark is on the lane, and when B takes the role from the gone holder A, the
-// sweep's copy of the forward reaches B once. The head before this rule withdrew it, answered 504,
+// sweep's copy of the forward reaches B once, read up to a marker on B's own subject once no
+// handover runs (crashRig.throughHandover). The head before this rule withdrew it, answered 504,
 // and the mark then stopped the takeover's copy, so B never received the message and A never read
 // it.
 func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
@@ -186,15 +189,10 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
-	crashAwait(t, held, 10*time.Second, "the publish's forward to "+a+" passing its fence and waiting")
+	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	rig.clock.advance(56 * time.Minute)
 	release()
-	var first *httptest.ResponseRecorder
-	select {
-	case first = <-answered:
-	case <-time.After(2 * time.Minute):
-		t.Fatal("the held publish was not answered within 2 minutes of its release")
-	}
+	first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 	delivered := requireAnswered(t, "the held publish", first, a)
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 0 {
 		t.Fatalf("the kept lane holds %d withdrawal marks of a forward whose holder still holds the role, want none", marks)
@@ -202,14 +200,24 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	rig.claim(rig.mux, b, role)
 	rig.sweep(rig.cfg(), role)
 	rig.sweep(rig.cfg(), role)
-	got := crashAwaitEvents(t, next, []string{delivered.EventID}, func(frame relayedFrame) bool {
-		return frame.item.PayloadSummary == message
-	}, b+", from the takeover's copy")
-	got = append(got, crashDrain(next, 3*time.Second)...)
+	got := rig.throughHandover(next, b, role)
+	heardUnder(t, got, message, delivered.EventID, b+", from the takeover's copy")
 	received := len(framesOf(got, message))
 	if received != 1 {
 		t.Fatalf("the role's new holder %s received the message %d times, want once from the takeover's copy", b, received)
 	}
+}
+
+// heardUnder fails t unless got, the frames who received before its marker (crashRig.throughHandover),
+// holds message under eventID.
+func heardUnder(t *testing.T, got []relayedFrame, message, eventID, who string) {
+	t.Helper()
+	for _, frame := range framesOf(got, message) {
+		if frame.item.EventID == eventID {
+			return
+		}
+	}
+	t.Fatalf("%s did not receive the message under %s before its marker (frames %v)", who, eventID, frameEvents(got))
 }
 
 // A sender's own message whose dedupe key begins as a withdrawal mark's does is no mark: the mark

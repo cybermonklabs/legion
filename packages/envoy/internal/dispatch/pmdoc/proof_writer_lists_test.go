@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -57,9 +56,16 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
 		}
 		Walk(doc, func(node *Node) bool {
-			switch node.Type {
-			case "bullet_list", "ordered_list", "list_item":
-				node.Attrs["spread"] = false
+			switch core := node.Attrs.Core.(type) {
+			case BulletListAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
+			case OrderedListAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
+			case ListItemAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
 			}
 			return true
 		})
@@ -69,7 +75,7 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 		}
 		nodes[index], trees[index], docs[index] = doc, itemTreeOf(doc), string(encoded)
 	}
-	writings := proofEditorWritings(t, docs)
+	writings := liveProofWritings(t, docs)
 	readings := engineReadings(t, writings)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -105,21 +111,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	}
 }
 
-// proofEditorWritings returns the markdown the live Proof editor writes for each document's JSON:
-// the engine's `serialize` answer.
-func proofEditorWritings(t *testing.T, docs []string) []string {
-	t.Helper()
-	const kind = "serialize"
-	answers := answerEngineQuestions(t, kind, docs...)
-	written := make([]string, len(docs))
-	for index, answer := range answers {
-		if err := json.Unmarshal(answer, &written[index]); err != nil {
-			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
-		}
-	}
-	return written
-}
-
 // itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,
 // a list item's checked attribute, an ordered list's start number, a text node's text, and its
 // children. Spread, block ids and every other attribute are left out.
@@ -135,10 +126,13 @@ func itemTreeOf(node *Node) itemTree {
 	tree := itemTree{kind: node.Type, text: node.Text}
 	switch node.Type {
 	case "list_item":
-		tree.checked = node.Attrs["checked"]
+		item, _ := node.Attrs.Core.(ListItemAttrs)
+		if checked, held := item.Checked.Get(); held {
+			tree.checked = checked
+		}
 	case "ordered_list":
-		// Go's reader holds the start as an int, the engine's JSON as a float64.
-		tree.order = int(num(node.Attrs["order"], 1))
+		list, _ := node.Attrs.Core.(OrderedListAttrs)
+		tree.order = IntOr(list.Order, 1)
 	}
 	for _, child := range node.Children {
 		tree.children = append(tree.children, itemTreeOf(child))

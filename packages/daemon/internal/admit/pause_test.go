@@ -53,7 +53,7 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 // A paused project's admission passes promote nothing and send no role the work of its entry
 // (decision 11 of dispatch://INFRA-3759): the tick's pass, the entry sweep and a live fact's pass
 // each return at their top while an open pause names the project, so a root waiting in todo with
-// a slot free keeps waiting, and a worker behind the entry its phases row names is sent nothing.
+// a slot free keeps waiting, and a worker behind the entry its run stands on is sent nothing.
 // The tick still wakes the controller. Once the pause ends, the same tick promotes the root and
 // sends the entry's work: that is what tells the pause's gate from a fixture that would have
 // promoted nothing anyway.
@@ -423,9 +423,9 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-					values (0, $1, $2, $3, $4, $5, $6, $7)`, project, root, string(claim.RoleArchitect), pods.WakePause,
-					began.Add(time.Minute), tc.letOut, pause); err != nil {
+				if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+					values (0, $1, $2, $3, $8, $4, $5, $6, $7)`, project, root, string(claim.RoleArchitect), pods.WakePause,
+					began.Add(time.Minute), tc.letOut, pause, string(architectToken(t, root))); err != nil {
 					t.Fatalf("record the architect's resume pause %d held: %v", pause, err)
 				}
 			}

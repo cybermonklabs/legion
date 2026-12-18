@@ -102,7 +102,7 @@ func TestReadBackRefusalNamesTheTypedBlockNesting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%d nested callouts: %v", expectedMaxTypedNesting, err)
 	}
-	block := &Node{Type: "callout", Attrs: Attrs{"blockId": "outer", "kind": "note", "title": "T"}, Children: doc.Children}
+	block := &Node{Type: "callout", Attrs: Attrs{BlockID: Some("outer"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: doc.Children}
 	refusal := fmt.Sprintf("the result nests %d typed blocks inside one another; a document nests at most %d typed blocks",
 		expectedMaxTypedNesting+1, expectedMaxTypedNesting)
 	back := ReadBackBlock(block)

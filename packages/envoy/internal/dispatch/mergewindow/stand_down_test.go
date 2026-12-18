@@ -77,7 +77,7 @@ func TestAPassStandsDownWhenTheSettingReadFails(t *testing.T) {
 	h.Approve(1, head1)
 	h.Settle(1, head1)
 
-	h.Exec(`alter table projects rename column rank_order to rank_order_unread`)
+	h.Exec(`alter table project_rank_orders rename column rank_order to rank_order_unread`)
 	requireStandsDown(t, "1. the settings' read fails", w, standDownLine{
 		msg: "dispatch: merge window: the pass stands down: read the projects' delivery-rank settings",
 		holds: func(record map[string]any) bool {
@@ -87,7 +87,7 @@ func TestAPassStandsDownWhenTheSettingReadFails(t *testing.T) {
 		want: "error naming the failed read",
 	})
 
-	h.Exec(`alter table projects rename column rank_order_unread to rank_order`)
+	h.Exec(`alter table project_rank_orders rename column rank_order_unread to rank_order`)
 	h.Pass()
 	w.require(t, "2. the settings' read works again", create(head1, "success", freeTitle(1)))
 }
@@ -156,22 +156,25 @@ func requireLogged(t *testing.T, step string, logged *logtest.Buffer, line stand
 	}
 }
 
-// admitOneBoardOrder widens the check on projects.rank_order, in the test's own database, to admit
-// one_board_order, the value a later release's cutover stores. The migrated check admits only
-// priority_first, board_rank_alone and null. The column is the one deliveryrank.SettingColumn
-// reads.
+// admitOneBoardOrder widens the check on project_rank_orders.rank_order, in the test's own
+// database, to admit one_board_order, the value a later release's cutover stores. The migrated
+// check admits only priority_first, board_rank_alone and null. The column is the one
+// deliveryrank.SettingColumn reads.
 func admitOneBoardOrder(t *testing.T, h *mergewindowtest.Harness) {
 	t.Helper()
-	h.Exec(`alter table projects drop constraint projects_rank_order_check,
-		add constraint projects_rank_order_check check (rank_order in ('priority_first', 'board_rank_alone', 'one_board_order'))`)
+	h.Exec(`alter table project_rank_orders drop constraint project_rank_orders_rank_order_check,
+		add constraint project_rank_orders_rank_order_check check (rank_order in ('priority_first', 'board_rank_alone', 'one_board_order'))`)
 }
 
-// storeRankSetting stores value as project's delivery-rank setting, in the column
-// deliveryrank.SettingColumn reads. A value the migrated check refuses needs admitOneBoardOrder
-// first.
+// storeRankSetting stores value as project's delivery-rank setting, in its row of
+// project_rank_orders, the column deliveryrank.SettingColumn reads. The harness makes its projects
+// in SQL, not through a create route, so a project may have no row yet. A value the migrated check
+// refuses needs admitOneBoardOrder first.
 func storeRankSetting(t *testing.T, h *mergewindowtest.Harness, project, value string) {
 	t.Helper()
-	if changed := h.Exec(`update projects set rank_order = $2 where key = $1`, project, value).RowsAffected(); changed != 1 {
+	if changed := h.Exec(`insert into project_rank_orders (project_key, rank_order)
+		select key, $2::text from projects where key = $1
+		on conflict (project_key) do update set rank_order = excluded.rank_order`, project, value).RowsAffected(); changed != 1 {
 		t.Fatalf("storing %s's setting %q changed %d projects, want one", project, value, changed)
 	}
 }
