@@ -400,10 +400,7 @@
           "envoy/internal/dispatch/store/row_security_test.go",
           "TestEveryTableIsClassedForRowSecurity"
         ],
-        [
-          "envoy/internal/dispatch/store/key_fill_test.go",
-          "TestTheKeyFillFillsEveryStoredRow"
-        ]
+        ["envoy/internal/dispatch/store/key_fill_test.go", "TestTheKeyFillFillsEveryStoredRow"]
       ],
       "later": []
     },
