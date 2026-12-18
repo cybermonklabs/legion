@@ -50,9 +50,7 @@ type lossCheck struct {
 	blocks []map[string]struct{}
 	// inserted is the text this write's update inserted and left live, by the block holding it,
 	// restricted to the blocks some operation claims.
-	inserted pmdoc.AuthoredText
-	// suggestion names the suggestion, by its mark id, when the write is an accept or a reject of
-	// it rather than a batch of operations, which has one implicit operation and reports no index.
+	inserted   pmdoc.AuthoredText
 	suggestion string
 	rejected   bool
 }
@@ -89,9 +87,7 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 
 // recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
 // calling transaction's live write what that update inserted and where. since is the clock that
-// write had reached beforehand (authoredClock, taken outside the Yjs transaction), and suggestion
-// names the suggestion, by its mark id, when the write is an accept or a reject of it rather than
-// a batch, which has one implicit operation; rejected says the write is the reject. Outside a
+// write had reached beforehand (authoredClock, taken outside the Yjs transaction). Outside a
 // transaction there is no fork and no window: the mutation reaches the room inside its own apply,
 // with no later merge to survive, so there is nothing to record.
 //

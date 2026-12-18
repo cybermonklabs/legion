@@ -64,9 +64,15 @@ func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc
 // browser's edits land while an agent's write is in flight.
 func lostEditService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return lostEditServiceWith(t, lostEditDocument)
+}
+
+// lostEditServiceWith is lostEditService holding markdown.
+func lostEditServiceWith(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, lostEditDocument)
+	seedServiceText(t, service, artifactID, markdown)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
@@ -415,9 +421,8 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 // the block the join dropped takes nothing the reject wrote, and the version is taken.
 //
 // Control: the reject's write recorded as an accept's (applySuggestion passing rejected false to
-// recordInsertedText, as before this change) still refuses the first case, but its refusal says
-// rejected false and names the accepted suggestion's text, and the row fails at its "want the
-// reject of" assertion.
+// recordInsertedText) still refuses the first case, but its refusal says rejected false and names
+// the accepted suggestion's text, and the row fails at its "want the reject of" assertion.
 func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -429,14 +434,7 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 		{name: "the block the join dropped", deletes: "ZZ world."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
-			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
-			}
-			// The insert's two runs meet across the paragraph boundary it made, so its reject
-			// joins the paragraphs again.
+			service, artifactID := lostEditServiceWith(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
 			for _, run := range []string{"QQ", "ZZ"} {
 				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
 			}

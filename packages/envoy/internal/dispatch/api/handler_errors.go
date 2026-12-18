@@ -117,10 +117,7 @@ func preconditionBody(r *http.Request, currentDocument string, mismatches []mode
 }
 
 // editLostError is the 409 EDIT_LOST_TO_CONCURRENT_CHANGE body a document write answers when a
-// concurrent browser change removed its text before it could be versioned. An accept or a reject
-// of a suggestion names that suggestion in Suggestion and no operation index; any other write
-// names the operations in LostOps. Both are pointers, so the body carries exactly the one that
-// applies.
+// concurrent browser change removed its text before it could be versioned.
 type editLostError struct {
 	Code         string        `json:"code"`
 	Error        string        `json:"error"`
@@ -242,9 +239,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, body)
 		return
 	}
-	// A write whose text a concurrent browser change removed before the write could be versioned.
-	// Nothing was written, so this reads like PRECONDITION_FAILED: re-read the document and decide
-	// again.
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
 		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
