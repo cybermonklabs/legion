@@ -964,10 +964,10 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			defer func() { r.logRecoveredRuns(ctx, repoFull, written, before, until) }()
 		}
 		windowFailed := false
-		for _, run := range runs {
+		for i, run := range runs {
 			attempted++
 			if kind == DeliveryRunKindDeploy {
-				written = append(written, run)
+				written = runs[:i+1]
 			}
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
 			if err == nil {

@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,7 +16,6 @@ import (
 // the listing still recover anything, before either is cut.
 const recoveredBySearchMessage = "dispatch delivery: recovered_by_search"
 
-// logger is where the pass writes its recovered_by_search lines.
 func (r *Reconcile) logger() *slog.Logger {
 	if r.log != nil {
 		return r.log
@@ -33,7 +31,6 @@ func (r *Reconcile) logRecoveredPullRequest(repoFull string, number int, mergedA
 		"event_at", mergedAt.UTC().Format(time.RFC3339), "age_seconds", int64(now.Sub(mergedAt)/time.Second))
 }
 
-// pullRequestStored reports whether repo's pull request number has a delivery row.
 func pullRequestStored(ctx context.Context, q store.Queryer, repo string, number int) (bool, error) {
 	var stored bool
 	err := q.QueryRow(ctx, `select exists (select 1 from delivery_pull_requests where repo = $1 and number = $2)`, repo, number).Scan(&stored)
@@ -48,7 +45,6 @@ type storedRunState struct {
 	jobsComplete bool
 }
 
-// readStoredRunStates reads the storedRunState of each of runIDs that repo stores, in one query.
 func readStoredRunStates(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]storedRunState, error) {
 	states := make(map[int64]storedRunState, len(runIDs))
 	if len(runIDs) == 0 {
@@ -73,7 +69,6 @@ func readStoredRunStates(ctx context.Context, pool *store.Pool, repo string, run
 	return states, rows.Err()
 }
 
-// fetchedRunIDs is the ids of runs, in order.
 func fetchedRunIDs(runs []FetchedRun) []int64 {
 	ids := make([]int64, len(runs))
 	for i, run := range runs {
@@ -131,12 +126,8 @@ func (r *Reconcile) logRecoveredRuns(ctx context.Context, repoFull string, runs 
 		if run.CompletedAt != nil {
 			delivery, at = "workflow_run completed", *run.CompletedAt
 		}
-		attempt := "unknown"
-		if run.RunAttempt != nil {
-			attempt = strconv.Itoa(*run.RunAttempt)
-		}
 		r.logger().Info(recoveredBySearchMessage, "source", "deploy-run listing", "repo", repoFull, "run_id", run.RunID,
-			"run_attempt", attempt, "recovered", fact, "delivery", delivery,
+			"run_attempt", attemptText(run.RunAttempt), "recovered", fact, "delivery", delivery,
 			"event_at", at.UTC().Format(time.RFC3339), "age_seconds", int64(now.Sub(at)/time.Second))
 	}
 }

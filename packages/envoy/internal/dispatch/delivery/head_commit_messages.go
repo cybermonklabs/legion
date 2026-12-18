@@ -33,7 +33,6 @@ type headCommitMessages struct {
 	size  int
 }
 
-// headCommitRead is the read the memo holds for one pull request.
 type headCommitRead struct {
 	key        pullRequestKey
 	head, base string
@@ -45,8 +44,6 @@ func headCommitKey(repoFull string, number int) pullRequestKey {
 	return pullRequestKey{repo: strings.ToLower(repoFull), number: number}
 }
 
-// at is the messages of repoFull's pull request number the memo holds read at head and base, and
-// whether it holds them.
 func (m *headCommitMessages) at(repoFull string, number int, head, base string) ([]string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
