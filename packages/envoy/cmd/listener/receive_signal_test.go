@@ -24,6 +24,15 @@ const signalAnswerWithin = 100 * time.Millisecond
 // a signal that takes that lock fails the row rather than hanging it.
 const receiverLockHeldFor = 2 * time.Second
 
+// leaseRoundWithin is how long one round of the lease may take while the receive connection's
+// locks are held. A round is no in-memory read: it renews or releases the record on the lease's
+// own connection, one NATS round trip, which a loaded box slows past signalAnswerWithin (rounds of
+// 116 ms and 171 ms at a load of about 1,900 on 288 cores, on this branch before and after its
+// merge of main). A round that waited on either lock waits far longer: the receiver's lock for up
+// to receiverLockHeldFor, the connection's for the rest of a reconnect dial's 5 s connect timeout.
+// Half of receiverLockHeldFor tells the two apart.
+const leaseRoundWithin = receiverLockHeldFor / 2
+
 // The delivery lease reads this pod's receiving through durableReceiver.receiveUp from its own
 // loop (lease.Start, lease.receiveDown), the loop that renews the record and releases
 // it once the receive connection has been down for receiveLost. Neither the signal nor that loop
@@ -35,7 +44,7 @@ const receiverLockHeldFor = 2 * time.Second
 // long as each dial hangs, its renewals lapse instead of its release landing, and a standby takes
 // the expired record seconds later.
 func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testing.T) {
-	// Not parallel: each signal read and lease round must answer within 100 ms.
+	// Not parallel: each signal read must answer within 100 ms, and each lease round within 1 s.
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
@@ -75,13 +84,14 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	t.Logf("the signal read down %s after the cut, with both locks held", down.Round(time.Millisecond))
 
 	// The lease's loop runs through all of that: it reads the signal at the start of every round
-	// (lease.step) and its release lands on its own connection, which the cut did not touch.
+	// (lease.step) and its release lands on its own connection, which the cut did not touch, so a
+	// round answers within leaseRoundWithin.
 	released := false
 	for deadline := time.Now().Add(5 * time.Second); !released && time.Now().Before(deadline); {
 		round := time.Now()
 		wait := rig.lease.step()
-		if took := time.Since(round); took > signalAnswerWithin {
-			t.Fatalf("a round of the lease took %s while the receive connection's locks were held, want it within %s", took, signalAnswerWithin)
+		if took := time.Since(round); took > leaseRoundWithin {
+			t.Fatalf("a round of the lease took %s while the receive connection's locks were held, want it within %s", took, leaseRoundWithin)
 		}
 		released = !rig.lease.Holding()
 		if !released {
