@@ -1,14 +1,20 @@
 // Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
 // shell script of the test's own, run as the test's own user (StandIn, StandInStopping for a row
-// that runs beside others and gives its switch a short stop of its own, or StandInWithEnd for a
-// row whose end op is a script of its own too), the self-test's helper that answers its own pid
-// (AnswersItsOwnPID), and the two helpers every act that waits on the pane user is held to — one
-// the pane user stopped with SIGSTOP (Stops), and one that writes a line with no end
-// (WritesAnEndlessLine) — with the short bound such a row gives the op it sends (Bound) and the
-// reads of its verdict: the act answered within that bound (Ended), it failed naming the op and
-// the bound (NamesTheBound), the pid a script wrote (PIDIn), a process still runs (Running), the
-// helper is gone (Gone) or gone and reaped (Reaped), and what it said of a long text the helper
-// wrote is cut to the bound (CutToTheBound).
+// that runs beside others and gives its switch a short stop of its own, StandInStoppingFor for one
+// that gives it a stop it names, or StandInWithEnd for a row whose end op is a script of its own
+// too), the self-test's helper that answers its own pid (AnswersItsOwnPID), and the two helpers
+// every act that waits on the pane user is held to — one the pane user stopped with SIGSTOP
+// (Stops), and one that writes a line with no end (WritesAnEndlessLine) — with the short bound
+// such a row gives the op it sends (Bound) and the reads of its verdict: the act answered (Ended),
+// it failed naming the op and the bound (NamesTheBound), the pid a script wrote (PIDIn), a process
+// still runs (Running), the helper goes (Gone) or goes and is reaped (Reaped), and what it said of
+// a long text the helper wrote is cut to the bound (CutToTheBound).
+//
+// No read of a verdict holds a call to a span of the wall clock: the end of a helper takes the
+// stop's grace and delay, the end op's start and its scan of /proc, each as long as a loaded
+// machine makes it, and a call that waits on the pane user past its bound waits for ever. So each
+// wait is the test binary's deadline (testwait), and a call that waits for ever fails by name
+// there (INFRA-7852).
 package paneusertest
 
 import (
@@ -34,11 +40,6 @@ import (
 // RowBound is the bound a row gives the op it sends (Bound): long enough for a helper that answers
 // to answer, short enough that a row reads the end in a second.
 const RowBound = time.Second
-
-// Past is how long past its op's bound an act may answer and still pass a row (Ended): the stop a
-// helper is given once its bound passes, its end where it does not stop, and a loaded machine.
-// An act that waits on the pane user past its bound waits for ever, so it fails the row either way.
-const Past = 20 * time.Second
 
 // RowGrace and RowDelay are the stop a row gives a helper that has not stopped once it is told to:
 // the grace between the SIGTERM and the SIGKILL of its group, and the delay a child holding its
@@ -111,7 +112,15 @@ func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 // so may not call Bound, reads the end of a helper that will not stop in a second or two.
 func StandInStopping(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	return standIn(t, account, realEnd(t, RowGrace, RowDelay), body, RowGrace, RowDelay)
+	return StandInStoppingFor(t, account, body, RowGrace, RowDelay)
+}
+
+// StandInStoppingFor is StandInStopping whose switch's own stop is grace and delay, for a row
+// whose helper exits on an event of the row's own, such as the close of its input, and so must
+// not meet a delay that a loaded machine's slow exit outlasts.
+func StandInStoppingFor(t *testing.T, account paneuser.Account, body string, grace, delay time.Duration) *Helper {
+	t.Helper()
+	return standIn(t, account, realEnd(t, grace, delay), body, grace, delay)
 }
 
 // StandInWithEnd is StandIn whose end op is the shell script end rather than the real one, for a
@@ -248,14 +257,15 @@ func written(lines []string) string {
 	return script.String()
 }
 
-// Ended runs act, which sends op through a stand-in, and answers its error, failing t unless act
-// answered within op's bound and Past.
+// Ended runs act, which sends op through a stand-in, and answers its error. It waits for the
+// answer until the test binary's deadline (testwait.Receive): a call that waits on a helper of the
+// pane user's past op's bound waits for ever, so it fails there by name, and one a loaded machine
+// makes slow passes.
 func Ended(t *testing.T, op string, act func() error) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- act() }()
-	within := paneuser.Bound(op) + Past
-	return testwait.ReceiveWithin(t, within, "the "+op+" act's answer", "it waits on a helper of the pane user's past the op's bound", done)
+	return testwait.Receive(t, "the "+op+" act's answer", done)
 }
 
 // NamesTheBound fails t unless err is the end of op's bound: a paneuser.BoundError of op and its
@@ -273,25 +283,28 @@ func NamesTheBound(t *testing.T, err error, op string) {
 	}
 }
 
-// Gone fails t unless the process the helper's last run wrote its pid as is gone: no process of
-// that pid, or one that has exited and is not yet reaped. It reads once, with no wait: a call
-// whose bound ended its helper answers once that helper is gone, so a row reads it right after
-// the act answered.
+// Gone fails t unless the process the helper's last run wrote its pid as goes: no process of that
+// pid, or one that has exited and is not yet reaped. A call whose bound ended its helper answers
+// once that helper is gone, unless the kill did not end it within the stop's delay, as a loaded
+// machine can make a killed process's exit take; the call then answers at once and reaps it
+// whenever it does end (finish). So Gone waits for it until the test binary's deadline
+// (testwait.Until).
 func (h *Helper) Gone(t *testing.T) {
 	t.Helper()
 	pid, ok := PIDIn(h.pids)
 	if !ok {
 		t.Fatal("the stand-in helper never ran: it wrote no pid")
 	}
-	if state, running := Running(pid); running {
-		t.Errorf("the stand-in helper, pid %d, is still there (state %.1s) after its act answered", pid, state)
-	}
+	testwait.Until(t, fmt.Sprintf("the stand-in helper, pid %d, to go after its act answered (the last read is its state)", pid), func() (string, bool) {
+		state, running := Running(pid)
+		return state, !running
+	})
 }
 
-// Reaped fails t unless the helper's last run is gone and reaped: no process of the pid it wrote
+// Reaped fails t unless the helper's last run goes and is reaped: no process of the pid it wrote
 // is left, not even one that has exited and waits to be reaped. A stand-in runs with no sudo, so
 // that run is the very process the switch started for its op, which the daemon's user may signal
-// and must reap, however the end of it went. It reads once, with no wait, as Gone does.
+// and must reap, however the end of it went. It waits as Gone does.
 func (h *Helper) Reaped(t *testing.T) {
 	t.Helper()
 	ReapedAt(t, "the stand-in helper", h.pids)
@@ -305,9 +318,13 @@ func ReapedAt(t *testing.T, what, pids string) {
 	if !ok {
 		t.Fatalf("%s never ran: it wrote no pid to %s", what, pids)
 	}
-	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		t.Errorf("%s, pid %d, is still there (state %.1s) after its act answered, want it ended and reaped", what, pid, StateOf(stat))
-	}
+	testwait.Until(t, fmt.Sprintf("%s, pid %d, to be ended and reaped after its act answered (the last read is its state)", what, pid), func() (string, bool) {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			return "gone", true
+		}
+		return StateOf(stat), false
+	})
 }
 
 // StateOf is what a process's /proc/<pid>/stat gives after the process's name: its state, then

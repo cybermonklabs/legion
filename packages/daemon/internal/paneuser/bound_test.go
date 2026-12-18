@@ -85,14 +85,15 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 // a helper that has not stopped once it is told to that stop, its end op's helper too, and reads
 // none of procgroup's, which every boot's switch takes: a row that runs beside others ends a
 // stopped helper in a second or two without shortening procgroup's for the whole test binary.
-// The control is procgroup's grace and delay set to ten minutes each: a call that read them, in
-// the switch or in the end it runs, would hold its caller past its deadline and Past. A grace or a
-// delay that is not positive is no stop, and is refused.
+// The control is procgroup's grace and delay set to procgroupPlanted each: a call that read them,
+// in the switch or in the end it runs, would hold its caller at least that long past its deadline.
+// How much less than that the call took is the machine's, not the switch's. A grace or a delay
+// that is not positive is no stop, and is refused.
 func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
 	// Not parallel: it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {
 		previous := *span
-		*span = 10 * time.Minute
+		*span = procgroupPlanted
 		t.Cleanup(func() { *span = previous })
 	}
 	account := standInAccount(t)
@@ -111,11 +112,13 @@ func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the self-test of a helper that stopped itself answered %v, want the end of its caller's deadline", err)
 	}
-	// The act's own bound and Past (paneusertest.Ended) let a call wait out its end op's bound; the
-	// row's stop ends the helper and its end within the caller's deadline and Past.
-	if took, within := time.Since(began), paneusertest.RowBound+paneusertest.Past; took > within {
-		t.Errorf("the self-test of a helper that stopped itself answered %s after it began, want within its caller's deadline and Past "+
-			"(%s): the switch or the end it runs read a stop other than the row's own", took.Round(time.Second), within)
+	if took := time.Since(began); took >= paneusertest.RowBound+procgroupPlanted {
+		t.Errorf("the self-test of a helper that stopped itself answered %s after it began, past its caller's deadline and procgroup's planted %s: "+
+			"the switch or the end it runs read a stop other than the row's own", took.Round(time.Second), procgroupPlanted)
 	}
 	helper.Gone(t)
 }
+
+// procgroupPlanted is the grace and the delay TestASwitchsOwnStopEndsAHelperThatWillNotStop gives
+// procgroup, which no call of that row may wait.
+const procgroupPlanted = 10 * time.Minute

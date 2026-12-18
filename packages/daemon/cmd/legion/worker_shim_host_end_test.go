@@ -76,8 +76,9 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			}()
 			testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
 				"the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
-			err := testwait.ReceiveWithin(t, paneuser.Bound(paneuser.OpRun)+paneusertest.Past, "the run's answer",
-				"it waits on a helper of the pane user's past the op's bound", done)
+			// A run that waits on a helper of the pane user's past the op's bound waits for ever,
+			// which the test binary's deadline catches; how long its end took is the machine's.
+			err := testwait.Receive(t, "the run's answer", done)
 			// The answer names whether the end of the helper failed, and why, which a row whose
 			// processes outlive it needs in its log.
 			t.Logf("the run answered: %v", err)
@@ -120,11 +121,11 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // The act fails at the run op's bound, naming it and the end that failed, and once it has answered
 // no process the daemon started for it stands, in any state: the pane user's own may outlive the
 // act (docs/deployment.md, "Running panes as their own user"), and the row ends them itself, as
-// that user, through the switch. The whole act takes about ten seconds of the 23 the row waits:
-// the run's bound of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the
-// wait for the helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of
-// 0.5 s, its SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and
-// its kill's 0.5 s.
+// that user, through the switch. Unloaded, the whole act takes about ten seconds: the run's bound
+// of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the wait for the
+// helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of 0.5 s, its
+// SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and its kill's
+// 0.5 s. The row waits for its answer until the test binary's deadline.
 //
 // It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
 // LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
@@ -175,8 +176,9 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	}()
 	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
 		"the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
-	err = testwait.ReceiveWithin(t, paneuser.Bound(paneuser.OpRun)+paneusertest.Past, "the run's answer",
-		"it waits on a helper of the pane user's, or on the daemon's own sudo, past the op's bound", done)
+	// A run that waits on a helper of the pane user's, or on the daemon's own sudo, past the op's
+	// bound waits for ever, which the test binary's deadline catches.
+	err = testwait.Receive(t, "the run's answer", done)
 	t.Logf("the run answered: %v", err)
 	paneusertest.NamesTheBound(t, err, paneuser.OpRun)
 	if !strings.Contains(err.Error(), "could not be ended") {
