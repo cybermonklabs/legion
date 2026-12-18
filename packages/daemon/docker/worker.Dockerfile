@@ -1489,6 +1489,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # runs it, since a pod's cluster is initdb's under LEGION_TESTPG_DIR, under the runtime user. The
 # server programs stay off PATH — postgresql-common wraps the client programs alone — so
 # legion-testpg names initdb, pg_ctl and postgres by path.
+# locales, with en_US.UTF-8 generated from it: legion-testpg makes its cluster in that glibc locale,
+# the collation the deployment's databases (Cloud SQL's default en_US.UTF8) and CI's sort text in,
+# and the base image carries no en_US locale.
 # redis-tools (redis-cli): no repository of the project speaks Redis today. It is carried anyway,
 # at about a megabyte, because a second image roll costs more than a megabyte.
 # sqlite3: a repository's own SQLite fixture or database has no other way to open from a shell, and
@@ -1606,9 +1609,10 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libnspr4 libnss3 libopengl0 \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 libudev1 libvulkan1 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 libxcb1 \
-      libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
+      libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 locales netcat-openbsd openssh-client patch pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 \
       tmux unzip util-linux wget xdg-utils xz-utils zstd \
+    && echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen && locale-gen \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \

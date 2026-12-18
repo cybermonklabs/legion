@@ -477,7 +477,10 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 func threeBadRequests(t *testing.T) {
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{dashboardAssets: holdingSourceMap(storedSourceMapName)})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		dashboardAssets: holdingSourceMap(storedSourceMapName),
+		ciStamps:        stampedCIStamps{},
+	})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -497,6 +500,7 @@ func threeBadRequests(t *testing.T) {
 	}
 
 	owned := seedTwoProjects(t, handler, database)
+	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
 	// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill has ended, as a
 	// server's counts loop fills it after it listens.
@@ -761,6 +765,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 	// so the records of the probe's own searches above are in it.
 	now := time.Now().UTC()
 	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	stampQuery := url.Values{
+		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
+		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
+	}.Encode()
 	return map[string]string{
 		"GET /api/v1/search-records":         searchedWindow,
 		"GET /api/v1/search":                 url.Values{"q": {"project"}}.Encode(),
@@ -776,6 +784,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/credential-requests":    url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":       url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v1/ci-verification":        stampQuery,
 		"GET /api/v1/artifacts/{id}/changes": url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
@@ -796,6 +805,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/agents/states":         url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/ci-verification":       stampQuery,
 		"GET /api/v2/search-records":        searchedWindow,
 		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
@@ -1519,12 +1529,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
-// The block read also reads projects: the document check reads the project of the document its
-// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The block read reads no projects table of its own: it is sightPath on its document's row, so the
+// document check, which read the project of the document its path names (withinSeenDocument,
+// artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
+// every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
