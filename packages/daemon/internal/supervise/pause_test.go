@@ -5,6 +5,7 @@ package supervise
 // pause's stop through, and the resume's event, each as a double on the package's own harness.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1345,6 +1346,44 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 				last.stop, last.landed, last.claim.Pending)
 		}
 	})
+}
+
+// The delivery a pause's stop writes records what the machine knows of the shim's record of its
+// id (Delivery.ShimRecord), as every other write of a delivery does: the stop's transaction
+// writes the claim's delivery (internal/daemon's stopTx), so a row left with no record would have
+// a daemon built from it credit a turn with news no prompt may have carried (restoredShimCopy).
+// The claim here holds a task whose prompt the shim acknowledged, and a stop the machine owes goes
+// out with the claim write that the turn's start makes.
+func TestAPauseStopsWriteOfTheDeliveryRecordsTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
+	h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) { d.DesignNews = answer.answer })
+	h.reach(StateReady)
+	h.must(newsStart("outbox:41", 41))
+	h.wantPrompts(1)
+	task := h.pending().ID
+
+	flag.set(7)
+	h.m.mu.Lock()
+	h.m.owedWrite = &owedClaimWrite{stops: []PauseStop{{Pause: 7}}}
+	h.m.mu.Unlock()
+	h.must(StreamTurnStart{Claim: h.token})
+
+	calls := stops.made()
+	if len(calls) != 1 || !calls[0].landed || calls[0].claim.Pending == nil {
+		t.Fatalf("the stop transaction was asked %+v, want one landed call carrying the delivery", stopsOf(calls))
+	}
+	want := ShimRecord{Generation: h.generation(), News: []byte(queuedNews), Known: true}
+	if got := calls[0].claim.Pending.ShimRecord; got.Generation != want.Generation || got.Known != want.Known ||
+		!bytes.Equal(got.News, want.News) {
+		t.Fatalf("the stop's delivery %s recorded %+v, want %+v", task, got, want)
+	}
+	stored, ok := h.store.delivery(h.token)
+	if !ok || stored.ShimRecord.Generation != want.Generation || !stored.ShimRecord.Known ||
+		!bytes.Equal(stored.ShimRecord.News, want.News) {
+		t.Fatalf("the stored delivery after the stop = %+v (held %t), want it recording the shim's record of generation %d carrying the news",
+			stored, ok, want.Generation)
+	}
 }
 
 // A resume that happens while a stop's runtime call runs — the flag cleared and the resume's
