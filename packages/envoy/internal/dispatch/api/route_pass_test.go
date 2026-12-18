@@ -1,11 +1,13 @@
 //go:build !race
 
-// The route pass's ledger: testdata/route_pass.tsv, one row per GET route the router mounts, and
-// the test that holds the pass's reading of each route to it. The pass itself - the program loaded
-// from source and built to SSA, and the walk of one handler over it - is route_pass_graph_test.go.
-// Both files run in api_route_pass_test alone, in the plain build: the race build would slow the
-// type checker several times over and the load holds the module's syntax, so each carries
-// `//go:build !race` and no race target compiles them.
+// The route pass's ledger: testdata/route_pass.tsv, one row per GET route the router mounts in
+// routes() (the two sockets register mounts outside it are not in it), and the test that holds the
+// pass's reading of each route to it. The pass itself - the program loaded from source and built to
+// SSA, and the walk of one handler over it - is route_pass_graph_test.go, and what a function value
+// or a package-level variable may hold is route_pass_values_test.go. The three files run in
+// api_route_pass_test alone, in the plain build: the race build would slow the type checker several
+// times over and the load holds the module's syntax, so each carries `//go:build !race` and no race
+// target compiles them.
 
 package api
 
