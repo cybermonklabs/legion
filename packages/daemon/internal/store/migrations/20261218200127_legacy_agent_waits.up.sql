@@ -65,6 +65,7 @@
 --
 -- Way back, with every daemon sharing this database stopped, before the way back of
 -- 20261217084907_core_agent_wait:
+--
 -- begin;
 -- delete from outbox o using legacy_agent_waits_migrated m
 --   where o.kind = 'core_point' and o.payload @> jsonb_build_object('core', 'workflow', 'obligation',
