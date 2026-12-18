@@ -2272,7 +2272,7 @@ aside) is deleted by the issue's next provision or removal before either takes t
 A store may be made before the daemon's first boot, with the same git and jj the daemon uses, as
 the daemon's user, the way the daemon makes one:
 `git clone --no-checkout --template= https://github.com/<owner>/<repo>` into the clone path,
-`git -C <clone> update-ref -d refs/heads/<default branch>`, `jj git init --colocate <clone>`,
+`git -C <clone> symbolic-ref HEAD refs/jj/root`, `jj git init --colocate <clone>`,
 `jj -R <clone> bookmark track <default branch>@origin`, `jj -R <clone> new <default branch>@origin`,
 then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreachable-commits false`.
 jj, not git, writes the files: a git checkout applies the repository's `.gitattributes` and the

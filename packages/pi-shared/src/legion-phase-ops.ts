@@ -1,6 +1,7 @@
 import { type LegionStepRole, zodSchemaApi } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
+  LEGION_HEAD,
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
@@ -18,7 +19,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, RECORD_HEAD, type StepCopy, stepCopy } from "./handoff-record";
+import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -121,7 +122,7 @@ const DEFECT_HEAD_REFUSAL =
  * where GitHub names the repository's objects in SHA-256. A blank one is refused as missing alone
  * (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || RECORD_HEAD.test(value),
+  (value) => value.trim() === "" || LEGION_HEAD.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 

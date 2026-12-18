@@ -3823,7 +3823,7 @@ export const LegionChildRequest = z.strictObject({
 
 /** A head as Legion names one: the full lower-case hex id of a commit, 40 characters in a
  * repository whose objects GitHub names in SHA-1 and 64 in one it names in SHA-256 (the daemon's
- * `reviewround.IsHead`). pi-shared's `RECORD_HEAD` is this pattern. */
+ * `reviewround.IsHead`). A handoff record's head, a pull request's and a defect's all have it. */
 export const LEGION_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an

@@ -437,10 +437,7 @@ func cloneFromGitHub(ctx context.Context, run Runner, steps cloneSteps, temporar
 	if !ok || branch == "" {
 		return fmt.Errorf("the clone of %s names %q as its HEAD, not a branch", url, strings.TrimSpace(head.Stdout))
 	}
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
-		return err
-	}
-	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
+	if err := colocateUnborn(ctx, run, steps, temporary, gitDir); err != nil {
 		return err
 	}
 	track, err := onClone(temporary, "bookmark", "track", originRow(branch))
@@ -451,6 +448,18 @@ func cloneFromGitHub(ctx context.Context, run Runner, steps cloneSteps, temporar
 		return err
 	}
 	return steps.runIn(ctx, run, temporary, []string{"jj", "new", originRow(branch), "--color=never", "-R", temporary}, nil)
+}
+
+// colocateUnborn makes the clone at temporary a colocated jj repository whose working copy holds
+// no file: HEAD names jj's unborn ref (rootHeadRef) before `jj git init --colocate`, so jj imports
+// no populated HEAD. An issue pod's clone would otherwise record a deletion of every tracked path,
+// which its sparse clear and abandon undo (issuePodClone), and the tmux runtime's would hold the
+// files git never wrote (cloneFromGitHub).
+func colocateUnborn(ctx context.Context, run Runner, steps cloneSteps, temporary, gitDir string) error {
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
+	return steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil)
 }
 
 // issuePodClone fills the pod's only repository, which it makes in the object format of the
@@ -505,11 +514,8 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	steps.deadline = steps.clock.Now().Add(steps.bound)
 	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
 	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
-	// Keep HEAD unborn until the clone excludes every path from its working copy.
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
-		return err
-	}
-	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
+	// Keep HEAD unborn until the clone excludes every path from its working copy (colocateUnborn).
+	if err := colocateUnborn(ctx, run, steps, temporary, gitDir); err != nil {
 		return err
 	}
 	source.steps().Begin("jj-clone-working-copy")

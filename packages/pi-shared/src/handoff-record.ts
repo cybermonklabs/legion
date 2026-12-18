@@ -411,10 +411,6 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-/** A commit as a handoff record names it: contracts' `LEGION_HEAD`, the shape every role's prompt
- * asks for and the one the daemon compares a completion's head against. */
-export const RECORD_HEAD = LEGION_HEAD;
-
 /** The head a handoff record's `body` names, the commit the work that record reports was done
  * against, or `undefined` when the body is no JSON object, carries no `head`, or carries one of
  * another shape. A body this cannot read throws nothing: what a completion whose record names no
@@ -428,7 +424,7 @@ function recordHead(body: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && LEGION_HEAD.test(head) ? head : undefined;
 }
 
 /** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
@@ -539,7 +535,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
+      LEGION_HEAD.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =
