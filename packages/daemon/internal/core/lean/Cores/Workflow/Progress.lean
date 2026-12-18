@@ -319,9 +319,14 @@ def Contract (s : State) : Prop :=
 
 /-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
 or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
-`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy at s2 still has each of
-these holds; `ProgressHolds.lean` gives, for each, a state and a fact that leave an open task with no next move.
-HoldsRemoval removes them from the copy; this exclusion then goes. -/
+`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
+holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child) and
+`awaiting_children`, a state and a fact that leave an open task with no next move, each with its control. The task
+states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []` (`ledger_unheld`), and no
+write makes them. An agent held by children leaves its held start unreleased, but M2 still reads it as a move (nothing
+holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
+is reached only through a hand-off `HandOffNotStale` already excludes. HoldsRemoval removes these holds from the copy;
+this exclusion then goes. -/
 def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
     (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
