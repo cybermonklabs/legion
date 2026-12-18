@@ -557,6 +557,12 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // is idempotent, so each attempt of a row that waits for the role makes it again, and a claim
 // already running is left alone.
 //
+// The claim is read again after the resume, since the rule may resume nothing: an operator's or
+// the controller's suspension took the claim over after this attempt read it, or the claim records
+// a session it does not hold (supervise's resumeByRule). A claim still suspended then gets no line
+// and no wait, and the delivery holds as a notice to a suspended root architect holds, so no
+// attempt says a role is starting again when it is not.
+//
 // While a start that brings the role back is queued (store.StartQueuedTx), the call
 // resumes nothing and answers, as its error, the routine wait a released claim's delivery answers
 // for such a start (startQueuedWait). That start resumes the claim when it runs, and the start a
@@ -590,6 +596,9 @@ func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake
 	reason := "a wake for " + detail + ", of a role its own exit stopped"
 	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
 		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
+	}
+	if wake.machine.View().State == supervise.StateSuspended {
+		return false, time.Time{}, nil
 	}
 	r.log.Info("wake: a role its own exit stopped is starting again for a delivery the daemon holds for it",
 		"issue", wake.issue.Key, "role", wake.view.Role, "detail", detail)

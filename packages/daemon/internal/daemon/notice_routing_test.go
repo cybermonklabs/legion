@@ -714,6 +714,12 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 // no word of why. Once no start is queued, the row's next attempt resumes the claim. With
 // exitWake's read of the queued start taken away, the first attempt resumes the claim under the
 // start.
+//
+// The operator's suspension can take the claim over after the attempt read its exit's suspension
+// and before the resume. The rule then resumes nothing, so the attempt logs no start of the role
+// and does not wait, and the notice holds as a notice to a suspended root holds. With exitWake's
+// read of the claim after the resume taken away, the attempt logs that the role is starting again
+// and waits for it.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -822,6 +828,40 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("its own exit, taken over by the operator after the attempt read it", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		token := architectClaimSuspendedBy(t, sup, "LEGION-1", supervise.SuspendedByExit)
+		machine, found := sup.Machine(token)
+		if !found {
+			t.Fatalf("no machine supervises %s", token)
+		}
+		logs := &testlog.Buffer{}
+		runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+			notices: &holderPublisher{}, supervisor: sup, project: "legion", now: time.Now}
+		ctx := context.Background()
+		wake, err := runner.claimWakeOf(ctx, token)
+		if err != nil || !wake.resume || !wake.view.ExitSuspended() {
+			t.Fatalf("the attempt's read of the claim: resume %t of a claim %s by %q, %v; want a resume of a claim its own exit suspended",
+				wake.resume, wake.view.State, wake.view.SuspendedBy, err)
+		}
+		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: "the operator suspends the root architect",
+			By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+			t.Fatalf("the operator's suspension after the attempt's read: %v", err)
+		}
+		waits, turn, err := runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
+		held := machine.View()
+		if err != nil || waits || !turn.IsZero() || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
+			t.Fatalf("the attempt after the operator took the claim over: waits %t, turn %s, %v, the claim %s by %q; want no wait, no turn, no error and the claim still suspended by the operator",
+				waits, turn, err, held.State, held.SuspendedBy)
+		}
+		if line := "a role its own exit stopped is starting again"; strings.Contains(logs.String(), line) {
+			t.Fatalf("the attempt logged %q, want no such line: the claim did not start again. Log:\n%s", line, logs.String())
+		}
+	})
 }
 
 // An earlier notice's architect is found as its own kind routes it: a child's close starts at the
