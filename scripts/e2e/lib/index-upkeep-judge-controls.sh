@@ -26,6 +26,7 @@ controls=(
   "judgeOptionReset option_reset"
   "judgeOptionLockBounded option_lock_bounded"
   "judgeNamedElsewhereKept named_elsewhere_kept"
+  "judgeInsideSettleKept inside_settle_kept"
   "judgeSettledReset settled_reset"
   "judgeRebuilt partition_due"
   "judgeRebuiltBySize size_by_predicate"

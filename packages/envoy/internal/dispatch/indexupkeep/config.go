@@ -47,6 +47,9 @@ type Config struct {
 	NearLimit int64
 	// ExtraRetired is a test hook: names treated as retired beside store.RetiredIndexes().
 	ExtraRetired []string
+	// NoPasses is a test hook: the process stamps the tables its setting names and makes no pass,
+	// as a server does whose ticks never come first in a pass's period.
+	NoPasses bool
 }
 
 const (
@@ -60,10 +63,10 @@ const (
 	OptionWait = 30 * time.Second
 	// LoadFreshness is the age past which the load guard refuses a reading's newest sample.
 	LoadFreshness = 6 * time.Minute
-	// NamedSettle is how long after a server last named a recorded table a pass may take it as
-	// named by no server, reset its option and forget it. Every process stamps the tables its own
-	// setting names every Interval, so this stays well above that, and above a roll's overlap, in
-	// which servers of the old setting pass beside servers of the new.
+	// NamedSettle is how long after a process last stamped a recorded table (stamp) a pass may take
+	// it as named by no server, reset its option and forget it. Every process whose setting names
+	// the table stamps it every Interval while it runs, however long a roll lasts, so this only has
+	// to stay well above that interval.
 	NamedSettle = 10 * time.Minute
 )
 

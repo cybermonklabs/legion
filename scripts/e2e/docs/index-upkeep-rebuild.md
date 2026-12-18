@@ -49,7 +49,7 @@ Case (o)'s read and case (i)'s restart need a login that may run programs; the s
 | (n) | A 5 s deadline and telemetry age under a disk guard that refuses every pass, then a failing gauge; two restarts while the harness holds the maintenance key, so each restarted server names what held the cycle from the record alone; and a fresh gauge that never answers with two restarts. | `warned_each_pass`, `ages_survive_restart`, `hold_survives_restart` |
 | (o) | A table with `parallel_workers` 2 rebuilt with two workers and a build memory of one GiB more than the server's `/dev/shm`. | `refusal_retried`, `leftover_dropped` |
 | (p) | A 10 s deadline and a rebuild held 30 s by a snapshot, inside its one-hour rebuild wait. | `runs_past_deadline` |
-| (q) | Starts a server that names one table, then, beside it, a second that also names a table whose option is already off, under a failing gauge; the second passes every 2 s and the first every second, so each serves periods of its own and both make passes; reads the option, the record and the first server's option lines after three of its passes; stops the second server, dates the table's last naming an hour back, past the settle, and waits for the first server's reset. | `named_elsewhere_kept`, `settled_reset` |
+| (q) | Starts a server that names one table, then, beside it, a second that also names a table whose option is already off and makes no pass (`DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES`), so only its stamp records the table, under a failing gauge; reads the option, the record and the first server's option lines after three of its passes; stops the second server, dates the table's last stamp 9 minutes back, inside the settle, and reads them again after three passes; then dates it 11 minutes back, past the settle, and waits for the first server's reset. | `named_elsewhere_kept`, `inside_settle_kept`, `settled_reset` |
 
 Each "slowed" statement is real work held by a real wait: a rebuild waits for a repeatable-read transaction the harness holds, at the concurrent build's old-snapshot wait; a cleanup vacuum runs under `vacuum_cost_delay` 20 ms and `vacuum_cost_limit` 1, set as the database's defaults for the case and reset after it.
 Case (g)'s migrations run through the migration runner's own watched path, `pgmigrate.Locking.Exec`, on the harness's store, which is opened with the give-way exactly as a server opens its store; a server boot cannot carry a migration the head's build does not embed.
@@ -64,7 +64,7 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 
 ## The wrong builds
 
-`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-three wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
+`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-five wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay, and the driver too where the table says so, and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
@@ -96,3 +96,5 @@ A wrong build counts as caught only where its test fails with a `--- FAIL` line 
 | `cancels-past-deadline` | cancels the running statement at each overdue warning | (p): `runs_past_deadline` |
 | `resets-named-elsewhere` | takes a recorded table its setting does not name as named by no server at once, whatever another server's stamp says | (q): `named_elsewhere_kept` |
 | `never-settles` | never takes a recorded table as named by no server | (q): `settled_reset` |
+| `settle-too-short` | takes the settle as the production stamp's one-minute interval, so a table last stamped 9 minutes back is already named by no server | (q): `inside_settle_kept` |
+| `stamps-only-when-passing` | stamps the tables its setting names only in a process that makes the passes | (q): `named_elsewhere_kept` |

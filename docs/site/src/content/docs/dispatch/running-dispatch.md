@@ -1083,9 +1083,9 @@ The server records that it owns the option in `index_upkeep_tables.option_owned`
 Each change waits at most 30 seconds for the table's lock, is tried again at the next pass when the lock does not come, and logs `dispatch: index upkeep option` with `table`, `action` (`off` or `reset`), `outcome` (`done`, `lock_not_taken` or `error`) and, for an error, `error`.
 
 To remove a table, take it out of the setting and restart the servers.
-Every serving process, whether or not it makes the passes, records once a minute in `index_upkeep_tables.named_at` that its own setting names each of its tables, and records a named table the record does not hold yet as a pass first sees it.
-A pass takes a recorded table as named by no server only once its `named_at` is more than 10 minutes old, so while a roll that changes the setting runs servers of the old setting beside servers of the new, no server resets the option of a table, or forgets it, while another server names it.
-Once no server has named the table for 10 minutes, the first pass on which no rebuild or cleanup of the table is undecided resets the table's option to its default, whether or not the server set it.
+Every serving process, whether or not it makes the passes, stamps `index_upkeep_tables.named_at` once a minute for each table its own setting names, and records a named table the record does not hold yet with whether its option is off, as a pass records a table it first sees.
+A pass takes a recorded table as named by no server only once no process has stamped it for 10 minutes, so while a roll that changes the setting runs servers of the old setting beside servers of the new, no server resets the option of a table, or forgets it, while another server names it.
+Once no server has stamped the table for 10 minutes, the first pass on which no rebuild or cleanup of the table is undecided resets the table's option to its default, whether or not the server set it.
 The record keeps the table's rows until a pass finds no start of it undecided, its option reset and no [leftover](#leftovers) of its indexes; that pass deletes them.
 
 A release before the first one that runs the upkeep rebuilds no graph and runs no cleanup vacuum, so a table whose option the server owns keeps `vacuum_index_cleanup` off under it with nothing to repair its graphs or clean up its heap.
@@ -1358,7 +1358,7 @@ The other lines are INFO, except a failed statement's end, at WARN, and `dispatc
 | `dispatch: index upkeep pass` | At ERROR, a pass could not read or write what it needed. | `error` |
 | `dispatch: index upkeep has no gauge; it starts no rebuild` | Once per process with no gauge. | none |
 
-`DISPATCH_TEST_DATABASE_GAUGE_FILE` (a fixed gauge read from a file), `DISPATCH_TEST_INDEX_UPKEEP_INTERVAL`, `DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT`, `DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT` and `DISPATCH_TEST_INDEX_UPKEEP_RETIRED` are refused unless `DISPATCH_TEST_HOOKS=1`, and none belongs in a deployment.
+`DISPATCH_TEST_DATABASE_GAUGE_FILE` (a fixed gauge read from a file), `DISPATCH_TEST_INDEX_UPKEEP_INTERVAL`, `DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT`, `DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_RETIRED` and `DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES` are refused unless `DISPATCH_TEST_HOOKS=1`, and none belongs in a deployment.
 The actual-server proofs and their controls are documented in the [rebuild proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/index-upkeep-rebuild.md), the [cycle copy guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/index-upkeep-cycle-copy.md) and the [gauge proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/database-gauge.md).
 
 ## Migrations

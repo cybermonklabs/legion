@@ -28,6 +28,7 @@ const (
 	upkeepGuards    = "dispatch/indexupkeep/guards.go"
 	upkeepLeftover  = "dispatch/indexupkeep/leftover.go"
 	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
+	upkeepConfig    = "dispatch/indexupkeep/config.go"
 	upkeepNaming    = "dispatch/indexupkeep/naming.go"
 	upkeepWants     = "dispatch/indexupkeep/wants.go"
 	upkeepWarnings  = "dispatch/indexupkeep/warnings.go"
@@ -36,7 +37,7 @@ const (
 	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's twenty-three wrong builds, each named as Verification's
+// rebuildWrongBuilds are cf-rebuild's twenty-five wrong builds, each named as Verification's
 // negative control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
 // fail on its named predicate.
 var rebuildWrongBuilds = []wrongBuild{
@@ -150,6 +151,16 @@ var rebuildWrongBuilds = []wrongBuild{
 	{"never-settles", []substitution{{upkeepNaming,
 		"\treturn !u.namedQualified(row.name) && now.Sub(row.namedAt) >= NamedSettle\n",
 		"\treturn false\n"}}},
+	// The settle is the production stamp's own interval, so a table whose last stamp is a few
+	// minutes old is already named by no server.
+	{"settle-too-short", []substitution{{upkeepConfig,
+		"\tNamedSettle = 10 * time.Minute\n",
+		"\tNamedSettle = Interval\n"}}},
+	// A process stamps only while it makes the passes, so a server whose ticks never come first in a
+	// pass's period never stamps the tables its setting names.
+	{"stamps-only-when-passing", []substitution{{upkeepWorker,
+		"\tgo u.stampEvery(ctx, u.config.Interval)\n\tif u.config.NoPasses {\n\t\treturn\n\t}\n",
+		"\tif u.config.NoPasses {\n\t\treturn\n\t}\n\tgo u.stampEvery(ctx, u.config.Interval)\n"}}},
 }
 
 // cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With

@@ -226,7 +226,7 @@ func TestTheLeftoverCheckDropsWhatEveryUnfinishedEndLeaves(t *testing.T) {
 
 // TestATableRemovedAfterACancelledRebuildLeavesNoLeftover: an operator's REINDEX INDEX
 // CONCURRENTLY of a named table's graph, cancelled with pg_cancel_backend, leaves its _ccnew; the
-// table then leaves the setting, and no process has named it for NamedSettle. At the first pass
+// table then leaves the setting, and no process has stamped it for NamedSettle. At the first pass
 // after the removal, run while another named table's slowed rebuild holds UPKP, its option is
 // already reset and its rows are still there; after the passes that follow that rebuild's end no
 // invalid _ccnew remains on it and its rows are gone. The control deletes the rows at the removal,

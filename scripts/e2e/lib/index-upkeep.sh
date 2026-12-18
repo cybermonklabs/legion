@@ -265,6 +265,8 @@ case "$mode" in
       "cancels-past-deadline p runs_past_deadline"
       "resets-named-elsewhere q named_elsewhere_kept"
       "never-settles q settled_reset"
+      "settle-too-short q inside_settle_kept"
+      "stamps-only-when-passing q named_elsewhere_kept"
     )
     controlled=()
     failed_controls=()

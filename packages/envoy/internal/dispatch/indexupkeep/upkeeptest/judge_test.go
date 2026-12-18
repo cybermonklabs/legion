@@ -91,6 +91,13 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 				return judgeNamedElsewhereKept("", &TableRecord{Table: "s.q"},
 					[]Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})
 			}},
+		{"inside_settle_kept", // takes a table as named by no server inside the settle (q)
+			func() error {
+				return judgeInsideSettleKept("off", &TableRecord{Table: "s.q", FirstSeenOptionOff: true}, nil)
+			},
+			func() error {
+				return judgeInsideSettleKept("", nil, []Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})
+			}},
 		{"settled_reset", // never takes a table no server names as unnamed (q)
 			func() error {
 				return judgeSettledReset("", 0, 0, []Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})

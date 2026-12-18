@@ -138,8 +138,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 // indexUpkeepTestSettings reads the index upkeep's test hooks into boot: its fixed gauge's file
 // (DISPATCH_TEST_DATABASE_GAUGE_FILE, which resolveBootFeatures makes boot.DatabaseGauge), its
 // cadence, a rebuild's lock wait and an option change's, each a duration a test shortens and never
-// lengthens, its near-limit age, and the indexes it treats as retired beside the server's own list.
-// Each is refused without DISPATCH_TEST_HOOKS=1.
+// lengthens, its near-limit age, the indexes it treats as retired beside the server's own list, and
+// whether it only stamps the tables its setting names and makes no pass. Each is refused without
+// DISPATCH_TEST_HOOKS=1.
 func indexUpkeepTestSettings(env settingValues, boot *bootConfig) error {
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_DATABASE_GAUGE_FILE")); raw != "" {
 		if !boot.TestHooksEnabled {
@@ -192,6 +193,15 @@ func indexUpkeepTestSettings(env settingValues, boot *bootConfig) error {
 			}
 			boot.IndexUpkeep.ExtraRetired = append(boot.IndexUpkeep.ExtraRetired, entry)
 		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")
+		}
+		if raw != "1" {
+			return fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES=%q (expected 1)", raw)
+		}
+		boot.IndexUpkeep.NoPasses = true
 	}
 	return nil
 }

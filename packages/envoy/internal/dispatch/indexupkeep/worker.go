@@ -22,14 +22,18 @@ const LinePass = "dispatch: index upkeep pass"
 
 // Run makes the upkeep's passes under its lease, every Config.Interval, the first at once, as the
 // server's other leased loops run (duty.RunLeasedTo), until ctx ends, and, in every process whether
-// or not it holds the lease, stamps the tables its setting names at the same cadence (stampEvery). A
-// statement a pass sent outlives the pass, and ctx too.
+// or not it holds the lease, stamps the tables its setting names at the same cadence (stampEvery),
+// also under Config.NoPasses, which makes no pass. A statement a pass sent outlives the pass, and
+// ctx too.
 func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 	if err := u.built(); err != nil {
 		u.log().Error(LinePass, "error", err)
 		return
 	}
 	go u.stampEvery(ctx, u.config.Interval)
+	if u.config.NoPasses {
+		return
+	}
 	duty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)
 }
 
@@ -44,8 +48,8 @@ func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 //     population, makes the cycle due when a graph is (Due), and starts again a cycle whose cleanup
 //     has not started within the restart window of its last rebuild (StaleCycle).
 //  4. On each table no statement of the record runs on, it resets the option of a table that no
-//     server has named for NamedSettle (unnamed), and sets it off on a named table once its cycle
-//     has rebuilt each graph or the server owns it.
+//     process has stamped for NamedSettle (unnamed), and sets it off on a named table once its
+//     cycle has rebuilt each graph or the server owns it.
 //  5. While any backend holds UPKP, or where it cancelled a rebuild at step 2, it starts nothing
 //     more: the cancelled backend's end, and with it the release of UPKP, comes in its own time,
 //     and a pass that read it gone would drop the leftover it left and start beside the freeze.
@@ -54,8 +58,8 @@ func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 //     it starts nothing more: that start can have ended since, its process recording its end and
 //     freeing UPKP, and the catalog then names the index its rebuild replaced; the next pass reads
 //     both again.
-//  7. It drops the leftovers of the record's tables, and forgets each table that no server has
-//     named for NamedSettle once nothing of it is undecided, its option is reset and no leftover
+//  7. It drops the leftovers of the record's tables, and forgets each table that no process has
+//     stamped for NamedSettle once nothing of it is undecided, its option is reset and no leftover
 //     remains.
 //
 // At its end, whatever ended it, it logs the overdue warning of each cycle past its deadline and the
@@ -415,7 +419,7 @@ func (u *Upkeep) anyRunning(ctx context.Context, tables map[string]*tableRow, in
 }
 
 // changeOptions makes the option changes on each table of the record on which no start is
-// undecided: it resets the option of a table that no server has named for NamedSettle (unnamed),
+// undecided: it resets the option of a table that no process has stamped for NamedSettle (unnamed),
 // and sets it off on a named table that the server owns or whose cycle has rebuilt each of its
 // graphs, recording that the server owns it, so it stays off while the table stays named. It leaves
 // a table that another process's setting still names as it is. A change that does not get its lock
@@ -541,10 +545,10 @@ func (u *Upkeep) decideStarts(ctx context.Context, catalog map[string]*catalogTa
 	return running, nil
 }
 
-// forgetLeft deletes the rows of each table that no server has named for NamedSettle (unnamed), or
-// whose table is gone, once no start on it is undecided, its option is reset and no leftover of its
-// indexes remains: until then the record keeps it, so a later pass decides its starts and drops its
-// leftovers.
+// forgetLeft deletes the rows of each table that no process has stamped for NamedSettle (unnamed),
+// or whose table is gone, once no start on it is undecided, its option is reset and no leftover of
+// its indexes remains: until then the record keeps it, so a later pass decides its starts and drops
+// its leftovers.
 func (u *Upkeep) forgetLeft(ctx context.Context, now time.Time, catalog map[string]*catalogTable, tables map[string]*tableRow, indexes map[string]*indexRow, remaining map[string]bool) error {
 	for _, name := range sortedKeys(tables) {
 		t, exists := catalog[name]
