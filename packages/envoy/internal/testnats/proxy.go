@@ -23,15 +23,16 @@ import (
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
 // connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
 // either. Withhold holds back the publishes a test names while every other operation crosses, as a
-// network that delays one message does, until the Withheld's Release. KeepServerEnds keeps the
-// server's end of a connection whose client goes, as a TCP proxy or load balancer that has not seen
-// the client go does, and Traffic is what the proxy read of the operations it relays: the clients'
-// JetStream pull requests, and the stream messages the server sent to an end it kept. A Proxy
-// started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
-// remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
-// ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
-// (ProxyClock). One started with ProxyRecordSubjects keeps the subject of every publish its clients
-// send, which TakeSubjects hands over.
+// network that delays one message does, until the Withheld's Release; the Withheld's Request names
+// the reply subject of the first, where a test has that request answered in the server's place.
+// KeepServerEnds keeps the server's end of a connection whose client goes, as a TCP proxy or load
+// balancer that has not seen the client go does, and Traffic is what the proxy read of the
+// operations it relays: the clients' JetStream pull requests, and the stream messages the server
+// sent to an end it kept. A Proxy started with ProxyLatency adds a round trip's delay to everything
+// it relays, as the route to a remote NATS hub does, and SetLatency changes that delay while the
+// proxy runs; one started with ProxyRate moves no faster than its rate, as a slow link does. Both
+// run on the proxy's clock (ProxyClock). One started with ProxyRecordSubjects keeps the subject of
+// every publish its clients send, which TakeSubjects hands over.
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -308,6 +309,22 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	return w
 }
 
+// WithholdServerMessage holds back, from the call on, each message the server sends a client
+// through the proxy on subject (any subject for "") whose message contains contains (an HMSG's
+// headers and payload together), so the client does not receive it, as a network that delays that
+// one message would: every other message the server sends, a later one on the same subject among
+// them, crosses unchanged and in order, and so does everything the client sends. Held says when
+// the first is held back and Release sends each on, after whatever the proxy had already queued
+// for its client. A test uses it to lose a message the server delivers, for as long as it chooses
+// or, never releasing it, for good.
+func (p *Proxy) WithholdServerMessage(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -336,6 +353,9 @@ type Withheld struct {
 	released bool
 	// ops are the publishes held back, in the order they were held.
 	ops []withheldOp
+	// first is the first publish held back, from its control line to its payload's CRLF, which
+	// Request reads; Release keeps it.
+	first []byte
 }
 
 // withheldOp is one publish a Withheld holds back: the whole operation, from its control line to
@@ -348,6 +368,29 @@ type withheldOp struct {
 // Held is closed once the Withhold has held back its first publish: the client has sent it, and
 // the server has not received it.
 func (w *Withheld) Held() <-chan struct{} { return w.held }
+
+// Request is the reply subject and the message (an HPUB's headers and payload together) of the
+// first publish the Withhold held back: the request a test has answered while the server never
+// receives it, since the client waits for its answer on that reply subject, and an answer published
+// there ends the client's wait. Both are empty until Held is closed, and the reply subject is
+// empty for a publish that names none. A Withhold of server messages (WithholdServerMessage,
+// WithholdPublishAck) holds no client's publish, and its Request is empty.
+func (w *Withheld) Request() (reply string, message []byte) {
+	w.mu.Lock()
+	op := w.first
+	w.mu.Unlock()
+	end := bytes.IndexByte(op, '\n') + 1
+	if end == 0 {
+		return "", nil
+	}
+	line := op[:end]
+	_, replyAt, _, err := messageLine(line)
+	if err != nil {
+		return "", nil
+	}
+	reply = string(line[replyAt[0]:replyAt[1]])
+	return reply, bytes.Clone(op[end : len(op)-len("\r\n")])
+}
 
 // Release ends the Withhold and sends each publish it held back on to the server, in the order it
 // held them, each on its own connection after whatever the proxy had already queued there, as a
@@ -381,6 +424,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	case <-w.held:
 	default:
 		close(w.held)
+		w.first = op
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
 	return true

@@ -120,7 +120,16 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
-	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
+	"roleSessionSubject": func(args []any) (string, error) {
+		verb, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return twoTexts(func(sid, ctx string) (string, error) {
+			return native.RoleSessionSubject(native.RoleSessionVerb(verb), sid, ctx)
+		})(args[1:])
+	},
+	"roleCatchupSubject": twoTexts(native.RoleCatchupSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err

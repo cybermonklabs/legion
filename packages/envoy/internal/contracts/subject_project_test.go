@@ -69,6 +69,11 @@ type subjectProjectFixture struct {
 		Project   string `json:"project"`
 		Error     bool   `json:"error"`
 	} `json:"claimProject"`
+	IssueReloadHints []struct {
+		Name    string            `json:"name"`
+		Follows []string          `json:"follows"`
+		Want    []IssueReloadHint `json:"want"`
+	} `json:"issueReloadHints"`
 }
 
 func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
@@ -84,17 +89,18 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 	// Each section held at least this many rows when this was written: a read that answers a
 	// handful of them, or none, passes while covering nothing.
 	for section, count := range map[string][2]int{
-		"builders":       {len(fixture.Builders), 7},
-		"issueProject":   {len(fixture.IssueProject), 8},
-		"roleProject":    {len(fixture.RoleProject), 10},
-		"subjectProject": {len(fixture.SubjectProject), 38},
-		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
-		"legacyTwin":     {len(fixture.LegacyTwin), 20},
-		"canonicalRole":  {len(fixture.CanonicalRole), 8},
-		"topicForms":     {len(fixture.TopicForms), 7},
-		"roleClaimKey":   {len(fixture.RoleClaimKey), 9},
-		"issueEventKey":  {len(fixture.IssueEventKey), 13},
-		"claimProject":   {len(fixture.ClaimProject), 12},
+		"builders":         {len(fixture.Builders), 7},
+		"issueProject":     {len(fixture.IssueProject), 8},
+		"roleProject":      {len(fixture.RoleProject), 10},
+		"subjectProject":   {len(fixture.SubjectProject), 38},
+		"canonicalTopic":   {len(fixture.CanonicalTopic), 23},
+		"legacyTwin":       {len(fixture.LegacyTwin), 20},
+		"canonicalRole":    {len(fixture.CanonicalRole), 8},
+		"topicForms":       {len(fixture.TopicForms), 7},
+		"roleClaimKey":     {len(fixture.RoleClaimKey), 9},
+		"issueEventKey":    {len(fixture.IssueEventKey), 13},
+		"claimProject":     {len(fixture.ClaimProject), 12},
+		"issueReloadHints": {len(fixture.IssueReloadHints), 31},
 	} {
 		if count[0] < count[1] {
 			t.Fatalf("the shared cases' %s section holds %d rows, want at least %d", section, count[0], count[1])
@@ -273,5 +279,20 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
 			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
 		}
+	}
+}
+
+func TestIssueReloadHintsVectors(t *testing.T) {
+	t.Parallel()
+	for _, row := range readSubjectProjectFixture(t).IssueReloadHints {
+		t.Run(row.Name, func(t *testing.T) {
+			if got := IssueReloadHints(row.Follows); !slices.Equal(got, row.Want) {
+				t.Fatalf("IssueReloadHints(%q) = %+v, want %+v", row.Follows, got, row.Want)
+			}
+			slices.Reverse(row.Follows)
+			if got := IssueReloadHints(row.Follows); !slices.Equal(got, row.Want) {
+				t.Fatalf("IssueReloadHints(reversed follows) = %+v, want %+v", got, row.Want)
+			}
+		})
 	}
 }

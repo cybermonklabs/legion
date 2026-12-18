@@ -16,6 +16,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/nativeclient:__pkg__",
     ],
 )
 

@@ -1,8 +1,10 @@
 package contracts
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -12,9 +14,9 @@ import (
 // an issue's events, an agent's messages and a role's lane each gained the project as a token of
 // their own (DispatchIssueSubject, AgentSubject, RoleSubject). Every reader takes both forms
 // until the old one is refused. These are the hand-written twins of packages/contracts'
-// subject-project.ts, and packages/contracts/fixtures/subject-project.json is one table both run,
-// save LegacyIssueFilter, which only the listener's count of old-form names reads and which has no
-// twin there.
+// subject-project.ts, and packages/contracts/fixtures/subject-project.json is one table both run.
+// LegacyIssueFilter's twin there is not exported: only that file's issueReloadHints reads it, and
+// the table's issueReloadHints rows hold the two to one reading of an old-only issue filter.
 
 const (
 	exceptionPrefix = "notifications.envoy.exceptions."
@@ -313,8 +315,8 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 // names reads it beside CanonicalTopic (store.LegacyTopicWarnings, store.CountStoredLegacyTopics),
 // and it is the rule packages/envoy/scripts/legacy-subjects-gate.sh holds a filter to (old_form in
 // lib/legacy-subjects-gate-forms.jq), so the gate and the count see the same filters. It is not one
-// of TopicForms' forms: what a session's consumer filters is unchanged. Until the old form is
-// refused only.
+// of TopicForms' forms: what a session's consumer filters is unchanged. IssueReloadHints reads a
+// follow's new form through it too. Until the old form is refused only.
 func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
 	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
 		if canonical, legacy := LegacyIssueFilter(wrapped); legacy {
@@ -364,6 +366,77 @@ func issueFilterMatches(tokens []string, lead ...func(string) bool) bool {
 // does, and an event type's token holds none.
 func issueKeyToken(token string) bool  { return strings.Contains(token, "-") }
 func issueTypeToken(token string) bool { return !strings.Contains(token, "-") }
+
+var issueFamily = strings.Split(strings.TrimSuffix(DispatchIssueTopicPrefix, "."), ".")
+
+type IssueReloadHintKind string
+
+const (
+	IssueReloadHintIssue   IssueReloadHintKind = "issue"
+	IssueReloadHintProject IssueReloadHintKind = "project"
+	IssueReloadHintScope   IssueReloadHintKind = "scope"
+)
+
+// IssueReloadHint is one entry of IssueReloadHints: one issue (Kind issue, with Project and Key),
+// one project's issues (Kind project, with Project) or the issues the context's scope permits
+// (Kind scope, with neither). Kind says which, so the zero value is no hint rather than the widest.
+type IssueReloadHint struct {
+	Kind    IssueReloadHintKind
+	Project string
+	Key     string
+}
+
+// IssueReloadHints classifies applied follows as reloadable Dispatch issue state, not a recovery
+// of lost events. A follow names one issue when every issue subject it can match is that issue's,
+// even under a wildcard project, since a key is valid only under its own project; else one project
+// when every match is in it; else the scope's issues. A follow that can match no issue subject
+// names nothing. Entries are distinct, sorted by project then key with empty values first, and a
+// broader entry does not remove a narrower one.
+func IssueReloadHints(follows []string) []IssueReloadHint {
+	var hints []IssueReloadHint
+	for _, follow := range follows {
+		if hint, ok := issueReloadHint(follow); ok {
+			hints = append(hints, hint)
+		}
+	}
+	slices.SortFunc(hints, func(a, b IssueReloadHint) int {
+		return cmp.Or(cmp.Compare(a.Project, b.Project), cmp.Compare(a.Key, b.Key))
+	})
+	return slices.Compact(hints)
+}
+
+func issueReloadHint(follow string) (IssueReloadHint, bool) {
+	form := follow
+	if canonical, legacy := CanonicalTopic(follow); legacy {
+		form = canonical
+	} else if canonical, legacy := LegacyIssueFilter(follow); legacy {
+		form = canonical
+	}
+	tokens := strings.Split(form, ".")
+	for i, name := range issueFamily {
+		switch {
+		case i == len(tokens)-1 && tokens[i] == ">":
+			return IssueReloadHint{Kind: IssueReloadHintScope}, true
+		case i >= len(tokens) || !familyToken(tokens[i], name):
+			return IssueReloadHint{}, false
+		}
+	}
+	rest := tokens[len(issueFamily):]
+	if !issueFilterMatches(rest, projectKey.MatchString, issueKeyToken) {
+		return IssueReloadHint{}, false
+	}
+	if len(rest) > 1 && isLiteral(rest[1]) {
+		project, ok := IssueProject(rest[1])
+		if !ok || (isLiteral(rest[0]) && rest[0] != project) {
+			return IssueReloadHint{}, false
+		}
+		return IssueReloadHint{Kind: IssueReloadHintIssue, Project: project, Key: rest[1]}, true
+	}
+	if isLiteral(rest[0]) {
+		return IssueReloadHint{Kind: IssueReloadHintProject, Project: rest[0]}, true
+	}
+	return IssueReloadHint{Kind: IssueReloadHintScope}, true
+}
 
 // isProjectPosition reports whether token may stand in a new-form name's project position for a
 // twin: a project key, NoProject, or a wildcard over every project.

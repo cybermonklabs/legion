@@ -1,0 +1,342 @@
+{
+  "requests": [
+    {
+      "name": "a soft claim that names the session it replaces",
+      "json": "{\"protocol\":1,\"role\":\"legion-infra-infra-12-architect\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true,\"previous_session_id\":\"ses_infra_before\"}",
+      "decoded": {
+        "protocol": 1,
+        "role": "legion-infra-infra-12-architect",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": true,
+        "previous_session_id": "ses_infra_before"
+      }
+    },
+    {
+      "name": "a soft claim that replaces no session",
+      "json": "{\"protocol\":1,\"role\":\"legion-infra-infra-12-architect\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "decoded": {
+        "protocol": 1,
+        "role": "legion-infra-infra-12-architect",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": true
+      }
+    },
+    {
+      "name": "a hard claim that names the session it replaces",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":false,\"previous_session_id\":\"ses_infra_before\"}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90",
+        "soft": false,
+        "previous_session_id": "ses_infra_before"
+      }
+    },
+    {
+      "name": "a hard claim for the session's connections that name no process",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim whose protocol is written as an integral decimal",
+      "json": "{\"protocol\":1.0,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim whose protocol is written with an exponent",
+      "json": "{\"protocol\":1e0,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim without role",
+      "json": "{\"protocol\":1,\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "refused": true
+    },
+    {
+      "name": "a claim of the empty role",
+      "json": "{\"protocol\":1,\"role\":\"\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\",\"soft\":true}",
+      "refused": true
+    },
+    {
+      "name": "a claim without client_instance_id",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim without soft",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a claim without protocol",
+      "json": "{\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim of another protocol",
+      "json": "{\"protocol\":2,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose protocol has a fraction",
+      "json": "{\"protocol\":1.5,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose protocol is a string",
+      "json": "{\"protocol\":\"1\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim that names its own session, which the authenticated subject names",
+      "json": "{\"protocol\":1,\"session_id\":\"ses_infra_claimant\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim that replaces the empty session",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":true,\"previous_session_id\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose soft is null",
+      "json": "{\"protocol\":1,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":null}",
+      "refused": true
+    }
+  ],
+  "answers": [
+    {
+      "name": "a full answer with two projects",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811,\"expiry_floor\":4790},\"PRIV\":{\"handled_position\":0,\"expiry_floor\":0}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": {
+          "session": "ses_infra_holder",
+          "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90"
+        },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": {
+          "INFRA": { "handled_position": 4811, "expiry_floor": 4790 },
+          "PRIV": { "handled_position": 0, "expiry_floor": 0 }
+        }
+      }
+    },
+    {
+      "name": "an answer with no project in the claimant's scope",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": {
+          "session": "ses_infra_holder",
+          "client_instance_id": "0c6f2b1e-41d7-4a8e-9f3b-5d2c7e8a1b90"
+        },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": {}
+      }
+    },
+    {
+      "name": "an answer whose holder is the session's connections that name no process, at generation 0",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":0,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":12,\"expiry_floor\":3}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 0,
+        "holder_epoch": 1,
+        "projects": { "INFRA": { "handled_position": 12, "expiry_floor": 3 } }
+      }
+    },
+    {
+      "name": "an answer whose integers are written as integral decimals",
+      "json": "{\"protocol\":1.0,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3.0,\"holder_epoch\":1794992400000000.0,\"projects\":{\"INFRA\":{\"handled_position\":4811.0,\"expiry_floor\":4790.00}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": { "INFRA": { "handled_position": 4811, "expiry_floor": 4790 } }
+      }
+    },
+    {
+      "name": "an answer whose integers are written with exponents",
+      "json": "{\"protocol\":10E-1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":0.3e1,\"holder_epoch\":1.7949924e15,\"projects\":{\"INFRA\":{\"handled_position\":4.811E3,\"expiry_floor\":479e+1}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 3,
+        "holder_epoch": 1794992400000000,
+        "projects": { "INFRA": { "handled_position": 4811, "expiry_floor": 4790 } }
+      }
+    },
+    {
+      "name": "an answer at the largest safe integer in decimal and exponent spellings",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":9007199254740991.0,\"holder_epoch\":9.007199254740991e15,\"projects\":{\"INFRA\":{\"handled_position\":9007199254740991.0,\"expiry_floor\":9.007199254740991e15}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 9007199254740991,
+        "holder_epoch": 9007199254740991,
+        "projects": {
+          "INFRA": { "handled_position": 9007199254740991, "expiry_floor": 9007199254740991 }
+        }
+      }
+    },
+    {
+      "name": "an answer whose fractional spelling rounds to the largest safe integer in JSON.parse",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":9007199254740991.4,\"projects\":{\"INFRA\":{\"handled_position\":9007199254740991.4,\"expiry_floor\":0}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 3,
+        "holder_epoch": 9007199254740991,
+        "projects": { "INFRA": { "handled_position": 9007199254740991, "expiry_floor": 0 } }
+      }
+    },
+    {
+      "name": "an answer whose tiny exponents round to zero in JSON.parse",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1e-400,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":1e-400,\"expiry_floor\":0e5}}}",
+      "decoded": {
+        "protocol": 1,
+        "holder": { "session": "ses_infra_holder", "client_instance_id": "" },
+        "holder_generation": 0,
+        "holder_epoch": 1,
+        "projects": { "INFRA": { "handled_position": 0, "expiry_floor": 0 } }
+      }
+    },
+    {
+      "name": "an answer whose holder generation has a fraction",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3.5,\"holder_epoch\":1,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's handled position has a fraction",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":4811.5,\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's expiry floor has a fractional exponent value",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":4811,\"expiry_floor\":4.7901e3}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's handled position is a negative exponent value",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":-1e0,\"expiry_floor\":0}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder generation is above the safe integer bound",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":9007199254740992,\"holder_epoch\":1,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's expiry floor is an unsafe exponent value",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1,\"projects\":{\"INFRA\":{\"handled_position\":0,\"expiry_floor\":9.007199254740992e15}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder epoch rounds above the safe integer bound in JSON.parse",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":9007199254740991.5,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder generation overflows a double",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":1e400,\"holder_epoch\":1,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder epoch is a numeric string",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":\"1.0\",\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project has no handled_position",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project has no expiry_floor",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder has no client_instance_id",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without protocol",
+      "json": "{\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer with a field the shape does not name",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{},\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project has a field the shape does not name",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":4811,\"expiry_floor\":4790,\"Expiry_Floor\":1}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer of another protocol",
+      "json": "{\"protocol\":2,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer at holder epoch 0",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":0,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without holder_generation",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder_generation is null",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":null,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose holder names the empty session",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{}}",
+      "refused": true
+    },
+    {
+      "name": "an answer without projects",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000}",
+      "refused": true
+    },
+    {
+      "name": "an answer that names the empty project token",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"\":{\"handled_position\":4811,\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project's handled position is negative",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":{\"handled_position\":-1,\"expiry_floor\":4790}}}",
+      "refused": true
+    },
+    {
+      "name": "an answer whose project is null",
+      "json": "{\"protocol\":1,\"holder\":{\"session\":\"ses_infra_holder\",\"client_instance_id\":\"\"},\"holder_generation\":3,\"holder_epoch\":1794992400000000,\"projects\":{\"INFRA\":null}}",
+      "refused": true
+    }
+  ]
+}

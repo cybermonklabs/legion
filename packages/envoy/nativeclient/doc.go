@@ -1,0 +1,88 @@
+// Package nativeclient is Envoy's native session library on nats.go: the Go library through which
+// a session connects to NATS directly in the session account, takes only the frames that pass the
+// frame-acceptance rule, reads what it missed through the catch-up service, hands each message to
+// its host with its verified origin, dead-letters each copy it refuses permanently, and commits
+// each receipt to the context's position in envoy_session_positions. The machine also reads each
+// role mailbox a context holds in stored order, shows the host each gap in it, and sends the role
+// service each role receipt, one at a time, a refused role copy's as a refusal receipt, whose dead
+// letter the role service stores. A Session takes a role from its granted claim's canonical answer
+// (SessionConfig.Roles, Session.HoldRole), reads the role's frames on the context's live subject
+// with no role subscription, and reads a role mailbox in order through the ordered role read on the
+// context's connection. It moves the session from one context to another in the scope change's
+// order, and retires every context when the session itself ends.
+//
+// Its core is Machine, the client state machine of a session's native contexts. The machine does
+// no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries
+// out the Effects it returns, so a session's NATS connection and a test that replays the
+// delivery-promise model's traces drive the same rules.
+//
+// A catch-up frame's retention gap goes to the host before its copy, only after the frame passes
+// mailbox, stream identity and attempt-chain acceptance. Each attempt reports its own gap once.
+// Registration markers activate only when their source sequence and native.RegistrationStream of
+// their source identity match the registration pair returned by the service.
+// Session preserves a tail result's restored_through, including zero. After a stream replacement,
+// markers at or below a named boundary cannot activate. Without a recorded restore boundary, the
+// registration marker in force activates the context. An unavailable tail establishes no identity.
+// Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
+// It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
+//
+// A tail answer that offers predecessor mail starts an inherited read, before or after activation.
+// Its frames are accepted only as catch-up frames of that pending request, for the predecessors its
+// answer covers, in its sequence chain. Each copy goes through the host's durable record, or a
+// refusal through catch-up's dead-letter intake, before the next tail check or inherited read
+// reports that predecessor's progress; catch-up writes the progress key. Predecessor copies move
+// neither read_seq nor mailbox_seq. A page larger than the live buffer is taken as handled
+// prefixes, each followed by the same page from its reported progress.
+//
+// An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
+// malformed one is a permanent refusal. A higher format blocks later work for that context with
+// no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader
+// reports its verified origin and identity, once per Machine for each mailbox stream, subject and
+// sequence. Reconnecting reads it again without repeating the notice; a new Session reports it
+// again if its reader is still too old. No timer retries the copy.
+//
+// Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
+// dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection
+// subscribes only the context's live subject, the session's agent-stream control subject and the
+// one-token subjects of the context's reply prefix. One goroutine owns the machine: every message,
+// answer, timer and host answer becomes an Input stamped on the session's Clock, and the effects
+// run in order, a request going out on a reply token of its own, whose reply the session takes
+// only as the answer that request expects. Start reads its context's position by the exact-key
+// direct get and confirms it at the stream's leader, a scope change's new context starts at
+// revision 0, and every position write is a compare-and-set on the revision the session holds
+// (positions.UpdateNative); the session writes its presence each period, dials again after a lost
+// connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
+// by retiring every context at once (EndSession) or suspends it with every context registered.
+//
+// A context's follows and unfollows (Follow, Unfollow) go one at a time in the order called, each
+// context apart from the others, under one change id of 128 random bits that every attempt keeps.
+// A registration, a follow or an unfollow whose canonical request fits
+// native.ContextPartRequestMaxBytes is that one request; a larger one goes as part requests, which
+// carry its topic texts and a registration's staged authority parts, each within that bound, and
+// then its manifest. A lost answer sends again the request it lacks, and a text_missing or
+// authority_missing refusal stores every text and part again and commits again, under the same
+// change id. Each answer is bare and names the change: a part answer, a registration's result, a
+// commit or a refusal word; a NATS Services error 400 of bad_request, private_subject or
+// restricted_lane ends the change (TopicsRefused, ServiceRefused). The follows the session holds,
+// which its view shows and every later registration sends, take a change only at its commit. A
+// follow, an unfollow, or a running session's retirement of a scope change's old context refused
+// retired or unknown is not final: the context checks its tail first; where the tail answers
+// retired or unknown it registers again with the follows it holds, reports that gap once and sends
+// the change again, and where the tail answers that the context is registered it sends the change
+// again with no gap. At the session's end every pending change ends with ErrEnding, and a
+// retirement's refusal is final.
+//
+// A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
+// under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
+// with package publish's answers for each acknowledgement. An agent's send is reserved with the
+// catch-up service's sender budget first and settled by its answer under the reservation's
+// instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
+// budget is, publishes nothing and may go again under the same id after the wait it names. An
+// envelope that does not validate, one with a blank payload_summary and so no text to read among
+// them, and a body past the source admission limit are refused before anything is sent; a one-line
+// envelope, whose payload_summary is its whole text and which carries no payload, goes.
+//
+// The package reads and writes every wire type through listenerwire and listenerwire/native and
+// defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's
+// module, which Go's internal rule keeps out of this module's internal packages, can import it.
+package nativeclient

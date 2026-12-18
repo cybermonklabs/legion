@@ -301,6 +301,14 @@ exports_files(
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )
 
+# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)
+
 # The captured events replayed by the daemon and edge frame reader and compared with real routes.
 # keep
 exports_files(
@@ -386,9 +394,10 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: the native
-# subject, agent-input, context, context-record, record, digest, frame, receipt, budget and token
-# answer vectors the Go codecs run, the scope predicate vectors the Go predicate runs, and the
-# presence and position vectors the Go writes of those records run.
+# subject, agent-input, context, context-record, record, digest, frame, receipt, budget, role
+# receipt request, lease read and token answer vectors the Go codecs run, the scope predicate
+# vectors the Go predicate runs, and the presence and position vectors the Go writes of those
+# records run.
 # keep
 exports_files(
     [
@@ -405,6 +414,8 @@ exports_files(
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-lease-read.json",
+        "fixtures/envoy-native/role-receipt-request.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",

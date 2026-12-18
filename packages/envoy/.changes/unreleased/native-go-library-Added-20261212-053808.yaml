@@ -1,0 +1,111 @@
+kind: Added
+body: |-
+  Add Envoy's native Go session library on nats.go, in three public packages.
+  `natsdial` opens a session's NATS connection under one bound per dial across
+  DNS, every address and the handshake, fails at once on an early close,
+  redials only inside a pass budget, closes a connection that completes too
+  late, and names NATS and the server count, never a URL, in its error.
+  `publish` gives the daemon `Publisher.Stored` for its state lane and
+  agent-input family: a store under a publication id that ends in the outbox
+  row's nonce, answered stored or duplicate with the stream sequence, refused
+  for a subject neither builder made, a payload too large, a subject outside
+  the grant or one the stream does not capture, and an outage for a full
+  stream, a stream with no leader or a lost acknowledgement. Its
+  `SessionSender` gives a native session's own sends the same answers.
+  `nativeclient` holds the session's client state machine: it takes a live
+  frame only from a mailbox it may read and only once a tail answer requested
+  after its subscription names the frame's stream identity, takes catch-up
+  frames only in the pending attempt's chain, gives the host one copy at a time
+  and moves a position only after the host's durable record holds the copy,
+  writes a move that handles nothing, a passed marker, a read's end or a moved
+  watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
+  permanent refusal before its position moves, and waits at a newer envelope
+  format without a receipt, position advance or dead letter, counting it and
+  telling `Host.WaitsForNewerReader` once per stored copy in a session.
+  Reconnects do not repeat that notice; a new session reports it again.
+  It delivers a held role's copies in stored order with ordered role receipts,
+  and retires every context of a session that ends.
+  Each context change, a registration, a follow, an unfollow or a retirement,
+  draws one change id of 128 bits from the session's random source and keeps
+  it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery
+  or the session's end, each attempt under a request id of its own.
+  A registration, a follow or an unfollow whose canonical request fits
+  524,288 bytes is that one request; a larger one goes as part requests of
+  at most 524,288 bytes, which carry its topic texts and a registration's
+  staged authority parts, and then its manifest. A lost part or commit answer
+  sends that request again, and a `text_missing` or `authority_missing`
+  refusal stores every text and part again and commits again, all under the
+  same change id. Each answer is bare and names the change; a NATS Services
+  error 400 of `bad_request`, `private_subject` or `restricted_lane` ends the
+  change.
+  `Session.Follow` and `Session.Unfollow` change a held context's follows one
+  at a time in call order, each context apart from the others, and return
+  once catch-up commits the change; the follows the session holds, which its
+  view shows and every later registration sends, take a change only at its
+  commit. A follow, an unfollow, or a running session's retirement of a scope
+  change's old context refused `retired` or `unknown` checks the tail first:
+  a tail answered `retired` or `unknown` registers the context again with the
+  follows it holds, reports one `context_retired` or `context_unknown` gap
+  and sends the change again, and a tail answered registered sends it again
+  with no gap. The session's end ends every pending change with `ErrEnding`
+  and takes a retirement's refusal as final.
+  A registration takes catch-up's commit answer:
+  its `registration_seq` and `registration_stream`, which every native position
+  write then carries, so a registration under another `registration_stream`
+  at the same `registration_seq` takes no watermark of the earlier one.
+  A registration marker activates only when both its source sequence and the
+  shared digest of its source stream match that committed registration pair.
+  Each catch-up attempt reports a retention gap from its accepted copy frame
+  before showing that copy, or from the answer when no such copy was returned.
+  A later attempt reports its gap again without moving a receipt or watermark.
+  A context with no position registers before reading, even when the host
+  remembers its earlier activation.
+  A tail answer that offers predecessor mail starts an inherited read, also
+  after activation; its frames are taken only as catch-up frames of that
+  request for the predecessors its answer covers, each copy reaches the host's
+  durable record or catch-up's dead-letter intake before its progress is
+  reported in the next tail check or inherited read, catch-up writes the
+  progress key, and neither `read_seq` nor `mailbox_seq` takes a predecessor's
+  sequence. A page larger than the live buffer is taken as handled prefixes.
+  The delivery-promise replay reads each client's `restoredThrough` and uses
+  the model's activation rule: a new registration marker takes precedence,
+  otherwise only the first rebuild completion beyond the restored boundary
+  activates the context. Markers the restore kept cannot activate it.
+  A successful tail answer preserves `restored_through`, zero included; an
+  absent boundary activates at the registration marker in force, and an
+  unavailable answer establishes no identity. Gap reports retain their kind
+  and range and name the Dispatch issue state the host can reload, classified
+  from applied follows, never pending changes; role gaps name no reloadable
+  state. The list is a hint, not recovered mail.
+  `nativeclient.Start` runs that machine as a `Session` on a real connection:
+  it dials through `natsdial` with the context's reply prefix as its inbox,
+  confirms the context's position, read by its exact-key direct get, at the
+  stream's leader, subscribes only the context's live subject, the session's
+  agent-stream control subject and its reply prefix, takes a reply only on a
+  request's own token as the answer that request expects, writes each position
+  by a compare-and-set on the revision it holds, writes its presence, dials
+  again after a lost connection on its own period, and ends or suspends the
+  session, every period on a clock its caller can hold. It holds a role from
+  its granted claim's canonical answer (`SessionConfig.Roles` and
+  `Session.HoldRole`) only for this session at its presence's client
+  instance, keeps the handled position and expiry floor apart, and reads each
+  role mailbox through the ordered role read on the context's connection,
+  giving the host none of a read's items until its answer has placed the
+  read's gap evidence among them in stored order.
+  `Session.Send` stores a session's own send under a publication id of 128
+  random bits that every retry keeps (`Session.NewPublicationID`), so a lost
+  acknowledgement's retry is answered duplicate and the stream keeps one copy;
+  it reserves an agent's send with the catch-up service's sender budget before
+  it publishes, publishes nothing when the reservation goes unanswered or is
+  answered unavailable, returns the sender's empty budget as a retryable
+  `nativeclient.Unavailable` that names the reason `sender_rate_limited` and
+  the wait, after which the same publication id goes again, returns any other
+  refusal as the service answered it, settles the reservation by the publish's
+  answer under the instance the reservation named, and refuses before anything
+  is sent an envelope that does not validate (reason `envelope`), one with a
+  blank `payload_summary` and so no text to read among them, and a body past
+  the source admission limit (`too_large`). A one-line message, whose
+  `payload_summary` is its whole text and which carries no `payload`, is sent.
+time: 2026-12-12T05:38:08Z
+custom:
+    Issue: native-go-library
