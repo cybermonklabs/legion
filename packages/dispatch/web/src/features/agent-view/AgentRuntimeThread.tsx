@@ -32,6 +32,7 @@ import {
   attemptLines,
   attemptOutcome,
   deliveryOutcome,
+  heldNotice,
 } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -306,7 +307,9 @@ const STREAMED_ROW_OUTCOMES: Partial<Record<AttemptOutcome, true>> = {
  *  session (`latestAttemptTo`), from the most definite fact Dispatch holds (`attemptOutcome`): a
  *  failure in the host's own words, else the receipt's notice. None for a deleted or withdrawn
  *  message, one the session answered, or one with no attempt here. A row drawn from a frame of
- *  the Send's turn (`streamed`) says only what that frame does not (`STREAMED_ROW_OUTCOMES`). */
+ *  the Send's turn (`streamed`) says only what that frame does not: the words of an outcome of
+ *  `STREAMED_ROW_OUTCOMES`, and every line of a held attempt, since the frame does not show that
+ *  its hold ended either. */
 function storedDeliveryNotice(
   message: Message,
   sessionId: string,
@@ -317,10 +320,18 @@ function storedDeliveryNotice(
   if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
   const latest = latestAttemptTo(message, sessionId);
   if (latest === undefined) return undefined;
-  const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
-  if (streamed && STREAMED_ROW_OUTCOMES[outcome] !== true) return undefined;
-  if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
-  const lines = attemptLines(outcome, { ...deliveryOutcome(latest), sessionGone });
+  const attempt = { ...deliveryOutcome(latest), sessionGone };
+  const outcome = attemptOutcome(attempt);
+  const lines =
+    outcome === "refused"
+      ? [`Failed: ${latest.error ?? "delivery failed"}`]
+      : attemptLines(outcome, attempt);
+  if (streamed && STREAMED_ROW_OUTCOMES[outcome] !== true) {
+    // A Send its session was handed and left undecided reads the undecided input's held line,
+    // whatever its own hold.
+    const held = [heldNotice(attempt.heldReason ?? null), heldNotice("undecided_input")];
+    if (!lines.some((line) => held.includes(line))) return undefined;
+  }
   return lines.length === 0 ? undefined : lines.join("\n");
 }
 
