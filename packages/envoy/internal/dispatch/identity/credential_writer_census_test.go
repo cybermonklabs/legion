@@ -69,7 +69,7 @@ var credentialWriters = map[string]map[string]credentialWriter{
 		"server.updateAgentTokenScopesFrom": {endsACredential, "sets the token's whole set of scopes, " +
 			"which can take away a scope the token held, so a scope its bearer acted under stops resolving"},
 	},
-	"internal/dispatch/store/people.go": {
+	"internal/dispatch/store/peoplestore/people.go": {
 		"PgPeopleStore.Confirm": {makesOrConfirms, "a refresh the issuer answered: the membership is " +
 			"confirmed again, with the refresh token to use next"},
 		"PgPeopleStore.ConfirmSubject": {makesOrConfirms, "the same confirmation in domain mode, written " +
@@ -78,17 +78,17 @@ var credentialWriters = map[string]map[string]credentialWriter{
 			"person's cookies stop resolving at the next membership check (identity.Membership)"},
 		"PgPeopleStore.EndSubject": {endsACredential, "advances the session generation " +
 			"(revokeSessionsSQL) and forgets the refresh token and the confirmation"},
-		"PgPeopleStore.SignIn": {makesOrConfirms, "a sign-in through a Cognito pool: a new refresh token, " +
-			"confirmed now; the session generation does not change, so every cookie resolves as before"},
-		"PgPeopleStore.SignInSubject": {endsACredential, "a domain sign-in under another Google account " +
-			"than the row records advances the session generation (revokeSessionsSQL), which ends every " +
-			"cookie of the address; under the same account it only confirms, and the class is the stronger"},
+		"PgPeopleStore.signIn": {endsACredential, "the write every sign-in shares (SignIn, SignInSubject " +
+			"and their principal forms): a new refresh token, confirmed now; a sign-in through a Cognito " +
+			"pool leaves the session generation as it is, and a domain sign-in under another Google " +
+			"account than the row records advances it (revokeSessionsSQL), which ends every cookie of the " +
+			"address, so the class is the stronger"},
 		"PgPeopleStore.retire": {makesOrConfirms, "forgets a refresh token stored in plain text, which no " +
 			"membership opens (Membership reads it as none). It runs at boot (RetirePlainRefreshTokens), " +
 			"before the process holds an entry, and before a sign-in replaces the row " +
 			"(retirePlainBeforeSignIn), whose own write then confirms the same person"},
 	},
-	"internal/dispatch/store/sessions.go": {
+	"internal/dispatch/store/peoplestore/sessions.go": {
 		"PgSessionStore.EnsureSession": {makesOrConfirms, "creates a login's first session generation, " +
 			"or keeps the one it has"},
 		"PgSessionStore.RevokeSessions": {endsACredential, "advances the login's session generation, so " +

@@ -30,10 +30,10 @@ var agentTokenType = reflect.TypeFor[model.AgentToken]()
 // reads.
 const tokenExpiryLogin = "alice"
 
-// tokenAnswer is one answer a call of a route gets: what the failure calls it, the answer, and the
+// expiryAnswer is one answer a call of a route gets: what the failure calls it, the answer, and the
 // id of each token the answer must hold among its items. A mint's own answer holds the one token it
 // made, whose id is not known before it, so it names none and must hold exactly one item.
-type tokenAnswer struct {
+type expiryAnswer struct {
 	what     string
 	response *httptest.ResponseRecorder
 	holds    []string
@@ -43,7 +43,7 @@ type tokenAnswer struct {
 // holds model.AgentToken (routesAnsweringAgentTokens), by "<method> <pattern>" as the table mounts
 // it: the lists, the mints and the scope patches. A route that comes to answer one fails the test
 // until it has a call here.
-var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, pattern string) []tokenAnswer{
+var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, pattern string) []expiryAnswer{
 	"GET /api/v1/me/agent-tokens":        listBothTokens,
 	"GET /api/v2/me/agent-tokens":        listBothTokens,
 	"POST /api/v1/me/agent-tokens":       mintBothTokens,
@@ -122,7 +122,7 @@ func routesAnsweringAgentTokens() map[string]apiRoute {
 
 // holdTokenAnswer fails t for an answer of route that is not the one its route declares at its
 // status, that holds no item of a token it must hold, or whose token item has no expires_at.
-func holdTokenAnswer(t *testing.T, route apiRoute, answer tokenAnswer) {
+func holdTokenAnswer(t *testing.T, route apiRoute, answer expiryAnswer) {
 	t.Helper()
 	declared := declaredAnswerType(route.Shape, answer.response.Code)
 	if declared == nil || !holdsType(declared, agentTokenType) {
@@ -238,10 +238,10 @@ func mintTheTwoTokens(t *testing.T, handler http.Handler) (writing, readOnly str
 
 // listBothTokens mints the two tokens and lists the person's tokens at pattern, whose answer must
 // hold both.
-func listBothTokens(t *testing.T, handler http.Handler, pattern string) []tokenAnswer {
+func listBothTokens(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
 	t.Helper()
 	writing, readOnly := mintTheTwoTokens(t, handler)
-	return []tokenAnswer{{
+	return []expiryAnswer{{
 		what:     "the list after the mint of a token that writes and a read-only one",
 		response: dispatchRequest(t, handler, http.MethodGet, pattern, nil, tokenExpiryLogin),
 		holds:    []string{writing, readOnly},
@@ -250,9 +250,9 @@ func listBothTokens(t *testing.T, handler http.Handler, pattern string) []tokenA
 
 // mintBothTokens mints a token that writes and a read-only one at pattern, each answer holding the
 // token it made.
-func mintBothTokens(t *testing.T, handler http.Handler, pattern string) []tokenAnswer {
+func mintBothTokens(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
 	t.Helper()
-	return []tokenAnswer{{
+	return []expiryAnswer{{
 		what: "the mint of a token that writes",
 		response: dispatchRequest(t, handler, http.MethodPost, pattern,
 			map[string]any{"name": "writing", "scopes": []string{model.ScopePerson}}, tokenExpiryLogin),
@@ -266,10 +266,10 @@ func mintBothTokens(t *testing.T, handler http.Handler, pattern string) []tokenA
 // patchTheWritingToken mints a token that writes and gives it person and approve at pattern, whose
 // answer must hold it. No read-only token is minted: its patch is refused and answers no token
 // (TestEveryAgentTokenAnswerCarriesItsExpiry).
-func patchTheWritingToken(t *testing.T, handler http.Handler, pattern string) []tokenAnswer {
+func patchTheWritingToken(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
 	t.Helper()
 	writing := mintPersonalToken(t, handler, tokenExpiryLogin, "writing", []string{model.ScopePerson}).ID
-	return []tokenAnswer{{
+	return []expiryAnswer{{
 		what: "the scope patch of a token that writes",
 		response: dispatchRequest(t, handler, http.MethodPatch, strings.Replace(pattern, "{id}", writing, 1),
 			map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, tokenExpiryLogin),
