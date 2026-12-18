@@ -83,7 +83,8 @@ for (const width of [1440, 1024] as const) {
 
   // The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
   // the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
-  // between a glyph and its words, 4 px inside a count or a key's hint, 14 px type.
+  // between a glyph and its words, 4 px inside a count or a key's hint, 14 px type. The bar draws
+  // no icon, so the icons audit has nothing to read there.
   test(`the Issues list's control bar passes the design audits at ${width} px @pr`, async ({
     page,
     scene,
@@ -91,7 +92,12 @@ for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/projects/${scene.project}/issues`);
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
+    await expectDesignAudits(
+      page,
+      '[data-control="control-row"]',
+      "the Issues list's control bar",
+      { nothingToRead: ["icons"] }
+    );
   });
 }
 
@@ -176,9 +182,9 @@ async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promi
 }
 
 // The Clear row sticks to the foot of the popover's box (`FieldClear`), over the panel's 4 px
-// inset, so a list that scrolls shows no sliver of a choice under it, and a press there lands on
-// no choice. The Status filter's nine statuses scroll; the Labels filter's two labels, which
-// scroll nothing, are the row's own control.
+// inset, which it takes as its own bottom padding, so a list that scrolls shows no sliver of a
+// choice under it, and a press there lands on no choice. The Status filter's nine statuses
+// scroll; the Labels filter's two labels, which scroll nothing, are the row's own control.
 async function expectFootClean(page: Page, project: string, where: string): Promise<void> {
   await page.goto(`/projects/${project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
@@ -236,30 +242,37 @@ async function openPageLabelPicker(page: Page, issue: string): Promise<string> {
   return panelOf(trigger);
 }
 
-/** Each choice of `panel`: its words, its box, its own content height against its box, and
- *  where its words start, from the choice's left edge. */
+/** Each choice of `panel`: its words, its box, the box its words' lines draw (a range over them,
+ *  so a words cell the row stretches cannot stand in for lines that spill past it), and where
+ *  its words start, from the choice's left edge. */
 async function choicesOf(page: Page, panel: string) {
   return page.locator(panel).evaluate((element) =>
     [...element.querySelectorAll('[role="option"]')].map((option) => {
       const box = option.getBoundingClientRect();
-      const words = option.children[1]?.getBoundingClientRect();
+      const cell = option.children[1];
+      const words = cell?.getBoundingClientRect();
+      const range = document.createRange();
+      if (cell !== undefined) range.selectNodeContents(cell);
+      const lines = cell === undefined ? null : range.getBoundingClientRect();
       return {
         bottom: box.bottom,
-        clientHeight: option.clientHeight,
         height: Math.round(box.height),
-        scrollHeight: option.scrollHeight,
         top: box.top,
-        words: (option.children[1]?.textContent ?? "").trim(),
+        words: (cell?.textContent ?? "").trim(),
+        wordsBottom: lines?.bottom ?? null,
         wordsIn: words === undefined ? null : Math.round(words.left - box.left),
+        wordsTop: lines?.top ?? null,
       };
     })
   );
 }
 
 // A choice's row height is a floor (`field-control`, `styles.css`), so a choice whose words take
-// two lines grows to hold them: no choice draws past its own box or over the choice under it,
-// and the words stand on the choices' words column, 28 px in from the 12 px content edge, with a
-// finger as with a mouse.
+// two lines grows to hold them: no choice's words draw past its own box, no choice runs over the
+// choice under it, and the words stand on the choices' words column, 28 px in from the 12 px
+// content edge, with a finger as with a mouse. The words' box is read against the row's, not the
+// row's scroll height, which a finger's press square (the row's `::after`, 4 px past a 36 px row)
+// adds to.
 async function expectLongChoiceWraps(page: Page, issue: string, line: number): Promise<void> {
   const choices = await choicesOf(page, await openPageLabelPicker(page, issue));
   const long = choices.find(({ words }) => words === LONG_LABEL);
@@ -270,8 +283,14 @@ async function expectLongChoiceWraps(page: Page, issue: string, line: number): P
   ).toBeGreaterThan(line);
   for (const [index, choice] of choices.entries()) {
     expect
-      .soft(choice.scrollHeight, `"${choice.words}" draws past its box`)
-      .toBeLessThanOrEqual(choice.clientHeight);
+      .soft(
+        choice.wordsTop !== null &&
+          choice.wordsBottom !== null &&
+          choice.wordsTop >= choice.top - 0.5 &&
+          choice.wordsBottom <= choice.bottom + 0.5,
+        `"${choice.words}" draws its words inside its box (words ${choice.wordsTop} to ${choice.wordsBottom}, box ${choice.top} to ${choice.bottom})`
+      )
+      .toBe(true);
     expect.soft(choice.wordsIn, `"${choice.words}" starts on the words column`).toBe(40);
     const next = choices[index + 1];
     if (next !== undefined) {

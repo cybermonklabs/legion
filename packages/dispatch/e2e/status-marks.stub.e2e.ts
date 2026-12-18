@@ -95,7 +95,12 @@ const test = stubbed(async () => {
     const ask = await createAsk(issue.key, { question: `Ask ${urgency}`, urgency }, agent);
     asks[urgency] = ask.id;
   }
-  return { asks, source: source.key, targets: targets as Record<Shown, string> };
+  return {
+    asks,
+    project: "CORE",
+    source: source.key,
+    targets: targets as Record<Shown, string>,
+  };
 });
 
 type Tone = "blue" | "green" | "grey" | "other" | "red" | "yellow";
@@ -366,8 +371,8 @@ test("the Inbox draws every priority grey, and urgency grey but for Blocking's r
 // Triage fix 32, colour outside its one job, on the surface this part owns: the Issues list's
 // status bar draws each segment in its status's tone, never in blue, which is for links, focus,
 // the selected item and the unread dot alone (the design's Part 5, rule 7).
-async function expectBarTones(page: Page, where: string): Promise<void> {
-  await page.goto("/projects/CORE/issues");
+async function expectBarTones(page: Page, project: string, where: string): Promise<void> {
+  await page.goto(`/projects/${project}/issues`);
   const bar = page.getByRole("group", { name: "Issues by status" });
   await expect(bar).toBeVisible();
   const statusOf = new Map(SHOWN.map((status) => [NAMES[status], status]));
@@ -391,16 +396,18 @@ async function expectBarTones(page: Page, where: string): Promise<void> {
 for (const [where, width] of DESKTOP) {
   test(`the Issues list's status bar draws no blue: grey before the work, yellow while it moves, green once done, at ${where} @pr`, async ({
     page,
+    scene,
   }) => {
     await page.setViewportSize({ height: 900, width });
-    await expectBarTones(page, where);
+    await expectBarTones(page, scene.project, where);
   });
 }
 
 test("the Issues list's status bar draws no blue: grey before the work, yellow while it moves, green once done, with a finger at 390 px @phone @phone-only @pr", async ({
   page,
+  scene,
 }) => {
-  await expectBarTones(page, "390 px");
+  await expectBarTones(page, scene.project, "390 px");
 });
 
 // Triage fix 17 on the part this pull request owns: the issue page's priority "+" in Details
@@ -415,8 +422,12 @@ async function expectGhostPlus(
   where: string
 ): Promise<void> {
   await page.goto(`/issues/${issue}`);
+  // Details keeps the reader's last choice in this browser (`issue.details`), so the row opens it
+  // only where it is closed, once the header draws it.
   const opener = page.getByRole("button", { exact: true, name: "Details" });
-  if (await opener.isVisible()) await opener.click();
+  await expect(opener).toBeVisible();
+  if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+  await expect(opener).toHaveAttribute("aria-expanded", "true");
   const plus = page.getByTestId("issue-details").getByRole("button", { name: "Edit priorities" });
   await expect(plus).toBeVisible();
   const look = await plus.evaluate((button) => {
