@@ -344,6 +344,7 @@ var (
 	// names a project other than the create's; its challenge names issue-create.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	KeyNotReceiving          = both("KEY_NOT_RECEIVING", http.StatusNotFound)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)

@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
-// warned of a lone carriage return.
+// serverWriteState holds keyed-write configuration and state, write-only test seams and the log
+// of callers warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -56,6 +56,9 @@ type serverWriteState struct {
 	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
 	// lease however long the machine takes sets the lease to the run's time left or past it.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// receiving counts the bodies of keyed requests as they arrive, for
+	// GET /api/v2/request-keys/{key}/received (request_key_received.go).
+	receiving receivingBodies
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
 	// the deployment builds leaves it, calls nothing. Only a test sets it, to send the rest of a
