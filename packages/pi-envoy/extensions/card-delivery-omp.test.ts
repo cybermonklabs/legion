@@ -985,16 +985,17 @@ for (const abort of ["abort", "abort_and_restore_queue"] as const) {
   }
 }
 
-// An interrupt while the host sets a prompt up leaves extensions no sign (src/card-wake.ts, the
-// `setup` marker). The prompt marks the host busy, and its run's `agent_start` comes only after the
-// `before_agent_start` handlers, envoy.ts's open-asks read among them, which the stand-in holds
-// here. A card sent then is queued as an aside. RPC `abort` cancels the setup with no loop running,
-// so no aborted assistant message comes, and abort's `finally` folds the card under the latch the
-// abort set (agent-session.ts `#resumeStrandedIrcAsides`): a wake for it would start the turn the
-// person stopped. The hold is released after the abort, inside the read's 3 s timeout, which would
-// otherwise let the prompt run.
+// A card sent while the host sets a prompt up is the host's to start a turn for (src/card-wake.ts:
+// the plugin sends no fold wake for it). The prompt marks the host busy, and its run's
+// `agent_start` comes only after the `before_agent_start` handlers, envoy.ts's open-asks read among
+// them, which the stand-in holds here. A card sent then is queued as an aside. RPC `abort` cancels
+// the setup with no loop running, and abort's `finally` drains the queued card. The pinned build
+// folds it with no turn, because the interrupt came after its send (agent-session.ts
+// `#strandedRecordWakes`): that is the host's own hold, which the fork's release removes, after
+// which this card starts a turn. The hold is released after the abort, inside the read's 3 s
+// timeout, which would otherwise let the prompt run.
 test.skipIf(skip)(
-  "an interrupt while a prompt is set up keeps a card sent then folded, with no turn",
+  "the pinned host folds a card sent while a prompt is set up when an interrupt follows, and the plugin adds no wake",
   async () => {
     const session = await startSession({ holdSetup: true });
     await session.command({ type: "prompt", message: "Start case e." });

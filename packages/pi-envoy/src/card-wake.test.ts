@@ -893,25 +893,20 @@ describe("a card sent while the host sets up a prompt", () => {
   // A whole-session fork neither disconnects the agent nor aborts the run (`agent-session.ts`
   // `fork`, 18054-18158 at the pinned tag), an automatic compaction runs while the host is busy
   // with the run (between its steps, or in its post-run maintenance), and a steer typed into a
-  // running turn finds it busy too: the run goes on, and its cards keep their wake. Each row is one
-  // event, run on a host of its own.
+  // running turn finds it busy too: each reaches the wake as one event that finds the host busy,
+  // the run goes on, and its cards keep their wake.
   test("leaves a card sent in a run its wake after an event that found the host busy", async () => {
-    const events = ["a fork", "a steer typed into the run", "an automatic compaction"];
-    const wakes: Record<string, number> = {};
-    for (const name of events) {
-      const host = cardWakeHarness();
-      await host.endStartup();
-      host.run();
-      host.event(false);
-      const card = host.card("after-run-goes-on");
-      host.message(host.reply());
-      host.fold(card);
-      host.end();
-      await host.fire();
-      wakes[name] = host.sent.length;
-    }
+    const host = cardWakeHarness();
+    await host.endStartup();
+    host.run();
+    host.event(false);
+    const card = host.card("after-run-goes-on");
+    host.message(host.reply());
+    host.fold(card);
+    host.end();
+    await host.fire();
 
-    expect(wakes).toEqual(Object.fromEntries(events.map((name) => [name, 1])));
+    expect(host.sent).toHaveLength(1);
   });
 
   // A card that lands in a run's post-run maintenance or auto-compaction (after its last step,

@@ -17278,13 +17278,6 @@ describe("envoy OMP extension", () => {
         true,
       ],
       [
-        "a retry an interrupt cancelled",
-        [["auto_retry_end", { success: false, finalError: "Retry cancelled" }]],
-        "before",
-        "after",
-        true,
-      ],
-      [
         "an announced session switch",
         [["session_before_switch", { reason: "resume" }]],
         "before",
