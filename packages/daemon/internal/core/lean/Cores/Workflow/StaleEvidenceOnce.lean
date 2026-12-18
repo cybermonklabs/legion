@@ -22,8 +22,12 @@ module bounds those reruns, at the evidence level (LEGION's choice of the coordi
   at the step's end, and stays so through any run of core events alone.
 
 The premises the bound names are sorted evidence (every step keeps it, `EvidenceSortedStep.step_sorted`) and no row
-of the attester's there of a later attempt or run (`NoLaterRow`, which `putAttestation` would keep). Its witness and
-controls on ProgressProof's route are `Witnesses/RerunOnce.lean`.
+of the attester's there of a later attempt or run (`NoLaterRow`, which `putAttestation` would keep). Both are loader
+contracts of the engine, not proved here: it loads the evidence sorted by its key, each key once
+(`corerun/workflowcore/load.go:374-388` at `1f57adef`, over the primary key of `task_attestations`); and it hands the
+core no attester with a row of a later attempt or run. A core step can break the second where an `Int64` join attempt
+wraps (`Witnesses/NoLaterWrap.lean`), which the engine's record excludes; that no other core route breaks it is not
+proved. Its witness and controls on ProgressProof's route are `Witnesses/RerunOnce.lean`.
 -/
 
 namespace Workflow

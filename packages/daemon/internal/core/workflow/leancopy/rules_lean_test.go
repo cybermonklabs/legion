@@ -2427,6 +2427,18 @@ func TestLean_Witnesses_RerunOnce_nolater_control(t *testing.T) {
 	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.nolater_control")
 }
 
+var witnessesNoLaterWrap = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoLaterWrap",
+	"Workflow.Witnesses.NoLaterWrap.wrap_breaks",
+	"Workflow.Witnesses.NoLaterWrap.no_wrap_keeps")
+
+func TestLean_Witnesses_NoLaterWrap_wrap_breaks(t *testing.T) {
+	witnessesNoLaterWrap.Check(t, "Workflow.Witnesses.NoLaterWrap.wrap_breaks")
+}
+
+func TestLean_Witnesses_NoLaterWrap_no_wrap_keeps(t *testing.T) {
+	witnessesNoLaterWrap.Check(t, "Workflow.Witnesses.NoLaterWrap.no_wrap_keeps")
+}
+
 var faultsRerunGuard = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunGuard",
 	"Workflow.Faults.RerunGuard.guard_rule",
 	"Workflow.Faults.RerunGuard.order_rule",

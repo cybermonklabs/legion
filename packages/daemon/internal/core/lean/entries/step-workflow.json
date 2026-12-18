@@ -5803,6 +5803,16 @@
       "test": "TestLean_Witnesses_RerunOnce_nolater_control"
     },
     {
+      "name": "Workflow.Witnesses.NoLaterWrap.wrap_breaks",
+      "module": "Cores.Workflow.Witnesses.NoLaterWrap",
+      "test": "TestLean_Witnesses_NoLaterWrap_wrap_breaks"
+    },
+    {
+      "name": "Workflow.Witnesses.NoLaterWrap.no_wrap_keeps",
+      "module": "Cores.Workflow.Witnesses.NoLaterWrap",
+      "test": "TestLean_Witnesses_NoLaterWrap_no_wrap_keeps"
+    },
+    {
       "name": "Workflow.Faults.RerunGuard.guard_rule",
       "module": "Cores.Workflow.Faults.RerunGuard",
       "test": "TestLean_Faults_RerunGuard_guard_rule"

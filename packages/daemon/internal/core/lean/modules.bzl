@@ -605,6 +605,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
+        "Cores.Workflow.Witnesses.NoLaterWrap",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.Restated",
@@ -1247,6 +1248,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.NoFailedInputs": [
         "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Witnesses.NoLaterWrap": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.StaleEvidenceOnce",
     ],
     "Cores.Workflow.Witnesses.OwnHeadRead": [
         "Cores.Workflow.Step",

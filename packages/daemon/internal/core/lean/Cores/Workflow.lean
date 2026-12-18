@@ -153,6 +153,7 @@ import Cores.Workflow.EvidenceSortedStep
 import Cores.Workflow.HeadsWalk
 import Cores.Workflow.StaleEvidenceOnce
 import Cores.Workflow.Witnesses.RerunOnce
+import Cores.Workflow.Witnesses.NoLaterWrap
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
