@@ -537,10 +537,10 @@
 //     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
 //     several inputs names none), FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
-//     FAILED_INPUTS_ON_MAIN (failed names at least one task and every task it names is on main by
-//     its own pull request, a task that implements and is failed by its own tester or reviewer
+//     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
+//     names is on main, a task that implements and is failed by its own tester or reviewer
 //     included, so no return can take that work back and the failure is main's; LEGION 2026-12-17
-//     22:48Z, (i)(a));
+//     22:48Z, (i)(a); a late review is taken as main takes it, LEGION 2026-12-18 17:14Z);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),

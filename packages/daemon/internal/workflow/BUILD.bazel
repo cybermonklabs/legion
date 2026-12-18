@@ -294,6 +294,7 @@ go_test(
         "kept_prompt_rows_test.go",
         "late_pull_request_test.go",
         "late_redelivery_test.go",
+        "late_report_merged_input_test.go",
         "late_report_place_test.go",
         "late_report_taken_test.go",
         "late_report_test.go",
