@@ -134,6 +134,8 @@ const KEPT_WAIT_MS = 20_000;
  *  holds of it within KEPT_WAIT_MS: a reading that fails on neither answer. A row the page replays
  *  goes once the room stores its edit, so either place counts. */
 async function keptWithin(page: Page, id: string, text: string): Promise<boolean> {
+  // Reads both places every 250 ms for KEPT_WAIT_MS: neither the store's rows nor doc_updates is
+  // on the page, so no web-first assertion can wait for them.
   for (const deadline = Date.now() + KEPT_WAIT_MS; Date.now() < deadline; await sleep(250)) {
     const rows = await storedRows(page, id);
     if ((await storedTree(id)).includes(text) || insertedText(rows).includes(text)) return true;

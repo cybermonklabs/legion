@@ -3350,6 +3350,8 @@ async function sampleUntil(
     const sample = await take();
     samples.push(sample);
     if (done(sample)) break;
+    // Samples are taken everyMs apart: each one reads both processes and Postgres, and that pace
+    // keeps the reads from crowding the stack while the edit crosses between the processes.
     await sleep(everyMs);
   }
   return samples;
@@ -3589,6 +3591,8 @@ function watchCapability(context: BrowserContext): string[] {
  *  UNKNOWN unless the page runs build B's entry chunk and nothing it sent named the capability. */
 async function expectEarlierPage(page: Page, named: readonly string[]): Promise<void> {
   const entry = entryChunkOf(webDistOf("b"));
+  // The page has loaded by now (openWritable waited for its editor), so its entry script's src is
+  // settled and one instant's read of it is the page's build.
   const loaded = await page
     .locator('head > script[type="module"][src^="/assets/"]')
     .getAttribute("src");
@@ -3693,6 +3697,8 @@ async function keptWriteOf(
 ): Promise<
   { readonly state: { readonly status: string; readonly refusal?: unknown } } | undefined
 > {
+  // Every caller reads the store only after the server's answer to the write it keeps, which the
+  // row has already seen, so one instant's read is the settled entry.
   const kept = (await tabEntries(page, `dispatch.write:${key}`))[`dispatch.write:${key}`];
   return kept === undefined ? undefined : JSON.parse(kept);
 }
@@ -4089,6 +4095,8 @@ function typeSteadily(page: Page, everyMs: number): { stop(): Promise<Typed> } {
     pressed.push(Date.now());
     await typeAtEnd(page, "a");
     while (typing) {
+      // The typist's pace: one character each everyMs, so the delete and the restore each land
+      // between two presses of a page that is typing.
       await sleep(everyMs);
       const at = Date.now();
       await page.keyboard.press(letters[pressed.length % letters.length] ?? "a");
@@ -4097,12 +4105,16 @@ function typeSteadily(page: Page, everyMs: number): { stop(): Promise<Typed> } {
   })();
   const reads = (async () => {
     while (typing) {
+      // One instant's text is what this read means: it raises the longest run the editor has
+      // shown so far, and a later read can only raise it again.
       const last = await documentEditor(page)
         .locator("p")
         .last()
         .textContent({ timeout: 500 })
         .catch(() => null);
       if (last !== null && last.length > shown && typedText().startsWith(last)) shown = last.length;
+      // The editor's text is read every 50 ms, often enough to see each run it shows between
+      // two presses of the typist.
       await sleep(50);
     }
   })();
@@ -4130,6 +4142,8 @@ function typedRun(text: string, typed: string): number {
  *  is shown and focused again. */
 async function onlineAndFocused(page: Page): Promise<void> {
   await page.context().setOffline(true);
+  // The browser stays offline for half a second, long enough for the page to handle the offline
+  // event before the online one that makes it read its lists again.
   await page.waitForTimeout(500);
   await page.context().setOffline(false);
   await page.evaluate(() => {
@@ -4174,6 +4188,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     });
     const listsStale = async () => {
       for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
+        // Waits until the newest read of the page's lists is older than its 30 s staleTime, so
+        // the events that follow make the page read them again.
         await page.waitForTimeout(Math.max(1, wait));
       }
     };
@@ -4191,6 +4207,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       await listsStale();
       await change();
       const changedAt = Date.now();
+      // What the change sends the page's sockets arrives within these 2 s on this stack, so a
+      // 4409 or 4410 close it caused is seen by the check below.
       await page.waitForTimeout(2_000);
       expect(
         (await documentCloses()).filter((code) => code === 4409 || code === 4410),
@@ -4200,6 +4218,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
+      // Reads the page's own list reads every 250 ms for up to 45 s: a read is a request the page
+      // sends on its own, which no web-first assertion on the page can see.
       for (const end = Date.now() + 45_000; Date.now() < end; await sleep(250)) {
         if ((listReadsAt.at(-1) ?? 0) >= eventsAt) break;
       }
@@ -4218,6 +4238,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     };
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
     await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    // The page types on for 3 s after the restore, so what it typed after the restore reaches a
+    // saved row or doc_updates before the typist stops.
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
