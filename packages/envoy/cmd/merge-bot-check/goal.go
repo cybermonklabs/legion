@@ -156,8 +156,9 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // time: main's first-parent history at --main-ref, read with git in the checkout it runs in at no
 // GitHub cost (goalMainHistory), and down it, newest first, GitHub's GET
 // /repos/{repo}/commits/{sha}/pulls answer for each commit, one core call each, to the boundary, the
-// first whose pull request merged before the week before's start (goalBoundary); GitHub's merged
-// pull requests of the window and of the week before, whatever their base; the bot's recorded
+// first whose pull request merged more than goalBoundarySlack before the week before's start
+// (goalBoundary); GitHub's merged pull requests of the window and of the week before, whatever
+// their base; the bot's recorded
 // groups, stagings and merge journal from the day before the window through its end, and back to
 // the day before the earliest creation among the pull requests merged in the window or ready in
 // it; GitHub's facts of each of those pull requests, and through GraphQL the stack of each based
@@ -285,8 +286,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	slices.SortFunc(r.PullRequests, func(a, b pullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	// A pull request based off main whose merge commit is not on main's history merges into main
-	// only as a layer of a stack whose trunk is main: its stack is read. REST API version
-	// 2022-11-28 carries no stack object, so GraphQL's is read, as Dispatch's merge window reads it.
+	// only as a layer of a stack whose trunk is main: its stack is read through GraphQL, as
+	// Dispatch's merge window reads it.
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
@@ -493,10 +494,9 @@ func verdictJob(name string) bool {
 
 // evidence reads the attempt of the staging push run that the bot judged, attempt 1: its jobs and
 // the failed-target file of each failed job, found among the run's artifacts by the job's own check
-// run. The bot judges its staging push run at attempt 1 alone, and ci.yaml fails ci-ok on any
-// re-run attempt of a push. A run whose run_attempt (GET /actions/runs/<run>) is not 1 is an error
-// naming its latest attempt, as check-staging-actor's rule is: GitHub deletes a re-run job's
-// earlier artifacts, so attempt 1's failed-target files may be gone.
+// run. The bot judges its staging push run at attempt 1 alone. A run whose run_attempt (GET
+// /actions/runs/<run>) is not 1 is an error naming its latest attempt: GitHub deletes a re-run
+// job's earlier artifacts, so attempt 1's failed-target files may be gone.
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun

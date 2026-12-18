@@ -15,8 +15,8 @@ import (
 )
 
 // goalBotMerger is the login GitHub gives as merged_by for a merge made with a token of App
-// 5341240, the merge bot's App: its bot user, which .github/scripts/ci-route.test.sh names as the
-// actor of the bot's staging pushes. Every token of that App is one GitHub actor.
+// 5341240, the merge bot's App: its bot user, id 343353655 (GET /users/legion-implementer%5Bbot%5D).
+// Every token of that App is one GitHub actor.
 const goalBotMerger = "legion-implementer[bot]"
 
 // goalPersonAccount is GitHub's merged_by.type of a person's account; an App's is Bot.
@@ -67,8 +67,9 @@ type goalLanding struct {
 	partial bool
 }
 
-// goalLandings binds the merge journal's receipts first: a confirmed row whose action is a merge or
-// a found-done merge is the bot's own landing of its layers, whatever each merge's merged_by reads,
+// goalLandings binds the merge journal's receipts first: a confirmed row whose action is
+// success_posted or found_done (receipt) is the bot's own landing of its layers, whatever each
+// merge's merged_by reads,
 // since a member that another token merged at the tested head, onto the commit the bot read, is the
 // bot's own merge ("A merge found done"). Each pull request merged into main in the window, its
 // merge commit on main's first-parent history (goalLanded), binds to the receipt layer whose commit

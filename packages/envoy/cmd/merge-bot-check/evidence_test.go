@@ -24,7 +24,7 @@ func TestStagingUsesAttemptOne(t *testing.T) {
 
 // goal's evidence is the attempt of the staging push run that the bot judged, attempt 1, with its
 // jobs. A run whose run_attempt is not 1, here attempt 1 failed and attempt 2 passed, is an error
-// naming its latest attempt, as check-staging-actor's rule is (staging.go): GitHub deletes a re-run
+// naming its latest attempt: GitHub deletes a re-run
 // job's earlier artifacts, so attempt 1's failed-target files may be gone. It leaves the landing's
 // week UNKNOWN, and no attempt is read. A run never re-run gives attempt 1 and its jobs.
 func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {

@@ -166,8 +166,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
   staging's last push's run are one. That run's evidence is attempt 1 and its jobs, the attempt the
-  bot judged: the bot judges its staging push run at attempt 1 alone, and ci.yaml fails ci-ok on any
-  re-run attempt of a push. A run whose `run_attempt` (`GET /actions/runs/<run>`) is not 1 leaves
+  bot judged, since the bot judges its staging push run at attempt 1 alone. A run whose
+  `run_attempt` (`GET /actions/runs/<run>`) is not 1 leaves
   the week's failed-test rule UNKNOWN, since GitHub deletes a re-run job's earlier artifacts and
   attempt 1's failed-target files may be gone. A group the bot stopped part way is judged on that
   run's failed targets alone, since its tree held each merged member, and the report names it

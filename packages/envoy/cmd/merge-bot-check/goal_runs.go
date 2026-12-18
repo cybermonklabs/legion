@@ -135,9 +135,10 @@ const goalSearchPath = "/search/issues"
 // are the core budget's calls left, hourly limit and reset as the latest core response named them;
 // remaining is -1 and limit 0 until one names them. collectGoal sets one on its client
 // (apiClient.budget), which notes each GitHub response and holds each core read while the core
-// budget is at goalBudgetFloor or under it: the pull-request facts, the run slices, the main
-// records' publications, and each landed commit's tree, evidence run, jobs, artifacts and
-// downloads. searchReset, when set, is the reset of the search budget the latest
+// budget is at goalBudgetFloor or under it: each commit's commits/pulls answer, the pull-request
+// facts, the run slices, the main records' publications, and each landed commit's tree, evidence
+// run, jobs, artifacts and downloads. GraphQL's stack reads spend GitHub's separate GraphQL budget,
+// which goal does not note. searchReset, when set, is the reset of the search budget the latest
 // search response said was spent: the next search waits for it rather than being refused. A nil
 // budget never holds.
 type goalBudget struct {

@@ -120,8 +120,8 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"another run", 3, "run 999 of the record is not the staging's run 201 completed at attempt 1"}},
 		{"an incomplete evidence run", "week", func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Status = "in_progress" },
 			fixtureCase{"incomplete run", 3, "is not the staging's run 201 completed at attempt 1"}},
-		// The bot judges its staging push run at attempt 1 alone, and ci.yaml fails ci-ok on any
-		// re-run attempt of a push: evidence recorded at another attempt is UNKNOWN.
+		// The bot judges its staging push run at attempt 1 alone: evidence recorded at another
+		// attempt is UNKNOWN.
 		{"a re-run attempt as evidence", "week", func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Attempt = 2 },
 			fixtureCase{"attempt 2", 3, "is not the staging's run 201 completed at attempt 1"}},
 		{"an evidence run with no attempt", "week", func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Attempt = 0 },
