@@ -679,12 +679,13 @@ test("outcome leaves out a verdict made before --since and an entry that is not 
     [
       entry("e1", "questions/a.md", ENTRY_AT),
       { ...entry("e3", "questions/a.md", later), state: "in_progress", verdict: null, act: null },
+      { ...entry("e5", "questions/b.md", later), state: "retry" },
       entry("e2", "questions/b.md", later),
     ],
     "2026-11-15T00:00:00Z"
   );
   expect(r.code).toBe(2);
-  expect(r.out[0]).toContain("no shadow verdict of 3 entries read");
+  expect(r.out[0]).toContain("no shadow verdict of 4 entries read");
   expect(r.out[0]).toContain(
     "(1 with no outcome; 0 with an outcome that has no date; 0 unreadable)"
   );
