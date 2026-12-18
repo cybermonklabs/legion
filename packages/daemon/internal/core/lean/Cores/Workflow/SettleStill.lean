@@ -858,7 +858,9 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
     · rw [hm.1.1] at hd; exact absurd hd (by decide)
-  · exact hm.2.1 ⟨h.1, h.2.1, h.2.2.2⟩
+  · rcases h.2.2.2 with hu | hr
+    · exact hu hm.1.2.2.2.2
+    · exact hm.2.1 ⟨h.1, h.2.1, hr⟩
 
 /-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone. -/
 theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
@@ -1017,15 +1019,23 @@ theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
   rw [← stepRow_back hy t]
   exact this
 
+theorem waitsReady_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsReady y.s t) :
+    WaitsReady x.s t :=
+  ⟨h.1, h.2.1, ready_back hy h.2.2.1, h.2.2.2⟩
+
 theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsWaiting y.s t) :
     RejoinsWaiting x.s t := by
-  refine ⟨h.1, h.2.1, settled_back hy h.2.2.1, ?_⟩
-  rcases h.2.2.2 with hw | hw
+  refine ⟨h.1, h.2.1, waitsReady_back hy h.2.2.1, ?_⟩
+  rcases h.2.2.2 with hw | hw | hw
   · left
+    unfold WorkStandsDoc at hw ⊢
+    rw [← stepRow_back hy t]
+    exact hw
+  · right; left
     unfold WorkRejected at hw ⊢
     rw [← stepRow_back hy t]
     exact hw
-  · right
+  · right; right
     rw [← joinedCurrent_back hy t h.2.2.1.2.2.1, ← stale_back hy t]
     exact hw
 

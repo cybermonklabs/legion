@@ -91,7 +91,7 @@ theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   rcases hs with hp | hd | hw
   · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inl hp, hst'⟩, Or.inl hp⟩
   · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inr hd, hst'⟩, Or.inr (Or.inr ⟨hd, hst'⟩)⟩
-  · exact Or.inr ⟨hi, hmn, hw, Or.inr (Or.inr hst')⟩
+  · exact Or.inr ⟨hi, hmn, hw.ready, Or.inr (Or.inr (Or.inr hst'))⟩
 
 /-- A rejoined task is neither passed, nor done, nor waiting for its attestation where its work stands. -/
 theorem rejoined_not_settled {s : State} {T : Task} (h : T = Rejoined T)

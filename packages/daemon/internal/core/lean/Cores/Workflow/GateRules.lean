@@ -193,11 +193,13 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
+  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+  if !implements t && !onMain t &&
+      ((row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)) || rejected ||
+        !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
+    return .yield (rejoinAttester st ti)
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
-  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
-    return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
@@ -267,12 +269,19 @@ stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
+/-- doc.go line 652: a task running and waiting for attestation at a place of its line, its join ready, whether its
+work stands or not. -/
+def WaitsReady (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true
+
 /-- doc.go lines 657-658: such a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z), its work failed or requested changes, its join no longer current, or its own evidence for an input
-it reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
+2026-12-17 22:52Z), its work not standing (LEGION 2026-12-18 08:34Z, item (9), #10082: a waiting task runs no step, so
+no report will stand it; the engine's review handler leaves a request for changes on a row no report completed,
+`ReviewHandler.lean`), failed or requesting changes, its join no longer current, or its own evidence for an input it
+reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMain t = false ∧ WaitsSettled s t ∧
-    (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)
+  implements t = false ∧ onMain t = false ∧ WaitsReady s t ∧
+    (¬ WorkStandsDoc s t ∨ WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)
 
 /-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
@@ -289,6 +298,7 @@ instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold Work
 instance (s : State) (t : Task) : Decidable (ReviewLets s t) := by unfold ReviewLets; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold RejoinsIdle; infer_instance
 instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance
+instance (s : State) (t : Task) : Decidable (WaitsReady s t) := by unfold WaitsReady; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 

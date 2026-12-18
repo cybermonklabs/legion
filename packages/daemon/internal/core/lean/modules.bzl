@@ -500,6 +500,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
+        "Cores.Workflow.Faults.HeadsUnrecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
@@ -555,6 +556,7 @@ MODULES = {
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
+        "Cores.Workflow.Faults.WorkUnstoodWaits",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
@@ -567,6 +569,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.Rows.OpenSpec",
@@ -605,6 +608,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
+        "Cores.Workflow.WorkUnstoodRules",
     ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
@@ -773,6 +777,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HandOffOpensRun": [
         "Cores.Workflow.StartRunOnce",
+    ],
+    "Cores.Workflow.Faults.HeadsUnrecorded": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
@@ -954,6 +961,11 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.WorkUnstoodWaits": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ReviewHandler",
+        "Cores.Workflow.WorkUnstoodRules",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
     ],
@@ -1033,6 +1045,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.ReviewHandler": [
+        "Cores.Workflow.GateRules",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
@@ -1234,6 +1249,9 @@ MODULES = {
     ],
     "Cores.Workflow.Words": [
         "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.WorkUnstoodRules": [
+        "Cores.Workflow.StaleEvidenceRules",
     ],
 }
 

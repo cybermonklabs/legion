@@ -460,7 +460,8 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
 
 /-- One whole pass of Go's `settleAttestations` (`attest.go`): the finish (`finishAttested`), then, over the tasks the
 finish left, each stale join rejoined, each wait for attestation whose work stands released and moved on (its merge's
-gate read on the way), or rejoined where its work was rejected. -/
+gate read on the way), or rejoined where its work was rejected, and each attester's wait whose work does not stand
+rejoined. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -485,13 +486,18 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      continue
+    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- An attester whose own evidence for an input it reads is stale rejoins rather than move on: only its attesting
-    -- step run again writes the pass its coverage needs (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z).
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
+    -- step run again writes the pass its coverage needs (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). So does one
+    -- whose work does not stand: a waiting task runs no step, so no report will stand it, and the engine's review
+    -- handler leaves a request for changes on a row no report completed (LEGION 2026-12-18 08:34Z, item (9), #10082;
+    -- `ReviewHandler.lean`).
+    if !implements t && !onMain t &&
+        (unstood || rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
+      continue
+    if unstood then
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
     if step.phase == Reviewing && !onMain t &&
@@ -652,13 +658,20 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  -- HeadsRecorded's rule (LEGION 2026-12-18 08:34Z, item (8), #10082): a completion whose taking passes the task's step
+  -- where that pass records a head, and that names none, is refused, unspent, so the same completion naming its commit
+  -- is taken (`passesHeadless`).
+  if current && passesHeadless s t stands { row with commit := r.commit } r then
+    return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  -- A report at any time stands its work (LEGION 2026-12-18 08:34Z, item (9), #10082): its completion is written as at
+  -- least 1, so a report at time 0 reads as completed, with no contract on the event's time (doc.go:16).
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row

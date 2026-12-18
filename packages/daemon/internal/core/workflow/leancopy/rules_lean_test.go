@@ -2227,3 +2227,91 @@ func TestLean_Faults_FinishedAttesterUncovered_controls(t *testing.T) {
 func TestLean_Faults_FinishedAttesterUncovered_refutes(t *testing.T) {
 	faultsFinishedAttesterUncovered.Check(t, "Workflow.Faults.FinishedAttesterUncovered.refutes")
 }
+
+var faultsHeadsUnrecorded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeadsUnrecorded",
+	"Workflow.Faults.HeadsUnrecorded.rule",
+	"Workflow.Faults.HeadsUnrecorded.facts",
+	"Workflow.Faults.HeadsUnrecorded.controls",
+	"Workflow.Faults.HeadsUnrecorded.refutes")
+
+func TestLean_Faults_HeadsUnrecorded_rule(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.rule")
+}
+
+func TestLean_Faults_HeadsUnrecorded_facts(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.facts")
+}
+
+func TestLean_Faults_HeadsUnrecorded_controls(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.controls")
+}
+
+func TestLean_Faults_HeadsUnrecorded_refutes(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.refutes")
+}
+
+var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
+	"Workflow.ReviewHandler.handler_leaves_unstood",
+	"Workflow.ReviewHandler.route_rejoins",
+	"Workflow.ReviewHandler.sheet_state_moves")
+
+func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
+}
+
+func TestLean_ReviewHandler_route_rejoins(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.route_rejoins")
+}
+
+func TestLean_ReviewHandler_sheet_state_moves(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.sheet_state_moves")
+}
+
+var workUnstoodRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.WorkUnstoodRules",
+	"Workflow.WorkUnstood.pass_rejoins_unstood",
+	"Workflow.WorkUnstood.settle_rejoins_unstood",
+	"Workflow.WorkUnstood.settle_leaves_no_unstood")
+
+func TestLean_WorkUnstoodRules_pass_rejoins_unstood(t *testing.T) {
+	workUnstoodRules.Check(t, "Workflow.WorkUnstood.pass_rejoins_unstood")
+}
+
+func TestLean_WorkUnstoodRules_settle_rejoins_unstood(t *testing.T) {
+	workUnstoodRules.Check(t, "Workflow.WorkUnstood.settle_rejoins_unstood")
+}
+
+func TestLean_WorkUnstoodRules_settle_leaves_no_unstood(t *testing.T) {
+	workUnstoodRules.Check(t, "Workflow.WorkUnstood.settle_leaves_no_unstood")
+}
+
+var faultsWorkUnstoodWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WorkUnstoodWaits",
+	"Workflow.Faults.WorkUnstoodWaits.rule",
+	"Workflow.Faults.WorkUnstoodWaits.report_stands",
+	"Workflow.Faults.WorkUnstoodWaits.facts",
+	"Workflow.Faults.WorkUnstoodWaits.controls",
+	"Workflow.Faults.WorkUnstoodWaits.refutes",
+	"Workflow.Faults.WorkUnstoodWaits.refutes_time")
+
+func TestLean_Faults_WorkUnstoodWaits_rule(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.rule")
+}
+
+func TestLean_Faults_WorkUnstoodWaits_report_stands(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.report_stands")
+}
+
+func TestLean_Faults_WorkUnstoodWaits_facts(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.facts")
+}
+
+func TestLean_Faults_WorkUnstoodWaits_controls(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.controls")
+}
+
+func TestLean_Faults_WorkUnstoodWaits_refutes(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.refutes")
+}
+
+func TestLean_Faults_WorkUnstoodWaits_refutes_time(t *testing.T) {
+	faultsWorkUnstoodWaits.Check(t, "Workflow.Faults.WorkUnstoodWaits.refutes_time")
+}
