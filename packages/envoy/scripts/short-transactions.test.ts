@@ -57,6 +57,7 @@ import {
   attachCopyState,
   attachDebt,
   attachLivenessCase,
+  attachMoveTransactions,
   awaitQuietComments,
   BACKLOG_COHORT_CHUNK,
   BACKLOG_COHORT_LIMIT,
@@ -118,6 +119,7 @@ import {
   contentionVerdict,
   coverageDriveSpec,
   DECISIONS_STEP_HELD,
+  DEFAULT_DRAIN_STATEMENT,
   DELIVERY_HEAD_REFUSAL,
   type DebtToken,
   type DrainPoll,
@@ -16519,11 +16521,11 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
   // swap of the fixture's staged graph under a 60 s statement bound, a cold reset, its 120 s PATCH
   // and its 200 s wait for the write (680); B6's cold reset and 600 s span (900); B3's cold reset
-  // and 180 s span (480); B5's 780 s
-  // span, within which B7 runs, the longest writer's 780 s bound past it and the commit's 200 s
-  // (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385); and
-  // 30 statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(16887);
+  // and 360 s span, the index pass's minute, the drain of SEED1's rows and the attach (660); B5's
+  // 780 s span, within which B7 runs, the longest writer's 780 s bound past it and the commit's
+  // 200 s (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385);
+  // and 30 statements of 60 s (1,800).
+  expect(bounds.meaning_cases_s).toBe(17067);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -26289,4 +26291,56 @@ test("MH16: the next test finds the last one's files gone and beforeAll's shared
   expect(existsSync(leftByMH16 ?? work)).toBe(false);
   expect(existsSync(PRODUCTION_IO)).toBe(true);
   expect(existsSync(BASE_RUN)).toBe(true);
+});
+
+test("MH17: B3 judges every transaction of the server's drain of the default partition beside its attach: the drain's mark, each batch of its walk and its truncate, by the statements the server sends", () => {
+  const sent = (key: string, startedMs: number, text: string) =>
+    serverTx({
+      key,
+      started_ms: startedMs,
+      ended_ms: startedMs + 50,
+      statements: [{ text, params: null, at_ms: startedMs, ended_ms: startedMs + 50 }],
+    });
+  // The statements store.drainMeaningVectorsDefault and store.attachMeaningVectorPartitionInTx send.
+  const mark = sent("mark", 2100, "select nextval('public.meaning_vectors_default_writes')");
+  const walk = sent(
+    "walk",
+    2200,
+    "\n\t\twith batch as (\n\t\t\tselect project_key, kind, id, case when kind = 'issue' then id else split_part(id, '#', 1) end as owner\n\t\t\t  from only public.meaning_vectors_default\n\t\t\t where (project_key, kind, id) > ($1::text, $2::text, $3::text)\n\t\t\t order by project_key, kind, id limit $4"
+  );
+  const truncate = sent("truncate", 2300, "truncate only public.meaning_vectors_default");
+  const attach = sent(
+    "attach",
+    2400,
+    `alter table public.meaning_vectors attach partition "public"."meaning_vectors_p_seed1" for values in ('SEED1')`
+  );
+  const other = sent(
+    "other",
+    2500,
+    `alter table public.meaning_vectors attach partition "public"."meaning_vectors_p_othr" for values in ('OTHR')`
+  );
+  const before = sent("before", 1900, "truncate only public.meaning_vectors_default");
+  const read = sent(
+    "read",
+    2600,
+    "select count(*) from only public.meaning_vectors_default where project_key = $1"
+  );
+  const own = attachMoveTransactions(
+    [before, mark, walk, truncate, attach, other, read],
+    2_000_000,
+    "meaning_vectors_p_seed1"
+  );
+  expect(own.drains.map((tx) => tx.key)).toEqual(["mark", "walk", "truncate"]);
+  expect(own.attaches.map((tx) => tx.key)).toEqual(["attach"]);
+  expect(DEFAULT_DRAIN_STATEMENT.test(read.statements[0]?.text ?? "")).toBe(false);
+  const script = readFileSync(SCRIPT, "utf8");
+  const b3 = script.slice(
+    script.indexOf("    // B3: the server's own attach of the project's partition")
+  );
+  const own3 = b3.slice(0, b3.indexOf("    } catch (error) {"));
+  expect(own3).toContain(
+    "const { attaches, drains } = attachMoveTransactions(transactions, releasedUs, part);"
+  );
+  expect(own3).toMatch(/const figures = \[\s*\.\.\.drains\.map\(/);
+  expect(own3).toMatch(/return allEnded\(\[\.\.\.own\.drains, \.\.\.own\.attaches\]\);/);
 });
