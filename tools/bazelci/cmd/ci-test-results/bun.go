@@ -40,9 +40,12 @@ const (
 	// artifacts, which no ci.yaml job uploads and the reader does not read.
 	bunResultsPrefix = "bazel-results-"
 	bunCachePrefix   = "bazel-cache-"
-	// bunKind is the BEP kind of every target of the Bun macros (bazel/bun/defs.bzl).
-	bunKind = wrapperKind
 )
+
+// bunKinds are the BEP kinds of a bun_test target's public test (bazel/bun/defs.bzl): its sh_test,
+// or with services the rules_itest service_test, which a deadline wraps in a timed_service_test
+// (bazel/sh/defs.bzl's service_runner_test).
+var bunKinds = []string{wrapperKind, "service_test rule", "timed_service_test rule"}
 
 // bunLabel is a label of the main repository, with its package and its name, and bunTargetName
 // the names defs.bzl gives a bun_test target: the reader reads a result of each such label.
@@ -246,15 +249,18 @@ func readerKey(id bep.ResultID) bep.ResultID {
 	return bep.ResultID{Label: id.Label, Run: one(id.Run), Shard: one(id.Shard), Attempt: one(id.Attempt)}
 }
 
-// bunResult finds the executed result of a configured target of the Bun macros' kind and its
-// completed build.
+// bunResult finds the executed result of a target configured as one of bunKinds and its completed
+// build.
 func bunResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 	r, err := executedResult(stream, id)
 	if err != nil {
 		return nil, err
 	}
-	if _, shTest, completed := targetKinds(stream, id); !shTest || !completed {
-		return nil, fmt.Errorf("BEP result has no configured %s/completed target binding", bunKind)
+	configured := slices.ContainsFunc(stream.Configured, func(c bep.Configured) bool {
+		return c.Label == id.Label && slices.Contains(bunKinds, c.TargetKind)
+	})
+	if _, _, completed := targetKinds(stream, id); !configured || !completed {
+		return nil, fmt.Errorf("BEP result has no configured bun_test target (%s)/completed target binding", strings.Join(bunKinds, ", "))
 	}
 	return r, nil
 }
@@ -265,8 +271,8 @@ func bunResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 // the archive holds an entry in. Each such run's bep.json is bound and a complete invocation; each
 // result the reader reads of the run, the result of each label named as a bun_test target's, has
 // one report of its own and no other result of its name in that run; each report's result is an
-// executed result of an sh_test rule so named; and each report's test.xml is that result's own
-// output under the run's directory. A refusal of one run refuses the whole artifact.
+// executed result of a target of bunKinds so named; and each report's test.xml is that result's
+// own output under the run's directory. A refusal of one run refuses the whole artifact.
 func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactRead, error) {
 	var r bunArtifactRead
 	refuse := func(subject, format string, args ...any) {
@@ -367,7 +373,7 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 		for _, report := range reports {
 			result, err := bunResult(stream, report.BEP.Result)
 			if _, ok := bunTarget(report.BEP.Result.Label); err == nil && !ok {
-				err = fmt.Errorf("%s is no bun_test target: an %s named bun_test or bun_test_<lane>", report.BEP.Result.Label, bunKind)
+				err = fmt.Errorf("%s is no bun_test target: a target named bun_test or bun_test_<lane>", report.BEP.Result.Label)
 			}
 			if err == nil {
 				err = verifyOutputBinding(files, ref, report.Data, result, "test.xml")

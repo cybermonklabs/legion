@@ -93,7 +93,7 @@ type bepResult struct {
 func executed(label, config, member string) bepResult {
 	return bepResult{
 		id:   bep.ResultID{Label: label, Configuration: config, Run: 1, Shard: 1, Attempt: 1},
-		kind: bunKind,
+		kind: wrapperKind,
 		payload: map[string]any{"status": "PASSED", "testAttemptDurationMillis": "100", "testActionOutput": []map[string]any{
 			{"name": "test.log", "uri": "file:///b/execroot/_main/bazel-out/k8-fastbuild/" + strings.TrimSuffix(member, ".xml") + ".log"},
 			{"name": "test.xml", "uri": "file:///b/execroot/_main/bazel-out/k8-fastbuild/" + member},
@@ -367,7 +367,7 @@ func TestBunStoreRefusesALegItCannotBind(t *testing.T) {
 			r.payload["executionInfo"] = map[string]any{"strategy": "remote cache hit", "cachedRemotely": true}
 			return []bepResult{r}
 		}, nil, "missing, aborted or reused"},
-		{"a go_test", func(r bepResult) []bepResult { r.kind = "go_test rule"; return []bepResult{r} }, nil, "no configured sh_test rule/completed target binding"},
+		{"a go_test", func(r bepResult) []bepResult { r.kind = "go_test rule"; return []bepResult{r} }, nil, "no configured bun_test target (sh_test rule, service_test rule, timed_service_test rule)/completed target binding"},
 		{"an sh_test not named bun_test", func(r bepResult) []bepResult {
 			r.id.Label = "//packages/contracts:lint"
 			return []bepResult{r}
@@ -440,27 +440,31 @@ func TestBunStoreRefusesALegItCannotBind(t *testing.T) {
 }
 
 // A leg of executed results is accepted with no targets.txt, which the reader then does not read,
-// and with a test.xml whose digest and length Bazel supplies and the archive's copy matches.
+// with a test.xml whose digest and length Bazel supplies and the archive's copy matches, and from a
+// bun_test with services, whose public test is a service_test or, with a deadline, a
+// timed_service_test.
 func TestBunStoreAcceptsALegOfExecutedResults(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name   string
-		result func(r bepResult)
+		result func(r *bepResult)
 		bind   func(f *bunFixture, s sourceInput)
 	}{
 		{"with no targets.txt", nil, func(f *bunFixture, s sourceInput) {
 			s.Artifact.Members = slices.DeleteFunc(s.Artifact.Members, func(m memberInput) bool { return m.Path == bunTargets })
 			f.files.archived[s.Key] = slices.DeleteFunc(f.files.archived[s.Key], func(p string) bool { return p == bunTargets })
 		}},
-		{"with a test.xml digest and length that match", func(r bepResult) {
+		{"with a test.xml digest and length that match", func(r *bepResult) {
 			output := r.payload["testActionOutput"].([]map[string]any)[1]
 			output["digest"], output["length"] = sha(contractsJUnit), strconv.Itoa(len(contractsJUnit))
 		}, nil},
+		{"of a bun_test with services", func(r *bepResult) { r.kind = "service_test rule" }, nil},
+		{"of a bun_test with services and a deadline", func(r *bepResult) { r.kind = "timed_service_test rule" }, nil},
 	} {
 		f := newBunFixture(t)
 		r := executed(contractsLabel, contractsConfig, contractsXML)
 		if c.result != nil {
-			c.result(r)
+			c.result(&r)
 		}
 		s := f.contracts("head-leg", "head", bunHeadSHA, 2, contractsJUnit, r)
 		if c.bind != nil {
@@ -794,5 +798,51 @@ func TestKeptBunKeepsAMovedTest(t *testing.T) {
 	}, "\n") + "\n"
 	if err != nil || status != 0 || string(report) != want {
 		t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit 0 and\n%s", status, err, report, want)
+	}
+}
+
+// bunScriptEnv names, for each Bun reader copy, the variable through which the test target gives
+// the runfiles path of its .github/scripts file ($(rlocationpath //.github/scripts:<file>)).
+var bunScriptEnv = map[string]string{
+	"bun_test_reports.py": "BUN_TEST_REPORTS_SCRIPT",
+	"bun_test_record.py":  "BUN_TEST_RECORD_SCRIPT",
+}
+
+// treeBunScript reads the .github/scripts file the copy `name` is made from: under Bazel
+// (TEST_SRCDIR set) the runfile its bunScriptEnv variable names, which a target that names none
+// fails by name; outside Bazel the checkout's, four directories above this package.
+func treeBunScript(t *testing.T, name string) []byte {
+	t.Helper()
+	path := filepath.Join("..", "..", "..", "..", ".github", "scripts", name)
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(bunScriptEnv[name])
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:%s in its data and names its rlocationpath in %s", bunScriptEnv[name], name, bunScriptEnv[name])
+		}
+		path = filepath.Join(srcdir, runfile)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+// The embedded Bun reader and record module are, byte for byte, the .github/scripts files of the
+// same tree, and each pin holds its script's hash: a change to either script that is not copied
+// here fails, so the profile never runs a reader its own tree does not hold.
+func TestBunReaderCopiesAreTheTreesScripts(t *testing.T) {
+	t.Parallel()
+	for i, embedded := range [][]byte{bunReports, bunRecord} {
+		pin := bunPins[i]
+		script := treeBunScript(t, pin.Filename)
+		sum := sha256.Sum256(script)
+		copied := sha256.Sum256(embedded)
+		if string(embedded) != string(script) {
+			t.Errorf("tools/bazelci/cmd/ci-test-results/pinned/%s (sha256 %s) differs from .github/scripts/%s (sha256 %s): copy the script over it and set its pin's hash", pin.Filename, hex.EncodeToString(copied[:]), pin.Filename, hex.EncodeToString(sum[:]))
+		}
+		if hex.EncodeToString(sum[:]) != pin.SHA256 {
+			t.Errorf("the pin of %s holds sha256 %s, and .github/scripts/%s has %s", pin.Filename, pin.SHA256, pin.Filename, hex.EncodeToString(sum[:]))
+		}
 	}
 }

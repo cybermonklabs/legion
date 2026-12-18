@@ -57,10 +57,19 @@ go_test(
         "samesuite_test.go",
     ],
     # The reading test runs this repository's check-private-names.sh over a summary, read from its
-    # runfiles (reading_test.go's realPrivateNamesScript).
-    data = glob(["testdata/**"]) + ["//.github/scripts:check-private-names.sh"],  # keep
+    # runfiles (reading_test.go's realPrivateNamesScript); the Bun test compares the embedded Bun
+    # reader copies with the two scripts they are made from (bun_test.go's treeBunScript).
+    data = glob(["testdata/**"]) + [
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_reports.py",
+        "//.github/scripts:check-private-names.sh",
+    ],  # keep
     embed = [":ci-test-results_lib"],
-    env = {"CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)"},  # keep
+    env = {
+        "BUN_TEST_RECORD_SCRIPT": "$(rlocationpath //.github/scripts:bun_test_record.py)",
+        "BUN_TEST_REPORTS_SCRIPT": "$(rlocationpath //.github/scripts:bun_test_reports.py)",
+        "CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)",
+    },  # keep
     # The reader converts each test.log with `go tool test2json`.
     tools = ["go"],  # keep
     deps = [

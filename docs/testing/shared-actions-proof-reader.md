@@ -17,12 +17,14 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 | `ci-reading-v18` | `ci-reading.py` version 18, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
 | `ci-reading-v23` | `ci-reading.py` version 23, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, with the train lines the private adapter reduces, as below. |
-| `kept-bun-v1` | Unchanged `bun_test_reports.py` and `bun_test_record.py` at `80e0860991125f0e742c50a86cbb48fc5de88804`, embedded here | Implemented: each test of a required changed Bun file that passed at the base passes at the head, under its own file and name or the ones a declared move gives it, read from executed Bazel `bun_test` results and wrapper reports. |
+| `kept-bun-v1` | Unchanged `bun_test_reports.py` and `bun_test_record.py` of `.github/scripts/` in the same tree, copied into `tools/bazelci/cmd/ci-test-results/pinned/` and embedded here | Implemented: each test of a required changed Bun file that passed at the base passes at the head, under its own file and name or the ones a declared move gives it, read from executed Bazel `bun_test` results and wrapper reports. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
 The executable embeds only the public kept, race and Bun sources unchanged, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 The Bun profile's input checks and its comparison of the two reads are this command's own code too.
+The Bun copies are pinned to the tree, not to a commit: `profiles` gives each one's version as `same-tree` and its source as its `.github/scripts/` path, so a command built from a commit runs the Bun reader of that commit.
+`//tools/bazelci/cmd/ci-test-results:ci-test-results_test` fails when a copy differs from its script by one byte or a pin's hash is not its script's (`TestBunReaderCopiesAreTheTreesScripts`), so a change to either script copies it here and sets its hash below in the same pull request.
 `.github/scripts/ci_run_reading.py`, the reading of one or two runs and of one commit, loads the version 23 copy, refuses it unless its hash is the pin below, and reads GitHub through that copy's own functions, so the copy stays while that script reads through it.
 `kept.py` version 10 is beside version 9 in `tools/bazelci/cmd/ci-test-results/pinned/`, for a reader who runs the comparator itself over two runs' reports.
 It reads a percent-encoded time in a subtest's name as version 9 reads a plain one, so a subtest named by a URL that carries the run's own time is not read as lost; it changes no other line.
@@ -37,8 +39,8 @@ No profile serves version 10: the `kept-go-v9` profile embeds version 9, and a m
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
 | `kept.py` v10, `tools/bazelci/cmd/ci-test-results/pinned/kept-v10.py` | `c6cc2bf6da2f3719898c275a6d7cb58ff2e57f72d0de56fabc6ff164434b199c` |
-| `bun_test_reports.py` | `d47ecf6bf5cb0645d74376b49a131b1a157ec1ad84e6e76cf14ceb16d1567d43` |
-| `bun_test_record.py` | `2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf` |
+| `bun_test_reports.py`, `.github/scripts/` and its copy in `tools/bazelci/cmd/ci-test-results/pinned/` | `d47ecf6bf5cb0645d74376b49a131b1a157ec1ad84e6e76cf14ceb16d1567d43` |
+| `bun_test_record.py`, `.github/scripts/` and its copy in `tools/bazelci/cmd/ci-test-results/pinned/` | `2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
@@ -556,7 +558,7 @@ Each run's `bep.json` must be a complete invocation.
 The reader reads every result of a label named as a `bun_test` target is, `bun_test` or `bun_test_<lane>`.
 So each such result of a run needs a report of its own, and no two such results of one run may share a label, run, shard and attempt under two configurations, since the reader names a result without its configuration.
 A harness named so, such as `//.github/scripts:bun_test_reports_test`, counts too: bind its result, which the reader then leaves out.
-Each report's result must be a `PASSED`, `FLAKY` or `FAILED` result of a configured `sh_test rule` target named as a `bun_test` target is, with its completed build.
+Each report's result must be a `PASSED`, `FLAKY` or `FAILED` result of a target named as a `bun_test` target is, with its completed build, configured as one of the kinds a `bun_test`'s public test has (`bazel/bun/defs.bzl`): `sh_test rule`, or for a test with services `service_test rule`, or `timed_service_test rule` where it also has a deadline.
 An aborted, missing or reused result (`cachedLocally`, or `executionInfo.cachedRemotely`) is refused.
 A report's `test.xml` member path must be the producer's `testlogs/<suffix after /testlogs/ in the output's URI>` in the directory of its run's `bep.json`, and where Bazel supplies the output's digest or length, each must match.
 A run's targets file, `targets.txt` at the root or the ledger's `targets.txt` in a run directory, and a `test.xml.t` pattern beside a report's `test.xml`, must be bound where the archive holds them, since the reader reads them.
