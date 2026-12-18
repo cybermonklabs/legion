@@ -245,25 +245,12 @@ func isList(n *Node) bool { return renderIsList(n) }
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
 // line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
-<<<<<<< ours
 // block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
 // item holds something (an empty item interrupts no paragraph, emptyItemGuard). Two blocks answer
 // to opensAfterBlock instead, since what stands before them decides: a table, and a list, which
 // opens after a container whatever its first item is.
-func opensAfterParagraphAlone(block *Node) bool {
-	if _, typed := typedBlock(block.Type); typed {
-=======
-// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first line
-// holds more than list markers (firstLineHoldsMarkersAlone). Both parsers decide once for a line
-// whether it interrupts the paragraph above it, and a marker with nothing after it does not, however
-// many markers stand before it on the line (emptyItemGuard): `- P\n  - - ` reads back as an item
-// holding the text `-`. A list written on an empty item's marker line has more than markers on that
-// line (writesSublistOnMarkerLine), so every marker on it interrupts. Two blocks answer to
-// opensAfterBlock instead, since what stands before them decides: a table, and a list, which opens
-// after a container whatever its first item is.
 func opensAfterParagraphAlone(block renderNode) bool {
 	if _, typed := typedBlock(block.renderType()); typed {
->>>>>>> theirs
 		return true
 	}
 	switch block.renderType() {
@@ -275,11 +262,7 @@ func opensAfterParagraphAlone(block renderNode) bool {
 		if block.renderType() == "ordered_list" && block.renderOrder() != 1 {
 			return false
 		}
-<<<<<<< ours
-		return !holdsOnlyAnEmptyParagraph(block.Children[0])
-=======
-		return !firstLineHoldsMarkersAlone(block.renderChild(0))
->>>>>>> theirs
+		return !renderOnlyEmpty(block.renderChild(0))
 	}
 	return false
 }
@@ -291,17 +274,10 @@ func opensAfterParagraphAlone(block renderNode) bool {
 // one more line of the paragraph that container ends in. A list opens on the line after a
 // container whatever its first item is, since only a paragraph of the same block takes that line
 // as its own text: a list that interrupts no paragraph - one starting past one, or one whose
-<<<<<<< ours
 // first item is empty - still opens after a quote or a list.
-func opensAfterBlock(previous, child *Node) bool {
-	if child.Type == "table" {
-		return previous.Type == "paragraph"
-=======
-// first line holds list markers alone - still opens after a quote or a list.
 func opensAfterBlock(previous, child renderNode) bool {
 	if child.renderType() == "table" {
 		return previous.renderType() == "paragraph"
->>>>>>> theirs
 	}
 	if renderIsList(child) && previous.renderType() != "paragraph" {
 		return true
@@ -318,60 +294,27 @@ func mergesIntoQuote(previous, child renderNode) bool {
 
 // continuesTable reports whether block's first line, written on the line after a table's last row,
 // would continue the table rather than open block: a paragraph's text, or the text of a heading
-<<<<<<< ours
 // written setext (a level-one or level-two heading holding a hard break), which both parsers read
 // as a row; another table's header row, a row too; and an ordered list starting past one, which
 // cannot interrupt a paragraph and which Parse refuses there. Every other block is written on that
 // line, as before: a list opening with an empty item opens there too.
-func continuesTable(block *Node) bool {
-	switch block.Type {
-=======
-// written setext (a level-one or level-two heading holding a hard break before another inline
-// node), which both parsers read as a row; another table's header row, a row too; an ordered list
-// starting past one, which cannot interrupt a paragraph and which Parse refuses there; and a list
-// whose first item holds only an empty paragraph, written as its marker alone, which cannot
-// interrupt a paragraph either.
-// Goldmark reads the table as a paragraph first, so Parse refuses an ordered marker alone there as
-// one more row, and a lone `-` where afterText - a paragraph holding text stands right before the
-// table, in the paragraph goldmark reads - as the setext underline of that text. With no such text
-// both readers read a lone `-` there as an empty item, which is written on that line; a list right
-// after a table is written with `-`, never with the other bullet (otherListMarkers). Every other
-// block is written on that line: a list whose first item opens with an empty paragraph and another
-// block writes that block on its marker's line there (list).
-func continuesTable(block renderNode, afterText bool) bool {
+func continuesTable(block renderNode) bool {
 	switch block.renderType() {
->>>>>>> theirs
 	case "paragraph", "table":
 		return true
 	case "heading":
 		return block.renderHardBreak() && block.renderLevel() <= 2
 	case "ordered_list":
-<<<<<<< ours
-		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
-=======
-		return block.renderOrder() != 1 || renderOnlyEmpty(block.renderChild(0))
-	case "bullet_list":
-		return afterText && renderOnlyEmpty(block.renderChild(0))
->>>>>>> theirs
+		return block.renderOrder() != 1
 	}
 	return false
 }
 
-func opensWithListThatCannotInterrupt(block renderNode) bool {
-	for block.renderType() == "blockquote" && block.renderLen() > 0 {
-		block = block.renderChild(0)
-		if renderIsList(block) {
-			return !opensAfterParagraphAlone(block)
-		}
-	}
-	return false
-}
-
-// itemSeparation is the blank lines and leading quote line between two item siblings, shared
-// between renderer.itemBlocks and carryComposer.itemBlocks.
-func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere, textBeforeTable bool) (blanks int, quote bool) {
+// itemSeparation is the blank lines between two item siblings, shared between renderer.itemBlocks
+// and carryComposer.itemBlocks, under renderer 10's list rules.
+func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere bool) (blanks int) {
 	afterParagraph := previous.renderType() == "paragraph"
-	if spread || afterParagraph && child.renderType() == "paragraph" || previous.renderType() == "table" && continuesTable(child, textBeforeTable) ||
+	if spread || afterParagraph && child.renderType() == "paragraph" || previous.renderType() == "table" && continuesTable(child) ||
 		!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 		blanks = 1
 	}
@@ -397,10 +340,7 @@ func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere,
 			blanks = 1
 		}
 	}
-	// A quote on the line after a paragraph opens there, and a list opening it whose first
-	// item cannot interrupt a paragraph would not: a quote line first leaves the list its
-	// own line.
-	return blanks, blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child)
+	return blanks
 }
 
 // blanksAfterItem is how many blank lines are written after item, before the next item of list.

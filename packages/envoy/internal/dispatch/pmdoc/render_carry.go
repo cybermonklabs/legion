@@ -791,12 +791,8 @@ func (c *carryComposer) itemBlocks(n *carrySelection, from int, spread bool, pre
 		afterTable := false
 		if index > from {
 			previous := n.children[index-1]
-			textBeforeTable := index > from+1 && n.children[index-2].record.typ == "paragraph" && n.children[index-2].renderLen() > 0
-			blanks, quote := c.context.itemSeparation(previous, child, spread, renderSpreadElsewhere(n, from), textBeforeTable)
+			blanks := c.context.itemSeparation(previous, child, spread, renderSpreadElsewhere(n, from))
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			if quote {
-				c.syntax(">\n" + indent)
-			}
 			afterTable = blanks == 0 && previous.record.typ == "table"
 		}
 		asterisk := child.record.typ == "hr" && (index > from && n.children[index-1].record.typ == "paragraph" && !spread || firstRule && index == from)

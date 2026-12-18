@@ -714,41 +714,6 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
 }
 
-<<<<<<< ours
-=======
-// writesSublistOnMarkerLine reports whether list item item, which opens with an empty paragraph
-// written as nothing (opensWithUnwrittenParagraph), writes the list after it on its marker's line:
-// a list that opens on the line after a paragraph alone (opensAfterParagraphAlone), a bullet list or
-// an ordered list starting at 1, whose first item's first line holds more than list markers
-// (firstLineHoldsMarkersAlone). Both parsers decide once for a line whether it interrupts the
-// paragraph above it, and a marker with nothing after it, or an ordered marker past 1, does not
-// (emptyItemGuard), whatever stands before it on the line: `- P\n  - - ` reads back as an item
-// holding the text `-`, and `- P\n  - 2. B` as one holding `2. B`. A line of markers alone can be a
-// thematic break as well, as `- - - ` is. Any other list after the empty paragraph is written on the
-// line after the item's marker alone, except where that marker would stand alone on the line right
-// after a table (list). The browser editor's writer holds the same rule
-// (packages/proof-editor/src/empty-list-paragraph.ts), but writes a block that is neither such a
-// list nor a heading on a line of its own, but for the cases that file names, where this writer
-// writes it on the marker's line.
-func writesSublistOnMarkerLine(item renderNode) bool {
-	return renderSkipsEmpty(item) && renderIsList(item.renderChild(1)) && opensAfterParagraphAlone(item.renderChild(1))
-}
-
-// firstLineHoldsMarkersAlone reports whether the first line list item item writes holds its list
-// markers and nothing after them: it opens with an empty paragraph and holds nothing else, or a list
-// after it that it does not write on its marker's line (writesSublistOnMarkerLine), so its marker
-// stands alone on that line. Every other block after an empty paragraph is written on the marker's
-// line (list). It calls writesSublistOnMarkerLine, which calls opensAfterParagraphAlone, which calls
-// it again on the first item of the list after the empty paragraph: each round goes one list level
-// deeper, down the first items alone, so the tree's depth bounds them.
-func firstLineHoldsMarkersAlone(item renderNode) bool {
-	if !renderOpensEmpty(item) {
-		return false
-	}
-	return item.renderLen() == 1 || renderIsList(item.renderChild(1)) && !writesSublistOnMarkerLine(item)
-}
-
->>>>>>> theirs
 // opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
 // before other blocks: a task item that does is written as a plain item (list), so it counts as
 // no task (CountTasks).
@@ -780,41 +745,8 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
 		if index > 0 {
 			previous := blocks[index-1]
-<<<<<<< ours
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
-				blanks = 1
-			}
-			if isList(previous) {
-				if after, exact := r.blanksAfterList(previous, child); exact {
-					blanks = after
-				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
-				// In a quote the blank lines after a footnote definition are the definition's, an
-				// empty definition's own line being one of them (definitionSpreadBlanks). A spread
-				// item writes what spreads it where no blank line between two of its other blocks
-				// does, and a tight one writes one only to keep a block that cannot open on the
-				// line after a paragraph off the definition's, and none after a definition ending
-				// in a list no line continues (endsInClosedList) or an empty one.
-				own := 0
-				if holdsOnlyAnEmptyParagraph(previous) {
-					own = 1
-				}
-				switch {
-				case spread && !spreadElsewhere(blocks):
-					blanks = definitionSpreadBlanks(child) - own
-				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
-					blanks = 1
-				}
-			}
-=======
-			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
-			blanks, quote := r.itemSeparation(previous, child, spread, spreadElsewhere(blocks), textBeforeTable)
->>>>>>> theirs
+			blanks := r.itemSeparation(previous, child, spread, spreadElsewhere(blocks))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			if quote {
-				r.writeSyntax(">\n" + indent)
-			}
 		}
 		r.asteriskRule = child.Type == "hr" && (afterParagraph && !spread || firstRule && index == 0)
 		r.otherListMarker = otherMarkers[index]
