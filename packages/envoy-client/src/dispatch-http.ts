@@ -1278,6 +1278,24 @@ function parsedJson(response: Response, text: string): ParsedJson {
   }
 }
 
+/** `read`, a write row's reading of `sent` (the answer's body parsed), with each object's members
+ *  in the order `sent` holds them: zod builds the object it reads with the members the row names
+ *  first, and a command prints the answer as its call hands it on, so Dispatch's order would be
+ *  lost. */
+function inSentOrder(sent: unknown, read: unknown): unknown {
+  if (sent === read) return read;
+  if (Array.isArray(sent) && Array.isArray(read))
+    return read.map((item, index) => inSentOrder(sent[index], item));
+  if (!isJsonObject(sent) || !isJsonObject(read)) return read;
+  const names = Object.keys(sent).filter((name) => Object.hasOwn(read, name));
+  for (const name of Object.keys(read)) if (!Object.hasOwn(sent, name)) names.push(name);
+  return Object.fromEntries(names.map((name) => [name, inSentOrder(sent[name], read[name])]));
+}
+
+function isJsonObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Dispatch's own refusal, as an answer carries it: its code, where it names one, its text, and
  *  the members some refusals carry beside them, which `DispatchServiceError` keeps. */
 interface DispatchRefusal extends RefusalMembers {
@@ -4202,9 +4220,10 @@ export class DispatchClient {
    * bodiless 204 or 205 the table settled on is its answer, "", as `#payloadOf` reads one, while
    * on a route that stores, such an answer gives no row and is a landing whose answer was lost.
    * The caller reads the answer as the row reads it: the row keeps every member Dispatch sent, at
-   * every depth, and reads a reason a later Dispatch adds as `UNKNOWN_REASON` (`readReason`), as
-   * the contracts' readers do. Any other refusal is read as `#payloadOf` reads it, a gateway's page
-   * to a route that stores nothing with a read's advice.
+   * every depth and in the order Dispatch sent it (`inSentOrder`), and reads a reason a later
+   * Dispatch adds as `UNKNOWN_REASON` (`readReason`), as the contracts' readers do. Any other
+   * refusal is read as `#payloadOf` reads it, a gateway's page to a route that stores nothing with
+   * a read's advice.
    */
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
     const stores = rowStores(write.row);
@@ -4238,7 +4257,7 @@ export class DispatchClient {
         answer.text,
         parsed.error
       );
-    return parsed.data as T;
+    return inSentOrder(value, parsed.data) as T;
   }
 
   /**
