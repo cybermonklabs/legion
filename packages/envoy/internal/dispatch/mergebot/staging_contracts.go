@@ -29,8 +29,19 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
-	StartStaging(ctx context.Context, s Staging) (bool, error)
+	// StartStaging starts s under the repository's chain depth (mergebotstore.Store.StartStaging).
+	StartStaging(ctx context.Context, s Staging, depth int) (bool, error)
+	// InFlightStaging is the repository's oldest unended staging, the head of its chain.
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
+	// InFlightStagings is every unended staging of the repository in start order.
+	InFlightStagings(ctx context.Context, repo string) (chain []Staging, dbNow time.Time, err error)
+	// DiscardFollowers discards each unended follower whose group ahead can no longer merge as it
+	// was tested, the whole dependent suffix, and answers how many it discarded.
+	DiscardFollowers(ctx context.Context, repo string) (int, error)
+	// DiscardFollower discards one follower, named for reason.
+	DiscardFollower(ctx context.Context, repo string, id uuid.UUID, reason string) (bool, error)
+	// EndDiscardedStaging ends a discarded follower once its run ended, with no blame.
+	EndDiscardedStaging(ctx context.Context, repo string, id uuid.UUID) (bool, error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)

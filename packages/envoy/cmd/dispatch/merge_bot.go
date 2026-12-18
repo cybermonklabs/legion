@@ -58,6 +58,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		ChainDepths:   boot.MergeBotChainDepths,
 		Store:         mergeBotRecords{Store: records, pool: pool},
 		GitHub:        &reads,
 		Stagings:      records,

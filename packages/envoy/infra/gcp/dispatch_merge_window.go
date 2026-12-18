@@ -149,6 +149,33 @@ func dispatchMergeBotGroupSizes(sizes map[string]int) string {
 	return dispatchMergeWindowQueueCaps(sizes)
 }
 
+// refuseDispatchMergeBotChainDepths refuses a mergeBotChainDepths the app would refuse at startup:
+// a repository that is not one of repos, compared without case as the app compares them, a depth
+// outside 1 through PostgreSQL integer's maximum, or one repository named twice in two cases.
+func refuseDispatchMergeBotChainDepths(depths map[string]int, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(depths)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotChainDepths", "mergeBotChainDepths[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case depths[repo] < 1:
+			return core.InputErrorf("mergeBotChainDepths", "mergeBotChainDepths[%q] %d must be at least 1", repo, depths[repo])
+		case depths[repo] > math.MaxInt32:
+			return core.InputErrorf("mergeBotChainDepths", "mergeBotChainDepths[%q] must be at most %d", repo, math.MaxInt32)
+		case named[lower]:
+			return core.InputErrorf("mergeBotChainDepths", "mergeBotChainDepths names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeBotChainDepths renders depths in the same form as queue caps.
+func dispatchMergeBotChainDepths(depths map[string]int) string {
+	return dispatchMergeWindowQueueCaps(depths)
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose

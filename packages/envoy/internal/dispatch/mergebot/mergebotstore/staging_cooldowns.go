@@ -10,7 +10,10 @@ import (
 
 // This is a deadline derived only from the database ending and a capped level.
 const stagingCooldownUntil = `(s.ended_at+case when s.cooldown_count<=1 then interval '30 minutes' when s.cooldown_count=2 then interval '1 hour' when s.cooldown_count=3 then interval '2 hours' else interval '4 hours' end)`
-const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
+
+// A discarded follower's ending says nothing of its members' heads, so it neither starts, ends nor
+// resets their cooldown.
+const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null and s.verdict is distinct from 'discarded'
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
 const stagingCooldownSelect = `select s.verdict,` + stagingCooldownUntil + `,` + stagingCooldownUntil + `>now()`

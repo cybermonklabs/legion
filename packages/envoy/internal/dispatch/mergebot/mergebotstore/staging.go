@@ -26,6 +26,7 @@ const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
+ coalesce(s.ahead, '00000000-0000-0000-0000-000000000000'::uuid), s.discarded_at,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
@@ -41,10 +42,10 @@ type stagingRead struct {
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
 	var first *mergebot.FailureContext
-	var ended, tested, deleted *time.Time
+	var ended, tested, deleted, discarded *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &tested, &deleted, &s.ConsumedHalves, &s.Ahead, &discarded, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if first != nil {
 		s.FirstFailure = *first
@@ -57,6 +58,9 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	}
 	if deleted != nil {
 		s.RefsDeletedAt = *deleted
+	}
+	if discarded != nil {
+		s.DiscardedAt = *discarded
 	}
 	return r, err
 }
@@ -93,28 +97,58 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
-func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
+
+// StartStaging starts staging under the repository's chain depth: it refuses while the repository
+// already has depth unended stagings. A staging with no Ahead starts on main only while no live
+// staging (one not discarded) is unended; a follower names the newest live staging as Ahead and that
+// staging's recorded commit as its base.
+func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, depth int) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
+	}
+	if depth < 1 {
+		return false, errors.New("staging needs a chain depth of at least 1")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
+	// Serialize starts even when a preceding unended row ends between reads.
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
 	}
-	// An ending active row may publish a unit hold. Observe that ending before
-	// checking holds, rather than waiting on the unique index after stale reads.
-	var active uuid.UUID
-	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	// An ending unended row may publish a unit hold: observe that ending before checking holds. A
+	// discarded follower whose run has not ended keeps its slot, so replacement builds cannot grow
+	// an unbounded discarded tail.
+	rows, err := tx.Query(ctx, `select id,discarded_at is not null,coalesce(sha,'') from merge_bot_stagings
+ where repo=$1 and ended_at is null order by started_at,id for update`, staging.Repo)
+	if err != nil {
 		return false, err
+	}
+	type unendedRow struct {
+		id        uuid.UUID
+		discarded bool
+		sha       string
+	}
+	unended, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unendedRow, error) {
+		var u unendedRow
+		err := row.Scan(&u.id, &u.discarded, &u.sha)
+		return u, err
+	})
+	if err != nil || len(unended) >= depth {
+		return false, err
+	}
+	live := slices.DeleteFunc(unended, func(u unendedRow) bool { return u.discarded })
+	switch {
+	case staging.Ahead == uuid.Nil && len(live) > 0:
+		return false, nil
+	case staging.Ahead != uuid.Nil && len(live) == 0:
+		return false, nil
+	case staging.Ahead != uuid.Nil:
+		if tail := live[len(live)-1]; tail.id != staging.Ahead || tail.sha == "" || tail.sha != staging.BaseSHA {
+			return false, nil
+		}
 	}
 	var half any
 	if staging.HalfOf != uuid.Nil {
@@ -128,12 +162,12 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)
-	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode)
- select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,'') where not exists (
+	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode,ahead)
+ select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where not exists (
  select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
  where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode)
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, optionalUUID(staging.Ahead))
 	if err != nil {
 		return false, err
 	}
@@ -151,9 +185,25 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	}
 	return true, nil
 }
+
+// InFlightStaging is the repository's oldest unended staging, the head of its chain.
 func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
-	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.ended_at is null`, repo)
+	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.ended_at is null order by s.started_at,s.id limit 1`, repo)
 	return r.staging, r.now, found, err
+}
+
+// InFlightStagings is every unended staging of the repository, its chain in start order, a
+// discarded follower whose run has not ended included, with the database clock of the read.
+func (s *Store) InFlightStagings(ctx context.Context, repo string) ([]mergebot.Staging, time.Time, error) {
+	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at is null order by s.started_at,s.id`, repo)
+	if err != nil || len(rows) == 0 {
+		return nil, time.Time{}, err
+	}
+	chain := make([]mergebot.Staging, len(rows))
+	for i, r := range rows {
+		chain[i] = r.staging
+	}
+	return chain, rows[0].now, nil
 }
 
 // transition locks the parent before checking the newest push and its run. Every

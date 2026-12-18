@@ -16,7 +16,7 @@ func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.S
 	t.Helper()
 	s, p := openStore(t)
 	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}}
-	if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+	if ok, err := s.StartStaging(t.Context(), g, 1); !ok || err != nil {
 		t.Fatalf("StartStaging = %v, %v", ok, err)
 	}
 	return s, p, g
@@ -49,7 +49,7 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeLand, ""} {
 		s, p := openStore(t)
 		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
-		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+		if ok, err := s.StartStaging(t.Context(), g, 1); !ok || err != nil {
 			t.Fatalf("StartStaging = %v, %v", ok, err)
 		}
 		got, _, found, err := s.InFlightStaging(t.Context(), g.Repo)
@@ -57,14 +57,6 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 		if scanErr := p.QueryRow(t.Context(), `select started_mode from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&stored); err != nil || scanErr != nil || !found || got.StartedMode != mode || (stored == nil) != (mode == "") {
 			t.Fatalf("started under %q: read %q (found %t, %v), stored %v (%v)", mode, got.StartedMode, found, err, stored, scanErr)
 		}
-	}
-}
-func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
-	t.Parallel()
-	s, _, g := stagingFixture(t)
-	g.ID = newID(t)
-	if ok, err := s.StartStaging(t.Context(), g); ok || err != nil {
-		t.Fatalf("second staging = %v, %v", ok, err)
 	}
 }
 func TestStagingRoundTripKeepsMembersAndDatabaseTime(t *testing.T) {
@@ -294,7 +286,7 @@ func TestStagingReadByKeyKeepsTheAdvancedRow(t *testing.T) {
 	}
 	second := first
 	second.ID = newID(t)
-	if ok, err := s.StartStaging(t.Context(), second); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), second, 1); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := s.EndStaging(t.Context(), second.Repo, second.ID, 0, 0, mergebot.StagingBuildChanged, nil, nil, mergebot.ModeStage); err != nil || !ok {

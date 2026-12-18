@@ -77,6 +77,9 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
+	// MergeBotChainDepths is DISPATCH_MERGE_BOT_CHAIN_DEPTHS, each repository's chain depth
+	// (mergeBotChainDepths); a repository it does not name has depth 1.
+	MergeBotChainDepths mergebot.ChainDepths
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

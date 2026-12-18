@@ -49,6 +49,13 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes at most N compatible ready heads in delivery-rank order.
+- `DISPATCH_MERGE_BOT_CHAIN_DEPTHS` accepts comma-separated `owner/name=D` entries. Names are
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; D is a whole number
+  from 1 through 2147483647, both included. An omitted repository, or every repository when the
+  setting is blank, has depth 1. Depth D lets D groups of the repository be unmerged at once, a
+  passed group that waits to merge included: each group after the first is built on the staging
+  commit of the group ahead while that group is in flight. Any other value refuses startup, naming
+  the setting and the entry.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -151,8 +158,9 @@ policy is independent of the bot's freshness cutoff.
 
 ## Exact groups and staging refs
 
-The store admits one in-flight staging per repository. Its inputs are an explicit base and an
-ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
+The store admits up to the repository's chain depth of unended stagings ("Chained groups" below).
+A staging's inputs are an explicit base and an ordered sequence of pull-request numbers and
+immutable heads. The worker creates one squash
 commit per member in that order and returns each commit, the final commit and its tree. For a
 stacked member it first checks that the upper head contains its recorded lower head, then merges
 using that lower head as the merge base.
@@ -196,12 +204,51 @@ half emptied by eligibility can be consumed without an empty staging or throwawa
 cooldown-blocked half stays pending, and another eligible half can proceed. Fresh head-read
 failures also leave the half pending while the latest group's ready members can be considered.
 A half whose heads are proven changed or closed is retired under version-fenced publication
-locks.
+locks. A pending half starts only on main, when no live group is in flight: a split runs to find a
+cause, which a speculative base would hide, so no follower starts while a half waits.
 
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
 and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_half_facts.go).
+
+## Chained groups
+
+`DISPATCH_MERGE_BOT_CHAIN_DEPTHS` gives a repository its chain depth D, 1 where it names none.
+Up to D groups of the repository are unmerged at once, a passed group that waits to merge
+included. The first group is built on the newest main; while it is in flight, the next group,
+a follower, is built on its recorded staging commit, and so on down the chain. The group the bot
+records at a depth above 1 is the next one of the chain: each ready pull request a live staging
+already holds is left out with the reason `in_group_ahead`, after its readiness, so a held one
+still reads held. [StartStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go)
+refuses a staging past the depth, a follower that does not name the chain's newest live staging
+and its recorded commit, and a staging on main while a live staging is in flight.
+
+A follower stays valid while its group ahead runs unjudged or has passed. Every other end of the
+group ahead (`leaves`, `splits`, `unknown`, `conflict`, `not_ready`, `cancelled_three_times`,
+`stalled`, `build_changed`, `retry_unproven`, a landing failure or a discard) discards the
+follower and its own followers, passed ones included, in the step it ends in. A discarded
+follower's run is not cancelled: the follower keeps its chain slot, unended, until its run ends or
+none started within the start grace, and then ends `discarded`. Its late result passes no head
+check, supplies no tested tree, restarts no recovery, adds no cancel count, starts no cooldown and
+blames no member; its members return to the next selection. The discard names the group ahead
+and its run in `discard_reason`, which the revoked check's title reports.
+
+Only the first unmerged group stands in GitHub's queue: a passed follower enters nothing while its
+group ahead is in flight. Once the group ahead ended landed, the follower waits for the window's
+main read after that end; it enters its tested heads when that main's tree is the group ahead's
+tested tree, and is discarded and rebuilt on the actual main when it is not. Its last merge group
+is then checked against its own tested tree as any group's is ("The tested-tree check").
+
+An outside cancel, a lost runner or a setup-only failure of a follower restarts the follower's
+own run under the recovery rules below, and one of the group ahead restarts that group on the same
+commit, which keeps its follower valid. A one-unit follower whose run ends with an unknown cause
+ran on a speculative base, which proves nothing about it: it ends `splits` with that unit as its
+one half, which runs alone on the actual main before an unknown cause there holds it.
+
+See [stageStep, advanceChain and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+[landStaging and aheadMergedAsTested](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing.go)
+and [DiscardFollowers and EndDiscardedStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_chain.go).
 
 ## Failure, retry and cause-finding
 
@@ -340,9 +387,10 @@ only the exact full sequence.
 `stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
 hold counter. Consecutive such endings of the same ordered number/head sequence use **30 minutes,
 1 hour, 2 hours and 4 hours**, capped at **4 hours**. The deadline is measured from that ending's
-database `ended_at`. A different latest terminal verdict resets the next level to one, and
-different heads have a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+database `ended_at`. A different latest terminal verdict resets the next level to one, except a
+discarded follower's `discarded`, which is no step of the chain; different heads have a different
+key. Expired cooldowns permit another attempt; changing a staging ID or the group ahead alone does
+not reset the level.
 
 One-unit cooldowns can omit their unit from a larger proposal. An exact whole-group cooldown
 defers that matching candidate without consuming its half ordinal. The next half read can select

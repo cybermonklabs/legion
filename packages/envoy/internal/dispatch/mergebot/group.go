@@ -39,6 +39,7 @@ type Input struct {
 	Size         int
 	PersonOrders map[int]PersonOrderPlacement
 	Excluded     map[int][]string // number -> excluded heads
+	Ahead        map[int]bool     // the pull requests a live group ahead in the chain holds
 }
 
 // Build is the group the bot would build at this pass: the first Size ready pull requests of the
@@ -46,8 +47,9 @@ type Input struct {
 // required fact at its current head (Ready), with Size the configured maximum N. Every other
 // pull request of the admission list has one row in LeftOut, in judgement order, with its rank
 // and the code of the one fact that keeps it out: Ready's
-// code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one after the first
-// Size, and LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
+// code, LeftOutLeftStaging for an excluded head, LeftOutInGroupAhead for one a group in flight
+// ahead holds (Input.Ahead), LeftOutBeyondSize for a ready one after the first Size, and
+// LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
 //
 // A layer of a stack is one whose base branch is not the default branch: its change is made on
 // the head branch of the layer below it, and the group applies one squash commit for each pull
@@ -121,6 +123,10 @@ func Build(in Input) Group {
 		}
 		if slices.Contains(in.Excluded[pr.Number], pr.Head) {
 			left(LeftOut{Reason: LeftOutLeftStaging})
+			return
+		}
+		if in.Ahead[pr.Number] {
+			left(LeftOut{Reason: LeftOutInGroupAhead})
 			return
 		}
 		var lower int

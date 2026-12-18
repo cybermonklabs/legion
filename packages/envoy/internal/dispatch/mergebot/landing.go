@@ -11,24 +11,67 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 var errLandingWaits = errors.New("the landing waits for the next step")
 
+// landStaging lands s only while it heads the repository's chain: only the first unmerged group
+// stands in GitHub's queue.
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 	store, reads, writes, err := b.queueSurfaces()
 	if err != nil {
 		return false, err
 	}
 	_, err = b.QueueLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
-		if err != nil || !found || current.ID != s.ID {
+		chain, _, err := b.Stagings.InFlightStagings(ctx, s.Repo)
+		if err != nil {
 			return err
 		}
-		return b.landUnderLease(ctx, store, reads, writes, current)
+		head, found := chainHead(chain)
+		if !found || head.ID != s.ID {
+			return nil
+		}
+		return b.landUnderLease(ctx, store, reads, writes, head)
 	})
+	return false, err
+}
+
+// chainHead is the first staging of chain that is not a discarded follower waiting out its run: a
+// discarded landing still removes its own entries, so it heads the chain until it ends.
+func chainHead(chain []Staging) (Staging, bool) {
+	for _, s := range chain {
+		if s.DiscardedAt.IsZero() || s.Verdict != "" {
+			return s, true
+		}
+	}
+	return Staging{}, false
+}
+
+// aheadMergedAsTested is whether follower s may enter GitHub's queue: its group ahead ended landed,
+// and main, as the window read it after that end, has the group ahead's tested tree. A group ahead
+// that merged another tree discards s, which the next selection rebuilds on the actual main; a
+// group ahead that ended any other way leaves s to the next DiscardFollowers.
+func (b *Bot) aheadMergedAsTested(ctx context.Context, s Staging) (bool, error) {
+	ahead, found, err := b.Stagings.Staging(ctx, s.Repo, s.Ahead)
+	if err != nil || !found || ahead.EndedAt.IsZero() || !ahead.DiscardedAt.IsZero() ||
+		(ahead.Verdict != StagingPassed && ahead.Verdict != StagingLands) {
+		return false, err
+	}
+	seen, found := b.latest[s.Repo]
+	if !found || seen.snapshot.BaseSHA == "" || seen.snapshot.BaseSHA == ahead.BaseSHA || !seen.evaluation.PassAt.After(ahead.EndedAt) {
+		return false, nil
+	}
+	if b.TreeGitHub == nil {
+		return false, errors.New("the merge bot has no tree read to compare main with the group ahead")
+	}
+	tree, err := b.TreeGitHub.CommitTree(ctx, s.Repo, seen.snapshot.BaseSHA)
+	if err != nil || tree == ahead.Tree {
+		return err == nil, err
+	}
+	_, err = b.Stagings.DiscardFollower(ctx, s.Repo, s.ID, fmt.Sprintf("the group ahead, staging %s, merged tree %s at %s, not its tested tree %s", ahead.ID, tree, seen.snapshot.BaseSHA, ahead.Tree))
 	return false, err
 }
 
@@ -60,6 +103,11 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 	}
 	if mode == ModeDrain {
 		return b.drainLanding(ctx, store, reads, writes, s, actions, queue)
+	}
+	if s.Ahead != uuid.Nil && len(actions) == 0 {
+		if merged, err := b.aheadMergedAsTested(ctx, s); err != nil || !merged {
+			return err
+		}
 	}
 	confirmed := 0
 	for _, member := range s.Members {

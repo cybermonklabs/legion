@@ -84,17 +84,33 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
+	depth := b.ChainDepths.Of(repo)
 	for range StagingTransitionsPerStep {
-		s, dbNow, ok, err := b.Stagings.InFlightStaging(ctx, repo)
+		chain, dbNow, err := b.Stagings.InFlightStagings(ctx, repo)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
 			return
 		}
-		var moved bool
-		if !ok {
-			moved, err = b.startStaging(ctx, repo, &budget)
-		} else {
-			moved, err = b.advanceStaging(ctx, s, dbNow, &cache)
+		moved, ended, err := b.advanceChain(ctx, repo, chain, dbNow, &cache)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: staging step", "repo", repo, "error", err)
+			return
+		}
+		if ended {
+			// A follower of a group that ended red is discarded in the same step, before any of
+			// its results can stand.
+			if len(chain) > 1 {
+				if _, err := b.Stagings.DiscardFollowers(ctx, repo); err != nil {
+					b.log().Warn("dispatch: merge bot: discard followers", "repo", repo, "error", err)
+				}
+			}
+			if err := b.finishStagings(ctx, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
+			}
+			return
+		}
+		if !moved && len(chain) < depth {
+			moved, err = b.startStaging(ctx, repo, chain, &budget)
 		}
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: staging step", "repo", repo, "error", err)
@@ -103,21 +119,74 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		if !moved {
 			return
 		}
-		if ok {
-			if ended, found, err := b.Stagings.Staging(ctx, repo, s.ID); err != nil {
-				b.log().Warn("dispatch: merge bot: read ended staging", "repo", repo, "error", err)
-				return
-			} else if found && !ended.EndedAt.IsZero() {
-				if err := b.finishStagings(ctx, repo); err != nil {
-					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
-				}
-				return
-			}
-		}
 	}
 }
 
-func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
+// advanceChain makes the first move chain allows, in chain order: it discards each follower whose
+// group ahead can no longer merge as tested, ends a discarded follower whose run ended, and
+// advances each live staging. ended is that a live staging it moved ended.
+func (b *Bot) advanceChain(ctx context.Context, repo string, chain []Staging, dbNow time.Time, cache *causeCache) (moved, ended bool, err error) {
+	if slices.ContainsFunc(chain, func(s Staging) bool { return s.Ahead != uuid.Nil && s.DiscardedAt.IsZero() }) {
+		discarded, err := b.Stagings.DiscardFollowers(ctx, repo)
+		if err != nil || discarded > 0 {
+			return discarded > 0, false, err
+		}
+	}
+	for _, s := range chain {
+		if !s.DiscardedAt.IsZero() && s.Verdict == "" {
+			if moved, err := b.endDiscardedRun(ctx, s, dbNow); err != nil || moved {
+				return moved, false, err
+			}
+			continue
+		}
+		moved, err := b.advanceStaging(ctx, s, dbNow, cache)
+		if err != nil {
+			return false, false, err
+		}
+		if !moved {
+			continue
+		}
+		after, found, err := b.Stagings.Staging(ctx, repo, s.ID)
+		if err != nil {
+			return true, false, fmt.Errorf("read ended staging: %w", err)
+		}
+		return true, found && !after.EndedAt.IsZero(), nil
+	}
+	return false, false, nil
+}
+
+// endDiscardedRun ends discarded follower s once nothing of its run can still change: its push run
+// ended, or none started within the start grace. It reads no job and judges nothing, so a late
+// result passes no check, restarts no recovery and blames no member.
+func (b *Bot) endDiscardedRun(ctx context.Context, s Staging, dbNow time.Time) (bool, error) {
+	if len(s.Pushes) > 0 && s.SHA != "" {
+		push := s.Pushes[len(s.Pushes)-1]
+		runs, err := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+		if err != nil {
+			return false, err
+		}
+		started := false
+		for _, run := range runs {
+			if run.Branch != push.Ref {
+				continue
+			}
+			if !run.Completed {
+				return false, nil
+			}
+			started = true
+		}
+		if !started && !push.SentAt.IsZero() && dbNow.Sub(push.SentAt) <= b.intervals().StagingRunGrace {
+			return false, nil
+		}
+	}
+	return stagingCAS(b.Stagings.EndDiscardedStaging(ctx, s.Repo, s.ID))
+}
+
+// startStaging starts the next staging of repo beside chain, its unended stagings. With no live
+// staging it starts on main; else it starts a follower on the recorded staging commit of the
+// chain's live tail, from the recorded group less every member a live staging holds. A pending half
+// starts only on main: a split runs to find a cause, which a speculative base would hide.
+func (b *Bot) startStaging(ctx context.Context, repo string, chain []Staging, budget *outcomeState) (bool, error) {
 	if b.Modes.Of(repo) == ModeDrain {
 		return false, nil
 	}
@@ -125,6 +194,21 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok {
 		return false, err
 	}
+	base, ahead := group.BaseSHA, uuid.Nil
+	inGroupAhead := map[int]bool{}
+	for _, s := range chain {
+		if !s.DiscardedAt.IsZero() {
+			continue
+		}
+		base, ahead = s.SHA, s.ID
+		for _, m := range s.Members {
+			inGroupAhead[m.Number] = true
+		}
+	}
+	if ahead != uuid.Nil && base == "" {
+		return false, nil
+	}
+	group.Members = slices.DeleteFunc(slices.Clone(group.Members), func(m Member) bool { return inGroupAhead[m.Number] })
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	// skipHalf passes over a cooling half this step and consumes one that can no longer stage.
 	skipHalf := func(selected StagingSelection, split Staging, half []int) error {
@@ -138,6 +222,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		split, half, hasHalf, err := b.Stagings.NextHalf(ctx, repo, inspect)
 		if err != nil {
 			return false, err
+		}
+		if hasHalf && ahead != uuid.Nil {
+			return false, nil
 		}
 		candidates := group.Members
 		if hasHalf {
@@ -196,7 +283,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		if found && last.BaseSHA == base && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
 		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
@@ -207,11 +294,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: b.Modes.Of(repo)}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: base, Ahead: ahead, Members: members, StartedMode: b.Modes.Of(repo)}
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		return b.Stagings.StartStaging(ctx, staging, b.ChainDepths.Of(repo))
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
@@ -528,6 +615,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)
 	default:
 		halves := splitStaging(s.Members)
+		if len(halves) < 2 && s.Ahead != uuid.Nil {
+			// A speculative base proves nothing about the unit: its one half runs it again alone
+			// on the actual main (startStaging) before an unknown cause there holds it.
+			whole := make([]int, len(s.Members))
+			for i, m := range s.Members {
+				whole[i] = m.Number
+			}
+			return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, [][]int{whole})
+		}
 		if len(halves) < 2 {
 			reason := cause.Unknown
 			if reason == "" {
