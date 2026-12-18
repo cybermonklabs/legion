@@ -1491,3 +1491,13 @@ exports_files(
 # After every target: loading fails when a target that takes :e2e_harness_data does not declare a
 # spec it runs (e2e-data-consumers.bzl).
 check_e2e_data_consumers()
+
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tool_harness_test(
+    name = "scratch_own_network_probe",
+    src = "e2e/scratch-own-network-probe.sh",
+    data = ["e2e/own-network.sh"],
+    tags = ["external"],
+    tools = ["own_network"],
+)

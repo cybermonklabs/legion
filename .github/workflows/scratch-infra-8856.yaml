@@ -1,0 +1,35 @@
+name: scratch INFRA-8856
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+jobs:
+  browser-probe:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: The sandbox options setup-bazel wrote
+        run: cat ~/.bazelrc; id; command -v unshare ip || true
+      - name: The same outside probes on the container, outside any namespace
+        shell: bash
+        run: |
+          timeout 5 bash -c "exec 3<>/dev/tcp/1.1.1.1/443" && echo "outside: reached 1.1.1.1:443"
+          getent hosts example.com && echo "outside: example.com resolves"
+      - name: Probe own-network.sh inside linux-sandbox
+        run: >-
+          bazel test --config=ci --nocache_test_results --test_output=all
+          //packages/dispatch:scratch_own_network_probe //bazel/tools:tool_own_network_x86_64_test
