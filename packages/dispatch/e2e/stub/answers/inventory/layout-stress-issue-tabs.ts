@@ -36,6 +36,7 @@ import { liveLegionIssue } from "../builders/live";
 import { references, referenceTargets } from "../builders/references";
 import type { AnswerBody } from "../contract";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { layoutStressState } from "../states/layout-stress";
 import { displayText, displayTree, type StubTreeName, textWithTree } from "../trees";
 import { defineLiveEntry, type IdMap, type InventoryEntry } from "../types";
@@ -53,7 +54,7 @@ import {
   textBlockComparisons,
   trees,
 } from "./layout-stress";
-import { TABLE_ANSWERED } from "./layout-stress-issue";
+import { layoutStressIssueAsk, TABLE_ANSWERED } from "./layout-stress-issue";
 
 // --- The documents -------------------------------------------------------------------------
 
@@ -422,6 +423,15 @@ export const layoutStressIssueSummary = defineGetEntry(layoutStressState, {
   ],
   path: "/api/v1/issues/CORE-1/summary",
 });
+
+/** The read of several records a document tab sends: the margin's card of the spec's open
+ *  question reads that ask, and the document's link titles read the issue's summary, batched
+ *  however the page asks them (`reference-reads.ts`). */
+export const layoutStressIssueReads = deriveReferenceReads(
+  layoutStressState,
+  "layout-stress-issue-reads",
+  [layoutStressIssueAsk, layoutStressIssueSummary]
+);
 
 /** The reader's read mark on the spec, at its one version: the review corpus writes it before any
  *  row (`markWhatTheShotPagesRead`), so the Spec tab sends none. */
@@ -1314,6 +1324,7 @@ export const layoutStressIssueTabsInventory: readonly InventoryEntry[] = [
   textEntry("verification", "verificationCore1"),
   layoutStressIssueArtifacts,
   layoutStressIssueSummary,
+  layoutStressIssueReads,
   layoutStressIssueSpecRead,
   layoutStressIssueOpenAsks,
   layoutStressIssueDecisions,

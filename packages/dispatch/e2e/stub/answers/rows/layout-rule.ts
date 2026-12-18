@@ -263,7 +263,9 @@ const ISSUE_ROUTES = [
 ];
 
 /** The requirements, Spec, Plan and Verification panels measure the live document, not just its
- *  HTTP preview. The requirements artifact also reads its document-level reference graph. */
+ *  HTTP preview. The requirements artifact also reads its document-level reference graph, and the
+ *  Plan and Verification tabs read the margin's ask and their link titles' issue together
+ *  (`layout-stress-issue-reads`). */
 const DOCUMENT_ROUTES = [
   ["issue-artifact", "requirements"],
   ["issue-spec", "spec"],
@@ -302,6 +304,7 @@ export const layoutRuleRows: readonly RowSpec[] = [
   ...DOCUMENT_ROUTES.map(([route, doc]) =>
     issueRow(route, [
       `layout-rule-${doc}-doc`,
+      ...(doc === "plan" || doc === "verification" ? ["layout-stress-issue-reads"] : []),
       ...(doc === "requirements"
         ? [
             "layout-rule-requirements",
