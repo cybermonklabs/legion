@@ -233,13 +233,19 @@ func priorityPayload(board *liveDispatch, key string, seq int, priority *liveDis
 	payload := board.issueBody(key)
 	board.mu.Unlock()
 	at := time.Now().UTC().Format(time.RFC3339Nano)
+	return priorityBody(payload, seq, at, changed...), at
+}
+
+// priorityBody completes body, an issue as the board answers it (issueBody), into the issue of an
+// event at seq made at at, its `changed` naming changed, and answers it.
+func priorityBody(body map[string]any, seq int, at string, changed ...string) map[string]any {
 	ancestors := []string{}
-	if parent, ok := payload["parent"].(string); ok {
+	if parent, ok := body["parent"].(string); ok {
 		ancestors = []string{parent}
 	}
-	maps.Copy(payload, map[string]any{"changed": changed, "last_seq": seq, "number": 0, "ancestors": ancestors, "claim": nil,
+	maps.Copy(body, map[string]any{"changed": changed, "last_seq": seq, "number": 0, "ancestors": ancestors, "claim": nil,
 		"blocked_by": []string{}, "closed_at": nil, "created_at": at, "updated_at": at})
-	return payload, at
+	return body
 }
 
 // handOver is a person handing key to Legion as a root of its own at priority: the board shows it

@@ -847,7 +847,7 @@ func (r *markLive) caseRestart(t *testing.T) {
 	}{{p0, true}, {controller, true}, {p1, false}} {
 		pod, _ := r.keptOf(want.name)
 		right, ok := r.pods.await(t, time.Until(bound), func(e liveEvent) bool {
-			return e.Name == want.name && e.UID == pod.podUID && e.At.After(restarted) && e.wants(want.high)
+			return e.Name == want.name && e.UID == pod.podUID && e.At.After(restarted) && e.wants(want.high) && !e.At.After(bound)
 		})
 		if !ok {
 			r.failAt(t, "case-7", "within-2m", "pod %s (uid %s) does not carry %s by %s, two minutes after the restarted daemon's first /readyz 200 at %s",
@@ -933,8 +933,9 @@ func (r *markLive) caseRefused(t *testing.T) {
 
 	removed := r.removePolicy(t)
 	pod, _ := r.keptOf(name)
-	labelled, ok := r.pods.await(t, time.Until(removed.Add(markBound)), func(e liveEvent) bool {
-		return e.Name == name && e.UID == pod.podUID && e.At.After(removed) && e.high()
+	labelledBy := removed.Add(markBound)
+	labelled, ok := r.pods.await(t, time.Until(labelledBy), func(e liveEvent) bool {
+		return e.Name == name && e.UID == pod.podUID && e.At.After(removed) && e.high() && !e.At.After(labelledBy)
 	})
 	if !ok {
 		r.failAt(t, "case-8", "within-30s", "pod %s (uid %s) does not carry %s by %s, 30 seconds after the policy's removal", name, pod.podUID, gatewayLiveHigh, stamp(removed.Add(markBound)))
@@ -1261,15 +1262,13 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 // board holds it, at priority, its `changed` naming changed, and answers the moment it went out.
 func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatchPriority, changed ...string) time.Time {
 	t.Helper()
-	seq := r.nextSeq(key)
-	payload, at := priorityPayload(r.board, key, seq, priority, changed...)
-	payload["resolved_repo"] = gatewayClassKindRepository.String()
+	seq, stored, eventID := r.storeNextEvent(key, priority, func(body map[string]any) {}, changed...)
 	high := false
 	if priority != nil {
 		high = resolvesToP0(*priority)
 	}
 	r.setClass(key, seq, high)
-	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+	sent := r.publishStored(t, key, stored, eventID)
 	shown := "none of the three keys"
 	if priority != nil {
 		shown = priorityShown(*priority)
@@ -1283,23 +1282,54 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 // or priority_from, the board answering a read of key with none of the three keys.
 func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Time {
 	t.Helper()
-	seq := r.nextSeq(key)
-	payload, at := priorityPayload(r.board, key, seq, nil, "priority")
-	payload["priority"] = own
-	payload["resolved_repo"] = gatewayClassKindRepository.String()
+	seq, stored, eventID := r.storeNextEvent(key, nil, func(body map[string]any) { body["priority"] = own }, "priority")
 	r.setClass(key, seq, own == 0)
-	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+	sent := r.publishStored(t, key, stored, eventID)
 	r.observe("event issue=%s seq=%d priority=own:P%d,no-resolved_priority changed=[priority] sent=%s", key, seq, own, stamp(sent))
 	return sent
 }
 
+// storeNextEvent makes and stores key's next issue.updated on the board in one step
+// (liveDispatch.storeIssueUpdateNext): at the next sequence, as Dispatch numbers each event of an
+// issue after the one before it, whoever wrote it, 2 for an issue the run has sent no event of, as
+// a Dispatch issue's first event after its creation is, else one past the run's last, and in each
+// case past the newest the board answers, which the daemon's own status writes and posts move on
+// (appendEvent); the issue as the board then holds it at priority, edited by edit, in the run's
+// repository, its `changed` naming changed. An event numbered at or below the board's newest would
+// read as one the daemon had already read where a catch-up after case 7's restart took the board's
+// sequence for the issue's. It answers the sequence, the stored event and its envelope id.
+func (r *markLive) storeNextEvent(key string, priority *liveDispatchPriority, edit func(body map[string]any), changed ...string) (int, json.RawMessage, string) {
+	r.mu.Lock()
+	own := r.seq[key] + 1
+	if r.seq[key] == 0 {
+		own = 2
+	}
+	r.mu.Unlock()
+	seq, stored, eventID := r.board.storeIssueUpdateNext(key, int64(own), priority, func(seq int64, body map[string]any) map[string]any {
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		payload := priorityBody(body, int(seq), at, changed...)
+		edit(payload)
+		payload["resolved_repo"] = gatewayClassKindRepository.String()
+		return issueUpdatedEvent(r.cfg.Project, key, int(seq), payload, at)
+	})
+	return int(seq), stored, eventID
+}
+
 // publish puts Dispatch's event of key on the stream the daemon consumes, once the board stores it
-// under its next global id (liveDispatch.storeNext), under the event id dispatch-<id> that the
-// daemon reads it back by, and answers the moment it was sent.
+// under its next global id (liveDispatch.storeNext), and answers the moment it was sent
+// (publishStored).
 func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.Time {
 	t.Helper()
-	subject := "notifications.dispatch.issue." + key + ".issue.updated"
 	stored, eventID := r.board.storeNext(event)
+	return r.publishStored(t, key, stored, eventID)
+}
+
+// publishStored puts the event of key the board stored as stored under eventID on the stream the
+// daemon consumes, under the event id dispatch-<id> that the daemon reads it back by, and answers
+// the moment it was sent.
+func (r *markLive) publishStored(t *testing.T, key string, stored json.RawMessage, eventID string) time.Time {
+	t.Helper()
+	subject := "notifications.dispatch.issue." + key + ".issue.updated"
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": "dispatch", "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(stored), "trace_id": eventID,
@@ -1314,24 +1344,6 @@ func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.
 		t.Fatalf("publish %s: %v", subject, err)
 	}
 	return sent
-}
-
-// nextSeq takes key's next Dispatch sequence and gives the board that sequence and rank U in one
-// step (liveDispatch.sequenceNext), as Dispatch numbers each event of an issue after the one before
-// it, whoever wrote it: 2 for an issue the run has sent no event of, as a Dispatch issue's first
-// event after its creation is, else one past the run's last, and in each case past the newest the
-// board answers, which the daemon's own status writes and posts move on (appendEvent). An event
-// numbered at or below that would read as one the daemon had already read where a catch-up after
-// case 7's restart took the board's sequence for the issue's, and a daemon write that appends after
-// the board took this one takes the sequence after it.
-func (r *markLive) nextSeq(key string) int {
-	r.mu.Lock()
-	own := r.seq[key] + 1
-	if r.seq[key] == 0 {
-		own = 2
-	}
-	r.mu.Unlock()
-	return int(r.board.sequenceNext(key, "U", int64(own)))
 }
 
 // setClass keeps that key's record is at seq and resolves to P0 where high is.

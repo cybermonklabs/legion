@@ -959,21 +959,34 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 	return seq
 }
 
-// sequenceNext gives key, which the board holds, the board rank and the sequence Dispatch gives
-// its next event, in one hold of the lock: atLeast or the one after the newest every reader answers
-// (lastSeq), whichever is later, the daemon's own status writes and posts included (appendEvent).
-// A daemon write that appends after it takes the sequence after this one. It answers the sequence.
-func (b *liveDispatch) sequenceNext(key, rank string, atLeast int64) int64 {
+// storeIssueUpdateNext makes and stores key's next issue.updated, in one hold of the lock, so no
+// reader of the board and no daemon write sees one step of it without the others: it takes the
+// sequence Dispatch gives key's next event, atLeast or the one after the newest every reader answers
+// (lastSeq), whichever is later, the daemon's own status writes and posts included (appendEvent);
+// gives the board that sequence, rank U and priority; has build make the event at that sequence
+// from the issue as the board then answers it (issueBody); and stores it under the next global id
+// (storeNext). A daemon write that appends after it takes the sequence after this one. It answers
+// the sequence, the stored event and its envelope id; the caller publishes it after the lock.
+func (b *liveDispatch) storeIssueUpdateNext(key string, atLeast int64, priority *liveDispatchPriority, build func(seq int64, body map[string]any) map[string]any) (int64, json.RawMessage, string) {
+	b.t.Helper()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	issue, held := b.issues[key]
 	if !held {
-		b.t.Fatalf("sequence %s, an issue the Dispatch stand-in does not hold", key)
+		b.t.Fatalf("store the next event of %s, an issue the Dispatch stand-in does not hold", key)
 	}
 	seq := max(atLeast, b.lastSeq(key)+1)
-	issue.rank, issue.seq = rank, seq
+	issue.rank, issue.seq, issue.priority = "U", seq, priority
 	b.issues[key] = issue
-	return seq
+	numbered := maps.Clone(build(seq, b.issueBody(key)))
+	id := b.nextEventIDLocked()
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, stored)
+	return seq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 // appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a

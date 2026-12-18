@@ -810,3 +810,37 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 		t.Fatalf("the outbox holds %+v after the stop, want the row queued after it, untaken", rows)
 	}
 }
+
+// run's last wait for the gateway-class lane (closeWorkflowConnections) ends within the NATS
+// close's own bound, natsCloseTimeout, even where the lane never returns, and says so in one Warn
+// line; a lane that returns ends the wait at once and logs nothing.
+func TestRunsLastWaitForTheGatewayClassLaneIsBounded(t *testing.T) {
+	t.Parallel()
+	for name, returns := range map[string]bool{"a lane that never returns": false, "a lane that returns": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs := &syncBuffer{}
+			stuck := make(chan struct{})
+			t.Cleanup(func() { close(stuck) })
+			w := &workflowRuntime{stopGatewayClassLane: func() {
+				if !returns {
+					<-stuck
+				}
+			}}
+			done := make(chan time.Duration, 1)
+			started := time.Now()
+			go func() {
+				closeWorkflowConnections(w, slog.New(slog.NewJSONHandler(logs, nil)))
+				done <- time.Since(started)
+			}()
+			took := testwait.Receive(t, "run's last wait for the lane to end", done)
+			warned := len(loggedMessages(t, logs.String(), "legion daemon stopped waiting for its gateway-class lane to stop")) == 1
+			switch {
+			case returns && (took > natsCloseTimeout/2 || warned):
+				t.Fatalf("the wait for a lane that returns took %s and warned %t, want it to end at once with no line", took, warned)
+			case !returns && (took < natsCloseTimeout || took > natsCloseTimeout+time.Second || !warned):
+				t.Fatalf("the wait for a lane that never returns took %s and warned %t, want %s and one Warn line", took, warned, natsCloseTimeout)
+			}
+		})
+	}
+}

@@ -831,9 +831,11 @@ type GatewayClassWriter interface {
 	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
 	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
 	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
-	// refused or whose answer was lost answers GatewayClassRefused for the uid target names. The
-	// error is a read of the record that failed, or a read of the Sandbox that ctx ended, never
-	// Kubernetes' answer to the patch, which the answer carries.
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// that failed otherwise, or a read of the Sandbox that ctx ended, never Kubernetes' answer to
+	// the patch, which the answer carries.
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
 	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.

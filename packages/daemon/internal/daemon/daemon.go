@@ -767,11 +767,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// seconds of its commit however long the rest of the listing and the roots' catch-up run.
 		// Supervision launches nothing before its start, after attach, so the runtime knows the id
 		// before the controller's first launch. It runs on ctx, as the outbox attach builds runs to
-		// the daemon's stop, and on a context that also ends the moment the stop begins
-		// (supervision.stopping), which a failure of the API or the workflow begins without ending
-		// ctx: so by any later wait for it (stopGatewayClassMarks) its write has already been told
-		// to end, and the wait is only for its last row's finish (settleContext), inside the stop's
-		// budget. workflow.stop ends it on every return before then.
+		// the daemon's stop, and on a context that also ends when supervision's stop begins
+		// (supervision.stopping, which halt ends after its project-hold check, inside the stop's
+		// budget), which a failure of the API or the workflow begins without ending ctx: so a later
+		// wait for it (stopGatewayClassMarks) waits for its last row's finish (settleContext), and
+		// run's last wait for it is bounded (closeWorkflowConnections). workflow.stop ends it on
+		// every return before then.
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)
@@ -988,14 +989,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
-	// idempotent.
-	closeWorkflowNATS(workflow, log)
-	// awaitStop's deadline arm can return while the goroutine above has not yet reached its own
-	// stop of the mark's lane (it is still in s.start, serve or s.halt), so the lane is stopped
-	// here too before the store closes. Its context ended when the stop began
-	// (supervision.stopping), so this waits only for its last row's finish (settleContext), and a
-	// second call returns at once.
-	workflow.stopGatewayClassMarks()
+	// idempotent. The goroutine may also not yet have reached its own stop of the mark's lane (it
+	// is still in s.start, serve or s.halt), so the lane is stopped here too, beside the close and
+	// within its bound (closeWorkflowConnections), before the store closes; a second stop of the
+	// lane returns at once.
+	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)
