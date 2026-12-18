@@ -593,23 +593,23 @@ exports_files(
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
-# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
-# (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
-# consumernames, and every row of internal/bus but the rig's own three
-# (internal/bus/forced_order_rig_waits_test.go, one topology each), runs on one copy, an R1
-# cluster and R3, and internal/bus, the longest of them, took READING in four-CPU build Jobs.
-# The 10-minute package deadline fits
+# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
+# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
+# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env): every row of internal/bus and consumernames
+# runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them, took BUSREADING
+# in four-CPU build Jobs; internal/forcedorder took RIGREADING. The 10-minute package deadline fits
 # the target's 900-second bound when compilation and listing take at most five minutes; on an empty
 # Go cache
 # the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
 # end a hung run before Go prints its timeout dump.
-# The v2.10.29 run takes hooktest and consumernames alone. The session consumers and the listener
-# refuse 2.10.29 (natsversion.Refusal), so there internal/bus's and cmd/listener's rows would skip
-# or fail at the refusal, but for internal/bus's three rows of the rig's own waits, which the
-# linked server's run takes. cmd/listener's row also holds the hooked server where a stream update
-# has re-armed its purge of remembered duplicate ids and not stored the new window yet
-# (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
+# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
+# refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
+# a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
+# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
+# of both packages would skip or fail there, and forced-order.sh fails a package whose every
+# forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
+# on the linked server.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -646,6 +646,7 @@ harness_test(
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
+        "./internal/forcedorder/",
         "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
@@ -661,6 +662,7 @@ harness_test(
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
@@ -729,6 +731,7 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/forcedorder:forcedorder_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
 )

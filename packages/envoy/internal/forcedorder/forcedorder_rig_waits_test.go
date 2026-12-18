@@ -1,6 +1,6 @@
 //go:build odatrace
 
-package bus
+package forcedorder_test
 
 import (
 	"context"
