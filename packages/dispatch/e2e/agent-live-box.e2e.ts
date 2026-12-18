@@ -1,12 +1,14 @@
 /** @stack real
- * Dispatch serves the seeded session's live view, whose message box a real browser lays out as a
- * person writes in it: the box is as tall as its draft, from one row up to its cap of 40% of the
- * screen, past which it scrolls inside itself; it keeps the caret's line and the reader's place in
- * view, follows a change of its width, and leaves its own undo history and an input method's
+ * Dispatch serves the seeded session's live view, with a replayed transcript where a row needs
+ * one, whose message box a real browser lays out as a person writes in it: the box is as tall as
+ * its draft, from one row up to its cap of 40% of the screen, past which it scrolls inside itself;
+ * it keeps the caret's line and the reader's place in view, in the box and in the transcript,
+ * follows a change of its width, and leaves its own undo history and an input method's
  * composition as they were. */
+import { publishAgentStreamFrame } from "./api";
 import { type CDPSession, expect, type Locator, test } from "./textarea-list-test";
 import { caret, openBox } from "./textarea-lists";
-import { seedWritingBoxes } from "./writing-boxes";
+import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
 /** The screen of most rows. Its height sets the box's `max-h-[40dvh]`, its width the box's
  *  `text-sm`: below 1280 px a textarea takes 16 px type (`web/src/styles.css`). */
@@ -27,17 +29,33 @@ const TYPED_LINES = 20;
 const DRAFT_LINES = 30;
 const MIDDLE_LINE = 14;
 
-/** An input method's reading, and the shorter converted form it then shows and commits. */
+/** An input method's reading, and the shorter converted form it then shows and commits, after a
+ *  list item's marker: there the box's newline key would continue the list. */
+const MARKER = "- ";
 const READING = "にほんごにゅうりょく".repeat(24);
 const CONVERTED = "日本語入力".repeat(24);
+/** The DevTools protocol's modifier bit for Shift. */
+const SHIFT = 8;
+/** The key code Chromium gives a key an input method takes. */
+const INPUT_METHOD_KEY = 229;
+
+/** The turns of a transcript long enough to scroll, how far a reader scrolls back from its end,
+ *  and the lines of a draft that makes the box more than that much taller than one row. */
+const TURNS = 40;
+const SCROLLED_BACK = 100;
+const TALL_DRAFT_LINES = 12;
 
 /** A paragraph of words that wraps at the box's width on either screen. */
 const WRAPPING = Array(30).fill("wrapping words").join(" ");
 
-/** Two lines of the same length, one of wide letters and one of narrow ones, so the second
- *  wraps into fewer rows of the box. */
+/** Two lines of wide letters and of narrow ones, so the narrow line wraps into fewer rows of the
+ *  box: each paste row puts one over the other, of the same length or one character longer. */
 const WIDE_LINE = Array(20).fill("W".repeat(9)).join(" ");
 const NARROW_LINE = Array(20).fill("i".repeat(9)).join(" ");
+const NARROW_PASTES = [
+  { length: "of the same length", text: NARROW_LINE },
+  { length: "one character longer", text: `${NARROW_LINE}i` },
+] as const;
 
 /** What the box shows of its draft, read in one task, in CSS pixels. */
 interface BoxReading {
@@ -422,20 +440,24 @@ test("agent live composer: one undo after typing over most of a long draft puts 
   ).toEqual({ browserUndo: false, written: true });
 });
 
-// SLOW(>=2s): Opens the live view and composes a long reading, then its shorter converted form, through Chromium's input method commands, reading the box after each.
-test("agent live composer: an input method's composition lands once, the box fits its reading and then its shorter converted form, and no newline key fires while it composes", async ({
+// SLOW(>=2s): Opens the live view and composes a long reading after a list item's marker, then its shorter converted form, through Chromium's input method commands, pressing Enter and Shift+Enter while it composes and reading the box after each step.
+test("agent live composer: an input method's composition lands once, the box fits its reading and then its shorter converted form, and Enter and Shift+Enter pressed while it composes change nothing", async ({
   page,
 }) => {
   await page.setViewportSize(SCREEN);
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
-  await caret(field, 0);
+  await load(field, MARKER);
+  await caret(field, MARKER.length);
   const seen = await field.evaluateHandle((box) => {
     const record = { ends: 0, inputs: [] as string[], keys: [] as string[], starts: 0 };
     window.addEventListener(
       "keydown",
       (event) => {
-        if (event.target === box) record.keys.push(event.key);
+        if (event.target !== box) return;
+        const shift = event.shiftKey ? "Shift+" : "";
+        const composing = event.isComposing ? " composing" : "";
+        record.keys.push(`${shift}${event.key} ${event.keyCode}${composing}`);
       },
       { capture: true }
     );
@@ -452,7 +474,9 @@ test("agent live composer: an input method's composition lands once, the box fit
   });
   const cdp = await page.context().newCDPSession(page);
   await compose(cdp, READING);
-  await expect(field, "the reading stands in the box while it composes").toHaveValue(READING);
+  await expect(field, "the reading stands in the box while it composes").toHaveValue(
+    `${MARKER}${READING}`
+  );
   const reading = await expectBox(
     field,
     "the box fits the reading while it composes, which wraps past one row under the cap",
@@ -462,16 +486,41 @@ test("agent live composer: an input method's composition lands once, the box fit
     })
   );
   await compose(cdp, CONVERTED);
+  const converted = `${MARKER}${CONVERTED}`;
   await expect(field, "the converted form stands in the box while it composes").toHaveValue(
-    CONVERTED
+    converted
   );
   await expectBox(
     field,
     "the box fits the converted form while it composes, shorter than it was for the reading",
     (at) => ({ shorter: at.height < reading.height - HALF_PIXEL })
   );
+  // Enter and Shift+Enter as an input method hands them to the page while it composes: key code
+  // 229 and no character, so the browser itself writes nothing for them. Enter would send the
+  // draft, and Shift+Enter continue the list item, were the box to take either.
+  for (const modifiers of [0, SHIFT]) {
+    for (const type of ["rawKeyDown", "keyUp"] as const) {
+      await cdp.send("Input.dispatchKeyEvent", {
+        code: "Enter",
+        key: "Enter",
+        modifiers,
+        nativeVirtualKeyCode: INPUT_METHOD_KEY,
+        type,
+        windowsVirtualKeyCode: INPUT_METHOD_KEY,
+      });
+    }
+  }
+  await expect
+    .poll(() => seen.evaluate((record) => record.keys), {
+      message: "Enter and Shift+Enter reached the box as an input method's keys while it composed",
+    })
+    .toEqual([`Enter ${INPUT_METHOD_KEY} composing`, `Shift+Enter ${INPUT_METHOD_KEY} composing`]);
+  await expect(
+    field,
+    "Enter and Shift+Enter pressed while it composed left the text as it was: no send, no list item"
+  ).toHaveValue(converted);
   await cdp.send("Input.insertText", { text: CONVERTED });
-  await expect(field, "the committed text lands in the box once").toHaveValue(CONVERTED);
+  await expect(field, "the committed text lands in the box once").toHaveValue(converted);
   await expectBox(field, "the box fits the committed text", (at) => ({
     shorter: at.height < reading.height - HALF_PIXEL,
   }));
@@ -479,13 +528,12 @@ test("agent live composer: an input method's composition lands once, the box fit
   expect(
     {
       compositions: [record.starts, record.ends],
-      enter: record.keys.includes("Enter"),
       lineBreaks: record.inputs.filter(
         (type) => type === "insertLineBreak" || type === "insertParagraph"
       ),
     },
-    `one composition started and ended, with no newline key and no line break while it composed: keys ${record.keys.join(", ")}; inputs ${record.inputs.join(", ")}`
-  ).toEqual({ compositions: [1, 1], enter: false, lineBreaks: [] });
+    `one composition started and ended, with no line break written: inputs ${record.inputs.join(", ")}`
+  ).toEqual({ compositions: [1, 1], lineBreaks: [] });
 });
 
 // SLOW(>=2s): Opens the live view at 1600 px wide, loads a draft that wraps, then narrows the screen to 1280 px and widens it again, reading the box after each.
@@ -522,30 +570,123 @@ test("agent live composer: a narrower screen makes the box taller for a draft th
   );
 });
 
-// SLOW(>=2s): Opens the live view, loads a draft whose second line wraps over several rows, and pastes over that line a line of the same length that wraps into fewer.
-test("agent live composer: a paste of the same length and line count that wraps into fewer rows makes the box shorter", async ({
+for (const pasted of NARROW_PASTES) {
+  // SLOW(>=2s): Opens the live view, loads a draft whose second line wraps over several rows, and pastes over that line a line of narrow letters that wraps into fewer.
+  test(`agent live composer: a paste ${pasted.length}, with the same line count, that wraps into fewer rows makes the box shorter`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(SCREEN);
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "agent live composer");
+    const heading = "Pasted over:";
+    await load(field, `${heading}\n${WIDE_LINE}`);
+    const before = await expectBox(
+      field,
+      "the box fits the line of wide letters under its cap",
+      (at) => ({ underCap: at.height < at.max - HALF_PIXEL })
+    );
+    await caret(field, heading.length + 1);
+    await selectToEnd(field);
+    await paste(field, pasted.text);
+    await expect(
+      field,
+      `the paste put the line of narrow letters, ${pasted.length}, over the wide one`
+    ).toHaveValue(`${heading}\n${pasted.text}`);
+    await expectBox(
+      field,
+      `the box is shorter after the paste: its text is ${pasted.length} with its two lines, and the narrow letters wrap into fewer rows`,
+      (at) => ({ lines: at.lines === 2, shorter: at.height < before.height - HALF_PIXEL })
+    );
+  });
+}
+
+// SLOW(>=2s): Opens the live view on a forty-turn transcript, loads a twelve-line draft, scrolls the transcript back from its end and deletes the draft's last character, reading the transcript's place after it.
+test("agent live composer: a deletion in a draft many rows tall leaves a reader scrolled back near the transcript's end where they were", async ({
   page,
 }) => {
   await page.setViewportSize(SCREEN);
   const world = await seedWritingBoxes();
-  const { field } = await openBox(page, world, "agent live composer");
-  const heading = "Pasted over:";
-  await load(field, `${heading}\n${WIDE_LINE}`);
-  const before = await expectBox(
-    field,
-    "the box fits the line of wide letters under its cap",
-    (at) => ({ underCap: at.height < at.max - HALF_PIXEL })
+  const frames = Array.from({ length: TURNS }, (_, index) => ({
+    kind: "message",
+    message: {
+      at: (index + 1) * 1_000,
+      id: `turn-${index + 1}`,
+      parts: [{ text: `Turn ${index + 1} of the conversation so far.`, type: "text" }],
+      role: index % 2 === 0 ? "user" : "assistant",
+      streaming: false,
+    },
+    seq: index + 1,
+    v: 1,
+  }));
+  await publishAgentStreamFrame(
+    SESSION.session_id,
+    { frames, session_id: SESSION.session_id, v: 1 },
+    "replay"
   );
-  await caret(field, heading.length + 1);
-  await selectToEnd(field);
-  await paste(field, NARROW_LINE);
+  const { field } = await openBox(page, world, "agent live composer");
   await expect(
-    field,
-    "the paste put the line of narrow letters, of the same length, over the wide one"
-  ).toHaveValue(`${heading}\n${NARROW_LINE}`);
+    page.getByTestId("agent-message-assistant").last(),
+    "the transcript's last turn is drawn"
+  ).toContainText(`Turn ${TURNS} of`);
+  const draft = numbered(TALL_DRAFT_LINES);
+  await load(field, draft);
   await expectBox(
     field,
-    "the box is shorter after the paste: the text's length and its two lines are as they were, and the narrow letters wrap into fewer rows",
-    (at) => ({ lines: at.lines === 2, shorter: at.height < before.height - HALF_PIXEL })
+    `the box fits the ${TALL_DRAFT_LINES}-line draft under its cap, more than ${SCROLLED_BACK} px taller than one row`,
+    (at) => ({
+      tallerThanTheReadersPlace: at.height - at.min > SCROLLED_BACK,
+      underCap: at.height < at.max - HALF_PIXEL,
+    })
   );
+  // The caret goes to the draft's end before the reader scrolls, so no focus moves the transcript
+  // after its place is read.
+  await caret(field, draft.length);
+  const transcript = page.getByTestId("agent-thread");
+  const fromEnd = () =>
+    transcript.evaluate((element) =>
+      Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)
+    );
+  await expect
+    .poll(fromEnd, { message: "the view follows the transcript's end over the box it now has" })
+    .toBe(0);
+  await transcript.evaluate((element, back) => {
+    element.scrollTop = element.scrollHeight - element.clientHeight - back;
+  }, SCROLLED_BACK);
+  await expect(
+    page.getByTestId("jump-to-latest"),
+    "the view takes the reader as scrolled back from the live end"
+  ).toBeVisible();
+  await expect
+    .poll(fromEnd, { message: `the reader stands ${SCROLLED_BACK} px back from the end` })
+    .toBe(SCROLLED_BACK);
+  const place = await transcript.evaluate((element) => ({
+    range: element.scrollHeight - element.clientHeight,
+    top: element.scrollTop,
+  }));
+  expect(
+    place.range,
+    `the transcript scrolls more than three times ${SCROLLED_BACK} px: ${JSON.stringify(place)}`
+  ).toBeGreaterThan(3 * SCROLLED_BACK);
+  const scrolls = await transcript.evaluateHandle((element) => {
+    const tops: number[] = [];
+    element.addEventListener("scroll", () => tops.push(element.scrollTop));
+    return tops;
+  });
+  await page.keyboard.press("Backspace");
+  await expect(field, "the draft's last character deleted").toHaveValue(draft.slice(0, -1));
+  await expectBox(field, `the box fits the draft, still ${TALL_DRAFT_LINES} lines`, (at) => ({
+    lines: at.lines === TALL_DRAFT_LINES,
+  }));
+  // Two frames, so a scroll the deletion made has reached the transcript's listener.
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    return promise;
+  });
+  const top = await transcript.evaluate((element) => element.scrollTop);
+  const moved = (await scrolls.jsonValue()).filter((at) => Math.abs(at - place.top) > 1);
+  expect(
+    { kept: Math.abs(top - place.top) <= 1, moved },
+    `the transcript stays where the reader left it, within a pixel, through the deletion: ${place.top} px before, ${top} px after`
+  ).toEqual({ kept: true, moved: [] });
 });
