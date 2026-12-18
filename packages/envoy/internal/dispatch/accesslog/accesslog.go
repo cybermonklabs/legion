@@ -1021,7 +1021,11 @@ const (
 	fieldRosterWaitMS = "roster_wait_ms"
 
 	// fieldGitHubCalls counts the requests the request sent to GitHub on its own context, through
-	// GitHubTransport, which says what counts as one; a request that sent none records zero.
+	// GitHubTransport, which says what counts as one: the App's REST and GraphQL calls, its
+	// installation lookups and token mints, the web app's GitHub reads (/api/github/rest/), and the
+	// account link's code exchange, refresh, /user read and revocation (githubapp's buildREST and
+	// githuboauth.New wrap it). A redirect the client follows is two requests. A request that sent
+	// none records zero.
 	fieldGitHubCalls = "github_calls"
 
 	// fieldCredential appears only when a session was noted with a credential, in the forms
