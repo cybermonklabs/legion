@@ -370,11 +370,15 @@ test("the Inbox draws every priority grey, and urgency grey but for Blocking's r
 
 // Triage fix 32, colour outside its one job, on the surface this part owns: the Issues list's
 // status bar draws each segment in its status's tone, never in blue, which is for links, focus,
-// the selected item and the unread dot alone (the design's Part 5, rule 7).
+// the selected item and the unread dot alone (the design's Part 5, rule 7). The list opens on
+// the open statuses, so the row picks all nine in the Status filter (`?status=`, the table's own
+// column filter) to read done's segment too, once the closed issues it asks for are read.
 async function expectBarTones(page: Page, project: string, where: string): Promise<void> {
-  await page.goto(`/projects/${project}/issues`);
+  const picks = SHOWN.map((status) => `status=${status}`).join("&");
+  await page.goto(`/projects/${project}/issues?${picks}`);
   const bar = page.getByRole("group", { name: "Issues by status" });
   await expect(bar).toBeVisible();
+  await expect(bar.locator(`button[title^="${NAMES.done}:"]`)).toBeVisible();
   const statusOf = new Map(SHOWN.map((status) => [NAMES[status], status]));
   const read: string[] = [];
   for (const segment of await bar.getByRole("button").all()) {
@@ -388,8 +392,8 @@ async function expectBarTones(page: Page, project: string, where: string): Promi
       .toBe(TONES[status]);
     read.push(status);
   }
-  expect(read, `${where}: the bar draws the statuses the list holds`).toEqual(
-    expect.arrayContaining(["todo", "in_progress", "done"])
+  expect([...read].sort(), `${where}: the bar draws a segment for each status`).toEqual(
+    [...SHOWN].sort()
   );
 }
 
