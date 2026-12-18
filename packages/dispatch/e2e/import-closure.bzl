@@ -39,6 +39,7 @@ def _e2e_import_closure_impl(ctx):
         "directory": directory,
         "files": {path: file.path for path, file in files.items()},
         "out": out.path,
+        "outside": ctx.attr.outside,
         "readers": ctx.attr.readers,
         "reads": reads,
         "roots": ctx.attr.roots,
@@ -69,6 +70,9 @@ e2e_import_closure = rule(
     attrs = {
         "directory": attr.string(
             doc = "The directory, from the root, that holds the harness's e2e/ directory and the specs; this package's when empty.",
+        ),
+        "outside": attr.string_list(
+            doc = "For a unit-test group: each module, from the directory, that reads only paths outside the tree (temporary directories, /proc, a path its caller gives), which the walk then does not hold to resolved paths. Its file calls still name no path inside the tree it does not declare.",
         ),
         "readers": attr.string_list(
             doc = "For a unit-test group: each module, from the directory, whose reads by path are declared (web/test-reads.bzl), with or without files. The walk refuses a module of the closure that calls a file or process API and is not one of them.",

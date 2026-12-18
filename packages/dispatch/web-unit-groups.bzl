@@ -24,7 +24,7 @@ def _cpu(files):
     # The script runs eight workers; a target of fewer files runs as many as it has.
     return ["cpu:%d" % min(8, len(files))] if len(files) > 1 else []
 
-def web_unit_groups(tests, wide, srcs, roots, workspaces, reads, readers, data, before, wide_before, script, prefix = "web/src/"):
+def web_unit_groups(tests, wide, srcs, roots, workspaces, reads, readers, outside, data, before, wide_before, script, prefix = "web/src/"):
     """One closure and one bun_test per directory of tests, and one bun_test for the wide tests.
 
     Args:
@@ -38,6 +38,8 @@ def web_unit_groups(tests, wide, srcs, roots, workspaces, reads, readers, data, 
         read it, from this package, separated by spaces.
       readers: every module of web/test-reads.bzl, with or without files: the walk refuses a
         closure module that calls a file or process API and is not one of them.
+      outside: the modules of web/test-reads.bzl's WEB_OUTSIDE, whose file calls are given only
+        paths outside the tree, which the walk lets go unresolved there.
       data: the files every target holds beside its closure: the package's own configuration.
       before: the `before` every directory target runs.
       wide_before: the `before` the wide target runs.
@@ -61,6 +63,7 @@ def web_unit_groups(tests, wide, srcs, roots, workspaces, reads, readers, data, 
             roots = roots,
             workspaces = workspaces,
             readers = readers,
+            outside = outside,
             reads = reads,
         )
         bun_test(

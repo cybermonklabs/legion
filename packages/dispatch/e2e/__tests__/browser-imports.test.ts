@@ -395,17 +395,86 @@ test("a directory a module lists is held only with every file of it declared; on
   const roots = `import { readFileSync } from "node:fs";
     const DATA = join(import.meta.dir, "data"); readFileSync(join(DATA, "a.json"));`;
   expect(groupInputs(oneDeclared, "/", more(roots))).toContain("p/web/data/a.json");
-  // A one-level listing is held to the files directly in the directory, not those below it.
+  // A listing names the directory's subdirectories too, so every file below it counts, at any
+  // depth (Quality10500's case: data/deeper/c.json added beside a, b changes a one-level listing).
   const nested = { ...oneDeclared, files: { ...files, "p/web/data/deeper/c.json": "x" } };
   const allTop = {
     ...nested,
     reads: { "web/reads.ts": ["p/web/fixture.json", "p/web/data/a.json", "p/web/data/b.json"] },
   };
-  expect(groupInputs(allTop, "/", more(lists))).toContain("p/web/data/b.json");
-  const recursive = `import { readdirSync } from "node:fs";
-    readdirSync(new URL("./data/", import.meta.url), { recursive: true });`;
-  expect(() => groupInputs(allTop, "/", more(recursive))).toThrow(
-    "its entry names not p/web/data/deeper/c.json"
+  expect(() => groupInputs(allTop, "/", more(lists))).toThrow(
+    "web/reads.ts lists p/web/data, and its entry names not p/web/data/deeper/c.json"
+  );
+  const withChild = {
+    ...nested,
+    reads: {
+      "web/reads.ts": [
+        "p/web/fixture.json",
+        "p/web/data/a.json",
+        "p/web/data/b.json",
+        "p/web/data/deeper/c.json",
+      ],
+    },
+  };
+  expect(groupInputs(withChild, "/", more(lists))).toContain("p/web/data/deeper/c.json");
+});
+
+test("a fixed directory with a computed part below it is held as a listing of that directory", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const files = { "p/web/data/a.json": "x", "p/web/data/b.json": "x" };
+  // tiles.test.ts's shape: readFileSync(join(FIXTURES, name)), name computed.
+  const computed = `import { readFileSync } from "node:fs";
+    const DATA = join(import.meta.dir, "data");
+    export const load = (name: string) => readFileSync(join(DATA, name), "utf8");`;
+  const oneDeclared = {
+    ...unitRequest,
+    files,
+    reads: { "web/reads.ts": ["p/web/data/a.json"] },
+  };
+  expect(() => groupInputs(oneDeclared, "/", more(computed))).toThrow(
+    "web/reads.ts lists p/web/data, and its entry names not p/web/data/b.json"
+  );
+  const bothDeclared = {
+    ...oneDeclared,
+    reads: { "web/reads.ts": ["p/web/data/a.json", "p/web/data/b.json"] },
+  };
+  expect(groupInputs(bothDeclared, "/", more(computed))).toContain("p/web/data/b.json");
+  // A template URL with a fixed head names a file below the head's directory alike.
+  const template = `import { readFileSync } from "node:fs";
+    export const load = (name: string) => readFileSync(new URL(\`./data/\${name}.json\`, import.meta.url));`;
+  expect(() => groupInputs(oneDeclared, "/", more(template))).toThrow(
+    "web/reads.ts lists p/web/data"
+  );
+});
+
+test("a module with an entry may give a file call no path the walk cannot resolve, but where its entry is the whole lane", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const files = { "p/web/fixture.json": "x", "p/web/data/a.json": "x" };
+  // Deep10500's case in its last form: the path comes in from outside the module.
+  const variable = `import { readFileSync } from "node:fs";
+    export const load = (path: string) => readFileSync(path, "utf8");`;
+  const declared = { ...unitRequest, files };
+  expect(() => groupInputs(declared, "/", more(variable))).toThrow(
+    "a path the walk cannot resolve"
+  );
+  // A module whose entry is every file the action holds may read any of them.
+  const wholeLane = { ...declared, reads: { "web/reads.ts": Object.keys(files) } };
+  expect(groupInputs(wholeLane, "/", more(variable))).toContain("p/web/data/a.json");
+});
+
+test("a module declared outside-only may give a file call a path from its caller, and is still held to each path the walk resolves", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const variable = `import { readFileSync } from "node:fs";
+    export const load = (path: string) => readFileSync(path, "utf8");`;
+  const outside = { ...unitRequest, reads: { "web/reads.ts": [] }, outside: ["web/reads.ts"] };
+  expect(groupInputs(outside, "/", more(variable))).toContain("p/web/reads.ts");
+  const alsoTree = `${variable}
+    readFileSync(new URL("./fixture.json", import.meta.url));`;
+  expect(() => groupInputs(outside, "/", more(alsoTree))).toThrow(
+    "web/reads.ts reads p/web/fixture.json"
   );
 });
 
@@ -416,6 +485,12 @@ test("a string literal a module gives a file call names a path from the tests' w
   const hidden = `import { existsSync, readFileSync } from "node:fs"; readFileSync("web/fixture.json");
     if (existsSync("./hidden.json")) readFileSync("./hidden.json");`;
   expect(() => groupInputs(unitRequest, "/", more(hidden))).toThrow(
+    "web/reads.ts reads p/hidden.json"
+  );
+  // A string constant given to a file call names the same path.
+  const held = `import { existsSync, readFileSync } from "node:fs"; readFileSync("web/fixture.json");
+    const FIXTURE = "./hidden.json"; if (existsSync(FIXTURE)) readFileSync(FIXTURE, "utf8");`;
+  expect(() => groupInputs(unitRequest, "/", more(held))).toThrow(
     "web/reads.ts reads p/hidden.json"
   );
   // A path outside the tree is no file of the copy.

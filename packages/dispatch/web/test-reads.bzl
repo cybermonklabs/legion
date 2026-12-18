@@ -5,13 +5,28 @@
 # this package, a `glob` pattern (a path holding `*`) or a label. The walk refuses a closure that
 # holds a module calling a file or process API (READS_FILES in e2e/browser-imports.ts) with no
 # entry here, so every such module is listed, with [] where it reads nothing of the tree (a
-# process's /proc, a tool it starts). A module with an entry may import a computed path, which its
-# entry accounts for.
+# process's /proc, a tool it starts). Each path a module's file or listing calls are given must be
+# one the walk can resolve and its entry holds: a directory it lists, or a fixed directory with a
+# computed part below it, with every file below it. A module with an entry may import a computed
+# path, which its entry accounts for.
 #
 # WEB_LANE is every file the web lane held before it was split (packages/dispatch/BUILD.bazel's
 # :web_unit_closure_srcs): the entry of a module that walks a directory tree, or reads files this
 # table does not yet name one by one, so its directory's target holds what the lane held.
 WEB_LANE = [":web_unit_closure_srcs"]
+
+# The modules whose file calls are given only paths outside the tree, made by their callers or at
+# run time (a temporary directory, /proc, a trace file the environment names), which the walk
+# cannot resolve. Each also has an entry in WEB_READS: a path the walk does resolve is still held
+# to it. Every module here must read no file of the tree by any path.
+WEB_OUTSIDE = [
+    # Reads /proc/self/mountinfo, or the file its caller names, and tests the directories it makes.
+    "../test-fixtures/src/temporary-directories.ts",
+    # Lists and removes the temporary trees its arguments name.
+    "../test-fixtures/src/remove-trees.ts",
+    # Lists and sizes the directory its caller names: in its test, temporary trees it makes.
+    "web/src/asset-sizes.ts",
+]
 
 _STYLES = ["web/src/styles.css"]
 
@@ -53,12 +68,14 @@ WEB_READS = {
     # Fixtures of this package.
     "web/src/api/issue-pages.test.ts": ["e2e/acceptance/**"],
     "web/src/features/dashboard/tiles.test.ts": ["e2e/dashboard-seed.ts", "web/src/features/dashboard/fixtures/**"],
-    # It lists its own directory, one level (readdirSync of import.meta.dir), for its part files.
-    "web/src/features/issue-page/page-words.test.ts": ["web/src/features/issue-page/*"],
+    # It lists its own directory (readdirSync of import.meta.dir), whose entries name its child
+    # directories too, so its target holds the whole tree.
+    "web/src/features/issue-page/page-words.test.ts": ["web/src/features/issue-page/**"],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/**"],
-    # Its rows load the module each route entry names, by a path joined at run time: each is a
-    # page route-table.tsx imports, which the closure holds already.
-    "web/src/route-table.test.ts": [],
+    # Its rows test that the module each route entry names exists, by a path joined below web/src at
+    # run time (existsSync(join(import.meta.dir, entry.module))): a listing of web/src, so its
+    # target holds what the lane held.
+    "web/src/route-table.test.ts": WEB_LANE,
     # They walk a directory tree, or read files by a list the table does not name one by one.
     "../envoy-client/test/approval-readers.ts": WEB_LANE,
     "web/src/__tests__/act-warnings.test.ts": WEB_LANE,

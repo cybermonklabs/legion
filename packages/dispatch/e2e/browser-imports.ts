@@ -474,15 +474,15 @@ export function harnessModules(e2e: string): string[] {
 export const READS_FILES =
   /\b(?:readFileSync|readdirSync|readFile|readdir|statSync|lstatSync|existsSync|cpSync|copyFileSync|createReadStream|spawnSync|execSync|execFileSync|spawn|execFile)\s*\(|\bBun\.(?:file|spawn|spawnSync|\$)\b|\bnew\s+Glob\s*\(|\bfrom\s+["'](?:node:)?(?:fs|fs\/promises|child_process)["']|\brequire\(\s*["'](?:node:)?(?:fs|fs\/promises|child_process)["']\s*\)/;
 
-/** A path a module's text fixes, absolute, and whether the module lists it as a directory. */
+/** A path a file or listing call of a module is given, absolute. */
 export interface LiteralRead {
   readonly path: string;
-  /** A directory a listing call is given (readdir, opendir, a Glob's scan): its whole content is
-   *  read, so a closure holds it only with every file of it declared. */
+  /** Whether the call may read any file below the path: a listing (readdir, opendir, a Glob's
+   *  scan), whose entries name its subdirectories too, or a fixed directory with a computed part
+   *  joined below it. A closure holds it only with every file below it declared. */
   readonly listed: boolean;
-  /** For a listed directory: whether the listing descends (`recursive: true`, a Glob's scan), so
-   *  that every file below it counts, and not only those directly in it. */
-  readonly recursive?: boolean;
+  /** Set where the walk cannot resolve the path the call is given: where, and the call. */
+  readonly unresolved?: string;
 }
 
 /** The calls that list a directory they are given as their first argument. */
@@ -508,12 +508,18 @@ const READS_A_FILE = [
   "cpSync",
 ];
 
-/** The paths a module's text fixes: `new URL("<path>", import.meta.url)` that names no module (a
- *  module URL is walked, as an import is), `join`/`resolve` of `import.meta.dir` (or `dirname`, or
- *  a `const` holding such a path) with string literals alone, and each such path a listing call or
- *  a Glob's scan is given, which is `listed`. A unit closure holds a named file only where the
- *  module's declared reads or the closure name it, and a listed directory only where they name
- *  every file of it. */
+/** The path a call's argument names: fixed, a fixed directory with a computed part below it, or
+ *  outside the tree (an absolute or URL string). */
+type Resolved = { readonly path: string; readonly computed: boolean } | "outside";
+
+/**
+ * The path each node:fs file or listing call of a module is given (through the module's own
+ * names for node:fs, and `Bun.file` and a Glob's scan), resolved where the walk can: a string
+ * literal or a string `const` from the tests' working directory (`cwd`), `new URL(<literal>,
+ * import.meta.url)`, `import.meta.dir`, and `join`/`resolve` of any of these (or of a `const`
+ * holding one) with literal parts, a computed part making the path a directory listed below it.
+ * A path the walk cannot resolve is reported as such, which a unit closure refuses.
+ */
 export function literalReads(source: string, path: string, cwd?: string): LiteralRead[] {
   const file = ts.createSourceFile(
     path,
@@ -530,36 +536,101 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
     ts.isMetaProperty(node.expression) &&
     node.expression.name.text === "meta";
   const literal = (node: TypeScript.Node): string | undefined =>
-    ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
-  const isModule = (named: string) => /\.(?:[cm]?[jt]sx?)$/.test(named);
-  const bindings = new Map<string, string>();
-  /** The absolute path an expression fixes, or undefined. */
-  const fixed = (node: TypeScript.Node | undefined): string | undefined => {
+    ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+      ? node.text
+      : ts.isIdentifier(node)
+        ? strings.get(node.text)
+        : undefined;
+  const isJoin = (node: TypeScript.Expression): boolean =>
+    (ts.isIdentifier(node) && ["join", "resolve"].includes(node.text)) ||
+    (ts.isPropertyAccessExpression(node) && ["join", "resolve"].includes(node.name.text));
+  const bindings = new Map<string, Resolved>();
+  const strings = new Map<string, string>();
+  const globs = new Set<string>();
+  /** The path an expression names, or undefined where the walk cannot tell. */
+  const pathOf = (node: TypeScript.Node | undefined): Resolved | undefined => {
     if (node === undefined) return undefined;
-    if (ts.isParenthesizedExpression(node)) return fixed(node.expression);
-    if (isMeta(node, ["dir", "dirname"])) return here;
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+      return pathOf(node.expression);
+    }
+    if (isMeta(node, ["dir", "dirname"])) return { path: here, computed: false };
+    const text = literal(node);
+    if (text !== undefined) {
+      if (text.startsWith("/") || text.includes("://")) return "outside";
+      return cwd === undefined ? undefined : { path: resolve(cwd, text), computed: false };
+    }
     if (ts.isIdentifier(node)) return bindings.get(node.text);
+    // A path the environment gives (`process.env.X`) or a package the install resolves
+    // (`Bun.resolveSync`, `require.resolve`, `import.meta.resolve`) is no file of the tree.
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "env" &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === "process"
+    ) {
+      return "outside";
+    }
+    if (ts.isCallExpression(node)) {
+      const name = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : ts.isIdentifier(node.expression)
+          ? node.expression.text
+          : "";
+      if (["resolveSync", "resolve"].includes(name) && !isJoin(node.expression)) return "outside";
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        name === "resolve" &&
+        ((ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === "require") ||
+          isMeta(node.expression, ["resolve"]))
+      ) {
+        return "outside";
+      }
+      // `fileURLToPath(url)` and `pathToFileURL(path)` name the path they are given.
+      if (["fileURLToPath", "pathToFileURL"].includes(name) && node.arguments.length === 1) {
+        return pathOf(node.arguments[0]);
+      }
+    }
     if (
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "URL" &&
-      node.arguments?.length === 2 &&
-      isMeta(node.arguments[1]!, ["url"])
+      node.arguments?.length === 2
     ) {
-      const named = literal(node.arguments[0]!);
-      return named === undefined ? undefined : join(here, named);
+      // A URL relative to this module's (import.meta.url) or to a file URL a path gives
+      // (`pathToFileURL(TABLE_PATH)`): resolved against that file's directory.
+      const against = isMeta(node.arguments[1]!, ["url"])
+        ? { path: path, computed: false }
+        : pathOf(node.arguments[1]);
+      if (against === undefined || against === "outside") return against;
+      const base = dirname(against.path);
+      const named = node.arguments[0]!;
+      const fixedText =
+        ts.isStringLiteral(named) || ts.isNoSubstitutionTemplateLiteral(named)
+          ? named.text
+          : undefined;
+      if (fixedText !== undefined) {
+        return { path: join(base, fixedText), computed: against.computed };
+      }
+      // A template with a fixed head (`./fixtures/${name}.json`) names a file below the head's
+      // directory.
+      if (ts.isTemplateExpression(named)) {
+        const head = named.head.text;
+        return { path: join(base, head.slice(0, head.lastIndexOf("/") + 1)), computed: true };
+      }
+      return undefined;
     }
-    if (
-      ts.isCallExpression(node) &&
-      node.arguments.length > 1 &&
-      ((ts.isIdentifier(node.expression) && ["join", "resolve"].includes(node.expression.text)) ||
-        (ts.isPropertyAccessExpression(node.expression) &&
-          ["join", "resolve"].includes(node.expression.name.text)))
-    ) {
-      const base = fixed(node.arguments[0]);
-      const parts = node.arguments.slice(1).map(literal);
-      if (base === undefined || !parts.every((part) => part !== undefined)) return undefined;
-      return join(base, ...(parts as string[]));
+    if (ts.isCallExpression(node) && isJoin(node.expression) && node.arguments.length > 0) {
+      const base = pathOf(node.arguments[0]);
+      if (base === undefined || base === "outside") return base;
+      const parts: string[] = [];
+      for (const argument of node.arguments.slice(1)) {
+        const part = literal(argument);
+        if (part === undefined) return { path: join(base.path, ...parts), computed: true };
+        parts.push(part);
+      }
+      return { path: join(base.path, ...parts), computed: base.computed };
     }
     return undefined;
   };
@@ -569,9 +640,21 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
   const fsCalls = new Map<string, string>();
   const fsNamespaces = new Set<string>();
   function bind(node: TypeScript.Node): void {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const named = fixed(node.initializer);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      // A string constant (`const FIXTURE = "./x.json"`), a path, or a Glob a scan may be run of.
+      const initializer = node.initializer;
+      if (ts.isStringLiteral(initializer) || ts.isNoSubstitutionTemplateLiteral(initializer)) {
+        strings.set(node.name.text, initializer.text);
+      }
+      const named = pathOf(initializer);
       if (named !== undefined) bindings.set(node.name.text, named);
+      if (
+        ts.isNewExpression(initializer) &&
+        ts.isIdentifier(initializer.expression) &&
+        initializer.expression.text === "Glob"
+      ) {
+        globs.add(node.name.text);
+      }
     }
     if (
       ts.isImportDeclaration(node) &&
@@ -593,12 +676,6 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
   }
   bind(file);
   function visit(node: TypeScript.Node): void {
-    // A path an expression fixes, where the expression is not itself a part of a longer one.
-    const named =
-      (ts.isNewExpression(node) || ts.isCallExpression(node)) && !ts.isIdentifier(node)
-        ? fixed(node)
-        : undefined;
-    if (named !== undefined && !isModule(named)) found.push({ path: named, listed: false });
     if (ts.isCallExpression(node)) {
       // The node:fs call this is, by the module's own name for it, if any.
       const callee = ts.isIdentifier(node.expression)
@@ -608,54 +685,58 @@ export function literalReads(source: string, path: string, cwd?: string): Litera
             fsNamespaces.has(node.expression.expression.text)
           ? node.expression.name.text
           : "";
+      const receiver = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.expression
+        : undefined;
       const method = ts.isPropertyAccessExpression(node.expression)
         ? node.expression.name.text
         : "";
-      // A string literal given straight to a file call names a path from the working directory
-      // the tests run in (`cwd`): a fixed path too. An absolute one (/proc, /dev/null) names no
-      // file of the tree, which a test reaches only from its working directory.
-      const direct = node.arguments[0] !== undefined ? literal(node.arguments[0]) : undefined;
-      const fromCwd =
-        direct !== undefined &&
-        cwd !== undefined &&
-        !direct.includes("://") &&
-        !direct.startsWith("/")
-          ? resolve(cwd, direct)
-          : undefined;
       const isFile =
         READS_A_FILE.includes(callee) ||
         (method === "file" &&
-          ts.isPropertyAccessExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === "Bun");
-      if (isFile && fromCwd !== undefined) found.push({ path: fromCwd, listed: false });
-      let listedPath: string | undefined;
-      let recursive = false;
-      if (LISTS_DIRECTORY.includes(callee)) {
-        listedPath = fixed(node.arguments[0]) ?? fromCwd;
-        const options = node.arguments[1];
-        recursive =
-          options !== undefined &&
-          ts.isObjectLiteralExpression(options) &&
-          options.properties.some(
-            (property) =>
-              ts.isPropertyAssignment(property) &&
-              property.name.getText(file) === "recursive" &&
-              property.initializer.kind !== ts.SyntaxKind.FalseKeyword
-          );
+          receiver !== undefined &&
+          ts.isIdentifier(receiver) &&
+          receiver.text === "Bun");
+      const isListing = LISTS_DIRECTORY.includes(callee);
+      // A Glob's scan: of `new Glob(...)` or a `const` holding one.
+      const isScan =
+        ["scan", "scanSync"].includes(method) &&
+        receiver !== undefined &&
+        ((ts.isNewExpression(receiver) &&
+          ts.isIdentifier(receiver.expression) &&
+          receiver.expression.text === "Glob") ||
+          (ts.isIdentifier(receiver) && globs.has(receiver.text)));
+      // An open for writing alone ("w", "a", "wx", "ax") reads nothing.
+      const flag = node.arguments[1] !== undefined ? literal(node.arguments[1]) : undefined;
+      const writesOnly =
+        ["open", "openSync"].includes(callee) && flag !== undefined && /^[wa]x?$/.test(flag);
+      if ((isFile && !writesOnly) || isListing || isScan) {
+        let argument: TypeScript.Expression | undefined = node.arguments[0];
+        let resolved: Resolved | undefined;
+        if (isScan && (argument === undefined || ts.isObjectLiteralExpression(argument))) {
+          const cwdProperty = argument?.properties
+            .filter(ts.isPropertyAssignment)
+            .find((property) => property.name.getText(file) === "cwd");
+          argument = cwdProperty?.initializer;
+          // A scan with no cwd scans the working directory.
+          resolved =
+            cwdProperty === undefined && cwd !== undefined
+              ? { path: cwd, computed: false }
+              : pathOf(argument);
+        } else {
+          resolved = pathOf(argument);
+        }
+        const where = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+        if (resolved === undefined) {
+          found.push({
+            path: "",
+            listed: false,
+            unresolved: `line ${where}: ${node.getText(file).slice(0, 120)}`,
+          });
+        } else if (resolved !== "outside") {
+          found.push({ path: resolved.path, listed: isListing || isScan || resolved.computed });
+        }
       }
-      if (["scan", "scanSync"].includes(method) && node.arguments[0] !== undefined) {
-        const argument = node.arguments[0];
-        listedPath = ts.isObjectLiteralExpression(argument)
-          ? fixed(
-              argument.properties
-                .filter(ts.isPropertyAssignment)
-                .find((property) => property.name.getText(file) === "cwd")?.initializer
-            )
-          : fixed(argument);
-        recursive = true;
-      }
-      if (listedPath !== undefined) found.push({ path: listedPath, listed: true, recursive });
     }
     ts.forEachChild(node, visit);
   }
@@ -686,6 +767,11 @@ export interface ClosureRequest {
    *  API (READS_FILES) and is not one of them, so a module that reads a file this group's targets
    *  would not hold, or walks a tree they would hold only part of, cannot join a closure unseen. */
   readonly readers?: readonly string[];
+  /** For a unit-test group: each module, from the directory, that web/test-reads.bzl declares as
+   *  reading only paths outside the tree (WEB_OUTSIDE: a temporary directory, /proc, a path its
+   *  caller makes), so a path the walk cannot resolve is allowed there. A path it can resolve is
+   *  still held to the module's entry. */
+  readonly outside?: readonly string[];
   /** Each file the action declares: its path from the root, and its path from the execution root. */
   readonly files: Readonly<Record<string, string>>;
   /** The output directory, from the execution root. */
@@ -733,10 +819,12 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
           .join("\n  ")}`
       );
     }
-    // Each file a module names by a fixed path is one its declared reads (or the closure) hold:
-    // a declared reader that gains a read of another file fails here, rather than running on a
-    // key that does not hold the file. A directory it lists is held only with every file of it the
-    // action holds declared; a directory that only roots fixed paths needs a declared file under it.
+    // Each path a module's file or listing calls are given is one its own entry (or the closure)
+    // holds: a declared reader that gains a read of another file fails here, rather than running on
+    // a key that does not hold the file. A listed directory, or a fixed one with a computed part
+    // below it, is held only with every file below it the action holds named, subdirectories
+    // included (a listing names them). A path the walk cannot resolve is refused, but in a module
+    // whose entry is the whole lane (WEB_LANE): such a module may read any file of it.
     const inClosure = new Set(closure);
     const held = Object.keys(request.files);
     const unread: string[] = [];
@@ -744,39 +832,43 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
       if (!/\.(?:[cm]?[jt]sx?)$/.test(path)) continue;
       const module = relative(packageDir, path);
       const declared = new Set(request.reads[module] ?? []);
+      const isHeld = (name: string) => declared.has(name) || inClosure.has(join(root, name));
+      const wholeLane = declared.size >= held.length && held.length > 0 && held.every(isHeld);
+      const outsideOnly = request.outside?.includes(module) ?? false;
       // The tests run in the package's directory (`bun run test:web` there).
-      for (const { path: named, listed, recursive } of literalReads(
+      for (const { path: named, listed, unresolved } of literalReads(
         read(path) ?? "",
         path,
         packageDir
       )) {
+        if (unresolved !== undefined) {
+          if (!wholeLane && !outsideOnly) {
+            unread.push(`${module} ${unresolved}: a path the walk cannot resolve`);
+          }
+          continue;
+        }
         const file = relative(root, named);
-        // A path outside the tree (/proc, /dev/null) is no file of any target's copy.
+        // A path outside the tree (/proc, a temporary directory) is no file of any target's copy.
         if (file.startsWith("..")) continue;
         const under = file === "" ? "" : `${file}/`;
         if (listed) {
-          // A one-level listing reads the files directly in the directory; a recursive one, all.
-          const content = held.filter(
-            (name) =>
-              name.startsWith(under) && (recursive || !name.slice(under.length).includes("/"))
-          );
+          const content = held.filter((name) => name.startsWith(under));
           if (content.length === 0) {
             unread.push(`${module} lists ${file}, of which the action holds no file`);
             continue;
           }
-          const missing = content.filter(
-            (name) => !declared.has(name) && !inClosure.has(join(root, name))
-          );
+          const missing = content.filter((name) => !isHeld(name));
           if (missing.length > 0) {
             unread.push(`${module} lists ${file}, and its entry names not ${missing.join(", ")}`);
           }
           continue;
         }
+        // A file call given a directory (existsSync of it, statSync) tests it, which the copy
+        // answers alike where it holds a declared file below it.
         if (
           inClosure.has(named) ||
-          [...declared].some(
-            (entry) => entry === file || file.startsWith(`${entry}/`) || entry.startsWith(under)
-          )
+          declared.has(file) ||
+          [...declared].some((entry) => entry.startsWith(under))
         )
           continue;
         unread.push(`${module} reads ${file}`);
@@ -784,7 +876,7 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
     }
     if (unread.length > 0) {
       throw new Error(
-        `these reads by a fixed path are not among the module's reads in web/test-reads.bzl:\n  ${unread.join("\n  ")}`
+        `these reads are not among the module's reads in web/test-reads.bzl:\n  ${unread.join("\n  ")}`
       );
     }
   } else {
