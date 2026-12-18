@@ -993,6 +993,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
+`mergeWindowCIGateRepos` names the repositories whose pull requests Dispatch labels `merge-window:held` while their verdict is held, and none is gated by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1442,6 +1443,12 @@ The component refuses any other entry and the map with `clusterOnly`.
 Every repository in print, stage, drain or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
+`mergeWindowCIGateRepos` is an optional list of repositories, each `owner/name`, rendered in `DISPATCH_MERGE_WINDOW_CI_GATE` lowercased, in the order of the names, separated by commas.
+In each, after every decision Dispatch's merge window sets a pull request's `merge-window:held` label to match its verdict, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, which a gated repository needs served when Dispatch starts.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, so a gate with no merge window, and the list with `clusterOnly`.
+An empty list is the default: the component omits the variable and nothing writes the label.
+Removing a repository from the list makes Dispatch remove each label whose last recorded write was its own add.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
 

@@ -270,6 +270,13 @@ type DispatchArgs struct {
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeWindowCIGateRepos names the repositories (owner/name) whose pull requests Dispatch
+	// labels merge-window:held while their verdict is held, through the secrets broker's
+	// GITHUB_MERGE_WINDOW_LABEL profile. Each is one of mergeWindowRepos, compared without case,
+	// named once. The component renders them lowercased and in name order, joined by commas, as
+	// DISPATCH_MERGE_WINDOW_CI_GATE. Empty by default, it renders no variable and gates nothing.
+	// Refused with clusterOnly.
+	MergeWindowCIGateRepos []string `pulumi:"mergeWindowCIGateRepos,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -1060,6 +1067,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeBotGroupSizes", true
 		}
 	}
+	for i, repo := range args.MergeWindowCIGateRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
+		}
+	}
 	for i, entry := range args.MergeGroupCancels {
 		if bus.HoldsSeed(entry) {
 			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
@@ -1688,6 +1700,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2726,6 +2739,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowCIGateRepos(args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {

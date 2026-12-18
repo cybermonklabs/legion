@@ -149,6 +149,35 @@ func dispatchMergeBotGroupSizes(sizes map[string]int) string {
 	return dispatchMergeWindowQueueCaps(sizes)
 }
 
+// refuseDispatchMergeWindowCIGateRepos refuses a mergeWindowCIGateRepos the app would refuse at
+// startup: a repository that is not one of repos, compared without case as the app compares them,
+// so any repository with no merge window, or one repository named twice in two cases.
+func refuseDispatchMergeWindowCIGateRepos(gated, repos []string) error {
+	named := map[string]bool{}
+	for i, repo := range gated {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeWindowCIGateRepos", "mergeWindowCIGateRepos[%d]: %s is not a repository mergeWindowRepos names", i, repo)
+		case named[lower]:
+			return core.InputErrorf("mergeWindowCIGateRepos", "mergeWindowCIGateRepos names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeWindowCIGate is gated as the app's DISPATCH_MERGE_WINDOW_CI_GATE: each repository
+// lowercased, in the order of the names, joined by commas.
+func dispatchMergeWindowCIGate(gated []string) string {
+	lowered := make([]string, len(gated))
+	for i, repo := range gated {
+		lowered[i] = strings.ToLower(repo)
+	}
+	slices.Sort(lowered)
+	return strings.Join(lowered, ",")
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
