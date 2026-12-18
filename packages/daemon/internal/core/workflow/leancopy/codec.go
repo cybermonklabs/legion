@@ -502,7 +502,8 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
 	// The copy's passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with each task: this Task
-	// has no field for it yet, so the state the Go holds says false, and no step of the copy writes it.
+	// has no field for it yet, so the state the Go holds says false. The copy's one write of it
+	// (passAttested) only drops it, so from false it stays false and the comparison cannot see that write.
 	w.Bool(false)
 }
 

@@ -694,13 +694,40 @@ func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
 }
 
 var saMergedNeverBackStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackStep",
-	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back")
+	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back",
+	"Workflow.step_flag_at_loaded_head", "Workflow.run_flag_at_loaded_head", "Workflow.run_merged_stays")
 
 func TestLean_step_merged_never_back(t *testing.T) {
 	saMergedNeverBackStep.Check(t, "Workflow.step_merged_never_back")
 }
 func TestLean_run_merged_never_back(t *testing.T) {
 	saMergedNeverBackStep.Check(t, "Workflow.run_merged_never_back")
+}
+func TestLean_step_flag_at_loaded_head(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.step_flag_at_loaded_head")
+}
+func TestLean_run_flag_at_loaded_head(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.run_flag_at_loaded_head")
+}
+func TestLean_run_merged_stays(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.run_merged_stays")
+}
+
+var saFlagOutlivesHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FlagOutlivesHead",
+	"Workflow.Faults.FlagOutlivesHead.copy_rule", "Workflow.Faults.FlagOutlivesHead.fires",
+	"Workflow.Faults.FlagOutlivesHead.controls", "Workflow.Faults.FlagOutlivesHead.refutes")
+
+func TestLean_Faults_FlagOutlivesHead_copy_rule(t *testing.T) {
+	saFlagOutlivesHead.Check(t, "Workflow.Faults.FlagOutlivesHead.copy_rule")
+}
+func TestLean_Faults_FlagOutlivesHead_fires(t *testing.T) {
+	saFlagOutlivesHead.Check(t, "Workflow.Faults.FlagOutlivesHead.fires")
+}
+func TestLean_Faults_FlagOutlivesHead_controls(t *testing.T) {
+	saFlagOutlivesHead.Check(t, "Workflow.Faults.FlagOutlivesHead.controls")
+}
+func TestLean_Faults_FlagOutlivesHead_refutes(t *testing.T) {
+	saFlagOutlivesHead.Check(t, "Workflow.Faults.FlagOutlivesHead.refutes")
 }
 
 var saMergedSentBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedSentBack",

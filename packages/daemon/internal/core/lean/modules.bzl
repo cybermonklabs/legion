@@ -493,6 +493,7 @@ MODULES = {
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.FlagOutlivesHead",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -749,6 +750,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.FlagOutlivesHead": [
+        "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",

@@ -25,8 +25,14 @@ the spec lets a merged task go forward (its merge moves it to verifying, R7) and
 - its pass (`stepsPassed`: passed, verifying or done): a return of a passed task takes its pass (R24, "revokes the
   attestation of that step ... also on one that already passed or is done");
 - its done state (`isDone`, and `TaskDone` itself);
-- its id and the facts that put it on main (`pullState`, `pullMergedIntoIssueBase`, `passedHeadOnMain`): a step neither
-  moves the task to another index nor forgets that its work is on main, so the guarantee composes over a run.
+- its id and its own pull request's merge (`pullState`, `pullMergedIntoIssueBase`): a step neither moves the task to
+  another index nor forgets that its own pull request merged;
+- the loader's ancestry fact (`passedHeadOnMain`), which the loader computes at the task's passed head (WF-OM1): true
+  after the step only where it was true before at the same passed head, and falling only for a task the input does not
+  hold passed. A task passed again at a new head holds work its old head did not, so the copy drops its fact there
+  (`passAttested`, ProgressProof's control_flag_outlives_head, INFRA-6532), and the place, count, pass and done state
+  are then kept only while its work stays on main (`onMain` of the output). A task's work leaves main only that way,
+  and never comes back within a step, so the guarantee composes over a run.
 
 `NoneSentBack` reads these of every task on main in a step's input. `MergedFailureRefused` is R7's refusal: a current
 report the copy judges, whose failure names only tasks whose work is on main (`failureNames`, the names rule 14c
@@ -44,13 +50,18 @@ namespace Workflow.MergedNeverBack
 
 open Workflow
 
-/-- `T'`, a step's output of the input's task `T`, is not sent back: the same task and on-main facts, no return counted,
-no earlier place, its pass and its done state kept. -/
+/-- `T'`, a step's output of the input's task `T`, is not sent back: the same task and own pull request's merge; the
+ancestry fact true only where `T` held it at the same passed head, and falling only for a task `T` does not hold
+passed; and while its work is on main (`onMain T'`), no return counted, no earlier place, its pass and its done state
+kept. Its own pull request's merge is kept, and a passed task keeps its fact, so that last condition binds only a task
+on main by its ancestry fact alone that `T` does not hold passed and whose fact fell. -/
 def NotSentBack (T T' : Task) : Prop :=
   T'.id = T.id ∧ T'.pullState = T.pullState ∧ T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase ∧
-    T'.passedHeadOnMain = T.passedHeadOnMain ∧ T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧
-    (stepsPassed T = true → stepsPassed T' = true) ∧ (isDone T = true → isDone T' = true) ∧
-    (T.state = TaskDone → T'.state = TaskDone)
+    (T'.passedHeadOnMain = true → T.passedHeadOnMain = true ∧ T'.passedHead = T.passedHead) ∧
+    (T.passedHeadOnMain = true → T'.passedHeadOnMain = false → stepsPassed T = false) ∧
+    (onMain T' = true → T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧
+      (stepsPassed T = true → stepsPassed T' = true) ∧ (isDone T = true → isDone T' = true) ∧
+      (T.state = TaskDone → T'.state = TaskDone))
 
 instance (T T' : Task) : Decidable (NotSentBack T T') := by unfold NotSentBack; infer_instance
 
@@ -96,8 +107,17 @@ def runOf (f : State → Event → State × List Effect) (s : State) (es : List 
   es.foldl (fun x e => (f x e).1) s
 
 /-- Over every run from a state whose tasks meet the rows' contract: no task merged at the start is sent back at the
-end. -/
+end, as `NotSentBack` reads it. -/
 def RunMergedNeverBack (f : State → Event → State × List Effect) : Prop :=
   ∀ s es, Rows.Contract s → NoneSentBack s (runOf f s es, [])
+
+/-- The loader's ancestry fact is about the passed head it was read at (WF-OM1): a task of `s'` holds it only where the
+same task of `s`, the state the loader read, held it, at the same passed head. Of a run's states this says that the
+head the loader computed the fact at is the task's current passed head (ProgressProof's control_flag_outlives_head,
+INFRA-6532). -/
+def FlagAtLoadedHead (s s' : State) : Prop :=
+  ∀ j, (s'.tasks.getD j default).passedHeadOnMain = true →
+    (s.tasks.getD j default).passedHeadOnMain = true ∧
+      (s'.tasks.getD j default).passedHead = (s.tasks.getD j default).passedHead
 
 end Workflow.MergedNeverBack
