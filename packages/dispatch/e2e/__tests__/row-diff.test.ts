@@ -124,8 +124,8 @@ describe("a row's identity", () => {
     expect(() => parseRowIdentity("e2e/pipeline.e2e.ts › chromium")).toThrow(/four parts/);
   });
 
-  // task-form.e2e.ts puts its rows in describes with no title; Playwright's titlePath() and main's
-  // row readers leave such a describe out, so a report row's identity must too.
+  // A describe may have no title (ask-card-quote.e2e.ts holds one); Playwright's titlePath()
+  // leaves it out, so a report row's identity must too.
   test("a describe with no title adds nothing to a row's identity", () => {
     const rows = reportRows({
       config: { rootDir: "/w/legion/packages/dispatch/e2e" },

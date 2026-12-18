@@ -210,8 +210,8 @@ export function reportRows(report: unknown): readonly ReportRow[] {
         });
       }
     }
-    // A describe with no title adds nothing to a row's titles, as Playwright's titlePath() and
-    // main's row readers (e2e/configurations.ts rowsOfListing, e2e/tools/shard-weights.ts) leave it.
+    // A describe with no title adds nothing to a row's titles, as Playwright's titlePath()
+    // leaves it out.
     for (const child of suite.suites ?? [])
       walk(child, child.title ? [...titles, child.title] : titles);
   };

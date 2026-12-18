@@ -499,7 +499,7 @@ function bepWith(
   }
 }
 
-// A describe with no title (task-form.e2e.ts puts every row in one) adds nothing to a row's
+// A describe with no title (conversation-large.e2e.ts holds one) adds nothing to a row's
 // identity, in a blob report as in a merged one, so the two place the same rows.
 test("a blob report's describe with no title adds nothing to a row's identity", () => {
   const untitled = records((copy) =>
