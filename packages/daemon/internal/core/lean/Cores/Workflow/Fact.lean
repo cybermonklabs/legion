@@ -21,10 +21,12 @@ is, in order:
      its agent is busy): the acts `CloseAct` names;
    - then `AgentAvailable` at the issue's generation, as its own runner apply.
 
-Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`). Main decided this shape on 2026-12-18 (option
-(a): a guarantee over a fact the runner does not apply proves nothing about the runner); LEGION agreed the guarantee's
-fact on 2026-12-17 22:45Z as the event, then `Settle`, then `AgentAvailable`, which this shape refines with the writes
-the runner makes between them.
+Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`), and the engine's writes (`EngineWrite`,
+`CloseAct`) at daemon-cutover 1f57adef, from the audit of every engine write there (`local-notes/engine-writes-1f57.md`
+in the coordinator's session folder, 2026-12-18). Main decided this shape on 2026-12-18 (option (a): a guarantee over a
+fact the runner does not apply proves nothing about the runner); LEGION agreed the guarantee's fact on 2026-12-17 22:45Z
+as the event, then `Settle`, then `AgentAvailable`, which this shape refines with the writes the runner makes between
+them.
 
 The names are in namespace `Workflow.Progress`.
 -/
@@ -94,27 +96,43 @@ instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone
 /-- `s` with its task at index `i` written as `t`. -/
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
-/-- The run `r` is over for the engine to end: it is of another generation, or no task of its id stands idle at its
-place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again). -/
+/-- G17. The run `r` is over for the engine to end: it is of another generation, or no task of its id stands idle at a
+step at its place unowed. The core's `runOver` ends a run whose task stands at no step there, place 0 included
+(`stepStanding`, `Step.lean:869-887`), and the engine ends the run the core's `end_step` names (`record.EndRun` through
+the `EndRun` door, `workflow/run_end.go:580-596`, `corerun/workflowcore/carry.go:478-499`, at daemon-cutover
+1f57adef). -/
 def RunOver (s : State) (r : OpenRun) : Prop :=
-  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task → Idle t → t.«at» = r.place → StartOwed s t
+  r.generation ≠ s.generation ∨
+    ∀ t ∈ s.tasks, t.id = r.task → Idle t → t.«at» = r.place → (stepAt t t.«at»).2 = true → StartOwed s t
 
-/-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
-decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
-def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
-  rows.length = s.rows.length ∧
-    (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
-  tasks.length = s.tasks.length ∧
-    (∀ k, k < tasks.length →
-      let t := s.tasks.getD k default
-      let t' := tasks.getD k default
-      t' = { t with pullState := t'.pullState, pullHead := t'.pullHead, pullMergeForward := t'.pullMergeForward,
-                    pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase } ∧
-      (t.pullState = PullRequestMerged →
-        t'.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase))
+/-- A pull request merged to main: merged, and not into another issue's branch (`record.IssueMerged`,
+`record/store_pull_request_readers.go:161-171` at daemon-cutover 1f57adef). -/
+def MergedToMain (state : String) (intoBase : Bool) : Prop := state = PullRequestMerged ∧ intoBase = false
+
+/-- The task at index `i`. -/
+abbrev taskAt (s : State) (i : Nat) : Task := s.tasks.getD i default
+
+/-- G3. GitHub's state, as the engine writes it into the record (daemon-cutover 1f57adef): the own pull request, the
+linked ones, the review decisions on the rows and each task's own pull request. Only a merge to main is monotone: a
+merge into another issue's branch can give way to a later open pull request of the branch
+(`record/store_pull_request_readers.go:106-184`). A row is kept by its key, not its index (the loader reads a row only
+where it holds something, `corerun/workflowcore/load.go:482-491`, so a decision can add or drop one), and only its
+decision changes (refusals `workflow/review.go:1140-1155`; decisions `:1189-1192`, `:1203-1229`; deferrals
+`deferred_review.go:80-88`; told marks `review.go:1867-1877`). An unmerged pull request's fields may empty
+(`ClearEarlierRunPullRequest`, `pullrequest.go:1751-1766`; `links.go:193`). -/
+def GitHubWrite (s s' : State) : Prop :=
+  (MergedToMain s.pullRequest.state s.pullRequest.mergedIntoIssueBase →
+     MergedToMain s'.pullRequest.state s'.pullRequest.mergedIntoIssueBase) ∧
+  (∀ task place role, rowAt s'.rows task place role =
+     { rowAt s.rows task place role with decision := (rowAt s'.rows task place role).decision }) ∧
+  s'.tasks.length = s.tasks.length ∧
+  (∀ k, k < s.tasks.length →
+     taskAt s' k = { taskAt s k with pullState := (taskAt s' k).pullState, pullHead := (taskAt s' k).pullHead,
+                                     pullMergeForward := (taskAt s' k).pullMergeForward,
+                                     pullMergedIntoIssueBase := (taskAt s' k).pullMergedIntoIssueBase } ∧
+     (MergedToMain (taskAt s k).pullState (taskAt s k).pullMergedIntoIssueBase →
+        MergedToMain (taskAt s' k).pullState (taskAt s' k).pullMergedIntoIssueBase)) ∧
+  s' = { s with pullRequest := s'.pullRequest, linked := s'.linked, rows := s'.rows, tasks := s'.tasks }
 
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
@@ -134,33 +152,6 @@ def mergeTakes (s : State) (pr : PullRequest) : List (String × Int64) :=
   if s.pullRequest.state ≠ PullRequestMerged ∧ pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = false then
     (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && phaseAt t == Merging).map fun t => (t.id, t.«at»)
   else []
-
-/-- A re-admission into a new generation (`record/plan.go:1536-1600` `CarryPlan` with `carried`): the tasks are carried
-with their ids, lines, places, states and waits (`record/plan.go:1557-1571`), the runs of the old generation are not the
-new one's (`State.runs` holds the current generation's runs alone, `UnreadRules.lean:13-16`), and every other field is
-the old state's. -/
-def Readmitted (s s' : State) : Prop :=
-  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
-    (∀ k, k < s.tasks.length →
-      let t := s.tasks.getD k default
-      let t' := s'.tasks.getD k default
-      t' = { t with pullState := t'.pullState, pullHead := t'.pullHead, pullMergeForward := t'.pullMergeForward,
-                    pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase }) ∧
-    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
-
-/-- A re-admission that is not an orphan's (`admit/admit.go:2234-2420` sends the issue back to admitted; its first step
-copies the plan to the new generation with `carried=false`, `workflow/plan.go:185`, `record/plan.go:1536-1600`): every
-task waits at no act with its runtime state cleared (`record.TaskWaiting`), which the loader reads as running at place
-0 waiting for nothing (`corerun/workflowcore/line.go:191-224`, `place` 78-90): each task `Unstarted`, its id, line and
-needs kept. The runs of the old generation are not the new one's; every other field is the old state's. The engine
-starts each task whose needs are done (`startReady`, M9). -/
-def ReadmittedFresh (s s' : State) : Prop :=
-  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
-    (∀ k, k < s.tasks.length →
-      let t := s.tasks.getD k default
-      let t' := s'.tasks.getD k default
-      t'.id = t.id ∧ t'.line = t.line ∧ t'.needs = t.needs ∧ Unstarted t' ∧ t'.agentHeldByChildren = false) ∧
-    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
 
 /-- The engine's ancestry read, which the loader reads with each task at every load: `passedHeadOnMain`, whether the
 task's last passed head is an ancestor of the head of the issue's base branch (LEGION 2026-12-18 00:51Z; the loader's
@@ -219,92 +210,340 @@ def LoadedState (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (LoadedState t) := by unfold LoadedState; infer_instance
 
+/-! ## What the engine's writes write (daemon-cutover 1f57adef) -/
+
+/-- The record's running steps after a write that rewrites them (`putScope`/`putScopeAt`, which write the issue's
+running column, `workflow/line.go:559-563`), or left as they were. -/
+def Snap (s' : State) (ra old : List AgentOccupant) : Prop := ra = old ∨ SnapshotOf s' ra
+
+/-- The row `row` written at its key in place of the row the record held there, and no row where `row` holds nothing
+the loader reads (`corerun/workflowcore/load.go:482-491`: the loader drops a row equal to the empty row of its key). -/
+def putFresh (rows : List Row) (row : Row) : List Row :=
+  let rest := rows.filter fun r => !(r.task == row.task && r.place == row.place && r.role == row.role)
+  if row == { (default : Row) with task := row.task, place := row.place, role := row.role } then rest
+  else putRow rest row
+
+/-- The row holds a handoff (`handoffOf(row) != phaseHandoff{}`, `workflow/effects_handoffs.go:40, 95-113`): its
+commit, record, version, report, session, verdict, summary, decision or completion. -/
+def handoffHeld (row : Row) : Bool :=
+  row.commit != "" || row.record != "" || row.version != 0 || row.report != "" || row.session != "" ||
+    row.verdict != "" || row.summary != "" || row.decision != default || row.completed != 0
+
+/-- G13. Go's `clearHandoff` (`workflow/effects_handoffs.go:26-51`) on the task at index `i` where it now stands, for
+the role of its step: nothing for no role or the architect (`:27-29`); the reviewer's start empties the decisions of
+the linked pull requests (`clearLinkedDecisions`, `:30-34`, `:56-85`); a row holding no handoff is not written
+(`:40-42`); else the handoff is emptied, the claim and the reviewed commit kept, the review history filled for an issue
+whose key makes claims (`:43-49`, `reviewHistoryRow`, `review_round.go:104-118`; the copy's `reviewHistory`).
+[INFERENCE: `phaseRowOn` reads the row of the task's place where it stands; a role's row of no step is `rowWrite`'s.] -/
+def clearHandoff (s : State) (i : Nat) : State :=
+  let t := taskAt s i
+  let role := (stepAt t t.«at»).1.role
+  if role == "" || role == Architect then s
+  else
+    let linked := if role == Reviewer then withoutLinkedDecisions s.linked else s.linked
+    let old := rowAt s.rows t.id t.«at» role
+    if !handoffHeld old then { s with linked }
+    else
+      let reviews := if isIssueKey s.issue then reviewHistory s t old role else old.reviews
+      let row : Row := { (default : Row) with
+        task := t.id, place := t.«at», role, claim := old.claim, reviewedHead := old.reviewedHead, reviews }
+      { s with linked, rows := putFresh s.rows row }
+
+/-- The rows but the owner's sign-off at the acceptance place `place` of task `task`: `StartRun`'s `cleared_sign_off`
+(`record/step_starts.go:609-611`) and `TakeSignOff` (`:925-949`) delete it, and the loader reads a sign-off as the row
+of that place (`signOffRows`, `corerun/workflowcore/load.go:499-510`). -/
+def withoutSignOffAt (s : State) (task : String) (place : Int64) : List Row :=
+  s.rows.filter fun w =>
+    !(w.task == task && w.place == place && (stepAt (taskOf s.tasks task).1 place).1.phase == Accepting)
+
+/-- G11. The row the loader reads of the owner's sign-off of the task at index `i`, at its acceptance place: completed
+at the first moment a sign-off of the generation holds, else at `c` (`signOffRows`, `load.go:499-510`;
+`MarkSignedOff`, `record/step_starts.go:862-876`). -/
+def signOffRow (s : State) (i : Nat) (c : Core.Time) : Row :=
+  let t := taskAt s i
+  let role := (stepAt t t.«at»).1.role
+  let held := (rowAt s.rows t.id t.«at» role).completed
+  { (default : Row) with task := t.id, place := t.«at», role, completed := if held ≠ 0 then held else c }
+
+/-- G2. The merges a fall of the close hold leaves the fact to take: where the own pull request merged to main, each
+task running at its merge waiting for nothing (`judgeMergeWait` → `closeAwaitingMerge` → `closeMerged` → `takeMerge`,
+`workflow/linger.go:847-965`, `pullrequest.go:1498-1557`; at the boot `sweepMerged`, `resume.go:474-504`). -/
+def closeTakes (s : State) : List (String × Int64) :=
+  if s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = false then
+    (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && phaseAt t == Merging).map fun t => (t.id, t.«at»)
+  else []
+
+/-- W3. The state the engine's move of the task at index `i` to `t` leaves (`arrive`,
+`workflow/engine_transition.go:381-510`; `record.MoveTask`, `record/plan.go:1673-1750`): the task written; on the
+verifying branch the merger's completion owed or not (`mergedEntry`, `workflow/next_change.go:697-705`, from
+`enterVerifying`, `close_wait.go:506-525`); where it now runs at a step, the handoff of that step's role cleared
+(`startMove`, `engine_phase_start.go:134`; `startReady`, `workflow/tasks.go:194`; G13). -/
+def moveWrite (s : State) (i : Nat) (t : Task) (merger : Bool) : State :=
+  let s1 := withTask s i t
+  let s2 := if t.state = TaskVerifying then { s1 with mergerOwed := merger } else s1
+  if t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true then clearHandoff s2 i else s2
+
+/-- The engine moves a task back or where it stands, or one place on from a step that attests nothing (SelfCovStep's
+narrowing, ProgressProof 2026-12-18). Every move of the engine's is a row of its walk's table (`Walk.row`,
+`workflow/line.go:696-712`): the gate's opening from admitted, place 0, to place 1, a step's move on to the next place,
+the last step of a line with no merge done at its own place, the merge's two rows and verifying's close at the merge,
+and every return and backward row to an earlier place (`TableOf`, `workflow/table.go:145-193`; `StoredTableOf`,
+`:201-232`). Its moves at daemon-cutover 1f57adef:
+- `transition` (`engine_transition.go:268`, `arrive` `:381-400`, `moveTask` `:398`): the sign-off on from the
+  acceptance (`engine_acceptance.go:320`), which attests nothing (`record.AttestingStep` excludes it,
+  `record/attestations.go:17-20`); a backward move (`engine_backward.go:226`); the merge's take at the merge
+  (`pullrequest.go:1556`); the gate (`engine_phase_start.go:436`, unreachable: the first step writes plan rows);
+- `arrive`'s other callers: an input back to its implementation step (`attestation.go:326`), verifying at the merge
+  (`close_wait.go:515`), the close where the task stands (`close_wait.go:1473`), a ready task's first step from no act
+  (`tasks.go:185`);
+- `moveTask`'s direct callers: done where it stands (`attestation.go:148`), each task of a leave where it stands
+  (`linger.go:461`), a lingering tree's merge done at the merge (`pullrequest.go:1596`, guarded at `:1592`;
+  `close_wait.go:1495`), the first step from no act (`tasks.go:237`; `plan_stop.go:519`).
+The moves this excludes are none of `engineMove`'s: the review's approval, one place on from a review that attests
+(`review.go:1775`), is the review writes' own move (`reviewHandler`, `roundSettle`); the moves into a hold
+(`awaiting_children.go:486`, `plan_stop.go:89`, `engine_acceptance.go:429`) and out of a children wait
+(`awaiting_children.go:1060`) are `NoHolds`'s; the core's own move that the `EnterStep` door writes
+(`core_doors.go:239`) is the core event's. -/
+def EngineMoveAhead (old t : Task) : Prop :=
+  t.«at» ≤ old.«at» ∨ t.«at» = old.«at» + 1 ∧ (stepAt old old.«at»).1.attests = false
+
+/-- G9. A ready task: it waits at no act, each need is done as the engine reads it, and its line has a first step
+(`startReady`, `workflow/tasks.go:101-104`, `needsDone` `:16-23`; `:157-160` refuses a line with no first step). -/
+def ReadyAt (s : State) (i : Nat) : Prop :=
+  i < s.tasks.length ∧ Unstarted (taskAt s i) ∧
+    (∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) ∧ (stepAt (taskAt s i) 1).2 = true
+
+/-- G9. The start of a ready task that joins its needs (`startReady` → `arrive` → `moveTask`,
+`workflow/line.go:532-546`: a start from waiting where `joinsNeeds`, `:617-619`, writes `WaitForJoin`, which raises the
+join attempt, `record/plan_tasks.go:245-259`; `startWith` → `waitForJoin` queues the join's row,
+`workflow/effects_starts.go:137-138, 208-219`, so the loader reads it queued, `load.go:242-248`,
+`record/store_outbox_readers.go:255-267`), then the handoff cleared (`tasks.go:194`). LEGION's core-start rule of
+2026-12-18 16:53Z (`origin/infra-6532/several-merges` b1980c61, `Step.lean` `startOne`): a start puts the task at place
+1, running, waiting for its join, its join attempt raised, its pass kept. -/
+def joinStart (s : State) (i : Nat) : State :=
+  clearHandoff (withTask s i { taskAt s i with
+    «at» := 1, wait := WaitJoin, joinAttempt := (taskAt s i).joinAttempt + 1, joinUnqueued := false }) i
+
+/-- W4. The start of a ready task that waits for nothing: the engine's move to its first step (`moveWrite`), its
+handoff cleared. -/
+def readyWrite (s : State) (i : Nat) : State :=
+  moveWrite s i { taskAt s i with «at» := 1, joinUnqueued := false } false
+
+/-- G10. The line of the retro beside the merge: a line that merges drops its retro before the merge
+(`corerun/workflowcore/line.go:39-42`). -/
+def besideMerge (line : List LineStep) : List LineStep :=
+  if line.any (fun st => st.phase == Merging) then line.filter (fun st => st.phase != Retro) else line
+
+/-- G16. The role's entry raised to `entry` where it is above (`entries`, `load.go:571-596`). -/
+def raiseEntry (entries : List RoleEntry) (role : String) (entry : Int64) : List RoleEntry :=
+  if entry ≤ roleEntry entries role then entries
+  else put entries { role, entry } fun x y => compare x.role y.role
+
+/-- G16. The run the loader reads at its task, place and role: the latest entry run, or an entry-0 run at the place its
+task stands at, in place of any other there (`runs`, `load.go:512-565`). -/
+def putEntryRun (runs : List Run) (run : Run) : List Run :=
+  putRun (runs.filter fun u => !(u.task == run.task && u.place == run.place && u.role == run.role)) run
+
+/-- G16. The state a run's start leaves: the open run; the run among the generation's runs where the loader reads it
+(an entry-0 run only at the place its task stands at, `load.go:539-548`); the role's entry raised (`load.go:571-596`);
+and `rows` (`StartRows`). -/
+def startWrite (s : State) (r : OpenRun) (run : Run) (rows : List Row) : State :=
+  { s with openRuns := s.openRuns ++ [r],
+           runs := if r.entry = 0 ∧ ¬ (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place) then s.runs
+             else putEntryRun s.runs run,
+           entries := if r.entry = 0 then s.entries else raiseEntry s.entries r.role r.entry,
+           rows }
+
+/-- G16, G13. The rows a run's start leaves: the owner's sign-off at its place deleted
+(`record/step_starts.go:609-611`), and, for a worker's start whose step has no row of its own yet (`NoRowOfTheStep`),
+the step's first row: no handoff, a claim, reviewed commit and history the role's other rows give (`stepRunRow`,
+`workflow/effects_handoffs.go:368-400`). A step whose row stands is not written (`RowNow`, `:373-374`); a role's row
+of no step moved to the step is `rowWrite`'s. -/
+def StartRows (s : State) (r : OpenRun) (rows : List Row) : Prop :=
+  rows = withoutSignOffAt s r.task r.place ∨
+    (0 < r.entry ∧ (rowOf s.rows r.task r.place r.role).2 = false ∧
+      ∃ (claim reviewedHead : String) (reviews : List ReviewRead),
+        rows = putFresh (withoutSignOffAt s r.task r.place)
+          { (default : Row) with task := r.task, place := r.place, role := r.role, claim, reviewedHead, reviews })
+
+/-- G21, R11. `MovePhaseToStep` (`record/store_phases.go:262-271`, from `stepRunRow`,
+`workflow/effects_handoffs.go:363-367`): one role's row of no step becomes the row of one step, so it stops standing
+for the role's other places (`load.go:462-473`). [INFERENCE: only legacy rows hold no step.] -/
+def RowsMovedToStep (rows rows' : List Row) : Prop :=
+  rows'.Sublist rows ∧ ∃ (task : String) (place : Int64) (role : String),
+    (rowOf rows' task place role).2 = true ∧ ∀ w ∈ rows, w ∉ rows' → w.role = role
+
+/-- G21, R8. One row's handoff cleared, claim and reviewed commit kept (`clearHandoff`,
+`workflow/effects_handoffs.go:26-51`, from the cutover repair `oweCutoverMerger`, `cutover_merger_repair.go:180-186`). -/
+def HandoffCleared (s : State) (rows' : List Row) : Prop :=
+  ∃ (task : String) (place : Int64) (role : String) (reviews : List ReviewRead),
+    rows' = putFresh s.rows { (default : Row) with
+      task, place, role, claim := (rowAt s.rows task place role).claim,
+      reviewedHead := (rowAt s.rows task place role).reviewedHead, reviews }
+
+/-- G22. The rows a version of the plan leaves: each stands at a step of a task of the version, and a task the version
+keeps on the same line keeps its rows (`DeleteTasks`, `workflow/plan_given.go:528`; the loader reads a row only at a
+place of its task's line, `load.go:449-460`; a role's row of no step stands at each place of the role,
+`:462-473`). -/
+def RowsOnLines (s : State) (tasks : List Task) (rows : List Row) : Prop :=
+  (∀ w ∈ rows, ∃ t ∈ tasks, t.id = w.task ∧ (stepAt t w.place).2 = true) ∧
+    ∀ w ∈ s.rows, (∃ t ∈ tasks, t.id = w.task ∧ ∃ u ∈ s.tasks, u.id = t.id ∧ u.line = t.line) → w ∈ rows
+
+/-- G23. The one task the loader reads for a run with no plan rows: id "", today's line, the place of the issue's
+phase on it (0 at admitted), its state from the issue's own state (`corerun/workflowcore/line.go:30-33, 191-244`;
+`load.go:226-236`: nothing else of it is read). -/
+def noPlanTask (state : TaskState) («at» : Int64) (line : List LineStep) : Task :=
+  { (default : Task) with id := "", line, «at», state, wait := "" }
+
+/-- G23, G25. The rows of a cleared generation: every handoff, decision, reviewed commit and history emptied
+(`runStatements`, `record/store_generation.go:333-404`; the sign-offs of the generation left are no rows,
+`load.go:504`). The completion time is not among the columns the clear empties (`:400-402`). -/
+def ClearedRows (rows : List Row) : Prop :=
+  ∀ w ∈ rows, w.commit = "" ∧ w.verdict = "" ∧ w.summary = "" ∧ w.record = "" ∧ w.version = 0 ∧ w.report = "" ∧
+    w.session = "" ∧ w.decision = default ∧ w.reviewedHead = "" ∧ w.reviews = []
+
+/-- G23, G25. A pull request across a clear: one not open is deleted; an open one keeps its state and head, its merge
+forward, review decision and checks emptied (`clearPullRequests`, `record/store_generation.go:247`; `:356-358`). -/
+def PullCleared (p p' : PullRequest) : Prop :=
+  p' = default ∨ p.state = PullRequestOpen ∧
+    p' = { p with mergeForward := default, decision := default, checks := p'.checks, headChecks := p'.headChecks }
+
+/-- G23, G25. The issue's pull requests across a clear. -/
+def ClearedPulls (s s' : State) : Prop :=
+  PullCleared s.pullRequest s'.pullRequest ∧
+    ∀ p' ∈ s'.linked, ∃ p ∈ s.linked, p' = { p with decision := p'.decision, mergeForward := p'.mergeForward,
+                                                    checks := p'.checks, headChecks := p'.headChecks }
+
+/-- G25. A task's own pull request across a clear: emptied, or open with its merge forward emptied. -/
+def TaskPullCleared (t t' : Task) : Prop :=
+  t' = { t with pullState := "", pullHead := "", pullMergeForward := default, pullMergedIntoIssueBase := false } ∨
+    t.pullState = PullRequestOpen ∧ t' = { t with pullMergeForward := default }
+
+/-- G23, G24. The open runs, of every generation, read again on the new generation's lines: each keeps its generation,
+role, claim and entry, its task and place mapped through the lines in force, and whether its retro is open
+(`openRunOf`, `corerun/workflowcore/settle_inputs.go:57-87`). -/
+def OpenRunsRemapped (rs rs' : List OpenRun) : Prop :=
+  rs'.length = rs.length ∧ ∀ k, k < rs.length →
+    rs'.getD k default = { rs.getD k default with task := (rs'.getD k default).task,
+                                                  place := (rs'.getD k default).place,
+                                                  retroOpen := (rs'.getD k default).retroOpen }
+
+/-- G24. The rows a carried re-admission leaves: rows of the record, the sign-offs of the generation left dropped
+(`load.go:504`), the review history filled (`PrepareCarriedReviewHistory`, `admit/admit.go:2253-2257`,
+`workflow/review_round.go:232-253`, which writes `Reviews` alone). -/
+def RowsCarried (rows rows' : List Row) : Prop := ∀ w ∈ rows', ∃ v ∈ rows, w = { v with reviews := w.reviews }
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
-(`corerun/apply.go:215`, `corerun/workflowcore/load.go:40`) and saves only some of the core's changes
+(`corerun/apply.go:215`, `corerun/workflowcore/load.go:42-160`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
 not `runs`, `openRuns`, `owed`, `agentWaiters`, `runningAgents`), so the next event reads the state the core left with
-these writes. Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`), read for this statement in
-`local-notes/go-writes.md`, and at 1f57adef where a constructor says so. The first list is the starts the write leaves
-the fact to give the core (task and place); the second the starts it gives.
+these writes. The constructors are every write the audit of daemon-cutover 1f57adef found (its rows G1-G30 and
+widenings W1-W5), each cited at 1f57adef. The engine's attestations (G4), its `recordReview` (G19) and its settle of a
+round (G20) are inside `reviewHandler` and `roundSettle` (the only callers of `approveAttestation`,
+`rejectedAttestation` and `recordReview`, `workflow/review.go:1185, 1758, 1768`); the handoff cleared at a move (G13)
+is inside `engineMove`, `readyJoin` and `CloseAct.readyMove` (`clearHandoff`), and a step's first row inside `startRun`
+(`StartRows`). A Go transaction that writes several of them is their sequence where each
+state between meets `Contract`, `NoHolds` and `Occupants`; where an intermediate state would not, the constructor
+carries the running steps Go rewrites in the same write (`Snap`). A write `NoHolds` excludes (a hold, a stop, a linger,
+a children wait: the audit's class (b)) has no constructor. The first list is the starts the write leaves the fact to
+give the core (task and place); the second the starts it gives.
 
-**Known incomplete.** The audit of every engine write at daemon-cutover 1f57adef (INFRA-6532,
-`local-notes/engine-writes-1f57.md` in the coordinator's session folder, 2026-12-18) found writes no constructor here
-admits (its rows G1-G31: the move time, the close hold, the engine's attestations, told marks, the waits it sets, join
-attempts, a ready task's start waiting for its join, sign-off rows, re-plans, new runs, tree clears, ...) and
-constructors to widen (W1-W5). Until they are added, a guarantee read through `EngineWrite` covers the writes listed
-here only. -/
+**Left out.**
+- The load of an event's subject (the audit's G31, `corerun/workflowcore/load.go:113, 143-174`): the own pull request,
+  the linked ones, the implementer, the receipts and a report's claim run are read for each event's subject alone, so
+  two events of one fact can read different pull requests with no write between them. That is a change of the fact
+  model, not a write.
+- Writes not traced at 1f57adef, each of which could add one: `holdStartedWorker` (`workflow/merge_forward.go:798`);
+  `leave`'s (`linger.go:126`) `retroAtClose` (`retro.go:186`), `openChecksIfMerged` (`linger.go:756`),
+  `untellUnresumedChanges` (`gate.go:745`), `leaveBases` (`gate_basis.go:464`) and its ancestors' `judgeClose`
+  (`close_wait.go:1205`); `finishRetroAfterClose` (`retro.go:863`); `endPendingOn`'s effect on other roots'
+  `treeWaits` (`gate_basis.go:1433`); `ResumeAwaitedRoot` (`awaiting_reconcile.go:674`), `personClosedPast` and
+  `doneOnClosed` (`close_wait.go:1698, 1750`), `ApplyRepositoryChange` (`repository.go:242`), `RouteRequest` and
+  `RequestInPlace` (`merge_read.go:144, 267`); a task's branch and its own pull request by branch (`AssignTaskBranch`,
+  `record/plan_tasks.go:50`, from `workflow/task_copy.go:37`); the time `keepStart` writes on a wait for an agent
+  (`effects_tasks.go:51-60`); whether a stored plan keeps a join (`together`, which plan validation refuses for a plan
+  given at 1f57adef, `plan/validate_steps.go:138-142`); and whether `openRetroOn` (`retro.go:282`) moves the task
+  `defaultPlanAtClose` gives. -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
-  /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
-  `PullHeadRules.lean`, `workflow/attestation.go:507-560` `attestationJoined`): the outbox reads GitHub
-  (`daemon/outbox_task_attestations.go:24-136`) and the engine puts the answer's inputs over the task's joined inputs
-  (`answered`, `attestation.go:551-556`); the issue write makes the fact settle. The core asks the read only where it is
-  due (`queueAttestationRead`, `Attest.lean:673-681`), so the answer is of a task whose read is due.
-  Known limit: a read asked while due and answered after a need of the task was returned is outside this write. -/
-  | readAnswer (s : State) (i : Nat) (inputs : List Input) : i < s.tasks.length →
-      Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) →
+  /-- W1. The answer of a read the core asked (`read_attestations`), as the engine's guard takes it
+  (`attestationJoined`, `workflow/attestation.go:507-561`): the plan attests (`:508`), the task passed or waits for its
+  attestation (`:510`), the latest run at its place is the one the read names (`:513-519`, the copy's `latestRunAt`),
+  and `ReadAnswerOK` (`:520-550`); the answer's inputs are put over the task's joined inputs (`answered`, `:551-556`).
+  Go checks neither that the task's needs are done nor that no read of its own head stands at the answer (only the
+  outbox's earlier `ReadStands`, `daemon/outbox_task_attestations.go:68`), so neither is a premise. -/
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) : i < s.tasks.length → s.attests = true →
+      Attesting (taskAt s i) → (latestRunAt s.runs (taskAt s i).id (taskAt s i).«at»).2 = true →
       PullHeadRules.ReadAnswerOK s i inputs →
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with
-        joinedInputs := PullHeadRules.answered (s.tasks.getD i default) inputs }) [] []
-  /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
-  its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
-  `SetStepWait(none)`, then `startWaited`). -/
-  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
-      (s.tasks.getD i default).wait = WaitJoin →
+      EngineWrite s (withTask s i { taskAt s i with joinedInputs := PullHeadRules.answered (taskAt s i) inputs }) [] []
+  /-- W2. The answer of a join the core asked (`join`; `taskJoined`, `workflow/task_copy.go:70-137`): the joined head
+  and inputs (`SetJoinedHeads`, `:116`), whether the join is blocked (`SetJoinResult`, `:120`,
+  `record/plan_tasks.go:159-174`, read as `joinBlocked`, `load.go:241`), the wait ended (`SetStepWait(none)`, `:123`),
+  and the start given in the same fact (`startWaited`, `:136`). -/
+  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) :
+      (taskAt s i).wait = WaitJoin →
       EngineWrite s
-        (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
-        [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] []
-  /-- The engine's start of a task's step opens its run in the issue's generation (`record.StartRun`,
-  `workflow/steps.go:369`, `record/step_starts.go:561-571`): in the transaction that applies the core's `owe_task`
-  (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
-  (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
-  running at that step, waiting for nothing (the engine starts the step its task stands at, `workflow/steps.go:319-369`
-  `standingStep`). -/
-  | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
+        (withTask s i { taskAt s i with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked })
+        [((taskAt s i).id, (taskAt s i).«at»)] []
+  /-- G16. The engine's start of a task's step opens its run (`record.StartRun`, `record/step_starts.go:561-630`;
+  `OpenUncountedStep` at the boot, `:1094-1141`): in the transaction that applies the core's `owe_task`
+  (`corerun/workflowcore/carry.go`), after a `SettleStart`, at a join's start, at the owner's acceptance (entry 0,
+  `startStandingStep`, `workflow/effects_starts.go:143-147`) and at a retro's (`retro.go:300`). It gives the start of
+  that task and place, where the task stands there running at a step waiting for nothing. Beside the open run: the run
+  among the generation's runs, the role's entry raised to the run's (a worker's start raises it one above every entry
+  the record holds, `enter`, `workflow/effects_handoffs.go:275-280`; the boot keeps the run's own,
+  `step_starts.go:1127-1135`), the owner's sign-off at the place deleted and a worker's first row (`StartRows`). -/
+  | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
           (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
             s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
-      EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
-  /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
-  run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
-  `corerun/workflowcore/carry.go:446-470` and `workflow/run_end.go:425-475`; a task stop, `run_end.go:540-560`, ends the
-  run of a held task, which `NoHolds` excludes). -/
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
+      StartRows s r rows →
+      EngineWrite s (startWrite s r run rows) [] [(r.task, r.place)]
+  /-- G17. The end of a run that is over (`RunOver`; `record.EndRun`, `workflow/steps.go:443`, from the core's
+  `end_step`, `workflow/run_end.go:580-596`; a stopped task's run end, `run_end.go:636-640`, is of a held task, which
+  `NoHolds` excludes). -/
   | runEnd (s : State) (r : OpenRun) : r ∈ s.openRuns → RunOver s r →
       EngineWrite s { s with openRuns := s.openRuns.erase r } [] []
-  /-- GitHub's state (`GitHubWrite`): the engine's `putPullRequest` (`workflow/pullrequest.go:60-83`,
-  `record/store_pull_request_writes.go:19-140`) and the review decisions (`workflow/review.go:1090-1210`). No handler
-  turns a merged pull request back (`workflow/pullrequest.go:406, 568, 994, 1651, 1751`). Where the own pull request
-  merges to main, the merged handler takes the merge of the task standing at its merge in the same fact
-  (`workflow/pullrequest.go:986-1131`: `putPullRequest`, then `closeMerged`, `takeMerge`, `transition`), so that task
-  is left owed to the fact (`mergeTakes`), which the engine's move (`engineMove`) gives. -/
-  | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
-      GitHubWrite s pr rows tasks → EngineWrite s { s with pullRequest := pr, linked, rows, tasks } (mergeTakes s pr) []
-  /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:99-107`,
+  /-- G3. GitHub's state (`GitHubWrite`): `putPullRequest` (`workflow/pullrequest.go:60-83`), the review decisions
+  and refusals (`workflow/review.go:1128-1229`), the stuck round's told marks (`:1867-1877`) and deferrals
+  (`deferred_review.go:80-105`). Where the own pull request newly merges to main, the merged handler takes the merge of
+  the task at its merge in the same fact (`pullrequest.go:986-1131`), so that task is left owed (`mergeTakes`). -/
+  | gitHub (s s' : State) : GitHubWrite s s' → EngineWrite s s' (mergeTakes s s'.pullRequest) []
+  /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:101-109`,
   `record/store.go:632-638`, `pods/pods.go:385-387`). -/
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
       EngineWrite s { s with runningAgents := ra } [] []
-  /-- A re-admission into a new generation (`admit/admit.go:2234-2420` `readmit`, `record/plan.go:1536-1600`
-  `CarryPlan`), which leaves the fact to give the core each carried running task's start (LEGION 2026-12-17 22:45Z,
-  item (b)). -/
-  | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' (handOffs s') []
-  /-- A re-admission that is not an orphan's (`ReadmittedFresh`): every task waits for its needs at place 0; no start is
-  owed to the fact. -/
-  | readmitFresh (s s' : State) : ReadmittedFresh s s' → EngineWrite s s' [] []
   /-- The engine's ancestry read (`AncestryWrite`). -/
   | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → EngineWrite s { s with tasks } [] []
-  /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
-  `closeMerged`/`takeMerge`), which gives the start the merge left owed at its place (`mergeTakes`), or to a step where
-  it runs, its start given in the same fact (the sign-off of an acceptance, `workflow/engine_acceptance.go:285-321`; the
-  start of a task its needs made ready, `startReady`, `workflow/tasks.go:96`). Its id and line stay, and the move ends
-  its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`); it moves a task the plan holds
-  (`record/plan.go:1693-1694`). -/
-  | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
-      t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
-      (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
-      EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
-        (if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
-  /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
-  coming back leaves the fact to give the core each running task's start. -/
+  /-- W3, G13. The engine's own move of a task (`arrive`, `workflow/engine_transition.go:381-510`, through
+  `record.MoveTask`, `record/plan.go:1673-1750`): its place, state and wait (ended, `endsStepWait`) move, its pass
+  rises by one on a move back (`recordPass`, `workflow/review.go:2161-2187`, from `engine_transition.go:228`,
+  `attestation.go:311`), its heads may be written beside it (`SetPassedHead`, `SetJoinedHeads`,
+  `engine_transition.go:151, 156`), and nothing else of it changes. It goes back, stays, or goes one place on from a
+  step that attests nothing (`EngineMoveAhead`). It moves to a step where it runs, its start left owed, the handoff of
+  that step's role cleared (G13); to done or verifying (the merge's take and the close, `pullrequest.go:1498-1557`,
+  `close_wait.go:506-525, 1473`; a leave, `linger.go:438-461`), giving the start the merge left owed at its place; or
+  to passed, on an attesting plan for a task that does not merge (`engine_transition.go:390-392`), at its last step,
+  which stays its place (`:125-126`, `Row.ToPlace`). On the verifying branch the merger's completion is owed only where
+  a merger run was given (`next_change.go:697-705`). Go rewrites the running steps in the same write (`moveTask`,
+  `workflow/line.go:559-563`). -/
+  | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
+      t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
+                            passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
+      (t.pass = (taskAt s i).pass ∨ t.pass = (taskAt s i).pass + 1) →
+      EngineMoveAhead (taskAt s i) t →
+      (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
+        t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
+          t.«at» = Int64.ofNat t.line.length) →
+      (merger = true → t.state = TaskVerifying ∧ ∃ r ∈ s.runs, r.task = t.id ∧ r.role = Merger ∧ r.given = true) →
+      Snap (moveWrite s i t merger) ra s.runningAgents →
+      EngineWrite s { moveWrite s i t merger with runningAgents := ra }
+        (if t.state = TaskRunning then [(t.id, t.«at»)] else [])
+        (if isDone t = true then [((taskAt s i).id, (taskAt s i).«at»)] else [])
+  /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:86` `record.InWorkflow`,
+  `pods/pods.go:779-783`): coming back leaves the fact to give the core each running task's start. -/
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean` at
@@ -322,6 +561,196 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
       EngineWrite s (roundSettle s «at» task before said answered).1
         (handedOff s (roundSettle s «at» task before said answered).1) []
+  /-- G1. The issue marked moved (`record.MarkIssueMoved`, `record/store_issue_writes.go:184-191`, `where moved_at <=
+  $2`; loaded `load.go:85`), by every move (`arrive`, `workflow/engine_transition.go:459`), a stop, a restart and a
+  wait at no act (`plan_stop.go:115, 541, 603`), a claim's failure (`engine_claim_failure.go:270`), a retry
+  (`engine_retry.go:493`), a pull request's news (`pullrequest.go:139`), a Dispatch event (`engine_dispatch.go:177`),
+  a children wait and its return (`awaiting_children.go:247, 939`), a person's wait (`awaiting_reconcile.go:606, 693`),
+  a start request's news (`effects_start_requests.go:560`), a retro's report (`retro.go:702`), the admission
+  (`admit/admit.go:2355, 3644, 3729`), a next change (`next_change.go:180, 634`) and a release
+  (`retro_hold.go:339`). -/
+  | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → EngineWrite s { s with movedAt := m } [] []
+  /-- G2. The close hold (`CloseHeld`, `workflow/core_doors.go:189-195`, loaded `load.go:119`): a link of the set holds
+  the close (`setHolds`, `links.go:692-717`; link writes `links.go:67, 193, 268, 403, 421`) or this process's boot fact
+  is not applied yet (`awaitsBoot`, `resume.go:140-152`, with no record write). Where it falls, the merge the hold kept
+  is taken in the same fact (`judgeMergeWait`, `links.go:95, 116, 250, 383, 427, 432, 463, 608`, `linger.go:847-965`;
+  `sweepMerged`, `resume.go:474-504`), so the task at its merge is left owed (`closeTakes`). -/
+  | closeHeldWrite (s : State) (held : Bool) :
+      EngineWrite s { s with closeHeld := held } (if s.closeHeld = true ∧ held = false then closeTakes s else []) []
+  /-- G5. A told mark of an input's head (`tellInputHead`, `workflow/attestation.go:582-630`: `MarkProcessed` of kind
+  `attestation-input-told` at `:615-616`, keyed by the issue and generation; from `returnAttested` `:278` and
+  `tellAttestedHeads` `:632-647`), loaded by kind and key (`load.go:388-409`). -/
+  | tell (s : State) (m : Told) : m.kind = ToldInputHead →
+      (∃ rest, m.key = s.issue ++ ":" ++ toString s.generation ++ ":" ++ rest) →
+      EngineWrite s { s with told := putTold s.told m } [] []
+  /-- G6. A task waits for its attestation (`waitAttestation`, `workflow/attestation.go:339-353`:
+  `SetStepWait(attestation)`, `record/plan_tasks.go:268-288`, refused unless running; nothing where it already
+  waits, `:340-342`): from `returnAttested` (`:265`, a task that implements nothing, `engine_transition.go:103`) or at
+  the merge's gate (`engine_transition.go:164-171`, a task that merges). `putScope` (`:351`) rewrites the running
+  steps. -/
+  | waitAttest (s : State) (i : Nat) (ra : List AgentOccupant) : i < s.tasks.length → s.attests = true →
+      (taskAt s i).state = TaskRunning → (taskAt s i).wait ≠ WaitAttestation →
+      (stepAt (taskAt s i) (taskAt s i).«at»).2 = true →
+      (implements (taskAt s i) = false ∨ merges (taskAt s i) = true) →
+      Snap (withTask s i { taskAt s i with wait := WaitAttestation }) ra s.runningAgents →
+      EngineWrite s { withTask s i { taskAt s i with wait := WaitAttestation } with runningAgents := ra } [] []
+  /-- G7. A step's pass records its head (`workflow/engine_transition.go:136-160`): on an attesting plan, at a step
+  place (`:146`), not waiting for its attestation, the passed head where the step is the last implementation step or
+  the task implements nothing (`SetPassedHead`, `:150-154`, refused for an empty head,
+  `record/attestations.go:247-260`), and the joined head, its inputs kept (`SetJoinedHeads`, `:155-158`). -/
+  | passHead (s : State) (i : Nat) (head : String) (passed : Bool) : i < s.tasks.length → s.attests = true →
+      (taskAt s i).state = TaskRunning → (taskAt s i).wait ≠ WaitAttestation →
+      isStepPlace (taskAt s i) (taskAt s i).«at» = true → (passed = true → head ≠ "") →
+      EngineWrite s (withTask s i { taskAt s i with
+        joinedHead := head, passedHead := if passed then head else (taskAt s i).passedHead }) [] []
+  /-- G8. A join asked again (`requeueJoin`, `workflow/attestation.go:357-365`, from `taskJoined`,
+  `task_copy.go:100-110`, where the task runs waiting for its join, `:86`, held by no children, `:95`, on an
+  attesting plan, `:100`): `WaitForJoin` raises the attempt (`record/plan_tasks.go:245-259`) and the start queues the
+  attempt's row (`effects_starts.go:137-138, 208-219`). -/
+  | joinAgain (s : State) (i : Nat) : i < s.tasks.length → s.attests = true →
+      (taskAt s i).state = TaskRunning → (taskAt s i).wait = WaitJoin → (taskAt s i).agentHeldByChildren = false →
+      EngineWrite s (withTask s i { taskAt s i with
+        joinAttempt := (taskAt s i).joinAttempt + 1, joinUnqueued := false }) [] []
+  /-- G9. The start of a ready task that waits for its join (`joinStart`; `startReady`, `workflow/tasks.go:96-222`,
+  from the gate's opening, a register_plan, a task's move to done and the core's `runReady`): no start is owed, the
+  join's answer gives it (`joinAnswer`). LEGION's core-start rule of 2026-12-18 16:53Z (b1980c61). -/
+  | readyJoin (s : State) (i : Nat) : ReadyAt s i → EngineWrite s (joinStart s i) [] []
+  /-- G10. The run's start recorded (`markRunStarted`, `workflow/engine_phase_start.go:228-256`, from `arrive` out of
+  admitted, `engine_transition.go:481-499`; `record.MarkRunStarted`, `record/run_retro.go:131-157`): where no row of the
+  run stands, the row it inserts attests (the column's default, migration 20261206214137) and walks the retro beside
+  the merge, where the loader read both false with no row (`record/plan.go:1044-1050`,
+  `corerun/workflowcore/line.go:39-42`). The issue and each issue above it are written. [INFERENCE: "no row" is read as
+  each task at most at its first step.] -/
+  | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
+      (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
+        ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
+      (∀ t ∈ s.tasks, t.«at» ≤ 1) →
+      EngineWrite s { s with attests := true, tasks } [] []
+  /-- G11. The owner's sign-off (`signOff`, `workflow/engine_acceptance.go:279-321`, past `signOffRefusal`
+  `:384-409`, the task standing at its acceptance, `actScope`): `MarkSignedOff` (`:316-319`,
+  `record/step_starts.go:862-876`) keeps a sign-off of the same generation at its first moment, else takes the fact's;
+  the loader reads it as the acceptance's row completed then (`signOffRow`). -/
+  | signedOff (s : State) (i : Nat) (c : Core.Time) : i < s.tasks.length → 0 < c →
+      (taskAt s i).state = TaskRunning → phaseAt (taskAt s i) = Accepting →
+      EngineWrite s { s with rows := putRow s.rows (signOffRow s i c) } [] []
+  /-- G12. The sign-off taken by the move into merging (`followsSignOff`, `workflow/engine_phase_start.go:17-29`, from
+  `startMove` `:139`; `TakeSignOff`, `record/step_starts.go:925-949`, deletes it). -/
+  | signOffTaken (s : State) (i : Nat) : i < s.tasks.length → phaseAt (taskAt s i) = Merging →
+      EngineWrite s { s with rows := s.rows.filter fun r =>
+        !(r.task == (taskAt s i).id && (stepAt (taskAt s i) r.place).1.phase == Accepting) } [] []
+  /-- G18. A retro of no phase opened or ended on a run's record (`OpenRetroAfterClose`, `record/run_retro.go:178-196`,
+  from `openRetroOn`, `workflow/retro.go:315`; `EndRetroAfterClose`, `:238-253`, from `stopRetro`, `retro.go:826-831`,
+  and the retro's report): each open run of that generation reads the retro open or not (`openRunOf`,
+  `corerun/workflowcore/settle_inputs.go:74-85`). -/
+  | retroOpens (s : State) (g : Int64) (b : Bool) (rs : List OpenRun) : rs.length = s.openRuns.length →
+      (∀ k, k < rs.length →
+        rs.getD k default = { s.openRuns.getD k default with retroOpen := (rs.getD k default).retroOpen } ∧
+        ((rs.getD k default).retroOpen ≠ (s.openRuns.getD k default).retroOpen →
+          (s.openRuns.getD k default).generation = g ∧ (rs.getD k default).retroOpen = b)) →
+      EngineWrite s { s with openRuns := rs } [] []
+  /-- G21. A row written outside a move: a role's row of no step moved to a step (`RowsMovedToStep`), or a handoff
+  cleared by the cutover repair (`HandoffCleared`). -/
+  | rowWrite (s : State) (rows : List Row) : RowsMovedToStep s.rows rows ∨ HandoffCleared s rows →
+      EngineWrite s { s with rows } [] []
+  /-- G22. A version of the plan taken (`planGiven`/`writeVersion`, `workflow/plan_given.go:491-541`; the first step's
+  plan, `plan.go:115-190`, `takeFirstPlan` `:164-190`): not while the tree lingers (`plan_given.go:226-231`); a
+  started task changes in its text alone (`compareVersion`, `:322-357`, `RunningChange`), its line gaining the retro and
+  the merge only where it becomes the one sink (`mergeMovedToPassed`, `:403-415`; `line.go:30-46`); every task added or
+  changed waits at no act (`record/plan.go:1554-1556`, `PutPlan`); removed tasks and their rows and pull requests go
+  (`:519-531`, `closeRemovedPullRequests` `:564-597`); the plan's roles are the version's (`:535`). -/
+  | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
+      (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
+        ∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) →
+      (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
+      (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows →
+      EngineWrite s { s with tasks, rows, planRoles } [] []
+  /-- G23, W5 (replacing `readmitFresh`). A new generation with no plan rows: a re-admission that carries nothing
+  (`readmit`, `admit/admit.go:2242-2345, 2486-2500`), a next change (`StartNextChange`,
+  `workflow/next_change.go:94-205`), a child's re-entry (`ReenterChild`, `engine_children.go:121-205`) and an
+  adoption (`moveIntoTree`, `adopt.go:317-358`). The loader reads one task, the run's (`noPlanTask`); no run, evidence
+  or told mark of the new generation (`load.go:113, 375, 399`); cleared rows and pull requests
+  (`record/store_generation.go:245-404`, `ClearChangeGeneration` `:294-309`); the merger owed nothing
+  (`admit.go:2318`, `next_change.go:151`), no children wait (`admit.go:2284`, `next_change.go:148`,
+  `adopt.go:356`), no plan roles, no run record (so no attestations, `record/plan.go:1044-1050`), no linger
+  (`admit.go:2323`, `adopt.go:355`); the move marked (`next_change.go:180`). No premise on the old tasks:
+  `ReenterChild` takes any phase and the requested next change checks no open run. -/
+  | newRun (s s' : State) (st : TaskState) («at» : Int64) (line : List LineStep) :
+      s'.generation ≠ s.generation → s'.tasks = [noPlanTask st «at» line] →
+      (st = TaskRunning ∧ «at» = 0 ∧ s'.outOfWorkflow = false ∨ st = TaskDone ∧ s'.outOfWorkflow = true) →
+      ClearedRows s'.rows → ClearedPulls s s' → OpenRunsRemapped s.openRuns s'.openRuns → s.movedAt ≤ s'.movedAt →
+      s' = { s with
+        generation := s'.generation, tasks := s'.tasks, runs := [], evidence := [], told := [],
+        rows := s'.rows, pullRequest := s'.pullRequest, linked := s'.linked, openRuns := s'.openRuns,
+        outOfWorkflow := s'.outOfWorkflow, mergerOwed := false, childrenWait := default,
+        childrenWaitedAt := s'.childrenWaitedAt, planRoles := [], attests := false, lingers := false,
+        movedAt := s'.movedAt, tree := s'.tree, owner := s'.owner, closeHeld := s'.closeHeld,
+        treeWaits := s'.treeWaits, agentWaiters := s'.agentWaiters, runningAgents := s'.runningAgents } →
+      EngineWrite s s' [] []
+  /-- G24, W5 (replacing `readmit`). An orphan's re-admission that carries its run (`readmit` with `carry`,
+  `admit/admit.go:2242-2485`, only where its old tree is unrecorded or neither live nor lingering, `:2126-2141`):
+  `CarryPlan(..., true)` (`record/plan.go:1538-1602`) copies each task where it stood, its evidence and its join
+  waits, and ends a wait for an agent (`:1579-1583`); the run record is carried (`admit.go:2424`, so `attests` stays);
+  the told marks are keyed by the new generation (`load.go:399`); its pull requests are written again
+  (`admit.go:2397-2409`); it roots its own tree (`:2273`), with no children wait (`:2283-2284`), owing no merger
+  (`:2318`). It leaves the fact to give each carried running task's start (LEGION 2026-12-17 22:45Z, item (b)). -/
+  | readmitCarried (s s' : State) : s.lingers = false → s'.generation ≠ s.generation →
+      s'.tasks.length = s.tasks.length →
+      (∀ k, k < s.tasks.length →
+        taskAt s' k = { taskAt s k with
+          wait := (if (taskAt s k).wait = WaitAgent then "" else (taskAt s k).wait),
+          retroHeldTold := (taskAt s' k).retroHeldTold, joinUnqueued := (taskAt s' k).joinUnqueued,
+          agentHeldByChildren := false, pullState := (taskAt s' k).pullState, pullHead := (taskAt s' k).pullHead,
+          pullMergeForward := (taskAt s' k).pullMergeForward,
+          pullMergedIntoIssueBase := (taskAt s' k).pullMergedIntoIssueBase }) →
+      RowsCarried s.rows s'.rows → OpenRunsRemapped s.openRuns s'.openRuns → s.movedAt ≤ s'.movedAt →
+      s' = { s with
+        generation := s'.generation, runs := [], tasks := s'.tasks, told := [], tree := s.issue,
+        owner := s'.owner, rows := s'.rows, outOfWorkflow := s'.outOfWorkflow, movedAt := s'.movedAt,
+        childrenWait := default, childrenWaitedAt := s'.childrenWaitedAt, mergerOwed := false,
+        pullRequest := s'.pullRequest, linked := s'.linked, openRuns := s'.openRuns,
+        agentWaiters := s'.agentWaiters, runningAgents := s'.runningAgents, treeWaits := s'.treeWaits,
+        closeHeld := s'.closeHeld } →
+      EngineWrite s s' (handOffs s') []
+  /-- G25. A member's clear at its own generation when its root opens a new one (`ClearTreeGeneration`,
+  `record/store_generation.go:56-81`, from `admit/admit.go:2500`): rows and pull requests cleared
+  (`clearGeneration`, `:245-280`), each run's entry task emptied (`:391-392`, so no run reads given, `load.go:614`). -/
+  | treeClear (s s' : State) : ClearedRows s'.rows → ClearedPulls s s' → (∀ r ∈ s'.runs, r.given = false) →
+      s'.runs.length = s.runs.length →
+      (∀ k, k < s.runs.length → s'.runs.getD k default = { s.runs.getD k default with given := false }) →
+      s'.tasks.length = s.tasks.length → (∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k)) →
+      s' = { s with rows := s'.rows, runs := s'.runs, pullRequest := s'.pullRequest, linked := s'.linked,
+                    tasks := s'.tasks, closeHeld := s'.closeHeld } →
+      EngineWrite s s' [] []
+  /-- G26. The owner walk read again (`record.OwningIssue`, `record/owning_architect.go:88-123`, loaded
+  `load.go:54-66`): a Dispatch observation (`admit/admit.go:2186-2193`, `engine_dispatch.go:232-247`, `keepStatus`
+  `:513-519`) or an architect's claim moves the owner. -/
+  | owner (s : State) (o : String) : EngineWrite s { s with owner := o } [] []
+  /-- G26. A tree change (`moveIntoTree`, `workflow/adopt.go:317-358`; a next change's place, `next_change.go:153-154`):
+  the tree and its owner. -/
+  | tree (s : State) (tr o : String) : EngineWrite s { s with tree := tr, owner := o } [] []
+  /-- G27. Whether the tree runs nothing yet, read from its root (`TreeWaits`, `workflow/core_doors.go:152-166`, loaded
+  `load.go:134`): the promotion that opens the tree's lifecycle (`admit/admit.go:3705-3730`) moves it for every
+  member. -/
+  | treeWaits (s : State) (b : Bool) : EngineWrite s { s with treeWaits := b } [] []
+  /-- G28. A children wait cleared where nothing awaits its children (`SetChildrenWait(nil)`, keeping
+  `childrenWaitedAt`): a leave (`workflow/linger.go:438-445`), a next change's end and start
+  (`next_change.go:148, 601`). -/
+  | childrenWaitEnd (s : State) :
+      (∀ t ∈ s.tasks, t.state ≠ TaskAwaitingChildren ∧ t.agentHeldByChildren = false) →
+      EngineWrite s { s with childrenWait := default } [] []
+  /-- G29. A closed issue with no plan rows takes the default plan when its retro after the close is owed
+  (`openRetroAfterClose`, `workflow/retro.go:248-269`, `takeFirstPlan` at `:259-261`): one task `default`, the
+  project's default steps (`defaultRows`, `plan.go:224-230`), waiting at no act. -/
+  | defaultPlanAtClose (s : State) (st : TaskState) («at» : Int64) (old line : List LineStep) :
+      s.outOfWorkflow = true → s.tasks = [noPlanTask st «at» old] → st = TaskDone →
+      EngineWrite s { s with tasks := [{ (default : Task) with id := "default", line, state := TaskRunning, «at» := 0 }] }
+        [] []
+  /-- G30. A join's row finished without acting, or after a stale answer (`daemon/outbox_task_branch.go:72-111`;
+  `workflow/task_copy.go:111-115`): the task still waits for that join, and the loader reads no row of its attempt
+  (`record/store_outbox_readers.go:255-267`, `load.go:242-248`). -/
+  | joinUnqueue (s : State) (i : Nat) : i < s.tasks.length → (taskAt s i).state = TaskRunning →
+      (taskAt s i).wait = WaitJoin →
+      EngineWrite s (withTask s i { taskAt s i with joinUnqueued := true }) [] []
 
 /-! ## Acts, the close and the fact -/
 
@@ -348,26 +777,53 @@ def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) 
   else P
 
 /-- An act the engine makes between the close's `Settle` and its `AgentAvailable`: the end of the `Settle`'s apply
-(`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:155-164`), which runs the starts the `Settle`'s effects queued
-(`runStarts`: a run's start, `record.StartRun`; a run's end its `end_step` names) and then starts each task the
-`Settle` made ready (`runReady`, `carry.go:708-724`; `startReady`, `workflow/tasks.go:96`), and the record's running
-steps the `AgentAvailable`'s load reads. -/
+(`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:159-168` at daemon-cutover 1f57adef), which runs the starts
+the `Settle`'s effects queued (`runStarts`: a run's start, `record.StartRun`; a run's end its `end_step` names) and then
+starts each task the `Settle` made ready (`runReady`, `carry.go:740-757`; `startReady`, `workflow/tasks.go:96-222`), and
+the record's running steps the `AgentAvailable`'s load reads. -/
 inductive CloseAct : State → Act → Prop
   /-- A run's end (`record.EndRun`). -/
   | runEnd (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns.erase r })
-  /-- A run's start (`record.StartRun`): an owed task's start the `Settle` queued, or the first step of a task it made
-  ready. -/
-  | startRun (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns ++ [r] })
+  /-- G16. A run's start (`record.StartRun`): an owed task's start the `Settle` queued, or the first step of a task it
+  made ready, with what `EngineWrite.startRun` writes beside the open run. -/
+  | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : CloseAct s (.write (startWrite s r run rows))
   /-- The record's running steps the next load reads. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
-  /-- The move of a task that has not started, whose every need is done, to its first step (place 1), running and
-  waiting for nothing (`startReady`). -/
-  | readyMove (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
-      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with «at» := 1 }))
+  /-- W4, G13. The move of a task that has not started, whose every need is done, to its first step (place 1), running
+  and waiting for nothing, its handoff cleared (`startReady`, `workflow/tasks.go:185-205`; `readyWrite`). -/
+  | readyMove (s : State) (i : Nat) : i < s.tasks.length → Unstarted (taskAt s i) →
+      (∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      CloseAct s (.write (readyWrite s i))
+  /-- W4, G9. The start of a ready task that waits for its join (`joinStart`). -/
+  | readyJoin (s : State) (i : Nat) : ReadyAt s i → CloseAct s (.write (joinStart s i))
+  /-- G1 inside the close: `startReady`'s move marks the issue moved (`engine_transition.go:459`). -/
+  | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → CloseAct s (.write { s with movedAt := m })
+  /-- G10 inside the close: `startReady`'s move out of admitted records the run's start
+  (`engine_transition.go:481-499`). -/
+  | runStarted (s : State) (tasks : List Task) : s.attests = false →
+      CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
   `corerun/workflowcore/events.go:180-203`). -/
   | handOff (s : State) («at» : Core.Time) (start : Owe) : CloseAct s (.event (NewAwaitAgent «at» start))
+
+/-- `CloseAct.readyMove`'s write is the move `engineMove` admits with the running steps kept: one place on from place 0,
+where no step attests. -/
+theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
+    (hU : Unstarted (taskAt s i)) (h1 : (stepAt { taskAt s i with «at» := 1, joinUnqueued := false } 1).2 = true) :
+    EngineWrite s { readyWrite s i with runningAgents := s.runningAgents } [((taskAt s i).id, 1)] [] := by
+  have hA : EngineMoveAhead (taskAt s i) { taskAt s i with «at» := 1, joinUnqueued := false } := by
+    refine Or.inr ⟨?_, ?_⟩
+    · show (1 : Int64) = (taskAt s i).«at» + 1
+      rw [hU.2.2]; decide
+    · rw [hU.2.2]; simp [stepAt] <;> rfl
+  have h := EngineWrite.engineMove s i { taskAt s i with «at» := 1, joinUnqueued := false } false s.runningAgents hi
+    rfl (Or.inl rfl) hA (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl)
+  have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
+  have hd : isDone { taskAt s i with «at» := 1, joinUnqueued := false } = false := by
+    show ((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = false
+    rw [hU.1]; decide
+  rw [ite_eq_left_of_eq_true _ _ (eq_true hr), ite_eq_right_of_eq_false _ _ (eq_false (by rw [hd]; decide))] at h
+  exact h
 
 /-- Each act of a list is a `CloseAct` of the state it is applied to. -/
 def CloseActs (stepFn : State → Event → State × List Effect) : State → List Act → Prop
