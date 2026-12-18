@@ -608,6 +608,20 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 			t.Fatalf("results = %v, want no %s", searchRowsOf(body), key)
 		}
 	}
+	// A key the query's conditions leave out names no hit: the issue is absent, no row has the
+	// lead, and the total counts the rows listed and not the issue as well.
+	failsConditions := func(t *testing.T, body displaymodel.SearchResponse, key string) {
+		t.Helper()
+		absent(t, body, key)
+		for _, result := range body.Results {
+			if result.Rank >= searchOwnKeyLead {
+				t.Fatalf("the %s %s scored %v, the lead of a named issue (results %v)", result.Kind, result.ID, result.Rank, searchRowsOf(body))
+			}
+		}
+		if body.Total != len(body.Results) {
+			t.Fatalf("total = %d beside %d results %v, want the rows listed counted alone", body.Total, len(body.Results), searchRowsOf(body))
+		}
+	}
 
 	rows := []struct {
 		name  string
@@ -644,7 +658,8 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 			func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, lamp) }},
 		{"three keys, in neither key nor recency order", url.Values{"q": {strings.Join(threeKeys, " ")}},
 			func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, threeKeys...) }},
-		{"a quoted key", url.Values{"q": {`"` + lamp + `" harbour`}},
+		// A quote makes the query one of operators, which holds the named issue to every word.
+		{"a quoted key beside a word its issue holds", url.Values{"q": {`"` + lamp + `" lighthouse`}},
 			func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, lamp) }},
 		{"a key no issue holds", url.Values{"q": {"gpt-4 tokenizer"}},
 			func(t *testing.T, body displaymodel.SearchResponse) { namesNone(t, body, tokenizer) }},
@@ -664,6 +679,28 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 			namesNone(t, body, logbook)
 			absent(t, body, lamp)
 		}},
+		// The named issue's title holds navigation and no item holds the key beside the phrase,
+		// so the query's conditions leave the issue out, and the phrase row out entirely.
+		{"a key beside an excluded word its issue holds", url.Values{"q": {named + " -navigation"}},
+			func(t *testing.T, body displaymodel.SearchResponse) {
+				failsConditions(t, body, named)
+				if searchResultOf(body, "issue", citing) == nil {
+					t.Fatalf("results = %v, want %s, which holds the key and not the excluded word", searchRowsOf(body), citing)
+				}
+			}},
+		{"a key beside a phrase its issue lacks", url.Values{"q": {named + ` "harbour logbook"`}},
+			func(t *testing.T, body displaymodel.SearchResponse) {
+				failsConditions(t, body, named)
+				if len(body.Results) != 0 {
+					t.Fatalf("results = %v, want none: no item holds the key beside the phrase", searchRowsOf(body))
+				}
+			}},
+		{"a key the query also excludes", url.Values{"q": {named + " -" + named}},
+			func(t *testing.T, body displaymodel.SearchResponse) { failsConditions(t, body, named) }},
+		{"a key beside an excluded word its issue lacks", url.Values{"q": {named + " -harbour"}},
+			func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, named) }},
+		{"a key beside a phrase its issue holds", url.Values{"q": {named + ` "navigation instruments"`}},
+			func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, named) }},
 		// The filter's project holds an issue of a word of the query, so the page is not empty
 		// and the named issue's absence is the filter's doing.
 		{"a key and a filter of another project", url.Values{"q": {named + " boot"}, "project": {"LINUX"}},
@@ -684,9 +721,14 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 		cut := w.cut(t)
 		w.fill(t, cut)
 		atCut := func(q string) url.Values { return url.Values{"q": {q}, asOfParameter: {cut.String()}} }
-		for _, q := range []string{w.issue, strings.ToLower(w.issue) + " tide gauge survey"} {
+		for _, q := range []string{w.issue, strings.ToLower(w.issue) + " tide gauge survey", w.issue + " -sextant", w.issue + ` "navigation instruments"`} {
 			t.Run(q, func(t *testing.T) {
 				both(t, w.handler, atCut(q), func(t *testing.T, body displaymodel.SearchResponse) { leads(t, body, w.issue) })
+			})
+		}
+		for _, q := range []string{w.issue + " -navigation", w.issue + ` "tide gauge"`, w.issue + " -" + w.issue} {
+			t.Run(q, func(t *testing.T) {
+				both(t, w.handler, atCut(q), func(t *testing.T, body displaymodel.SearchResponse) { failsConditions(t, body, w.issue) })
 			})
 		}
 	})
@@ -698,9 +740,10 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 // names nothing, and a dash inside a positive phrase is the phrase's own; the space form and a
 // number alone name nothing beside other words; a project part of one letter, or more than ten,
 // is no project key (contracts.ProjectKeyPattern), a number of 0 is no issue's, and a key that
-// runs into further letters or digits of any script is part of a longer word. A word of the
-// key's shape that no issue holds, gpt-4, is read: the issue arm matches it against no issue,
-// which TestSearchLeadsWithEveryIssueTheQueryNamesByKey holds.
+// runs into further letters or digits of any script, or into a dot and a digit (a version,
+// zlib-1.3.1), is part of a longer word. A word of the key's shape that no issue holds, gpt-4, is
+// read: the issue arm matches it against no issue, which
+// TestSearchLeadsWithEveryIssueTheQueryNamesByKey holds.
 func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 	t.Parallel()
 	many := make([]string, contracts.SearchKindDepth+1)
@@ -740,6 +783,11 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"éCORE-1 notes", []string{}},
 		{"CORE-1é notes", []string{}},
 		{"CORE-1２ notes", []string{}},
+		{"zlib-1.3.1 inflate", []string{}},
+		{"linux-6.8 build", []string{}},
+		{"CORE-1042.md notes", []string{"CORE-1042"}},
+		{"see CORE-1042.", []string{"CORE-1042"}},
+		{"CORE-1042.x and CORE-7.", []string{"CORE-1042", "CORE-7"}},
 		{"CORE 1042 census", []string{}},
 		{"linux 5 kernel", []string{}},
 		{"deploy 5 now", []string{}},

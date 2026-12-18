@@ -362,7 +362,9 @@ func searchKeyForms(q string) (keys []string, number int) {
 //
 // The pattern holds no word boundary of its own: a match that runs on into a letter, a digit, a
 // mark or a connector of any script is part of a longer word (éAA-1, AA-1é, aa-1_x), which
-// Postgres reads whole, and names nothing. The keys are the first contracts.SearchKindDepth a
+// Postgres reads whole, and names nothing. So is one followed by a dot and a digit: `zlib-1.3.1`
+// and `linux-6.8` are versions, not ZLIB-1 and LINUX-6, while a dot before anything else ends the
+// key (`INFRA-1042.md`, `see INFRA-1042.`). The keys are the first contracts.SearchKindDepth a
 // query writes: the issue arm keeps that many of each list before the page places them by their
 // order, so a later key could only take an earlier one's place.
 //
@@ -375,8 +377,10 @@ func searchKeysIn(words []string) []string {
 	for _, word := range words {
 		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
 			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
-			after, _ := utf8.DecodeRuneInString(word[at[1]:])
-			if at[0] > 0 && continues(before) || at[1] < len(word) && continues(after) {
+			rest := word[at[1]:]
+			after, _ := utf8.DecodeRuneInString(rest)
+			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
+			if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
 				continue
 			}
 			number, _ := strconv.Atoi(word[at[4]:at[5]])
