@@ -21,7 +21,9 @@ body: |-
   pages by GitHub's `Link` header stays complete though a `304` carries no `Link`: an issue's
   comments, its close events and the listings of bare arrays read the page after a full page that
   came back from a `304`. Reads whose caller keeps its own validator, the GitHub proxy, the
-  merge-group cancel and the merge window's branch rules, stay unconditional. The process logs
+  merge-group cancel and the merge window's branch rules, stay unconditional. The rate reading's
+  core reads are conditional too and read the core counter off a `304`'s own rate-limit headers;
+  only its `GET /rate_limit`, which GitHub does not count, stays unconditional. The process logs
   `msg="github conditional reads"` with `not_modified` and `kept_bytes`.
 time: 2026-12-05T16:53:10Z
 custom:

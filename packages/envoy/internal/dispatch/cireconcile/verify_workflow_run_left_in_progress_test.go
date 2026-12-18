@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,13 @@ type stuckCheck struct {
 	name, conclusion string
 }
 
+// concludedSuite is a completed check suite of a head, holding one completed check run of the
+// suite's own conclusion.
+type concludedSuite struct {
+	suite, run int64
+	check      stuckCheck
+}
+
 // A GitHub Actions workflow run can stand in_progress for days, its check suite in_progress
 // beside it, while every check run in that suite has completed, and nothing GitHub offers closes
 // it. On 2026-12-11 three heads held one such run each, open since 2026-12-07, and the verify loop
@@ -37,32 +45,46 @@ type stuckCheck struct {
 // pull request (run 47900080474, three check runs of one name; its pull request had merged by
 // then, and no open head of this shape was seen, so it stands for one). The moved-on head's row
 // learns another head after the listener asked, and no push names the asked head a former one,
-// so the head is read and answered rather than stopped as a former head.
+// so the head is read and answered rather than stopped as a former head. A fourth head, open,
+// holds a stuck suite of the same shape beside two completed suites: one of a cancelled run, as
+// the grading-tools head held one, and one of a failed run. The read of 2026-12-11 gave only that
+// run's conclusion, so its name, ids and times are the test's, as are the failed run's.
 //
 // One verify pass, at 16:09Z, days past each suite's newest change and actionsSuiteQuiet, reads
 // each head whole once, keeps each check run's conclusion as GitHub gave it, writes the request's
 // revision as the record's VerifiedRev, deletes the request and holds no answer. The listener then
-// settles each head on what its record holds, by its own rule: a neutral run counts as skipped, and
-// the record keeps one check of each name.
+// settles each head on what its record holds, by its own rule: a neutral run counts as skipped, a
+// cancelled one as cancelled and a failed one as failed, both of them among its failed checks
+// (cistore.Summary.FailedChecks, which a window check stores), and the record keeps one check of
+// each name.
 func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 	t.Parallel()
 	const answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
 	h := newVerifyHarness(t, verdictAppID)
-	merged, moved, open := head(7010), head(7796), head(2511)
+	merged, moved, open, concluded := head(7010), head(7796), head(2511), head(2513)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", longAgo)
 	h.seedHead(gitHubRepository, moved.number, moved.sha, "open", longAgo)
 	h.seedHead(gitHubRepository, open.number, open.sha, "open", longAgo)
-	pulls := []fakePull{merged, moved, open}
+	h.seedHead(gitHubRepository, concluded.number, concluded.sha, "open", longAgo)
+	pulls := []fakePull{merged, moved, open, concluded}
 	stuck := []stuckWorkflowRun{
 		{run: 47899819869, suite: 129499110207, updatedAt: "2026-12-07T19:38:06Z", checks: []stuckCheck{{"quality-report", "success"}}},
 		{run: 47900314099, suite: 129501895526, updatedAt: "2026-12-07T20:07:18Z", checks: []stuckCheck{{"quality-report", "neutral"}}},
 		{run: 47900080474, suite: 129500685725, updatedAt: "2026-12-07T19:40:53Z", checks: []stuckCheck{
 			{"reason reminder", "success"}, {"reason reminder", "success"}, {"reason reminder", "success"},
 		}},
+		{run: 47900099001, suite: 129500699001, updatedAt: "2026-12-07T19:40:53Z", checks: []stuckCheck{{"reason reminder", "success"}}},
 	}
+	finished := [][]concludedSuite{nil, nil, nil, {
+		{suite: 129500699101, run: 47900099101, check: stuckCheck{"ci", "cancelled"}},
+		{suite: 129500699201, run: 47900099201, check: stuckCheck{"tests", "failure"}},
+	}}
 	// What the listener's settlement of each head counts (classify), from what its record holds.
-	settled := []struct{ passed, skipped int }{{passed: 1}, {skipped: 1}, {passed: 1}}
+	settled := []struct {
+		passed, skipped, failed, cancelled int
+		failedChecks                       []string
+	}{{passed: 1}, {skipped: 1}, {passed: 1}, {passed: 1, failed: 1, cancelled: 1, failedChecks: []string{"ci", "tests"}}}
 	readAt, err := time.Parse(time.RFC3339, "2026-12-11T16:09:00Z")
 	if err != nil {
 		t.Fatal(err)
@@ -82,10 +104,24 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 			run["check_suite"] = object{"id": stuck[i].suite, "head_branch": fmt.Sprintf("topic-%d", pull.number)}
 			runs = append(runs, run)
 		}
+		suites := []object{suite}
+		posted := runs
+		// No webhook of a concluded suite's run reaches the listener, so the record holds such a run
+		// only as the verify read writes it, and a read that wrote it otherwise would show.
+		for _, done := range finished[i] {
+			completed := checkSuite(done.suite, "completed", done.check.conclusion, actionsApp, stuck[i].updatedAt)
+			completed["head_sha"] = pull.sha
+			completed["app"] = object{"id": actionsApp, "slug": githubActionsSlug}
+			completed["latest_check_runs_count"] = 1
+			suites = append(suites, completed)
+			run := atHead(gitHubRepository, pull.sha, checkRun(done.run, done.check.name, "completed", done.check.conclusion, actionsApp, stuck[i].updatedAt))
+			run["check_suite"] = object{"id": done.suite, "head_branch": fmt.Sprintf("topic-%d", pull.number)}
+			runs = append(runs, run)
+		}
 		h.github.setCheckRuns(gitHubRepository, pull.sha, runs...)
-		h.github.setCheckSuites(gitHubRepository, pull.sha, suite)
+		h.github.setCheckSuites(gitHubRepository, pull.sha, suites...)
 		settlements[i] = h.subscribeTo(pull.number)
-		for j, run := range runs {
+		for j, run := range posted {
 			h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d-%d", i, j))
 		}
 	}
@@ -127,7 +163,11 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		if state.VerifiedRev != requests[i].Revision {
 			t.Errorf("the record of #%d has VerifiedRev %d, want its request's revision %d", pull.number, state.VerifiedRev, requests[i].Revision)
 		}
-		for _, check := range stuck[i].checks {
+		checks := slices.Clone(stuck[i].checks)
+		for _, done := range finished[i] {
+			checks = append(checks, done.check)
+		}
+		for _, check := range checks {
 			if got := state.Checks[check.name]; got.Status != "completed" || got.Conclusion != check.conclusion {
 				t.Errorf("the record of #%d holds %s %s concluded %q, want completed and %q", pull.number, check.name, got.Status, got.Conclusion, check.conclusion)
 			}
@@ -140,11 +180,23 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		// A head with no answer would wait for its settlement until the test's give-up.
 		t.FailNow()
 	}
+	// The runs the read brought changed the fourth head's record, so the listener asks again in a
+	// new episode, which the next pass answers on a record the read no longer changes.
+	renewed := h.waitForRequestOf(concluded.sha, requests[3].Revision)
+	h.verifyPass()
+	if state := h.stateAt(gitHubRepository, concluded.number, concluded.sha); state == nil || state.VerifiedRev != renewed.Revision {
+		t.Fatalf("the record of #%d after the second pass is %+v, want VerifiedRev at its new request's %d", concluded.number, state, renewed.Revision)
+	}
 	for i, pull := range pulls {
 		got := h.settlement(settlements[i], fmt.Sprintf("the listener's settlement of #%d once its request is answered", pull.number))
-		if got.Passed.Count != settled[i].passed || got.Skipped.Count != settled[i].skipped ||
-			got.Failed.Count != 0 || got.Running.Count != 0 || got.Queued.Count != 0 {
-			t.Errorf("the settlement of #%d is %+v, want %d passed and %d skipped, and nothing failed, running or queued", pull.number, got, settled[i].passed, settled[i].skipped)
+		want := settled[i]
+		if got.Passed.Count != want.passed || got.Skipped.Count != want.skipped || got.Failed.Count != want.failed ||
+			got.Cancelled.Count != want.cancelled || len(got.FailingChecks) != want.failed || got.Running.Count != 0 || got.Queued.Count != 0 {
+			t.Errorf("the settlement of #%d is %+v, want %d passed, %d skipped, %d failed and %d cancelled, and nothing running or queued",
+				pull.number, got, want.passed, want.skipped, want.failed, want.cancelled)
+		}
+		if failed := got.FailedChecks(); !slices.Equal(failed, want.failedChecks) {
+			t.Errorf("the settlement of #%d names the failed checks %q, want %q", pull.number, failed, want.failedChecks)
 		}
 	}
 }

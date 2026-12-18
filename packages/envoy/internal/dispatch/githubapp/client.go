@@ -1540,15 +1540,17 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 // an hour from each process reading, N being the App's installations. The reading sends nothing
 // while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
 // integration that goes on through one. The REST transport still records and notes any limit
-// GitHub answers, and the body, status and headers are returned as data, as in Read. It is never
-// conditional on a kept answer (Unconditional), so each reading takes GitHub's counters off
-// GitHub's own answer of that moment, never off one put together from a kept 200 and a 304.
+// GitHub answers, and the body, status and headers are returned as data, as in Read. It is
+// conditional on the answer the client kept for path, as Read is: a 304 carries GitHub's own
+// X-RateLimit-* fields, which the kept answer comes back with (ConditionalReads), so a counter read
+// off the headers is GitHub's of that moment. A caller that reads its answer's body as GitHub's of
+// that moment reads under Unconditional.
 func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
 	// Capture the scope before a concurrent mint can prune this token from installationOf.
-	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
 		scope: c.TokenScope(token), limit: responseLimit, pastHold: true, raw: true,
 	})
 }
