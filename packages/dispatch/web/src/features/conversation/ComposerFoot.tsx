@@ -21,7 +21,7 @@ export function ComposerFoot({
   readonly footId: string;
   /** Holds Send while the draft is held: its send is out, or an Inbox reply's read after it. */
   readonly held: boolean;
-  /** The line under Send, whose id is `footId`, while Send refuses: why it does. */
+  /** The line under Send, whose id is `footId`: why Send refuses, else empty. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   /** Filled by `DraftPills` while it is drawn: holds the pills through a press (`holdOn`). */

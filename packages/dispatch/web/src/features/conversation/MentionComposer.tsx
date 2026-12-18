@@ -259,7 +259,9 @@ function ComposerDiscardQuestion({
 }
 
 /** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
- *  hover it. A draft that can go has no line: how to send is on the help page, not on the box. */
+ *  hover it. A draft that can go leaves the line empty: how to send is on the help page, not on
+ *  the box. The empty line keeps its height, so the box does not grow as a reason comes - the
+ *  empty draft's, as a send lands - which would move a page scrolled past the box. */
 function ComposerSendHint({
   footId,
   footTone,
@@ -269,8 +271,8 @@ function ComposerSendHint({
   readonly footTone: string;
   readonly submitReason: string | undefined;
 }): ReactNode {
-  return submitReason === undefined ? null : (
-    <p className={`text-xs ${footTone}`} id={footId}>
+  return (
+    <p className={`min-h-[1lh] text-xs ${footTone}`} id={footId}>
       {submitReason}
     </p>
   );
