@@ -64,7 +64,7 @@ const webkitPhoneRows = [
   /on a phone the reading view answers a decision block/,
   /on a phone Skip to the answer slides the strip away/,
   /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
-  /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
+  /the Inbox count is the same badge in the phone top bar and the drawer/,
 ];
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").

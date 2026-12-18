@@ -1,7 +1,7 @@
 diff --git a/packages/dispatch/e2e/stub-engines.stub.e2e.ts b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
 --- a/packages/dispatch/e2e/stub-engines.stub.e2e.ts
 +++ b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
-@@ -25,7 +25,7 @@
+@@ -24,7 +24,7 @@
   *  string - `stub-phone`'s Chromium sends an iPhone's Safari one - so that string cannot say it. */
  function engineOf(page: Page): Promise<string> {
    return page.evaluate(() => {

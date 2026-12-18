@@ -1,10 +1,9 @@
 /** @stack stub
- *  The stubbed layer's own rows in the engines that are not Chromium: one issue page, answered by
- *  a recording, read in Desktop Safari (`stub-webkit`), Desktop Firefox (`stub-firefox`) and
- *  WebKit on an iPhone 13 (`stub-webkit-iphone`), each from the recording its Chromium twin made
- *  (`stub` or `stub-phone`, which run the same row). Each row reads only the spec the page draws
- *  from that recording and the engine the page runs in, so a recording can answer it
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
+ *  The stubbed layer's own row in the desktop engines that are not Chromium: one issue page,
+ *  answered by a recording, read in Desktop Safari (`stub-webkit`) and Desktop Firefox
+ *  (`stub-firefox`) from the recording `stub` made of the same row, and in Chromium by `stub`
+ *  itself. It reads only the spec the page draws from that recording and the engine the page runs
+ *  in, so a recording can answer it (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect, type Page } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
@@ -32,32 +31,12 @@ function engineOf(page: Page): Promise<string> {
   });
 }
 
-async function readIssuePage(page: Page, issue: string, browserName: string): Promise<void> {
-  await page.goto(`/issues/${issue}`);
+test("the issue page a recording answers draws in WebKit and Firefox as in Chromium @webkit @firefox @pr", async ({
+  browserName,
+  page,
+  scene,
+}) => {
+  await page.goto(`/issues/${scene.issue}`);
   await expect(page.getByText("Read in each engine.")).toBeVisible();
   expect(await engineOf(page), "the engine the page runs in").toBe(browserName);
-}
-
-test("the issue page a recording answers draws in Desktop Safari as in Chromium @webkit @pr", async ({
-  browserName,
-  page,
-  scene,
-}) => {
-  await readIssuePage(page, scene.issue, browserName);
-});
-
-test("the issue page a recording answers draws in Desktop Firefox as in Chromium @firefox @pr", async ({
-  browserName,
-  page,
-  scene,
-}) => {
-  await readIssuePage(page, scene.issue, browserName);
-});
-
-test("on a phone the issue page a recording answers draws in WebKit on an iPhone as in Chromium @phone @phone-only @pr", async ({
-  browserName,
-  page,
-  scene,
-}) => {
-  await readIssuePage(page, scene.issue, browserName);
 });

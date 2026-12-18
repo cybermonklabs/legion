@@ -2346,8 +2346,9 @@ twins, and they alone record them: a twin replays the recording of its Chromium 
 `stub-phone`'s for `stub-webkit-iphone`, since a row asks the server the same things in every
 engine at one viewport, and the fixture refuses to record in a twin (e2e/stub/stub-test.ts).
 The pull-request lane runs none of the three, as it runs neither `webkit` nor `firefox`.
-`e2e/stub-engines.stub.e2e.ts` holds the layer's own row in each, which reads the engine the
-page runs in, and `e2e/__tests__/stub-engines.test.ts` holds each project to the rows it lists.
+`e2e/stub-engines.stub.e2e.ts` holds the layer's own desktop row, which reads the engine the
+page runs in; `nav.stub.e2e.ts`'s phone badge row is the first in `stub-webkit-iphone`; and
+`e2e/__tests__/stub-engines.test.ts` holds each project to the rows it lists.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
