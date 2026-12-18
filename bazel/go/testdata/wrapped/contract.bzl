@@ -180,7 +180,7 @@ def wrapper_contract_tests():
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestFixedServiceVariables$$"],
             env = {
-                "LEGION_TEST_NATS_URL": "private-fixture",
+                "LEGION_TEST_NATS_URL": "nats://127.0.0.1:1",
                 "LEGION_TEST_NATS_MONITOR_URL": "",
             },
             deadline = deadline,
