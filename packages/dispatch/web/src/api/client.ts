@@ -2763,6 +2763,20 @@ export class DispatchApiClient {
     return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
   }
 
+  /** One page of an issue's Referenced by list as one surface draws it: the `limit` rows from
+   *  `offset` of the edges into the issue `to` of the edge kinds `kind` and citing node kinds
+   *  `node_kind`, `surface` leaving out what it does not draw, each source the page holds rows of
+   *  with the citing nodes of all of its rows, and whether rows follow
+   *  (`features/refs/referenced-by-pages.ts`). */
+  getReferencedByPage(query: Query<"/api/v1/reference-rows", "get">) {
+    return this.read("/api/v1/reference-rows", {}, query);
+  }
+
+  /** How many rows that list holds: the rows its pages hold joined. */
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
+
   /** The lines a GitHub line link names, for the snippet drawn under a link alone in its
    *  paragraph (`features/refs/github-snippets.ts`): `snippet` is null where the link draws alone,
    *  for a reader who sees no project naming the repository among the rest. */

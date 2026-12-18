@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
@@ -12,6 +12,7 @@ import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import type { ReferencedByPage } from "./referenced-by-pages";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -50,9 +51,15 @@ function blockEdge(
 
 /** The panel over a client that already holds CORE-1's summary: an excerpt that is the head of
  *  a stored body is drawn by the renderer, which draws a reference in it to CORE-1 as CORE-1's
- *  status mark and its key. */
+ *  status mark and its key. An issue's list is read a page at a time, so for an issue `read`'s
+ *  edges are its one page, each source with the citing nodes of its rows; any other node's list
+ *  reads `read` whole. */
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
+    referencedByPageAt(read.node, read.edges ?? [])
+  );
+  restorePages = () => getReferencedByPage.mockRestore();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
@@ -68,7 +75,7 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { client, getReferences, view };
+  return { client, getReferencedByPage, getReferences, view };
 }
 
 /** Each row of `source` as [its excerpt's words, the first link it holds]. The status mark before
@@ -85,9 +92,13 @@ function excerptRows(source: Element): (string | null | undefined)[][] {
 const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Fix the thing"]';
 
 let restore: (() => void) | undefined;
+/** Puts back the page read `renderPanel` stubs. */
+let restorePages: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  restorePages?.();
+  restorePages = undefined;
 });
 
 test("an answers edge is labelled Answer", async () => {
@@ -721,7 +732,7 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
 // card's panel and the Artifacts tab draw it. Retry is held while the read it sent is out, never
 // disabled: the browser takes the focus off a control that turns disabled, which would leave the
 // keyboard reader who pressed it on the page's body. Held, it keeps the focus, and a second press
-// sends no second read.
+// sends no second read. An issue's list reads its pages, so its Retry reads its first page again.
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
   const read: GraphReferences = {
     edges: [],
@@ -733,7 +744,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
       ref: "dispatch://CORE-1",
     },
   };
-  const { client, getReferences, view } = renderPanel(read);
+  const { client, getReferencedByPage, getReferences, view } = renderPanel(read);
   restore = () => {
     getReferences.mockRestore();
     view.unmount();
@@ -742,21 +753,21 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByText("Nothing references this yet.");
-  getReferences.mockRejectedValueOnce(
+  getReferencedByPage.mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "The read failed." })
   );
   await act(() => client.refetchQueries());
   const retry = await within(panel).findByRole("button", { name: "Retry" });
   // The read Retry sends is held until the case answers it.
-  const held = Promise.withResolvers<GraphReferences>();
-  getReferences.mockImplementationOnce(() => held.promise);
-  const before = getReferences.mock.calls.length;
+  const held = Promise.withResolvers<ReferencedByPage>();
+  getReferencedByPage.mockImplementationOnce(() => held.promise);
+  const before = getReferencedByPage.mock.calls.length;
   await pressHeld(userEvent.setup(), retry, {
     name: "Retry",
-    sent: () => getReferences.mock.calls.length - before,
+    sent: () => getReferencedByPage.mock.calls.length - before,
   });
 
-  await act(async () => held.resolve(read));
+  await act(async () => held.resolve(referencedByPageAt(read.node, [])));
   await waitFor(() =>
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );

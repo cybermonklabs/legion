@@ -8,8 +8,8 @@ import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { drawsEdge } from "../../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
+import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
@@ -323,7 +323,7 @@ function ReferenceList({
           );
         })}
       </ul>
-      {pages.more(rows.length, undefined, "mt-1")}
+      {pages.more(rows.length, { className: "mt-1" })}
     </>
   );
 }

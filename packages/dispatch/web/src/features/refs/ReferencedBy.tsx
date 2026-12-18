@@ -1,10 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type UseQueryResult,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -17,57 +25,31 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { compiledBlockSchema } from "../doc/schema";
-import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-reference";
+import { focusEntry } from "../shell/roving";
+import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
+import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
+import {
+  heldReferencedByRows,
+  heldReferencedBySources,
+  REFERENCED_BY_PAGE_ROWS,
+  type ReferencedByCount,
+  type ReferencedByPage,
+  referencedByCountQuery,
+  referencedByPagesQuery,
+  referencedByRowKey,
+} from "./referenced-by-pages";
+import { blockItem, citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
 import { EMPTY_CUT } from "./task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
-
-/** Every node kind a read of the graph answers, which `GraphNode.kind` names, each with the
- *  word the panel reads it under. A kind a newer build adds is skipped where it is met, since no
- *  read answers a node of a kind its own build does not resolve. */
-const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
-  artifact: "Artifact",
-  ask: "Ask",
-  // A part of an ask, and a block of a comment or a message, read as the item that holds it, as
-  // the `block` below does (`blockItem`); the server answers each as a node of kind `block`.
-  ask_block: "Ask",
-  // A block of a document that cites a node shows as the document holding it, linked to the
-  // block; a part of an ask, or a block of a comment or message, shows as its item
-  // (`blockItem`).
-  block: "Artifact",
-  comment: "Comment",
-  comment_block: "Comment",
-  component: "Component",
-  // A constraint, a run of the command bar, a kind of the lens catalogue, a lens, a finding of a
-  // lens and a risk read under the kind's own name until cybermonklabs/legion#2813 gives them the
-  // words a person reads.
-  constraint: "constraint",
-  interaction: "interaction",
-  issue: "Issue",
-  lens: "lens",
-  lens_block: "lens_block",
-  lens_kind: "lens_kind",
-  message: "Message",
-  message_block: "Message",
-  // The page of a role, or of a session that claimed none: it reads as whose page it is,
-  // because a reader opens the agent and not the page.
-  page: "Agent page",
-  person: "Person",
-  result: "Result",
-  risk: "risk",
-  // A role is the agent Dispatch keeps across a restart, and a session is one run of one.
-  role: "Agent",
-  session: "Session",
-};
 
 const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
@@ -85,58 +67,12 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   serves: "served by",
 };
 
-/** Every structural edge kind the page renders: all the ones `GraphEdgeKind` names. */
-const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
-  affects: true,
-  anchored_to: true,
-  answers: true,
-  attached_to: true,
-  authored_by: true,
-  blocked_by: true,
-  changed_by_run: true,
-  child_of: true,
-  constrained_by: true,
-  depends_on: true,
-  followed_by: true,
-  has_kind: true,
-  mentions: true,
-  owned_by: true,
-  part_of: true,
-  prevented_by: true,
-  replies_to: true,
-  triggered_by: true,
-};
-
-/** The other kinds the page renders: the edge kinds the `block[]` attributes of the manifest
- *  this page was built with make, each such attribute's name, as Go's `pmdoc.LinkKinds` reads
- *  them. A kind only a newer build's manifest declares is not among them, so the page leaves it
- *  out rather than draw it under another edge's label. */
-const MANIFEST_EDGE_KINDS = new Set(
-  compiledBlockSchema.types.flatMap((type) =>
-    Object.entries(type.attributes)
-      .filter(([, attribute]) => attribute.kind === "block[]")
-      .map(([name]) => name)
-  )
-);
-
-/** Whether a list of what references a node draws `edge`. During a release a newer Dispatch can
- *  answer with an edge kind, or a node kind at the other end, that this page does not know; every
- *  such list - this panel, and a focused row's in Details (`NodeReferences.tsx`) - leaves that
- *  edge out rather than draw it under another edge's label. */
-export function drawsEdge(edge: GraphEdge): boolean {
-  return (
-    (Object.hasOwn(RENDERED_EDGE_KINDS, edge.kind) || MANIFEST_EDGE_KINDS.has(edge.kind)) &&
-    Object.hasOwn(NODE_LABELS, edge.node.kind)
-  );
-}
-
 /** The edges a list of what references `reference` shows of a read's `edges`: those it draws
  *  (`drawsEdge`), and with `page` none whose citing item - the node, or the ask, comment or
  *  message a block of one belongs to (`blockItem`) - is an ask, comment or message of the issue
- *  `reference` names, since the new page's outline is that issue's conversation. One function, so
- *  a control that counts the list counts the rows the list shows. Undefined while there is no
- *  read. */
-export function listedEdges<E extends GraphEdge>(
+ *  `reference` names, since the new page's outline is that issue's conversation. Undefined while
+ *  there is no read. */
+function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
@@ -147,10 +83,7 @@ export function listedEdges<E extends GraphEdge>(
   if (issueKey === undefined) {
     return drawn;
   }
-  return drawn?.filter(
-    (edge) =>
-      !isBlockItemKind((blockItem(edge.node) ?? edge.node).kind) || edge.node.issue_key !== issueKey
-  );
+  return drawn?.filter((edge) => !citesFromIssueConversation(edge, issueKey));
 }
 
 /** The colours of the list's heading, its lines, its rows, its excerpts and its links: the
@@ -178,23 +111,6 @@ const LIST_TOKENS = {
  *  this is the text shape that makes a clamp likely rather than a measurement. */
 const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
-
-/** The ask, comment or message a graph node is a block of: its parent, for a block node naming
- *  no document (`ask/<uuid>#b2`, `comment/<uuid>#b2`, `message/<uuid>#b1`); null for any
- *  other node, as the read itself carries null for a node with no parent. A part of an ask reads
- *  as its ask, as a block of a comment reads as its comment: one set of item kinds says which
- *  (`isBlockItemKind`). */
-function blockItem(
-  node: GraphEdge["node"]
-): (NonNullable<GraphEdge["node"]["parent"]> & { kind: BlockItemKind }) | null {
-  const parent = node.parent;
-  return node.kind === "block" &&
-    node.document === undefined &&
-    parent !== null &&
-    isBlockItemKind(parent.kind)
-    ? { ...parent, kind: parent.kind }
-    : null;
-}
 
 function edgeLabel(edge: GraphEdge): string {
   return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
@@ -248,31 +164,24 @@ interface SourceGroup {
  *  one document, or the parts or blocks of one ask, comment or message, that cite the node are
  *  that document's or item's rows. A source of one node links to that node (a block at the
  *  block); a document or item whose blocks are its rows links to itself, and each row to its own
- *  block. */
-function groupBySource(edges: readonly ReadEdge[]): SourceGroup[] {
-  const groups = new Map<string, { edges: ReadEdge[]; nodes: Set<string> }>();
-  for (const edge of edges) {
-    const key =
-      edge.node.document ??
-      blockItem(edge.node)?.ref ??
-      edge.node.ref ??
-      `${edge.node.kind}:${edge.node.id}`;
-    const group = groups.get(key) ?? { edges: [], nodes: new Set<string>() };
-    group.edges.push(edge);
-    group.nodes.add(`${edge.node.kind}:${edge.node.id}`);
-    groups.set(key, group);
-  }
-  return [...groups].map(([key, { edges: grouped, nodes }]) => {
+ *  block. A list read a page at a time holds some of a source's rows: `nodesOf` gives, by the
+ *  source's key, how many citing nodes all of its rows hold, as the page answer counts them, so
+ *  a source the end of a page cuts links as the whole list links it; a source it does not count
+ *  is counted by the rows held. */
+export function groupBySource(
+  edges: readonly ReadEdge[],
+  nodesOf?: (key: string) => number | undefined
+): SourceGroup[] {
+  return [...edgesBySource(edges)].map(([key, { edges: grouped, nodes: held }]) => {
     const [first] = grouped as [ReadEdge, ...ReadEdge[]];
+    const nodes = nodesOf?.(key) ?? held.size;
     return {
       edges: grouped,
       key,
       label: sourceLabel(first),
-      nodes: nodes.size,
+      nodes,
       path:
-        nodes.size === 1
-          ? referencePath(first.node.ref, first.excerpt?.block_id)
-          : referencePath(key),
+        nodes === 1 ? referencePath(first.node.ref, first.excerpt?.block_id) : referencePath(key),
     };
   });
 }
@@ -458,18 +367,11 @@ export function ReferencedByToggle({
   );
 }
 
-/** The panel: one list of what references a node, read the first time a host renders it. Its
- *  host owns disclosure — `ReferencedByToggle` beside it, or nothing at all where the page shows
- *  the list outright — so this component has one behaviour. */
-export function ReferencedBy({
-  className,
-  page = false,
-  pages,
-  reference,
-  retried,
-  retryRef,
-  toggle,
-}: {
+/** The element of each row a list draws, by its place in the list's rows. */
+type RowAt = (index: number) => Element | null | undefined;
+
+/** What a host hands the panel. */
+interface ReferencedByProps {
   className?: string;
   /** Whether the list is drawn in the new page's Details: in the page's colours, and without the
    *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`). */
@@ -477,13 +379,19 @@ export function ReferencedBy({
   /** With `page`, the pages its rows are drawn in, which Details holds (`useListPages`): how
    *  many rows the list draws, and the control under them that draws the next ones, which says
    *  the page's words. The control is handed how many rows the whole list holds and the element
-   *  of each row by its place, which its press moves the focus to. Without it every row is
-   *  drawn. */
+   *  of each row by its place, which its press moves the focus to, and for an issue's list, read
+   *  a page at a time, the read of its next page and whether that count is known. Without it the
+   *  list of a node read whole draws every row, and an issue's list draws its rows 20 at a time
+   *  under the application's Show more (`components/ShowMore.tsx`). */
   pages?: {
     readonly drawn: number;
     readonly more: (
       count: number,
-      entry: (index: number) => Element | null | undefined
+      options: {
+        readonly entry: RowAt;
+        readonly next?: () => Promise<unknown>;
+        readonly counted?: boolean;
+      }
     ) => ReactNode;
   };
   reference: string;
@@ -502,23 +410,264 @@ export function ReferencedBy({
    *  carries no heading of its own under it. Absent where the page shows the list outright,
    *  and then the panel is its own heading. */
   toggle?: { id: string };
-}): ReactNode {
+}
+
+/** The panel: one list of what references a node, read the first time a host renders it. Its
+ *  host owns disclosure — `ReferencedByToggle` beside it, or nothing at all where the page shows
+ *  the list outright — so this component has one behaviour.
+ *
+ *  An issue's list is read a page at a time (`referencedByPagesQuery`), since its whole read can
+ *  answer thousands of links: on the new page's Details (`page`) the pages of its `details`
+ *  surface, whose first page reads the list's count too, and on today's header those of its
+ *  `header` surface with no count. The list of every other node (a block, a document, an ask, a
+ *  comment, a message) reads the node's whole read (`referencesQuery`). */
+export function ReferencedBy(props: ReferencedByProps): ReactNode {
+  if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
+  return props.page ? <CountedPages {...props} /> : <PagedList {...props} count={undefined} />;
+}
+
+/** The list of a node read whole (`referencesQuery`): with `page` and `pages` drawn in Details'
+ *  pages, and else every row. */
+function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
-  const groups = groupBySource(edges ?? []);
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
-  // With `page` and `pages`, the list's rows are one sequence, each source's rows in the order
-  // its card draws them, of which the list draws the first `pages.drawn`. Each source draws
-  // those of its rows that fit in what is left of that number (`rowsLeft`), in its place in the
-  // sequence, and counts every one of its rows in the list's (`rowCount`), the count the
-  // control under the list is handed. Another source of rows drawn after these takes and counts
-  // its rows the same way, and shares the list's pages, its control and its count. A card the
-  // cut falls in draws the rows before the cut, and a card after the cut is not drawn.
   const paged = page ? pages : undefined;
+  return (
+    <ListDrawing
+      {...drawing}
+      count={edges?.length}
+      drawn={paged?.drawn}
+      edges={edges}
+      empty={edges?.length === 0}
+      failedLast={query.isError}
+      page={page}
+      read={query}
+      under={(rowCount, rowAt) => paged?.more(rowCount, { entry: rowAt })}
+    />
+  );
+}
+
+/** The new page's Details' list of an issue: its pages, and the list's count, which its first
+ *  page reads, and which Show more names and the control of Details reads (`IssueMargin.tsx`).
+ *  The count is read here too where the cache holds none, so a list left open reads again the
+ *  count a refresh chose without its pages. */
+function CountedPages(props: ReferencedByProps): ReactNode {
+  const freshness = useNewIssuePageFreshness();
+  const count = useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
+  return <PagedList {...props} count={count} />;
+}
+
+/**
+ * An issue's list read a page at a time, of the surface it is drawn on: its rows, the pages held
+ * joined (`heldReferencedByRows`), each source linked by the node count the page answers give it
+ * (`heldReferencedBySources`), drawn 20 at a time. No page is read before a press of the control
+ * under the rows asks for its rows: Details' Show more (`pages`), which names the rows left once
+ * the list's `count` answers, or the application's (`components/ShowMore.tsx`), which says "Show
+ * more" and no number. The control is drawn while rows are held past those drawn or the last page
+ * answer says rows follow (`more`), never by the count, which, answering later, would move the
+ * rows under it.
+ *
+ * A press draws the next 20 rows from the rows held, and reads the next page only where fewer
+ * are held. It shows at once that it took the press: the control is held (`heldPress`), never
+ * disabled, so the focus stays on it, and a press made meanwhile sends nothing. A refresh of the
+ * list reads every page held again, in order (TanStack Query's infinite query), and a press made
+ * while one is out waits for it, then reads the next page where the rows it draws are still not
+ * held. Once its rows are drawn the press moves the focus to the first of them. A next page whose
+ * read failed is said under the rows held, with a Retry of its own in the control's place, until
+ * a next page lands.
+ */
+function PagedList({
+  count,
+  page = false,
+  pages,
+  reference,
+  ...drawing
+}: ReferencedByProps & { count: UseQueryResult<ReferencedByCount> | undefined }): ReactNode {
+  const freshness = useNewIssuePageFreshness();
+  const queryClient = useQueryClient();
+  const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
+  const query = useInfiniteQuery({ ...pagesRead, ...freshness });
+  const listed = (data: InfiniteData<ReferencedByPage> | undefined) =>
+    listedEdges(heldReferencedByRows(data), reference, page);
+  const edges = listed(query.data);
+  const sources = heldReferencedBySources(query.data);
+  const held = edges?.length ?? 0;
+  const more = query.hasNextPage;
+  const paged = page ? pages : undefined;
+  const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
+  const drawn = paged?.drawn ?? ownDrawn;
+  // Whether a press of the application's Show more or of a next page's Retry waits on a read, as
+  // the press lands (`pressing`) and as the control draws it (`busy`).
+  const pressing = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const nextRetry = useRef<HTMLButtonElement>(null);
+  // The pages held when the read of a next page failed, which the list says until a next page
+  // lands or no page is left to read: a refresh, which reads the pages held again, leaves it.
+  const [failedAt, setFailedAt] = useState<number>();
+  const pagesHeld = query.data?.pages.length ?? 0;
+  const pageFailed = failedAt !== undefined && more && pagesHeld <= failedAt;
+  if (!pageFailed && failedAt !== undefined) setFailedAt(undefined);
+
+  // Reads the next page for a press that draws the list's first `wanted` rows, and answers
+  // whether that read did not fail. It joins a read of the list that is out (`cancelRefetch:
+  // false`), and where that was a refresh, which reads the pages held again, it then reads the
+  // next page if the rows the press draws are still not held: one next page for each press.
+  const readNext = async (wanted: number): Promise<boolean> => {
+    const pressedFrom = document.activeElement;
+    const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
+    let answer = await query.fetchNextPage({ cancelRefetch: false });
+    if (
+      !answer.isFetchNextPageError &&
+      (answer.data?.pages.length ?? 0) <= before &&
+      answer.hasNextPage &&
+      (listed(answer.data)?.length ?? 0) < wanted
+    ) {
+      answer = await query.fetchNextPage({ cancelRefetch: false });
+    }
+    if (!answer.isFetchNextPageError) return true;
+    // The failure takes the control's place: a focus the press held there goes to its Retry.
+    flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
+    if (pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) nextRetry.current?.focus();
+    return false;
+  };
+  const pressOwn = async (rowAt: RowAt) => {
+    if (pressing.current) return;
+    const first = ownDrawn;
+    if (held < first + REFERENCED_BY_PAGE_ROWS && more) {
+      pressing.current = true;
+      setBusy(true);
+      await readNext(first + REFERENCED_BY_PAGE_ROWS);
+      pressing.current = false;
+    }
+    flushSync(() => {
+      setBusy(false);
+      setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS);
+    });
+    focusEntry(rowAt(first));
+  };
+  // The press whose read failed drew past the rows held, so the rows the page brings are drawn as
+  // it lands, and the focus goes to the first of them.
+  const retryNext = async (rowAt: RowAt) => {
+    if (pressing.current) return;
+    pressing.current = true;
+    setBusy(true);
+    const read = await readNext(drawn);
+    pressing.current = false;
+    flushSync(() => setBusy(false));
+    if (read) focusEntry(rowAt(held));
+  };
+  // How many rows the list holds once it is known: where no page is left to read the rows held,
+  // and else the count's answer, where it names rows past those held.
+  const counted = count?.data?.count;
+  const known = more ? (counted !== undefined && counted > held ? counted : undefined) : held;
+  const tokens = LIST_TOKENS[page ? "page" : "app"];
+  return (
+    <ListDrawing
+      {...drawing}
+      count={counted ?? (query.data === undefined || more ? undefined : held)}
+      drawn={drawn}
+      edges={edges}
+      empty={query.data !== undefined && !more && held === 0}
+      failedLast={query.isError && !query.isFetchNextPageError}
+      nodesOf={(key) => sources.get(key)}
+      page={page}
+      read={query}
+      under={(_rowCount, rowAt) => {
+        if (pageFailed) {
+          return (
+            <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
+              <span>Referenced by unavailable.</span>
+              <button
+                className={`font-medium underline refused:opacity-50 ${tokens.link}`}
+                {...heldPress(busy, () => void retryNext(rowAt))}
+                ref={nextRetry}
+                type="button"
+              >
+                Retry
+              </button>
+            </p>
+          );
+        }
+        if (paged !== undefined) {
+          return paged.more(known ?? held, {
+            counted: known !== undefined,
+            entry: rowAt,
+            next:
+              more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
+                ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
+                : undefined,
+          });
+        }
+        return (
+          <ShowMore
+            fetching={busy}
+            hasMore={held > drawn || more}
+            onFetch={() => void pressOwn(rowAt)}
+          />
+        );
+      }}
+    />
+  );
+}
+
+/** The read a list draws from, as its loading line, its failure line and its Retry read it. */
+interface ListRead {
+  readonly data: unknown;
+  readonly errorUpdateCount: number;
+  readonly isFetching: boolean;
+  readonly isPending: boolean;
+  readonly refetch: (options?: {
+    readonly cancelRefetch?: boolean;
+  }) => Promise<{ readonly isError: boolean }>;
+}
+
+/** The panel as both kinds of list draw it, from the rows the list holds. */
+function ListDrawing({
+  className,
+  count,
+  drawn,
+  edges,
+  empty,
+  failedLast,
+  nodesOf,
+  page,
+  read,
+  retried,
+  retryRef,
+  toggle,
+  under,
+}: Pick<ReferencedByProps, "className" | "retried" | "retryRef" | "toggle"> & {
+  /** How many rows the list holds, which its own heading says once it is known. */
+  count: number | undefined;
+  /** How many rows the list draws, in pages; undefined where it draws every row. */
+  drawn: number | undefined;
+  /** The rows the list holds, in their order; undefined while it holds no answer. */
+  edges: readonly ReadEdge[] | undefined;
+  /** Whether the list is known to hold no row. */
+  empty: boolean;
+  /** Whether the list's last read failed, as the failure line reads it outside Details. */
+  failedLast: boolean;
+  /** How many citing nodes each source holds among all of its rows (`groupBySource`). */
+  nodesOf?: (key: string) => number | undefined;
+  page: boolean;
+  read: ListRead;
+  /** What the list draws under its rows, handed how many rows it holds and the element of each
+   *  drawn row by its place. */
+  under: (rowCount: number, rowAt: RowAt) => ReactNode;
+}): ReactNode {
+  const groups = groupBySource(edges ?? [], nodesOf);
+  const tokens = LIST_TOKENS[page ? "page" : "app"];
+  // Drawn in pages, the list's rows are one sequence, each source's rows in the order its card
+  // draws them, of which the list draws the first `drawn`. Each source draws those of its rows
+  // that fit in what is left of that number (`rowsLeft`), in its place in the sequence, and
+  // counts every one of its rows in the list's (`rowCount`), the count the control under the list
+  // is handed. Another source of rows drawn after these takes and counts its rows the same way,
+  // and shares the list's pages, its control and its count. A card the cut falls in draws the
+  // rows before the cut, and a card after the cut is not drawn.
   let rowCount = 0;
-  if (paged !== undefined) {
-    let rowsLeft = paged.drawn;
+  if (drawn !== undefined) {
+    let rowsLeft = drawn;
     const drawnGroups = groups.flatMap((group) => {
       rowCount += group.edges.length;
       const drawnEdges = group.edges.slice(0, rowsLeft);
@@ -532,7 +681,7 @@ export function ReferencedBy({
   // its place in the sequence: the row's card where the row is its card's first, whose link
   // names the source, and else the row itself.
   const rowsMark = useId();
-  const rowAt = (index: number) => {
+  const rowAt: RowAt = (index) => {
     const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
     const row = document.querySelectorAll(marked)[index];
     const card = row?.closest("[data-reference-card]");
@@ -542,10 +691,10 @@ export function ReferencedBy({
   // where the read it sent ends failed.
   const retry =
     retried === undefined
-      ? () => void query.refetch()
+      ? () => void read.refetch()
       : () => {
           retried.current = true;
-          void query.refetch({ cancelRefetch: false }).then((answer) => {
+          void read.refetch({ cancelRefetch: false }).then((answer) => {
             if (answer.isError) retried.current = false;
           });
         };
@@ -556,16 +705,16 @@ export function ReferencedBy({
   // line, as Details' own lines do while their Retry's read is out. Every other page draws the
   // line while the last read failed, which is never while the read is pending, so the loading line
   // there is as before.
-  const failed = retried === undefined ? query.isError : standsFailed(query);
+  const failed = retried === undefined ? failedLast : standsFailed(read);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
       {toggle === undefined ? (
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
-          Referenced by{edges === undefined ? "" : ` (${edges.length})`}
+          Referenced by{count === undefined ? "" : ` (${count})`}
         </h3>
       ) : null}
-      {query.isPending && !failed ? (
+      {read.isPending && !failed ? (
         <p className={`text-sm ${tokens.line}`}>Loading references…</p>
       ) : null}
       {failed ? (
@@ -575,7 +724,7 @@ export function ReferencedBy({
               focus and its Tab stop, and a press of it sends nothing then. */}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+            {...heldPress(read.isFetching, retry)}
             ref={retryRef}
             type="button"
           >
@@ -583,15 +732,13 @@ export function ReferencedBy({
           </button>
         </p>
       ) : null}
-      {edges?.length === 0 ? (
-        <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p>
-      ) : null}
+      {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (
         <ul className="space-y-2">
           {groups.map((group) => (
             <li
               className={`rounded-lg border p-3 ${tokens.row}`}
-              data-reference-card={paged === undefined ? undefined : ""}
+              data-reference-card={drawn === undefined ? undefined : ""}
               key={group.key}
             >
               <div className={`text-xs font-medium ${tokens.line}`}>
@@ -621,8 +768,8 @@ export function ReferencedBy({
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
-                      data-reference-rows={paged === undefined ? undefined : rowsMark}
-                      key={`${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`}
+                      data-reference-rows={drawn === undefined ? undefined : rowsMark}
+                      key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
                         {group.edges.length === 1 ? null : (
@@ -680,7 +827,7 @@ export function ReferencedBy({
           ))}
         </ul>
       )}
-      {paged === undefined ? null : paged.more(rowCount, rowAt)}
+      {under(rowCount, rowAt)}
     </section>
   );
 }

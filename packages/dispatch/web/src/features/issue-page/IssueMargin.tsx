@@ -33,8 +33,9 @@ import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { ReferencedBy } from "../refs/ReferencedBy";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { referencedByCountQuery } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -368,12 +369,14 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
-  // The list Referenced by opens, as the cache holds it: this never reads it itself, so the
-  // control has a number only once the list has been read, and then it is the rows the list
-  // shows, since the issue's count also holds its own asks, comments and messages, which the list
-  // leaves out (`listedEdges`).
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
+  // The count of the list Referenced by opens, as the cache holds it: this never reads it itself,
+  // and the list reads it with its first page, so the control has a number only once the list has
+  // been read, and then it is the rows the list shows, since the issue's count also holds its own
+  // asks, comments and messages, which the list leaves out (its `details` surface).
+  const referencesListed = useQuery({
+    ...referencedByCountQuery(issueReference, "details"),
+    enabled: false,
+  }).data?.count;
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -849,10 +852,9 @@ export function IssueMarginPanel({
           <div className="contents" data-node-words="">
             <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
           </div>
-          {componentPages.more(
-            componentChips,
-            (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index]
-          )}
+          {componentPages.more(componentChips, {
+            entry: (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
+          })}
         </Row>
         {issue.progress?.tasks === null || issue.progress?.tasks === undefined ? null : (
           <Row glyph={TICKED_BOX} label={PROPERTY_LABELS.tasks}>
