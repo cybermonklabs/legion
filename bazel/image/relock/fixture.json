@@ -1,0 +1,14 @@
+{
+  "lock_files": ["MODULE.bazel.lock"],
+  "marker": "fixture",
+  "rows": {
+    "file": "bazel/image/relock/fixture.MODULE.bazel",
+    "key": "bazel/image/keys/pgdg",
+    "main": {"uri": "https://apt.postgresql.org/pub/repos/apt", "dist": "trixie-pgdg", "component": "main", "architecture": "amd64"},
+    "archive": {"uri": "https://apt-archive.postgresql.org/pub/repos/apt", "dist": "trixie-pgdg-archive", "component": "main", "architecture": "amd64"},
+    "rows": {
+      "relock_fixture_postgresql_common": "newest"
+    }
+  },
+  "refresh": null
+}

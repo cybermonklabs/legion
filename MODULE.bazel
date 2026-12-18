@@ -195,6 +195,31 @@ apt.install(
 )
 use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture")
 
+# Scratch only, never merged: the relock fixture entry bazel/image/relock/fixture.json. Its two
+# sources are suites no other sources_list names (rules_distroless keys a source by its suite), at
+# one dated snapshot, each line marked; apache2-data has no dependency.
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = ["trixie-updates"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261208T000000Z"],  # relock:fixture
+)
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = ["trixie-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261208T000000Z"],  # relock:fixture
+)
+apt.install(
+    dependency_set = "relock_fixture",
+    packages = ["apache2-data"],
+    suites = ["trixie-security"],
+)
+
+include("//bazel/image/relock:fixture.MODULE.bazel")
+
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
