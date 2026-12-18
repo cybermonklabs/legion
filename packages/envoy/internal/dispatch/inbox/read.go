@@ -57,7 +57,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
-	defer func() { _ = exporter.Rollback(context.WithoutCancel(exportCtx)) }()
+	defer endReadOnly(exportCtx, exporter)
 	var snapshot string
 	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
@@ -81,7 +81,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
-		defer func() { _ = importer.Rollback(context.WithoutCancel(importCtx)) }()
+		defer endReadOnly(importCtx, importer)
 		if _, err := importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`); err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
@@ -95,6 +95,13 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		return Page{}, fmt.Errorf("the inbox read's halves read two snapshots, %s and %s", askPage.snapshot, threadPage.snapshot)
 	}
 	return mergeHalves(askPage, threadPage), nil
+}
+
+// endReadOnly ends a half's read-only transaction beside the read rather than on its path: its
+// rows are read whole, so the rollback, a round trip of its own that changes nothing, need not
+// hold up the decoding of what it read, and its connection goes back to the pool once it is done.
+func endReadOnly(ctx context.Context, tx pgx.Tx) {
+	go func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 }
 
 // readCounts runs the two halves' counting statements side by side, each on a connection of its
