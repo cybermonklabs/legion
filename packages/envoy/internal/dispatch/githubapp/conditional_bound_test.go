@@ -14,7 +14,7 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	const padding = 4096
 	path := func(number string) string { return "/repos/acme/widgets/pulls/" + number }
 
-	measure := NewConditionalReads(ConditionalReadsLimit)
+	measure := newConditionalReads(conditionalReadsBytes)
 	client, github := newETagGitHub(t, WithConditionalReads(measure))
 	github.mu.Lock()
 	github.padding = padding
@@ -26,7 +26,7 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	}
 
 	bound := 2*one + one/2
-	reads := NewConditionalReads(bound)
+	reads := newConditionalReads(bound)
 	client, github = newETagGitHub(t, WithConditionalReads(reads))
 	github.mu.Lock()
 	github.padding = padding

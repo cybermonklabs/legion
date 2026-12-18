@@ -41,21 +41,26 @@ func (r *timedReads) arrivals() []time.Time {
 	return slices.Clone(r.took)
 }
 
-// The verify loop starts its requests to GitHub at most one each VerifyPace, across every answer
-// it runs at once: the answers running at once bound how many requests are in flight, not how
-// many start, and at 281 ms a request, the fastest of six production check-run reads through
-// Dispatch's proxy, eight of them could start some 1,700 a minute, past the 900 a
-// minute GitHub's secondary rate limit allows. Four heads wait, each read
-// in two requests (its check runs and its check suites), so the four answers run at once and take
-// the loop's starts in turn. The loop paces on the test's clock, which moves one VerifyPace at a
-// time, only while a pace wait is armed and once every request a move has let go has reached
-// GitHub, so each request reaches GitHub at the moment its start came: every two of the eight did
-// so VerifyRequestPace apart or more, and every head is answered. A pace each answer kept for its
-// own requests alone would let the four first requests start together.
+// The verify loop starts its requests to GitHub at most one each 200 ms (VerifyRequestPace),
+// across every answer it runs at once: the answers running at once bound how many requests are in
+// flight, not how many start, and at 281 ms a request, the fastest of six production check-run
+// reads through Dispatch's proxy, eight of them could start some 1,700 a minute, past the 900 a
+// minute GitHub's secondary rate limit allows. Eight heads wait, as many as the loop answers at
+// once (verifyAnswerConcurrency), each read in two requests (its check runs and its check
+// suites), so the eight answers run at once and take the loop's starts in turn. The loop paces on
+// the test's clock, which moves one VerifyPace at a time, only while a pace wait is armed and once
+// every request a move has let go has reached GitHub, so each request reaches GitHub at the
+// moment its start came: every two of the sixteen did so 200 ms apart or more, and every head is
+// answered. A pace each answer kept for its own requests alone would let the eight first requests
+// start together, and so would a pace of zero.
 func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	t.Parallel()
+	const wantPace = 200 * time.Millisecond
 	h := newVerifyHarness(t, verdictAppID)
-	pulls := []fakePull{head(51), head(52), head(53), head(54)}
+	pulls := make([]fakePull, 0, verifyAnswerConcurrency)
+	for number := range int64(verifyAnswerConcurrency) {
+		pulls = append(pulls, head(51+number))
+	}
 	h.listHeads(pulls...)
 	paced := clocktest.New(time.Now())
 	// The client's transport is its own, so no other test's server's Close reaches its
@@ -113,8 +118,8 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 		t.Fatalf("the verify pass sent %d listing requests of the %d heads, want their check runs and check suites, %d", len(arrivals), len(pulls), 2*len(pulls))
 	}
 	for i := 1; i < len(offsets); i++ {
-		if gap := offsets[i] - offsets[i-1]; gap < VerifyRequestPace {
-			t.Fatalf("requests %d and %d of the verify pass started %v apart, want at least %v", i, i+1, gap, VerifyRequestPace)
+		if gap := offsets[i] - offsets[i-1]; gap < wantPace {
+			t.Fatalf("requests %d and %d of the verify pass started %v apart, want at least %v", i, i+1, gap, wantPace)
 		}
 	}
 	for i, pull := range pulls {

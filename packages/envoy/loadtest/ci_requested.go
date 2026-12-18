@@ -52,12 +52,12 @@ func runCIRequested(args []string) error {
 	fs.StringVar(&o.Mode, "mode", "", "baseline or fixed (required except in -probe)")
 	fs.BoolVar(&o.Probe, "probe", false, "boot prerequisites and check one actual verify/settlement; never a full-scenario pass")
 	fs.StringVar(&o.Scratch, "scratch-root", os.Getenv("TMPDIR"), "existing scratch root for every run path (required; defaults to TMPDIR)")
-	fs.StringVar(&o.StackRoot, "stack-root", loadtestRoot(), "stack.sh setup installation, with stack.json, nats-server and pgserver; leave its services stopped")
+	fs.StringVar(&o.StackRoot, "stack-root", loadtestRoot(), "stack.sh setup installation, with stack.json, nats-server and the PostgreSQL installation it records; leave its services stopped")
 	fs.StringVar(&o.Out, "out", "", "new result directory below -scratch-root (default ci-requested-<mode>-<time>)")
 	fs.StringVar(&o.Binaries.Dispatch, "dispatch-bin", "", "tested Dispatch binary, used by both processes without overlays (required)")
 	fs.StringVar(&o.Binaries.Listener, "listener-bin", "", "tested listener binary, independent of Dispatch's path (required)")
 	fs.StringVar(&o.Binaries.NATS, "nats-bin", "", "nats-server binary (default <stack-root>/bin/nats-server)")
-	fs.StringVar(&o.Binaries.PGBin, "pg-bin", "", "pgserver bin directory (default stack.sh setup's Postgres 16.2 installation)")
+	fs.StringVar(&o.Binaries.PGBin, "pg-bin", "", "PostgreSQL bin directory with vector, btree_gin and pg_textsearch (default stack.json's pg_bindir, the installation stack.sh setup selected)")
 	fs.StringVar(&o.DispatchCommit, "dispatch-commit", "", "full source commit both Dispatch binaries were built from (required; checked against embedded VCS information when present)")
 	fs.StringVar(&o.ListenerCommit, "listener-commit", "", "listener source commit (required)")
 	fs.StringVar(&o.BaseCommit, "base-commit", "", "merge-base source commit; baseline requires dispatch-commit equal to this (required for baseline)")
@@ -147,7 +147,9 @@ func (o *crOptions) check() error {
 		o.Binaries.NATS = filepath.Join(o.StackRoot, "bin", "nats-server")
 	}
 	if o.Binaries.PGBin == "" {
-		o.Binaries.PGBin = filepath.Join(o.StackRoot, "pg", "venv", "lib", "python3.12", "site-packages", "pgserver", "pginstall", "bin")
+		if o.Binaries.PGBin, err = crRecordedPGBin(o.StackRoot); err != nil {
+			return err
+		}
 	}
 	for _, path := range []*string{&o.StackRoot, &o.Binaries.Dispatch, &o.Binaries.Listener, &o.Binaries.NATS, &o.Binaries.PGBin} {
 		abs, err := filepath.Abs(*path)
@@ -473,6 +475,15 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		return err
 	}
 	if err := crEventually(ctx, time.Minute, func(ctx context.Context) error { return crHTTPReady(ctx, crURL(p.Monitor)+"/healthz", "", false) }); err != nil {
+		return err
+	}
+	provision, err := nats.Connect("nats://"+crAddr(p.NATS), nats.Name("ci-requested-buckets"))
+	if err != nil {
+		return err
+	}
+	err = crProvisionBuckets(ctx, provision)
+	provision.Close()
+	if err != nil {
 		return err
 	}
 	_, err = supervisor.start("listener", o.Binaries.Listener, []string{

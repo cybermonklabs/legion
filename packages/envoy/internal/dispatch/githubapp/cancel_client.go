@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -92,11 +94,10 @@ func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*Canc
 	if app == nil || app.ClientID == "" || app.PEM == "" || app.ID <= 0 {
 		return nil, errors.New("the merge-group cancel App needs its client ID, its private key and its numeric App ID")
 	}
-	client, err := New(app, base, options...)
+	client, err := New(app, base, append(options, WithAppIDScope(app.ID))...)
 	if err != nil {
 		return nil, err
 	}
-	client.appScope = AppIDScope(app.ID)
 	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
 }
 
@@ -134,7 +135,8 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 		return 0, err
 	}
 	target := c.client.base + RepoPath(owner, repo) + "/actions/runs/" + strconv.FormatInt(runID, 10) + "/force-cancel"
-	body, status, header, err := c.client.request(ctx, InstallationScope(token.installation), http.MethodPost, target, "Bearer "+token.token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.client.readREST(ctx, http.MethodPost, target, token.token,
+		restOptions{scope: InstallationScope(token.installation), limit: responseLimit, raw: true})
 	if err != nil {
 		return status, err
 	}
@@ -150,10 +152,12 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // path-escaped), with owner/repo's read token: GitHub's complete answer within the client's
 // response limit of 1 MiB, past which it is a *ResponseTooLargeError. A non-empty etag is sent as
 // If-None-Match, so GitHub answers 304 with no body where nothing changed, at no cost to the rate
-// limit. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
-// sends nothing. Every status is the caller's to read, as Client.Read's is: a limit GitHub answers
-// is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
-// token (refused).
+// limit. Its caller keeps its own validators, as ReadConditionalWithin's do, so the read is never
+// conditional on an answer the client kept (Unconditional), whatever etag it passes. A path
+// outside that repository, or with an empty, `.` or `..` segment, is refused and sends nothing.
+// Every status is the caller's to read, as Client.Read's is: a limit GitHub answers is recorded
+// under the installation's scope, and a 401, or a 403 that is no rate limit, drops the token
+// (refused).
 func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -161,16 +165,68 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
+	body, status, header, _, err := c.read(Unconditional(ctx), owner, repo, c.client.base+path, etag)
+	return body, status, header, err
+}
+
+// read sends one GET with the scoped read token and forgets a token GitHub refused.
+// Callers validate the repository path before constructing target.
+func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string) ([]byte, int, http.Header, *github.Response, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
-	body, status, header, err := c.client.request(ctx, InstallationScope(token.installation), http.MethodGet, c.client.base+path, "Bearer "+token.token, mediaTypeJSON, etag, nil, responseLimit)
-	if err != nil {
-		return body, status, header, err
+	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
+	if err == nil {
+		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
 	}
-	c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
-	return body, status, header, nil
+	return body, status, header, response, err
+}
+
+// ReadListPages visits each HTTP 200 page of path with owner/repo's scoped read token.
+// The shared paginator keeps path and its filters, taking only consecutive page numbers
+// from GitHub's links, even when they name /repositories/{id}/ instead of /repos/{owner}/{repo}/.
+// Each attempt resolves its token inside retry's context, so a retry can mint a fresh
+// token and observes those calls too. A nil retry sends each page once.
+// Returning true from visit stops before following or validating another page's link,
+// so a caller can split a creation window after its first page reports too many runs. It is for a
+// listing whose every page carries the list's total_count, such as a workflow's runs, since each
+// page is conditional on the answer the client kept for it, as Client.ReadListPages' are.
+func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	if err := cancelReadPath(owner, repo, path); err != nil {
+		return err
+	}
+	return c.client.walkPages(path, pageWalk{perPage: perPage, consecutive: true}, func(target string, page int) (*github.Response, bool, error) {
+		var response *github.Response
+		ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+			body, status, header, last, err := c.read(ctx, owner, repo, target, "")
+			response = last
+			return body, status, header, err
+		}
+		var body []byte
+		var status int
+		var err error
+		if retry == nil {
+			body, status, _, err = ask(ctx)
+		} else {
+			body, status, _, err = retry(ctx, ask)
+		}
+		if err == nil {
+			err = checkStatus(status, body)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("read page %d: %w", page, err)
+		}
+		stop, err := visit(body, page)
+		if stop || err != nil {
+			return nil, stop, err
+		}
+		return response, false, nil
+	})
 }
 
 // cancelReadPath refuses path unless it lies under owner/repo's API path, /repos/{owner}/{repo}/,

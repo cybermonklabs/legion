@@ -23,7 +23,7 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 	seedHubSettings(t, rig.database)
 	subscribe := func(t *testing.T, sub, view string) *socketClient {
 		t.Helper()
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.sendText(t, []byte(`{"type":"subscribe","sub":"`+sub+`","view":`+view+`}`))
 		return client
 	}

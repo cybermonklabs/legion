@@ -1,19 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/internal/cipher/api/routes_table.go keySetRoutePaths parses it with go/parser (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.go !**/*_test.go !packages/**/testdata/** !packages/**/node_modules/** scanPackages walks ../../../../packages, the directories it passes over aside, and parses each .go file but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.ts !**/*.test.ts !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .ts file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.tsx !**/*.test.tsx !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .tsx file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/cipherclient/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/daemon/internal/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/ciphertoken/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/api/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/listener/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/holdrecord/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/cipher-client/src/__tests__/*.test.ts typeScriptText reads each TypeScript test file the tables name a test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-
 import (
 	"go/ast"
 	"go/parser"
@@ -48,7 +34,7 @@ const brokerRoutesTable = "../cipher/api/routes_table.go"
 // keySetRouteWrappers are the adapters of the route table whose caller presents an identity token
 // the broker checks against an issuer's key set: a row whose handler is a call of one of them,
 // bare or inside bounded(bound, h), is a route of the class.
-var keySetRouteWrappers = []string{"accountAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+var keySetRouteWrappers = []string{"accountAuth", "accountScopedAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
 
 // otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
 // the broker checks against a key set: public takes no credential, launcherAuth and
@@ -160,6 +146,11 @@ var routeCallers = []callerRow{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client.go"},
 		tests: []namedTest{goTest("packages/envoy/internal/dispatch/cipher", "TestABrokerAnswerKeepsItsRetryAfter")},
 		why:   "client: Dispatch's broker client, which relays a person's pages and decisions",
+	},
+	{
+		files: []string{"packages/envoy/cipherappops/cipherappops.go"},
+		tests: []namedTest{goTest("packages/envoy/cipherappops", "TestABrokerOutageKeepsItsRetryAfter")},
+		why:   "client: the GitHub App operations Dispatch and the daemons ask the broker to make (Path)",
 	},
 	{
 		files: []string{"packages/envoy/cmd/listener/edge_repositories.go"},

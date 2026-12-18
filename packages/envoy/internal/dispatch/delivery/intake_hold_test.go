@@ -272,7 +272,8 @@ func subscribedDelivery(intake *Intake) *intakeDelivery {
 // keyedRunnerStopped reports whether intake has stopped the keyed runner of the delivery it is
 // subscribed with. That is the point of its stop at which the messages queued behind a handler
 // still running have been handed back and the runner takes no further one: a handler that
-// returns after it starts nothing else.
+// returns after it starts nothing else. It reads under the runner's mu, which stop holds from its
+// Stop to its hand-back, so a stop it sees has handed back what waited.
 func keyedRunnerStopped(intake *Intake) bool {
 	delivering := subscribedDelivery(intake)
 	if delivering == nil {
@@ -280,7 +281,7 @@ func keyedRunnerStopped(intake *Intake) bool {
 	}
 	delivering.keys.mu.Lock()
 	defer delivering.keys.mu.Unlock()
-	return delivering.keys.stopped
+	return delivering.keys.drains.Stopped()
 }
 
 // keyedRunnerIdle reports whether no handler of the delivery intake is subscribed with is running
@@ -379,7 +380,7 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 	process.release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(process.release)
 
-	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), unrenamed())
+	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
 	process.intake = intake
 	if before != nil {
 		before(intake)

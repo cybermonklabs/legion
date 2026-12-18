@@ -15,4 +15,6 @@
 -- a claim that has left never changes: what the round's pod took with it is the members of the
 -- round that neither answered nor left having answered, and the two columns together say which
 -- of those a claim that left is.
+--
+-- It carries no way back.
 alter table claims add column update_left_round text not null default '';

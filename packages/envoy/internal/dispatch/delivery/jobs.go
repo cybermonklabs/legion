@@ -246,14 +246,21 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 }
 
 // read lists the run's jobs from GitHub and stores that listing as one made while the run ran
-// (ListedWhileRunning), so it never marks the run's jobs complete: a job event does not show the
-// run ended, and GitHub creates a job's dependants a moment after that job ends, so a listing made
-// in that gap shows every listed job finished while the run still has jobs to create. The run's
-// end (Intake) and the reconcile read its final jobs.
+// (ListedWhileRunning), so it records no final-listing proof: a job event does not show the run
+// ended, and GitHub creates a job's dependants a moment after that job ends, so a listing made in
+// that gap shows every listed job finished while the run still has jobs to create. The run's
+// end (Intake) and the reconcile read its final jobs. A job event names no attempt, so the listing
+// is written as of the attempt the run's row names as it begins: a listing that lands after a
+// write of another attempt stores nothing (UpsertRunJobs).
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
+		return
+	}
+	attempt, err := StoredRunAttempt(ctx, j.pool, key.repo, key.runID)
+	if err != nil {
+		j.tuning.log.Error("dispatch delivery: read the attempt of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
 	}
 	fetched, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
@@ -262,7 +269,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, ListedWhileRunning()); err != nil {
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

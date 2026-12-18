@@ -15,7 +15,7 @@ func TestALegacyJobsWriteCannotLeaveANewerFinalProofOnStaleJobs(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	const runID = 1005
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt2WithReleaseSucceeded(runID)
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)

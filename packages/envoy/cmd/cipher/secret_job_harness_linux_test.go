@@ -71,17 +71,15 @@ func rawFd(f *os.File) (int, error) {
 // (wrapperIgnores).
 func newPromptShell(t *testing.T) *promptShell {
 	t.Helper()
-	controller, terminal := openPTY(t)
+	controller, tty := openPTY(t)
 	ctlFd, err := rawFd(controller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd, err := unix.Dup(terminal)
+	terminal, err := rawFd(tty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tty := os.NewFile(uintptr(fd), "terminal")
-	defer tty.Close()
 	home := t.TempDir()
 	cmd := exec.Command("env", "--default-signal=HUP,INT,QUIT,TERM", "bash", "--norc", "--noprofile", "-i")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "HISTFILE=" + filepath.Join(home, "history"), "PS1=PROMPT$ ", "TERM=dumb"}

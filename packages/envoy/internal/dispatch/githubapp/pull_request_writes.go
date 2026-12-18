@@ -62,38 +62,47 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 
 // ListIssueCommentsSince reads every page of comments GitHub lists since the given time, oldest
 // first. The caller supplies an ordinary installation read token. GitHub pages the comments by
-// number, and each page is one request at that page's URL (numberedPage), conditional on the
-// answer the client kept for it (ConditionalReads). A 304 is read as the kept page with the Link
-// kept with it, since a 304 carries none, and that Link can be out of date: a full page whose
-// comments have not changed can since have gained a page after it. So the reader takes a page's
-// Link as a hint: it reads the page after one whose Link names a next page or that holds a full
-// page of comments (numberedPerPage), and stops at a page that does neither. Where the comments
-// fill their last page exactly, that is one request more, for the page after it.
+// number, and each page is one request at that page's URL under the reader's own path,
+// conditional on the answer the client kept for it (ConditionalReads). A 304 is read as the kept
+// page with the Link kept with it, since a 304 carries none, and that Link can be out of date: a
+// full page whose comments have not changed can since have gained a page after it. So the reader
+// reads the page a page's Link names next, and the page after a replayed full page of comments
+// (numberedPerPage) whose Link names none, and stops at a page that is neither. Where a replayed
+// page is the last and full, that is one request more, for the page after it.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	first := c.base + issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339)) + "&per_page=" + strconv.Itoa(numberedPerPage)
-	scope, authorization := c.TokenScope(token), "Bearer "+token
+	target, q, err := c.pageTarget(issueCommentsPath(owner, repo, number)+"?since="+url.QueryEscape(since.UTC().Format(time.RFC3339)), numberedPerPage)
+	if err != nil {
+		return nil, err
+	}
+	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
-	for n := 1; ; n++ {
-		body, status, header, err := c.do(ctx, scope, http.MethodGet, numberedPage(first, n), authorization)
+	for page := 1; ; {
+		q.Set("page", strconv.Itoa(page))
+		target.RawQuery = q.Encode()
+		body, status, _, response, err := c.readListPage(ctx, token, target.String(), options, nil)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+		if err := checkStatus(status, body); err != nil {
 			return nil, err
 		}
-		var page []IssueComment
-		if err := json.Unmarshal(body, &page); err != nil {
+		var items []IssueComment
+		if err := json.Unmarshal(body, &items); err != nil {
 			return nil, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
-		comments = append(comments, page...)
-		next, err := nextLink(header.Get("Link"), c.base)
-		if err != nil {
+		comments = append(comments, items...)
+		next, err := c.linkedPage(response.Header, "next", response.NextPage)
+		switch {
+		case err != nil:
 			return nil, err
-		}
-		if next == "" && len(page) < numberedPerPage {
+		case next != 0:
+			page = next
+		case len(items) == numberedPerPage && replayedPage(response):
+			page++
+		default:
 			return comments, nil
 		}
 	}
@@ -113,4 +122,24 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 			State string `json:"state"`
 		}{"closed"})
 	return err
+}
+
+func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
+	var encoded []byte
+	if payload != nil {
+		var err error
+		if encoded, err = json.Marshal(payload); err != nil {
+			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+		}
+	}
+	target := c.base + path
+	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,
+		restOptions{scope: c.TokenScope(token)}, encoded)
+	if err != nil {
+		return nil, err
+	}
+	if status != want {
+		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+	}
+	return body, nil
 }

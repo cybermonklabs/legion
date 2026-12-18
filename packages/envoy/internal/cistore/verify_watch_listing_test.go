@@ -106,7 +106,7 @@ func TestALookupOfAVerifyRequestAnswersTheWatchsCopyAsItIsNow(t *testing.T) {
 		t.Fatalf("the lookup after the listing answered %+v, held %v; want the request listed, %+v", request, held, listed[0])
 	}
 
-	rewritten, err := s.requestVerify(t.Context(), head, 2)
+	rewritten, err := s.requestVerify(t.Context(), head, 2, "")
 	if err != nil {
 		t.Fatalf("write the request again: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestALookupOfAVerifyRequestAnswersTheWatchsCopyAsItIsNow(t *testing.T) {
 		return request, !held
 	})
 
-	if _, err := s.requestVerify(t.Context(), head, 3); err != nil {
+	if _, err := s.requestVerify(t.Context(), head, 3, ""); err != nil {
 		t.Fatalf("write a request of a new episode: %v", err)
 	}
 	testwait.Until(t, "a lookup of the new episode's request", func() (contracts.CIVerifyRequest, bool) {

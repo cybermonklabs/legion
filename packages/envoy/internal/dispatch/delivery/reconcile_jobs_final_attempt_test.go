@@ -14,7 +14,7 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	const runID = 1000
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := UpsertRun(ctx, pool, runningDeployRun(runID, 1, "2024-01-01T02:00:00Z")); err != nil {
 		t.Fatalf("store the running run: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	const runID = 1001
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(runID)
 	reconcile.runOnce(ctx)
 	if got := github.requestsOf(runID); got != 1 {
@@ -116,7 +116,7 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	const runID = 1002
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	run := runningDeployRun(runID, 0, "2024-01-01T02:00:00Z")
 	run.RunAttempt = nil
 	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
@@ -180,9 +180,14 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored jobs: %v", err)
 	}
+	// This release's jobs write also records the attempt it read (jobs_complete_attempt), which
+	// the run's change trigger logs. Record it first, so the final listing changes the proof alone.
+	if _, err := pool.Exec(ctx, `update delivery_runs set jobs_complete_attempt = run_attempt where repo = 'acme/widgets' and run_id = $1`, runID); err != nil {
+		t.Fatalf("record the attempt of the stored jobs: %v", err)
+	}
 	before := latestChange(t, ctx, pool)
 
-	if err := UpsertRunJobs(ctx, pool, run.Repo, run.RunID, jobs, ListedAfterEnd(run.RunAttempt)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, run.Repo, run.RunID, run.RunAttempt, jobs, ListedAfterEnd(run.RunAttempt)); err != nil {
 		t.Fatalf("store the final listing of the same jobs: %v", err)
 	}
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
@@ -191,8 +196,9 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	}
 }
 
-// storeLegacyFinishedBuildListing uses the previous release's jobs-write SQL: it marks every
-// listed job finished, but cannot prove whether the listing preceded the run's end.
+// storeLegacyFinishedBuildListing uses the jobs-write SQL of a release before jobs_complete_attempt:
+// it writes jobs of whatever attempt it listed and marks every listed job finished, but cannot
+// prove whether the listing preceded the run's end.
 func storeLegacyFinishedBuildListing(t *testing.T, ctx context.Context, pool *store.Pool, runID int64) {
 	t.Helper()
 	previous, err := pool.Begin(ctx)

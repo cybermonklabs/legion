@@ -4,10 +4,12 @@ import {
   type AskThreadPage,
   type AskThreadRow,
   type CommentThreadPage,
+  type GitHubSnippetRead,
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
 } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -27,6 +29,7 @@ import {
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -35,7 +38,9 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -65,6 +70,9 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
+  Actor,
+  Agent,
+  AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -78,6 +86,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -154,6 +163,9 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  deleted_at?: string;
+  deleted_by?: Actor;
+  limit?: number;
 }
 
 export class ApiError extends Error {
@@ -183,11 +195,23 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The document's delete mark on a 410 ARTIFACT_DELETED refusal. */
+  readonly deletedAt: string | undefined;
+  readonly deletedBy: Actor | undefined;
+  /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
+   *  which the map says in its place. Undefined on every other refusal. */
+  readonly limit: number | undefined;
   /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
+  /** The body the refusal came with, every field of it, as Dispatch wrote it: the read of several
+   *  records hands it on whole where it reads each record alone (`getReferenceReads`). */
+  readonly body: Record<string, unknown>;
+  /** The `Retry-After` the refusal carried, as written; undefined when it carried none. */
+  readonly retryAfter: string | undefined;
+
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, retryAfter?: string) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -197,8 +221,13 @@ export class ApiError extends Error {
     this.issues = payload.issues ?? undefined;
     this.changed = payload.changed ?? undefined;
     this.retryAfterMs = retryAfterMs;
+    this.body = payload as Record<string, unknown>;
+    this.retryAfter = retryAfter;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.deletedAt = payload.deleted_at;
+    this.deletedBy = payload.deleted_by;
+    this.limit = payload.limit;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }
@@ -268,10 +297,18 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
+/** What the history support probe sends beside the page's own headers:
+ *  `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`), which has
+ *  Dispatch answer a session with no valid history answer 200 `supported: false` rather than
+ *  `409 AGENT_HISTORY_NO_ANSWER`. A Dispatch older than the header ignores it and answers 409. */
+const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
+
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
  *  (`referenceTargetsMax` in `packages/envoy/internal/dispatch/api/reference_targets.go`). Past
- *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches. */
+ *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches.
+ *  `getReferenceReads` takes the same cap, as does its route, and its batches keep the query
+ *  budget below too (`fullBatches` in `features/refs/reference-reads-together.ts`). */
 export { REFERENCE_TARGETS_MAX };
 
 /** The budget, in characters of query string, that the batches of `referenceTargetsQuery` keep
@@ -336,14 +373,21 @@ declare const answeredWith: unique symbol;
 export type AgentMessageSource = typeof DISPATCH_LIVE_VIEW_MESSAGE_SOURCE;
 
 /** One write as it goes to Dispatch: its method, its path and its body - JSON, a multipart form
- *  (an upload), or none - and, for the type checker, what Dispatch answers it with (`T`): a
- *  request's builder names it (`issuePatchRequest` answers an `Issue`), so a write made from its
- *  request alone (`WriteSpec.request`) is answered as its client method's is. A kept write is
- *  this, made again after a reload (`send`). */
+ *  (an upload), or none - the entity tag a conditional write is held to (`ifMatch`), and, for the
+ *  type checker, what Dispatch answers it with (`T`): a request's builder names it
+ *  (`issuePatchRequest` answers an `Issue`), so a write made from its request alone
+ *  (`WriteSpec.request`) is answered as its client method's is. A kept write is this, made again
+ *  after a reload (`send`). */
 export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  /** The entity tag `send` sends as `If-Match`, which holds the write to the representation a
+   *  read answered under that tag: `PUT /api/v2/comments/{id}/body` writes only where it names the
+   *  ETag of the body the comment holds (`commentBodyRequest`). It is the request's own, so it is
+   *  kept with it from the press and across a reload (`keptRequest`, `requestFrom`), and every
+   *  attempt of the write sends the same one (`writeUnderKey`'s `planned`). */
+  readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
@@ -442,10 +486,32 @@ export function isSourceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "SOURCE_NOT_FOUND";
 }
 
-// A document that no longer exists cannot be restored, so its browser-held edits are discarded
-// when the admission read confirms this exact server response. Other 404s remain retryable.
+// A document that is gone answers a read or a delete by its id with this code: a delete that
+// finds none reads it as the delete done (`removedEvenIfGone`), and the first upload of a name
+// reads it as "no base" from the owner/slug text read. Other 404s remain retryable.
 export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
+}
+
+/** Whether `error` is the answer of a document's by-id text read that the document is gone:
+ *  `404 ARTIFACT_TEXT_NOT_FOUND` from this build's server, or `404 ARTIFACT_NOT_FOUND` from a
+ *  server of a build before that code, legion-envoy-v36.7.0 among them. The edits this browser
+ *  saved of it can no longer be sent: they are kept and shown (`features/kept-edits`). Every
+ *  other 404 remains retryable. */
+export function isDocumentRemoved(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
+  );
+}
+
+/** Whether `error` is Dispatch's answer that the document a read or a write names was deleted
+ *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. This build writes no such
+ *  mark and restores no document; a database that already holds a mark answers it. Asking again
+ *  answers the same, so no read retries it (`isRetryableQueryError`). */
+export function isArtifactDeleted(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
 
 // An unsubscribe of a session the owner's subscriptions no longer name: removed already - by an
@@ -507,6 +573,16 @@ export function isAnchorMissing(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "ANCHOR_MISSING";
 }
 
+// The server refusing a save of a comment's body whose `If-Match` names no ETag of the body the
+// comment holds now (`409 PRECONDITION_FAILED`, `PUT /api/v2/comments/{id}/body`): another save
+// changed the body after the editor read it, and nothing was written. The same request is refused
+// the same way, so the editor reads the comment again and offers the edit beside the newer body
+// (`MentionComposer`, `useKeptDrafts`). An upload that names a document token the document has
+// moved past is refused with the same code (`ArtifactUpload.tsx`): which one it is, is the route's.
+export function isPreconditionFailed(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.code === "PRECONDITION_FAILED";
+}
+
 // The server refusing a write because its text passes a bound Dispatch holds it to: one block
 // too long, too many blocks, or an ask's question and options too long together. The refusal
 // names what passed which bound, so a page shows those words rather than wording of its own.
@@ -543,6 +619,16 @@ export function isReferencesTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "REFERENCES_TIMEOUT";
 }
 
+// A map read whose walk of the issue tree passed the server's 10,000-issue bound (`422
+// MAP_TOO_LARGE`): the walk costs the database the whole of that bound, and the tree is as large
+// on the next read, so the refusal is read once and the map names the bound (`limit`) in its
+// place. It gets no automatic retry (`isRetryableQueryError`), and neither
+// the tab's focus nor the network's return sends it again (`issueMapQuery`, `api/issue-map.ts`).
+// An event of the tree reads it again, since a reparent can take the tree under the bound.
+export function isMapTooLarge(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
+}
+
 // A search whose keyword or meaning statement ran past the server's 15 s bound (`503
 // SEARCH_TIMEOUT`): a search that reaches the bound costs the database the whole of it, so sending
 // it again on its own only multiplies that cost and finds nothing more. It gets no automatic retry
@@ -552,14 +638,14 @@ export function isSearchTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
 }
 
-// A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
-// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
-// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
-// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
-// `api/queries.ts`).
-export function isGitHubTokenUnavailable(error: unknown): boolean {
+// No retry or interval read can install the App on a repository (404 GITHUB_APP_NOT_INSTALLED)
+// or configure the deployment's key (503 GITHUB_TOKEN_UNAVAILABLE). A missing pull request or
+// issue is a plain GitHub 404, not either of these proxy answers.
+export function isFinalGitHubProxyError(error: unknown): boolean {
   return (
-    error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
+    error instanceof ApiError &&
+    ((error.status === 404 && error.code === "GITHUB_APP_NOT_INSTALLED") ||
+      (error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"))
   );
 }
 
@@ -571,27 +657,44 @@ export function isDocumentNewerContent(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_NEWER_CONTENT";
 }
 
-// Whether `error` is a Dispatch process's answer that it has no route for the request (`404
-// NOT_FOUND`, NO_ROUTE_MESSAGE_PREFIX). While a release rolls out, two builds of Dispatch answer
-// the page, and the older one answers this way for a route only the newer one serves. No handler
-// ran, so the request is safe to send again whatever its method. A `404 NOT_FOUND` for a resource
-// the server does not know says "not found" instead.
+// Whether `error` is a Dispatch process's answer that it has no route for the request: `404
+// NOT_FOUND` on `/api/v1` and every other path, `404 NO_ROUTE` on `/api/v2`, each with the
+// message NO_ROUTE_MESSAGE_PREFIX starts (`writeNoRoute` in the server's router). While a release
+// rolls out, two builds of Dispatch answer the page, and the older one answers this way for a
+// route only the newer one serves. No handler ran, so the request is safe to send again whatever
+// its method. A `404 NOT_FOUND` for a resource the server does not know says "not found" instead.
 export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     error.status === 404 &&
-    error.code === "NOT_FOUND" &&
+    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }
 
-/** What a page read of an issue's comments, messages or asks rejects with where the build that
- *  answered serves no page: a build from before the pages answers `order=activity` with the
- *  route's bare list, as one does while a release rolls out, so the read says what a route no
- *  build answering it serves says once its attempts are spent (`answered`): the read is not
- *  offered yet. */
-function threadPageNotOffered(): ApiError {
+/** What the page itself rejects with where no build that answered offers what it asked: a request
+ *  no Dispatch process that answered had a route for, once its no-route attempts are spent
+ *  (`answered`), and a page read of an issue's comments, messages or asks that a build from before
+ *  the pages answered with the route's bare list, as one does while a release rolls out. A page of
+ *  the issue list (`listIssuePage`) rejects the same way: this server and the release before it
+ *  answer a request that names `limit` with the page object, so a bare list there is a wrong
+ *  answer, which a caller would otherwise read as every issue. Built here alone, and recognised by
+ *  `isNotOfferedYet`. */
+export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+}
+
+/** Whether `error` says the requested route or paged format was unavailable on that try
+ *  (`notOfferedYetError`). This says nothing of an earlier try that a newer build may have
+ *  answered, and a read again would reach an older build as likely as not while the release
+ *  rolls out. */
+export function isNotOfferedYet(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
+  );
 }
 
 /** The query a page read of one of an issue's three thread lists takes: the route's own, from
@@ -622,23 +725,26 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// source, an unconfigured credential broker or delivery timeline, a deleted document (410), a
+// stored document outside Proof's schema, a stored history that cannot load, a reference closure
+// or a search cut at its bound, an issue tree too large to walk, or a GitHub read of a repository
+// without the App installed is definitive or too costly to send again at once; any other failure
+// (dropped connection, a read past its deadline, 5xx, a document holding content this build
+// cannot read yet) is worth a couple of automatic attempts before surfacing a Retry affordance to
+// the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
+    !isArtifactDeleted(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isMapTooLarge(error) &&
+    !isFinalGitHubProxyError(error)
   );
 }
 
@@ -769,6 +875,47 @@ export function interruptRequest(
   );
 }
 
+/** `POST /api/v1/asks/{id}/answer`: the person's answer to an open question or approval request,
+ *  or a change to an answer they recorded (`answerAsk`). */
+export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
+  return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+}
+
+/** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the person's
+ *  note (`declineAsk`). */
+export function declineAskRequest(id: string, input: DeclineAskInput) {
+  return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
+}
+
+/** `POST /api/v1/artifacts/{id}/reviews`: record the person's approval or change request on a
+ *  document (`createArtifactReview`). */
+export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {
+  return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
+}
+
+/** `POST /api/v1/issues/{key}/comments`: a comment of an issue - a reply to an ask, Ask back, or
+ *  a decision's Change among them (`createComment`). */
+export function createCommentRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/comments", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/comments", { key }, input);
+}
+
+/** `POST /api/v1/artifacts/{id}/comments`: a comment of a document, which a project document's
+ *  ask is replied to and asked back on (`createArtifactComment`). */
+export function createArtifactCommentRequest(
+  id: string,
+  input: Body<"/api/v1/artifacts/{id}/comments", "post">
+) {
+  return writeRequest("post", "/api/v1/artifacts/{id}/comments", { id }, input);
+}
+
+/** `PUT /api/v1/asks/{id}/asked-of`: hand an open ask to `askedOf` (`handAskTo`). */
+export function askHandOnRequest(id: string, askedOf: string) {
+  return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+}
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
   return writeRequest(
@@ -777,6 +924,18 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
     { id },
     { snoozed_until: snoozedUntil }
   );
+}
+
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
+/** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
+export function askUnsnoozeRequest(id: string) {
+  return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
 /** `PUT /api/v1/me/threads/{id}/read`: a thread's read mark (`markThreadRead`). */
@@ -802,6 +961,20 @@ export function markInboxReadRequest(body: Body<"/api/v1/me/inbox/read", "post">
  *  the list is under with `dismiss_through`, that list read's own `as_of`; naming both is refused. */
 export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post">) {
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
+}
+
+/** `POST /api/v1/me/inbox/read-by-type`: **Mark all read** under a Type filter that narrows the
+ *  threads, which names the types it shows in `type` in place of `kind`. A server that serves no
+ *  such route answers 404, and the press is refused rather than marking every thread. */
+export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
+}
+
+/** `POST /api/v1/me/inbox/dismiss-by-type`: the dismissal, and the **Move to Inbox**, under the
+ *  list's narrowing where its Type filter narrows the threads, named by `type`. It names no rows:
+ *  a press over rows it holds names them by id on the dismiss route, whatever their type. */
+export function inboxDismissByTypeRequest(body: Body<"/api/v1/me/inbox/dismiss-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/dismiss-by-type", {}, body);
 }
 
 /** `PUT /api/v1/me/documents/{id}/read`: the person's last read version of a document
@@ -830,6 +1003,27 @@ export function agentStateRequest(
     { session_id: sessionID },
     input
   );
+}
+
+/** `PUT /api/v2/comments/{id}/body`: comment `id`'s body replaced by `input` - the body, and the
+ *  block ids the editor carried through the edit (`blocks`), at the revision `etag` names - held
+ *  to `etag`, the ETag `getCommentBody` answered for the body the edit was made over, which the
+ *  request sends as `If-Match` (`WriteRequest.ifMatch`). Dispatch writes it only while the
+ *  comment's body and its block ids are still the ones that read answered, and refuses it
+ *  `409 PRECONDITION_FAILED` otherwise (`isPreconditionFailed`). The `/api/v1` document, which
+ *  `writeRequest` reads routes from, holds no `/api/v2` route, so the request is built here from
+ *  the `/api/v2` document's shapes. */
+export function commentBodyRequest(
+  id: string,
+  input: CommentBodyInput,
+  etag: string
+): WriteRequest<CommentBodyV2> {
+  return {
+    body: input,
+    ifMatch: etag,
+    method: "PUT",
+    path: routeUrl("/api/v2/comments/{id}/body", { id }),
+  };
 }
 
 /** The same-origin route of one stored version's bytes, addressed by the owner and the artifact's
@@ -900,19 +1094,44 @@ function artifactUploadBody(
   return form;
 }
 
-/** The wait `Retry-After` names, in milliseconds: its delta-seconds form, which is the one
- *  Dispatch sends. An HTTP-date (Dispatch never sends one) or any other value is no delay. */
-function retryAfterMs(response: Response): number | undefined {
-  const retryAfter = response.headers.get("Retry-After")?.trim();
+/** The wait a `Retry-After` value names, in milliseconds: its delta-seconds form, which is the
+ *  one Dispatch sends. An HTTP-date (Dispatch never sends one), any other value or none is no
+ *  delay. A member of a read of several records carries its single read's value as
+ *  `retry_after`, read here too (`features/refs/reference-reads-together.ts`). */
+export function retryAfterDelayMs(value: string | null | undefined): number | undefined {
+  const retryAfter = value?.trim();
   return retryAfter !== undefined && /^\d+$/.test(retryAfter)
     ? Number(retryAfter) * 1_000
     : undefined;
 }
 
+/** What the read of several records answers, as the document holds it
+ *  (`ApiClient.getReferenceReads`). */
+type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+
+/** One member of that answer: the status and body one record's own route gave. */
+type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
+
+/** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
+function retryAfterMs(response: Response): number | undefined {
+  return retryAfterDelayMs(response.headers.get("Retry-After"));
+}
+
 async function errorFrom(response: Response): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  return new ApiError(response.status, payload, retryAfterMs(response));
+  const retryAfter = response.headers.get("Retry-After")?.trim();
+  return new ApiError(
+    response.status,
+    payload,
+    retryAfterMs(response),
+    retryAfter === "" ? undefined : retryAfter
+  );
 }
+
+/** How many records a page reads at a time at their own routes, where the Dispatch behind it
+ *  has no read of several (`getReferenceReads`): as many as a browser opens to one host. The
+ *  bound is the page's client's, shared by every read of several it makes at once. */
+const REFERENCE_READS_IN_FLIGHT = 6;
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
@@ -981,31 +1200,80 @@ export function xhrUpload(
   };
 }
 
-/** `response` with its body watched: `arrived` runs as each piece of it does, for a reader that
- *  bounds the silence between them (`exchange`'s idle deadline) rather than the download. A
- *  response with no body - a 204, a 304 - is handed back as it is: Chromium and WebKit give one
- *  an empty stream all the same, and refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void): Response {
+/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
+ *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
+ *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
+ *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
+function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
   const body = response.body;
   if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
   const pieces = body.getReader();
-  const watched = new ReadableStream<Uint8Array>({
-    async pull(toReader) {
-      const piece = await pieces.read();
-      if (piece.done) {
-        toReader.close();
-        return;
-      }
-      arrived();
-      toReader.enqueue(piece.value);
+  let cancelled = false;
+  const watched = new ReadableStream<Uint8Array>(
+    {
+      async pull(toReader) {
+        if (quiet !== undefined) arrived();
+        try {
+          const piece = await pieces.read();
+          if (cancelled) return;
+          if (piece.done) {
+            toReader.close();
+            return;
+          }
+          if (quiet === undefined) arrived();
+          toReader.enqueue(piece.value);
+        } finally {
+          quiet?.();
+        }
+      },
+      cancel(reason) {
+        cancelled = true;
+        quiet?.();
+        return pieces.cancel(reason);
+      },
     },
-    cancel: (reason) => pieces.cancel(reason),
-  });
+    quiet === undefined ? undefined : { highWaterMark: 0 }
+  );
   return new Response(watched, {
     headers: response.headers,
     status: response.status,
     statusText: response.statusText,
   });
+}
+
+/** The rows `GET /api/v1/agents/states` answers for `sessions` and `roles`, taken from `agents`,
+ *  the full list, as the route takes them from the same copy of the listener's list: each session
+ *  an id names and each session that holds a role a role names, once each, ordered by session id,
+ *  with none of the fields only the full list carries, and a `last_seen` only for an unresponsive
+ *  session. A Dispatch from before the states route serves the full list alone. */
+function statesOfList(
+  agents: readonly Agent[],
+  sessions: readonly string[],
+  roles: readonly string[]
+): AgentStateRow[] {
+  const ids = new Set(sessions);
+  const named = new Set(roles);
+  return agents
+    .filter(
+      (agent) => ids.has(agent.session_id) || (agent.roles ?? []).some((role) => named.has(role))
+    )
+    .sort((left, right) =>
+      left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0
+    )
+    .map((agent) => {
+      const unresponsive = agent.state === "unresponsive";
+      return {
+        capabilities: agent.capabilities,
+        dir: agent.dir,
+        host: agent.host,
+        last_seen: unresponsive ? agent.last_seen : null,
+        machine_id: agent.machine_id,
+        roles: agent.roles,
+        session_id: agent.session_id,
+        state: unresponsive ? "unresponsive" : "live",
+        title: agent.title,
+      };
+    });
 }
 
 export class DispatchApiClient {
@@ -1018,20 +1286,27 @@ export class DispatchApiClient {
     private readonly wait: Sleep = sleep
   ) {}
 
+  /** Whether one read of `GET /api/v1/agents/states` met no route on every attempt
+   *  (`isNotOfferedYet`): the Dispatch behind the page is a build from before that route. From
+   *  then on `listAgentStates` reads the full list alone, for as long as this client lives. */
+  #statesRouteAbsent = false;
+
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
    *  none, and none for any other method that names none - that starts over as the request's body
-   *  goes up (an upload's), as the response's headers arrive and as each piece of its body does,
-   *  `read` included: a transfer that keeps moving goes on however slowly, either way, and one
-   *  that stops fails as headers that never come do. A caller's `init.signal` still aborts the
-   *  request, as itself. */
+   *  goes up (an upload's) and as the response's headers arrive. For a body this method reads -
+   *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a transfer that
+   *  keeps moving goes on however slowly, and one that stops fails as headers that never come do.
+   *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
+   *  `init.signal` still aborts the request, as itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    bodyRead: "exchange" | "caller" = "exchange"
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1058,15 +1333,25 @@ export class DispatchApiClient {
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
+    const quiet = () => clearTimeout(timer);
     const arrived = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => deadline.abort(), limit);
+      quiet();
+      if (!deadline.signal.aborted && caller?.aborted !== true) {
+        timer = setTimeout(() => deadline.abort(), limit);
+      }
     };
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+        await this.answered(
+          path,
+          { ...init, signal },
+          arrived,
+          timing,
+          uploaded,
+          bodyRead === "caller" ? quiet : undefined
+        )
       );
     } catch (error) {
       timing?.failed();
@@ -1079,30 +1364,33 @@ export class DispatchApiClient {
       }
       throw error;
     } finally {
-      clearTimeout(timer);
+      quiet();
     }
   }
 
   /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
    *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
-   *  body goes up (an upload's), as the response's headers arrive and as each piece of its body
-   *  does, the body of a refusal included; `uploaded` is told how much of an upload's body has gone
-   *  up. Any answer of Dispatch's own - one below 500, which no gateway gives for a Dispatch that
-   *  is down - says it can be reached on that route (`reachable`), which matters only once it
-   *  could not be.
+   *  body goes up (an upload's), as the response's headers arrive and as each piece arrives of a
+   *  body `exchange` reads, a refusal's included; with `quiet`, a successful body is the caller's
+   *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
+   *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
+   *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
+   *  only once it could not be.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
-   *  that serves the route. After the last attempt it throws
-   *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
-   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
+   *  that serves the route. After the last attempt it throws `notOfferedYetError`, whose message
+   *  is `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the
+   *  caller's, or the deadline's - rejects at once with the abort's reason and sends nothing
+   *  more. */
   private answered(
     path: string,
     init: RequestInit,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    quiet?: () => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1142,26 +1430,37 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response = arrived === undefined ? answer : watchBody(answer, arrived);
+      const response =
+        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
-      exhausted: () =>
-        new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
+      exhausted: notOfferedYetError,
       signal: init.signal,
       sleep: this.wait,
     });
   }
 
-  /** The response itself, for a caller that reads its body: the deadline holds until the
-   *  response arrives, and the caller reads the body on its own time. */
+  /** The response itself, read on the caller's own time: no body timer runs until a read waits
+   *  for Dispatch, and each pending read gets the full idle deadline. Pauses between reads are
+   *  unbounded. EOF, cancellation and stream errors release the clock; a body deadline aborts
+   *  with the transport's AbortError, not exchange's RequestTimeoutError. A null deadline leaves
+   *  the response and the caller's signal alone, including artifact downloads. */
   private response(
     path: string,
     init: RequestInit = {},
     deadlineMs?: number | null
   ): Promise<Response> {
-    return this.exchange(path, init, deadlineMs, async (response) => response);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      async (response) => response,
+      undefined,
+      undefined,
+      "caller"
+    );
   }
 
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
@@ -1179,7 +1478,8 @@ export class DispatchApiClient {
    * waits behind a write of the same target still out (`write-store.ts`'s `#advance`) does not
    * start before the page is gone. A keyed write the page did not let finish is made again under
    * its key by a reload. The key is the caller's, minted when the person acts (`Writes.run`),
-   * never here; so is `bounds.login` (`Dispatch-Login`), the person who pressed it. A JSON body
+   * never here; so is `bounds.login` (`Dispatch-Login`), the person who pressed it. A request's
+   * `ifMatch` goes as `If-Match`, the precondition it was built with. A JSON body
    * goes as JSON and a multipart form as itself, through the upload transport; `bounds.sent` is
    * told the request as it goes out. Answers what Dispatch answered (nothing for an empty body),
    * as the request's builder names it (`WriteRequest`), or rejects with its refusal; a 2xx whose
@@ -1204,6 +1504,7 @@ export class DispatchApiClient {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
         ...(request.messageSource === undefined
           ? {}
           : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
@@ -1278,21 +1579,13 @@ export class DispatchApiClient {
     );
   }
 
-  /** Timed ask-answer and issue-comment POSTs use this async wrapper.
-   *  Immediate refusals settle at the same async step as untimed calls.
-   *  Timed live Send calls use send directly. */
   private async post<P extends PathsOf<"post">>(
     pattern: P,
     params: PathParams<Op<P, "post">>,
     body: RequestBody<Op<P, "post">> | FormBody<Op<P, "post">>,
-    bounds: WriteBounds,
-    timingRoute?: WritePressRoute
+    bounds: WriteBounds
   ): Promise<Answer<Op<P, "post">>> {
-    return this.send<Answer<Op<P, "post">>>(
-      writeRequest("post", pattern, params, body),
-      bounds,
-      timingRoute
-    );
+    return this.send<Answer<Op<P, "post">>>(writeRequest("post", pattern, params, body), bounds);
   }
 
   private async put<P extends PathsOf<"put">>(
@@ -1456,6 +1749,18 @@ export class DispatchApiClient {
     const answer = await this.read("/api/v1/issues", {}, query);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+  /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
+   *  count of every issue the filters match, which a table read in pages shows while its whole
+   *  read is out.
+   *  A server answers a request that names `limit` with the page object alone, and the read
+   *  rejects a bare list (`notOfferedYetError`). */
+  async listIssuePage(
+    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+  ): Promise<IssueSummaryPage> {
+    const answer = await this.read("/api/v1/issues", {}, query);
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
+  }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to
    *  rank, count and page, one `kind=` per entry; with none named every kind the index holds is
@@ -1467,10 +1772,15 @@ export class DispatchApiClient {
    *  reads the number in that project instead. `keywords_only` runs the keyword leg alone and
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
-   *  embedder is configured. The route refuses a value it cannot read under its own code
-   *  (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`,
-   *  `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The bar searches
-   *  while a person types,
+   *  embedder is configured, except that until comments and documents have vector indexes of
+   *  their own a search of the present finds them by keyword only, ranking the matched ones in
+   *  keyword order, while their windows fit in its window budget, with the meaning of their own
+   *  windows, whatever `offset` and `limit` are, and one whose `kind` names only those kinds
+   *  answers by keywords alone while every meaning slot is held; a search at a past time is
+   *  unchanged. The route refuses a value it cannot read under
+   *  its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
+   *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The
+   *  bar searches while a person types,
    *  so it passes the `signal` of the search it is still interested in: an aborted request ends
    *  the route's own work with it, the embedding a search by meaning had asked for included.
    *  The path is `everyBuildReadsSearch`'s to pick, because a Dispatch released before the
@@ -1523,6 +1833,14 @@ export class DispatchApiClient {
 
   getIssue(key: string) {
     return this.read("/api/v1/issues/{key}", { key });
+  }
+
+  /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes
+   *  with the arrows lifted from the blocked-by links of the whole subtree, and the outside
+   *  issues those cards wait on. A tree whose walk passes its bound is refused with
+   *  `422 MAP_TOO_LARGE` (`isMapTooLarge`). */
+  getIssueMap(key: string) {
+    return this.read("/api/v1/issues/{key}/map", { key });
   }
 
   /** What a reference to the issue or one of its documents shows: title, status and each
@@ -1595,8 +1913,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox(project?: string) {
-    return this.read("/api/v1/inbox", {}, { project });
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
+  getInbox() {
+    return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+  getAsksWaitingCount() {
+    return this.read("/api/v1/me/asks/waiting-count", {});
+  }
+
+  /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+  getProjectAsksWaitingCount(key: string) {
+    return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+  }
+
+  /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+   *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+   *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+   *  page count per session. Needs the `person` scope. */
+  getSessionAskCounts() {
+    return this.read("/api/v1/me/asks/by-session", {});
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
@@ -1608,7 +1951,7 @@ export class DispatchApiClient {
   /** `DELETE /api/v1/me/asks/{id}/snooze`: bring the row back now. A row that is not snoozed
    *  answers the same 204. */
   async unsnoozeAsk(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/me/asks/{id}/snooze", { id }, bounds);
+    await this.send(askUnsnoozeRequest(id), bounds);
   }
 
   /** `PUT /api/v1/asks/{id}/asked-of`: hand an open ask to `askedOf`, the email of somebody who
@@ -1617,11 +1960,42 @@ export class DispatchApiClient {
    *  back to whoever holds that issue. Needs the `person` scope: handing a question on is one
    *  person asking another. */
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
-    return this.put("/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }, bounds);
+    return this.send(askHandOnRequest(id, askedOf), bounds);
   }
 
+  /** `GET /api/v1/agents`: every session the Envoy listener lists, each with what the Agents page,
+   *  the machines' pages and the pickers draw. Only a reader of every session reads it, and only
+   *  while it is open (`useAgentRows` in `features/refs/agent-registry.ts`). */
   listAgents() {
     return this.read("/api/v1/agents", {});
+  }
+
+  /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
+   *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
+   *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. A Dispatch
+   *  from before the route - one a release rolls out from or rolls back to - answers it no route
+   *  on every attempt; the read then answers the same rows from the full list, which every build
+   *  serves (`statesOfList`), and this client asks the route no more. Any other refusal is the
+   *  read's own. */
+  async listAgentStates(
+    sessions: readonly string[],
+    roles: readonly string[]
+  ): Promise<AgentStateRow[]> {
+    if (!this.#statesRouteAbsent) {
+      try {
+        const page = await this.read(
+          "/api/v1/agents/states",
+          {},
+          { id: [...sessions], role: [...roles] }
+        );
+        return page.items ?? [];
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#statesRouteAbsent = true;
+      }
+    }
+    return statesOfList(await this.listAgents(), sessions, roles);
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -1667,7 +2041,7 @@ export class DispatchApiClient {
    *  `state`, `thread`, `limit`, `before` and `author` as the route takes them. Under
    *  `thread: "1"` each row carries its thread, typed as `listIssueAskThreads` types its rows. A
    *  build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  (`notOfferedYetError`). */
   listAskThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
@@ -1685,20 +2059,19 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
   }
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    const route = DISPATCH_TIMING_POST_ROUTES.askAnswer;
-    return this.post(route, { id }, input, bounds, route);
+    return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
   }
 
   /** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the
    *  person's note. Needs the `person` scope, as the answer route does; an approval request is
    *  refused `409 ASK_NOT_DECLINABLE`. */
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
-    return this.post("/api/v1/asks/{id}/decline", { id }, input, bounds);
+    return this.send(declineAskRequest(id, input), bounds);
   }
 
   /** `POST /api/v1/asks/{id}/rewrites`: rewrite an open question so its reader can answer it
@@ -1739,6 +2112,13 @@ export class DispatchApiClient {
    *  one page at a time. Needs the `person` scope. */
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
     return this.read("/api/v1/me/answers", {}, page);
+  }
+
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
   }
 
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
@@ -1803,19 +2183,23 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  A build from before the page answers the bare list.
+   *  A caller that reads every thread, with no filter, gives `whole`, and the read
+   *  answers the page `whole` makes of that list; for any other caller the read rejects
+   *  (`notOfferedYetError`). */
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
+    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
-    return answer;
+    if (!Array.isArray(answer)) return answer;
+    if (whole === undefined) throw notOfferedYetError();
+    return whole(answer);
   }
 
   createComment(
@@ -1823,8 +2207,11 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
-    const route = DISPATCH_TIMING_POST_ROUTES.issueComments;
-    return this.post(route, { key }, input, bounds, route);
+    return this.send(
+      createCommentRequest(key, input),
+      bounds,
+      DISPATCH_TIMING_POST_ROUTES.issueComments
+    );
   }
 
   getComment(id: string) {
@@ -1841,14 +2228,34 @@ export class DispatchApiClient {
     return this.post("/api/v1/comments/{id}/reopen", { id }, undefined, bounds);
   }
 
-  editComment(id: string, input: Body<"/api/v1/comments/{id}", "patch">, bounds: WriteBounds) {
-    return this.patch("/api/v1/comments/{id}", { id }, input, bounds);
+  /** `GET /api/v2/comments/{id}/body`: the comment's body as its editor edits it - the body, and
+   *  each block's id and place in it while it is indexed - read in one snapshot, and the ETag
+   *  Dispatch answered it under, which covers that whole answer and the comment's revision it was
+   *  read at, so a re-index of the blocks changes it too, and which a save of an edit made over
+   *  that body sends in `If-Match` (`commentBodyRequest`). The tag travels only as that header,
+   *  so it is read from the response, which the browser's own cache answers with the headers it
+   *  kept where Dispatch revalidated the read (`304`). A body with no strong ETag names no body a
+   *  save could be held to, so the read rejects rather than answering one. */
+  async getCommentBody(
+    id: string
+  ): Promise<{ readonly answer: CommentBodyV2; readonly etag: string }> {
+    const path = routeUrl("/api/v2/comments/{id}/body", { id });
+    return this.exchange(path, {}, undefined, async (response) => {
+      const answer = (await response.json()) as CommentBodyV2;
+      const etag = response.headers.get("ETag")?.trim() ?? "";
+      if (etag === "" || etag.startsWith("W/")) {
+        throw new Error("Dispatch answered this comment's body with no ETag to save an edit over.");
+      }
+      return { answer, etag };
+    });
   }
 
-  /** The comment's current blocks, each with its span in the stored body, and its revision: what
-   *  the editor carries block ids from (`editComment`'s `blocks` and `base_revision`). */
-  commentBlocks(id: string) {
-    return this.read("/api/v1/comments/{id}/blocks", { id });
+  /** Makes `request`, a save of a comment's body (`commentBodyRequest`), under `bounds`: the one
+   *  request every save of an edit is, from its press, a Retry and a reload alike, so each sends
+   *  the `If-Match` and the body that press read and wrote. A `PUT`, so it goes under no key. A
+   *  request a reload read back from the tab names no answer type, so this takes any. */
+  saveCommentBody(request: WriteRequest, bounds: WriteBounds): Promise<unknown> {
+    return this.send(request, bounds);
   }
 
   acceptComment(id: string, bounds: WriteBounds) {
@@ -1912,12 +2319,16 @@ export class DispatchApiClient {
     );
   }
 
+  /** One page of a session's earlier turns before the cursor `before`, or, for
+   *  `AGENT_STREAM_HISTORY_PROBE`, the support probe, which alone sends `probesHistory`. Both
+   *  name only `before` in the query: a Dispatch refuses a query key it does not declare, and
+   *  `before` is the one key every Dispatch that serves the route declares. */
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
       "/api/v1/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
-      { signal }
+      { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
     );
   }
 
@@ -1965,7 +2376,7 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`threadPageNotOffered`). */
+   *  from before the page answers the bare list, and the read rejects (`notOfferedYetError`). */
   async listMessageThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
@@ -1975,7 +2386,7 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
+    if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
   }
 
@@ -2008,12 +2419,19 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key });
+  /** `GET /api/v1/issues/{key}/artifacts`: the issue's artifacts. With `include_deleted`, its
+   *  deleted documents too, each carrying who deleted it and when (`deleted_at`, `deleted_by`),
+   *  which the page of a deleted document reads, since every read of it by its own address
+   *  answers `410 ARTIFACT_DELETED`. */
+  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
+    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
-  listProjectArtifacts(key: string, unlinked?: boolean) {
-    return this.read("/api/v1/projects/{key}/artifacts", { key }, { unlinked });
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's artifacts and its issues' but their
+   *  specs, or with `unlinked` the project's own alone. With `include_deleted`, the deleted
+   *  documents too, as `listArtifacts` reads them. */
+  listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
+    return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2038,8 +2456,10 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Removes a document of an issue that is still untouched. Dispatch refuses one that holds
-   *  anything, in a sentence that names which test it failed. */
+  /** Removes a document of an open issue for good: Dispatch removes only a document no one has
+   *  written in, read, reviewed, asked on or linked, and refuses every other one with a sentence
+   *  that names the test it failed (`409 ARTIFACT_NOT_UNTOUCHED`, `409 ISSUE_CLOSED`). Nothing
+   *  brings a removed document back. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
   }
@@ -2191,7 +2611,7 @@ export class DispatchApiClient {
   }
 
   createArtifactReview(id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) {
-    return this.post("/api/v1/artifacts/{id}/reviews", { id }, input, bounds);
+    return this.send(createArtifactReviewRequest(id, input), bounds);
   }
 
   listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
@@ -2215,7 +2635,7 @@ export class DispatchApiClient {
     input: Body<"/api/v1/artifacts/{id}/comments", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/artifacts/{id}/comments", { id }, input, bounds);
+    return this.send(createArtifactCommentRequest(id, input), bounds);
   }
 
   getArtifactSubscribers(id: string) {
@@ -2261,10 +2681,120 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
+  /** Whether a Dispatch answered the read of several records with no route (`isNotOfferedYet`):
+   *  the build behind the page is one from before that route, `legion-envoy-v37.0.0` among them.
+   *  From then on `getReferenceReads` reads each record at its own route, which every build
+   *  serves, for as long as this client lives. */
+  #referenceReadsRouteAbsent = false;
+
+  /** The reads of a record at its own route this client has out (`#queuedReferenceRead`), at most
+   *  `REFERENCE_READS_IN_FLIGHT`, and those waiting for one of them to end, in the order asked. */
+  #referenceReadsOut = 0;
+  readonly #referenceReadsWaiting: (() => void)[] = [];
+
+  /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
+   *  names each single read by the path and query this client sends it at (`routeUrl`), and the
+   *  answer holds one member per read, in order, each the status and the JSON body that single
+   *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
+   *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
+   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`).
+   *
+   *  A Dispatch from before the route - one a release rolls out from or rolls back to - answers
+   *  it no route on every attempt. The read then sends each member at its own path, which every
+   *  build serves, and answers the members those reads give, so the page draws what it would
+   *  have drawn; this client asks the route no more (`#referenceReadsRouteAbsent`). Any other
+   *  refusal is the read's own. */
+  async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
+    if (!this.#referenceReadsRouteAbsent) {
+      try {
+        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#referenceReadsRouteAbsent = true;
+      }
+    }
+    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
+    const items = settled.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    return { items, limit: items.length, offset: 0, total: items.length };
+  }
+
+  /** `oneReferenceRead` within the client's bound (`REFERENCE_READS_IN_FLIGHT`): a read past it
+   *  waits for one out to end, which hands it its place, so the reads go in the order asked. */
+  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
+    if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
+      this.#referenceReadsOut += 1;
+    } else {
+      const place = Promise.withResolvers<void>();
+      this.#referenceReadsWaiting.push(place.resolve);
+      await place.promise;
+    }
+    try {
+      return await this.oneReferenceRead(read);
+    } finally {
+      const next = this.#referenceReadsWaiting.shift();
+      if (next === undefined) this.#referenceReadsOut -= 1;
+      else next();
+    }
+  }
+
+  /** One member of a read of several records, read at its own path: the status and body that
+   *  path answers this caller, a refusal's whole body and the `Retry-After` its route wrote among
+   *  them, in the shape the route's member holds. */
+  private async oneReferenceRead(read: string): Promise<ReferenceReadMember> {
+    try {
+      return { body: (await this.json<Record<string, unknown>>(read)) ?? {}, read, status: 200 };
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return {
+        body: error.body,
+        read,
+        status: error.status,
+        ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
+      };
+    }
+  }
+
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,
    *  which a document's read otherwise leaves out. */
   getReferences(reference: string, options: { kind?: string } = {}) {
     return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  }
+
+  /** The lines a GitHub line link names, for the snippet drawn under a link alone in its
+   *  paragraph (`features/refs/github-snippets.ts`): `snippet` is null where the link draws alone,
+   *  for a reader who sees no project naming the repository among the rest. */
+  getGitHubSnippet(
+    owner: string,
+    repo: string,
+    query: QueryParams<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>
+  ): Promise<GitHubSnippetRead> {
+    const startedAt = Date.now();
+    return this.exchange(
+      routeUrl("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      {},
+      undefined,
+      async (response) => {
+        const answer = (await response.json()) as Json200<
+          Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">
+        >;
+        return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
+      }
+    );
+  }
+
+  /** The caller's verified browser account. No token is returned. */
+  getGitHubAccount() {
+    return this.read("/api/v1/me/github-account", {});
+  }
+
+  /** Ends this browser principal's own GitHub connection and answers the new account status,
+   *  with no token. At /api/v2, where a DELETE is a keyed write: a retry under its key is
+   *  answered from the first attempt, so it never ends a connection made since. */
+  disconnectGitHubAccount(bounds: WriteBounds) {
+    return this.remove("/api/v2/me/github-account", {}, bounds);
   }
 
   /** The question map of the document one reference source's text belongs to: every question
@@ -2456,8 +2986,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
   }
 
-  /** `GET /api/v1/credential-grants?approver=me`: every live grant of the viewer's sessions,
-   *  automatic or approved, and every grant the viewer approved. */
+  /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
+   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }

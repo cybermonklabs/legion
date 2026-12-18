@@ -389,10 +389,10 @@ func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, st
 // revision yet. It subscribes to crKVRepublishPrefix, with no pending limit so the client drops
 // nothing, and flushes, so the server holds the subscription before the stream's config gains the
 // RePublish that sends there: the first message the stream stores, and every one after it,
-// reaches the subscription, in sequence order. Nothing else of the bucket the listener made
-// changes, its history included. A Dispatch process opens the bucket by lookup alone
-// (cistore.OpenWriter, bus.OpenKeyValue), and the listener's bus.EnsureKeyValue and its keeper
-// raise copies from the live config, so the RePublish lasts the run.
+// reaches the subscription, in sequence order. Nothing else of the bucket the harness provisioned
+// (crProvisionBuckets) changes, its history included. A Dispatch process opens the bucket by lookup
+// alone (cistore.OpenWriter, bus.OpenKeyValue), and the listener's bus.EnsureKeyValue and its
+// keeper raise copies from the live config, so the RePublish lasts the run.
 func startCrKVObserver(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, out *crJSONL) (*crStreamObserver, error) {
 	stream, err := js.Stream(ctx, crKVStream)
 	if err != nil {

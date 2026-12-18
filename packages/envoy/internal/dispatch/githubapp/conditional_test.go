@@ -58,7 +58,7 @@ func newETagGitHub(t *testing.T, options ...Option) (*Client, *etagGitHub) {
 		f.answer(w, r, fmt.Sprintf(`{"path":%q,"installation":%q}`, r.URL.RequestURI(), installationOfToken(r)))
 	})
 	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("new client: %v", err)

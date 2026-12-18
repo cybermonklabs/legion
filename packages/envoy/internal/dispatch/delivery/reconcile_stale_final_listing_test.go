@@ -17,7 +17,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 	const runID = 1004
 	github := newStoredJobsGitHub(t)
 	client := github.fake.newTestClient()
-	reconcile := NewReconcile(pool, client, events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(runID)
 	storedNewer := make(chan error, 1)
 	github.beforeJobs(func() {
@@ -38,7 +38,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 				return err
 			}
 			jobs := RunJobs("acme/widgets", runID, listedJobs, Production{})
-			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, jobs, ListedAfterEnd(run.RunAttempt))
+			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, run.RunAttempt, jobs, ListedAfterEnd(run.RunAttempt))
 		}()
 	})
 

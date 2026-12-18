@@ -1,9 +1,11 @@
-// Package bytelru holds the byte-bounded least-recently-used cache Dispatch keeps encodings in,
-// among them the display trees a read is shown as (pmdoc) and the dashboard assets another
-// build's tabs ask for (routes). Those key by content - a hash of the markdown, a hashed build
-// file name - so an entry never goes stale and only ever leaves to make room for another
-// (PutSize). githubapp's conditional reads key by request instead - a GET's credential scope, its
-// Accept and its URL - so what one key holds changes: each answer GitHub gives anew takes the
+// Package bytelru holds the byte-bounded least-recently-used cache Dispatch keeps encodings in:
+// the display trees a read is shown as (pmdoc), the dashboard assets another build's tabs ask for
+// (routes), the GitHub snippet route's files (api) and the answers of githubapp's conditional
+// reads. The first two key by content - a hash of the markdown, a hashed build file name - so an
+// entry never goes stale and only ever leaves to make room for another (PutSize). The snippet
+// route also removes the entries of a repository whose authority a GitHub event ended
+// (DeleteFunc). githubapp's conditional reads key by request instead - a GET's credential scope,
+// its Accept and its URL - so what one key holds changes: each answer GitHub gives anew takes the
 // place of the one held before (Replace), and an answer that cannot be kept takes it away
 // (Delete). Either way a value, once kept, is never written to.
 //
@@ -29,10 +31,14 @@ import (
 	"sync"
 )
 
+// byteString is what a cache keeps: bytes, or a string, whose bytes are as immutable as a kept
+// value's must be (Get), so a value read as a string is kept with no copy.
+type byteString interface{ ~[]byte | ~string }
+
 // entry is one kept value with the key that finds it, so eviction can drop the map's entry from
 // the list's own element, and what the cache charged for it, so eviction gives back exactly what
 // the entry added.
-type entry[K comparable, V ~[]byte] struct {
+type entry[K comparable, V byteString] struct {
 	key   K
 	value V
 	size  int64
@@ -41,7 +47,7 @@ type entry[K comparable, V ~[]byte] struct {
 // Cache is the values kept by their key, least recently used first out, holding at most the
 // limit it was made with. Every method takes the cache's lock, so one cache serves every
 // goroutine of a process.
-type Cache[K comparable, V ~[]byte] struct {
+type Cache[K comparable, V byteString] struct {
 	limit int64
 
 	mu    sync.Mutex
@@ -49,13 +55,14 @@ type Cache[K comparable, V ~[]byte] struct {
 	items map[K]*list.Element
 	order *list.List // of *entry[K, V], the most recently used at the front
 	// dropped is how many entries the cache has dropped from items since items was last made
-	// (renewItems): each one evicted, taken away (Delete), or replaced by a value charged past the
-	// limit (Replace). A value replaced in place keeps its slot, so it counts nothing.
+	// (renewItems): each one evicted, taken away (Delete, DeleteFunc), or replaced by a value
+	// charged past the limit (Replace). A value replaced in place keeps its slot, so it counts
+	// nothing.
 	dropped int
 }
 
 // New is an empty cache charging at most limit bytes of entries.
-func New[K comparable, V ~[]byte](limit int64) *Cache[K, V] {
+func New[K comparable, V byteString](limit int64) *Cache[K, V] {
 	return &Cache[K, V]{limit: limit, items: make(map[K]*list.Element), order: list.New()}
 }
 
@@ -150,6 +157,25 @@ func (c *Cache[K, V]) Delete(key K) {
 		c.drop(element)
 		c.renewIfDue()
 	}
+}
+
+// DeleteFunc removes every entry whose key drop reports true, gives back what each was charged,
+// and answers how many it removed. It reads every entry once under the cache's lock, so a caller
+// calls it for a rare event, never on each read. drop must not call the cache.
+func (c *Cache[K, V]) DeleteFunc(drop func(K) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed := 0
+	for element := c.order.Front(); element != nil; {
+		next := element.Next()
+		if drop(element.Value.(*entry[K, V]).key) {
+			c.drop(element)
+			removed++
+		}
+		element = next
+	}
+	c.renewIfDue()
+	return removed
 }
 
 // evictToLimit drops the least recently used entries until what is charged fits the limit, then

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
@@ -25,8 +26,9 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-/** One comment alice wrote, as the person nodes read sends it: the first line of its text, which
- *  holds a mark and a reference, and no tree of that line. */
+/** One comment alice wrote, as a Dispatch from before `title_tree` sends it: the first line of
+ *  its text, which holds a mark and a reference, and no tree of that line, so the page reads the
+ *  line's own parse. */
 const node: PersonNode = {
   created_at: "2026-11-20T09:00:00Z",
   href: "/issues/CORE-1/comments/comment-1",
@@ -205,6 +207,27 @@ test("a row whose comment its author edited says so after its kind, and one nobo
   }
 });
 
+// The line is drawn from the reading the person nodes read sends of it (`title_tree`), never a
+// parse of the title: drawn from the title's markdown, the row would read `Thursday` where the
+// tree reads `Friday`.
+test("a node's line is drawn from the tree the person nodes read sends of it", async () => {
+  const page = renderPage([
+    commentNode("comment-treed", {
+      title: "Ship it on Thursday.",
+      title_tree: displayTree("Ship it on Friday."),
+    }),
+  ]);
+
+  try {
+    await waitFor(() => {
+      expect(page.row("comment-treed")?.textContent).toContain("Ship it on Friday.");
+    });
+    expect(page.row("comment-treed")?.textContent).not.toContain("Thursday");
+  } finally {
+    page.restore();
+  }
+});
+
 test("a row whose comment its author deleted keeps its place as the deleted line, with none of its old words", async () => {
   // With the engine loaded a title paints in the same pass as the deleted line, so a title the
   // row drew would be on the page when the check below first passes.
@@ -239,3 +262,47 @@ test("a row whose comment its author deleted keeps its place as the deleted line
     page.restore();
   }
 });
+
+// The person nodes read sends `title_piece` beside `title_tree` for a first line after its
+// text's first byte, where a leading U+FEFF is text, and omits it for a line that starts the text,
+// where the mark is a byte order mark the server drops.
+for (const whole of [true, false]) {
+  test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      documents: [],
+      key: "CORE-1",
+      project: "CORE",
+      status: "in_progress",
+      title: "Cut the release",
+    });
+    const title = "\ufeffCORE-1 ships Friday.";
+    const id = whole ? "comment-whole" : "comment-piece";
+    const page = renderPage([
+      commentNode(id, {
+        title,
+        ...(whole
+          ? { title_tree: displayTree("CORE-1 ships Friday.") }
+          : { title_piece: true, title_tree: displayTree(`\n${title}`) }),
+      }),
+    ]);
+    try {
+      if (whole) {
+        await waitFor(() => {
+          const drawn = page.row(id);
+          if (!(drawn instanceof HTMLElement)) throw new Error("the page drew no row for the node");
+          expect(
+            within(drawn).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
+          ).toHaveAttribute("href", "/issues/CORE-1");
+        });
+        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+      } else {
+        await waitFor(() => expect(page.row(id)?.textContent).toContain("ships Friday."));
+        expect(getIssueSummary).not.toHaveBeenCalled();
+        expect(page.row(id)?.querySelector("[data-dispatch-ref]")).toBeNull();
+      }
+    } finally {
+      page.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+}

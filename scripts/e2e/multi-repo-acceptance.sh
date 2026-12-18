@@ -56,6 +56,8 @@
 #   LEGION_E2E_REPO_X       the negative control's repository, owner/name
 #   LEGION_E2E_REPO_O       the second owner's repository, owner/name
 #   LEGION_E2E_DAEMON_URL   the daemon's API root (GET /legion/v1/state, GET /healthz)
+#   LEGION_E2E_DAEMON_TOKEN_FILE  a bearer the daemon's state route admits: its operator_token_file
+#                           or its state_token_file (daemon API contract entry 20261130025255)
 #   DISPATCH_URL            Dispatch's own API root (GET /api/v1/issues/<key>[/events])
 #   DISPATCH_TOKEN_FILE     the Dispatch bearer token file
 #   MULTIREPO_EVIDENCE_DIR  where each observation's evidence file is kept
@@ -151,6 +153,7 @@ require_env LEGION_E2E_PIN_FILE "the path inside the consumer repository that na
 require_env LEGION_E2E_REPO_X "the negative control's repository, owner/name"
 require_env LEGION_E2E_REPO_O "the second owner's repository, owner/name"
 require_env LEGION_E2E_DAEMON_URL "the daemon's API root"
+require_env LEGION_E2E_DAEMON_TOKEN_FILE "a bearer the daemon's state route admits: its operator_token_file or its state_token_file"
 require_env DISPATCH_URL "Dispatch's own API root"
 require_env DISPATCH_TOKEN_FILE "the Dispatch bearer token file"
 require_env MULTIREPO_EVIDENCE_DIR "where this run's observation evidence is kept"
@@ -207,13 +210,9 @@ fi
 
 dispatch_token=$(cat "$DISPATCH_TOKEN_FILE") || fail "could not read DISPATCH_TOKEN_FILE"
 [ -n "$dispatch_token" ] || fail "DISPATCH_TOKEN_FILE is empty"
-
-# The Dispatch bearer never reaches argv (never a curl -H argument, which /proc/<curl>/cmdline and
-# any echoed command line would then carry): it is written once, owner-only, into a curl config
-# file every Dispatch read passes with -K, and removed on exit, interrupt or termination.
-dispatch_curl_config=$(mktemp)
-chmod 600 "$dispatch_curl_config"
-printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
+# Both bearers are read before either curl config below exists, so a refusal here leaves no file.
+daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
+[ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
 
 # arm_signal_traps installs the script's standing INT/TERM handlers: clean up, then exit with the
 # shell's conventional 128+signal code, so an interrupted run both cleans up and actually stops —
@@ -225,11 +224,28 @@ arm_signal_traps() {
   trap 'cleanup; exit 143' TERM
 }
 
+# cleanup removes the two curl configs. Each name is empty until its mktemp below, and the traps are
+# armed first, so a failed write or a signal between the two configs leaves neither bearer in $TMPDIR.
+dispatch_curl_config='' daemon_curl_config=''
 cleanup() {
-  rm -f "$dispatch_curl_config"
+  rm -f -- ${dispatch_curl_config:+"$dispatch_curl_config"} ${daemon_curl_config:+"$daemon_curl_config"}
 }
 trap cleanup EXIT
 arm_signal_traps
+
+# The Dispatch bearer never reaches argv (never a curl -H argument, which /proc/<curl>/cmdline and
+# any echoed command line would then carry): it is written once, owner-only, into a curl config
+# file every Dispatch read passes with -K, and removed on exit, interrupt or termination.
+dispatch_curl_config=$(mktemp)
+chmod 600 "$dispatch_curl_config"
+printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
+
+# The daemon's bearer, which every state read presents (the daemon's state route admits the
+# operator's bearer and its read-only state_token_file bearer), kept off argv the same way in a
+# curl config file of its own.
+daemon_curl_config=$(mktemp)
+chmod 600 "$daemon_curl_config"
+printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
 
 # raw_fetch <evidence file> <label> <command...> runs command with its stdout redirected straight
 # to a fresh, uniquely-named temporary file (byte for byte, trailing bytes included — never through
@@ -283,13 +299,13 @@ raw_fetch() {
 }
 
 # state_raw <observation> refreshes $MULTIREPO_EVIDENCE_DIR/<observation>-state.raw from
-# GET /legion/v1/state (no bearer: the route is open, the same bytes `legion state --json` prints)
-# and prints its path. Named per observation (never a bare state.raw every observation shares), so
+# GET /legion/v1/state with the daemon's bearer (the same bytes `legion state --json` prints) and
+# prints its path. Named per observation (never a bare state.raw every observation shares), so
 # a later observation's read never overwrites another observation's evidence.
 state_raw() {
   local observation=$1
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-state.raw"
-  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 "$LEGION_E2E_DAEMON_URL/legion/v1/state"
+  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 -K "$daemon_curl_config" "$LEGION_E2E_DAEMON_URL/legion/v1/state"
   printf '%s' "$file"
 }
 
@@ -851,7 +867,8 @@ $(cat "$prs_file")
 # daemon's actor (actor {kind:"session", id:"legion-daemon:<PROJECT>"}; the id is caller-named, see
 # the header) is the exact no-repository admission refusal, word for word, with the daemon's outbox
 # marker (RefuseRecording, in internal/workflow/repository.go; messageSeparator, messageMarkerOpen
-# and messageMarkerClose, in internal/record/outbox.go: body = note + "\n\n<!-- legion-outbox:<id> -->").
+# and messageMarkerClose, in internal/record/outbox_messages.go:
+# body = note + "\n\n<!-- legion-outbox:<id> -->").
 negative_no_repo() {
   local key=$1 ok=1 has
   local state_file

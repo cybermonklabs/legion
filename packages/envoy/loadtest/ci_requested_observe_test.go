@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,13 +34,9 @@ func TestTheKVObserverRecordsARevisionThatANewerWriteReplacesAtOnce(t *testing.T
 		t.Fatalf("legacy JetStream: %v", err)
 	}
 	ctx := testnats.Context(t)
-	// The bucket as cistore.Open makes it: JetStream's default history, one revision a key.
-	if _, err := bus.EnsureKeyValue(ctx, conn, legacy, &nats.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: 1,
-		Storage:  nats.FileStorage,
-		TTL:      7 * 24 * time.Hour,
-	}); err != nil {
+	// The bucket as the harness provisions it (crProvisionBuckets): JetStream's default history,
+	// one revision a key.
+	if err := crProvisionBuckets(ctx, conn); err != nil {
 		t.Fatalf("CI bucket: %v", err)
 	}
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))

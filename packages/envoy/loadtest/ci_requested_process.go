@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
@@ -189,6 +191,25 @@ type crPorts struct {
 	GitHub    int `json:"github"`
 }
 
+// crRecordedPGBin is the PostgreSQL bin directory that stack.sh setup selected and recorded in the
+// stack root's stack.json (pg_bindir), the default of -pg-bin.
+func crRecordedPGBin(root string) (string, error) {
+	var stack struct {
+		PGBin string `json:"pg_bindir"`
+	}
+	b, err := os.ReadFile(filepath.Join(root, "stack.json"))
+	if err != nil {
+		return "", fmt.Errorf("stack.sh setup must prepare -stack-root first: %w", err)
+	}
+	if err := json.Unmarshal(b, &stack); err != nil {
+		return "", err
+	}
+	if stack.PGBin == "" {
+		return "", errors.New("stack.json records no pg_bindir; run stack.sh setup on -stack-root, or give -pg-bin")
+	}
+	return stack.PGBin, nil
+}
+
 func crLoadPorts(root string) (crPorts, error) {
 	var stack struct {
 		Ports map[string]int `json:"ports"`
@@ -266,7 +287,9 @@ func (s *crSupervisor) initPostgres(ctx context.Context, b crBinaries, p crPorts
 	}
 	// The fresh cluster's own postgres database is disposable. No existing database is opened,
 	// cloned or dropped. Keep the stack's connection capacity, fsync, and application-name logs.
-	conf := "\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nmax_connections = 800\nshared_buffers = 256MB\nfsync = on\njit = off\nlog_line_prefix = '%m [%p] %a '\n"
+	// Dispatch's migrations create pg_textsearch, whose library the server must preload; its
+	// segment compression is off, as production's Cloud SQL flag and stack.sh start set it.
+	conf := "\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nmax_connections = 800\nshared_buffers = 256MB\nfsync = on\njit = off\nlog_line_prefix = '%m [%p] %a '\nshared_preload_libraries = 'pg_textsearch'\npg_textsearch.compress_segments = off\n"
 	f, err := os.OpenFile(filepath.Join(data, "postgresql.conf"), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
@@ -289,14 +312,31 @@ func (s *crSupervisor) initPostgres(ctx context.Context, b crBinaries, p crPorts
 		}
 		defer conn.Close(context.Background())
 		var extensions int
-		if err := conn.QueryRow(ctx, "select count(*) from pg_available_extensions where name in ('vector','btree_gin')").Scan(&extensions); err != nil {
+		if err := conn.QueryRow(ctx, "select count(*) from pg_available_extensions where name in ('vector','btree_gin','pg_textsearch')").Scan(&extensions); err != nil {
 			return err
 		}
-		if extensions != 2 {
-			return errors.New("Postgres lacks vector or btree_gin; use stack.sh setup's pgserver installation")
+		if extensions != 3 {
+			return errors.New("Postgres lacks vector, btree_gin or pg_textsearch; use the PostgreSQL installation stack.sh setup records in stack.json (pg_bindir)")
 		}
 		return nil
 	})
+}
+
+// crProvisionBuckets creates each bucket a listener copies (bus.CopiedBuckets), at one copy, on
+// the fixture's own NATS server through conn, before the listener starts: no listener creates
+// one, and a listener that finds one missing answers each write that needs it 503. stack.sh start
+// gives the stack's NATS the same buckets with fixturebuckets.
+func crProvisionBuckets(ctx context.Context, conn *nats.Conn) error {
+	js, err := conn.JetStream()
+	if err != nil {
+		return err
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, 1); err != nil {
+			return fmt.Errorf("provision the bucket %s a listener copies: %w", bucket, err)
+		}
+	}
+	return nil
 }
 
 func crEventually(ctx context.Context, timeout time.Duration, fact func(context.Context) error) error {

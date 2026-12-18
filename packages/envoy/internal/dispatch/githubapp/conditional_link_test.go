@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,7 +96,7 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 			then:  linkClose(201),
 		},
 		{
-			name:  "7 Deliveries, 150 attempts then a newer one",
+			name:  "7 DeliveryPage, 150 attempts then a newer one",
 			read:  linkDeliveries,
 			seed:  func(f *linkGitHub) { f.addDeliveries(150) },
 			grow:  func(f *linkGitHub) { f.addDeliveries(1) },
@@ -118,7 +119,7 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 			then:  linkClose(180),
 		},
 		{
-			name:  "8 Deliveries, 150 attempts unchanged",
+			name:  "8 DeliveryPage, 150 attempts unchanged",
 			read:  linkDeliveries,
 			seed:  func(f *linkGitHub) { f.addDeliveries(150) },
 			first: linkIDs("delivery", 150, 1),
@@ -216,6 +217,124 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 	})
 }
 
+// A pull request's commits, which walkPages lists by GitHub's Link, stay complete when a 304
+// replays a full page. The first reading of 100 commits is one full page whose Link names no
+// other. After a 101st commit GitHub answers that page 304, with no body and no Link, so the
+// replayed page carries the kept Link, which names no next page. The second reading still reads
+// the page after it and returns all 101 commits, each in its place, and it sends the first
+// reading's ETag for page 1 (linkRevalidated).
+func TestAPagedCommitListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
+	t.Parallel()
+	client, github := newLinkGitHub(t)
+	token := linkToken(t, client)
+	github.addCommits(100)
+	linkRead(t, "first", linkCommitMessages, client, token, linkIDs("commit", 1, 100))
+	first := github.take()
+	github.addCommits(1)
+	linkRead(t, "second", linkCommitMessages, client, token, linkIDs("commit", 1, 101))
+	second := github.take()
+	linkRevalidated(t, first, second, nil)
+	var ok, notModified int
+	for _, request := range second {
+		switch request.status {
+		case http.StatusOK:
+			ok++
+		case http.StatusNotModified:
+			notModified++
+		}
+	}
+	t.Logf("GitHub's answers to the second reading of the commits: %d 200, %d 304", ok, notModified)
+	if notModified == 0 {
+		t.Errorf("GitHub answered no page of the second reading 304: no page was replayed")
+	}
+}
+
+// BranchRuleChecks keeps its caller's validator, so when GitHub answers its first page 304 with a
+// Link, its read of that page again sends no If-None-Match, though the client keeps an answer to
+// that very URL from a Read before it, and its result holds the checks of both pages.
+func TestTheRulesReReadAfterANotModifiedIsUnconditional(t *testing.T) {
+	t.Parallel()
+	const rules = "/repos/acme/widgets/rules/branches/main"
+	const etag = `"rules-1"`
+	type sent struct {
+		page, ifNoneMatch string
+		status            int
+	}
+	var mu sync.Mutex
+	var requests []sent
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"id":%s,"permissions":{"contents":"read","metadata":"read"}}`, r.PathValue("id"))
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_rules_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
+			r.PathValue("id"), time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET "+rules, func(w http.ResponseWriter, r *http.Request) {
+		request := sent{page: cmp.Or(r.URL.Query().Get("page"), "1"), ifNoneMatch: r.Header.Get("If-None-Match"), status: http.StatusOK}
+		body := `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"two"}]}}]`
+		if request.page == "1" {
+			second := fmt.Sprintf("http://%s%s?page=2&per_page=100", r.Host, rules)
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <%s>; rel="last"`, second, second))
+			body = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`
+			if request.ifNoneMatch == etag {
+				request.status = http.StatusNotModified
+			}
+		}
+		mu.Lock()
+		requests = append(requests, request)
+		mu.Unlock()
+		if request.status == http.StatusNotModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	token := linkToken(t, client)
+	// The URL BranchRuleChecks reads its first page at, so the client keeps an answer to it.
+	if _, status, _, err := client.Read(t.Context(), token, rules+"?page=1&per_page=100"); err != nil || status != http.StatusOK {
+		t.Fatalf("read the first page of the rules: status %d, %v; want 200", status, err)
+	}
+	discarded := false
+	result, err := client.BranchRuleChecks(t.Context(), token, "acme", "widgets", "main", 10, etag, func() { discarded = true })
+	if err != nil {
+		t.Fatalf("BranchRuleChecks: %v", err)
+	}
+	mu.Lock()
+	got := slices.Clone(requests)
+	mu.Unlock()
+	want := []sent{
+		{page: "1", status: http.StatusOK},
+		{page: "1", ifNoneMatch: etag, status: http.StatusNotModified},
+		{page: "1", status: http.StatusOK},
+		{page: "2", status: http.StatusOK},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("GitHub was sent %+v, want %+v: the Read, the caller's validator answered 304 with a Link, and the read of page 1 again with no If-None-Match before page 2", got, want)
+	}
+	if !discarded || result.NotModified || !slices.Equal(result.Required, []string{"one", "two"}) {
+		t.Fatalf("BranchRuleChecks answered %+v and discarded its validator %t, want the checks one and two of both pages and the validator discarded", result, discarded)
+	}
+}
+
+// linkCommitMessages is PullRequestCommitMessages of the stand-in's pull request: each commit by
+// its message, which names it as linkIDs does.
+func linkCommitMessages(ctx context.Context, client *Client, token string) ([]string, error) {
+	messages, _, err := client.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 10, responseLimit, func() (string, error) { return token, nil }, nil)
+	return messages, err
+}
+
 // linkCloser is the actor of the close events the close event reader's match accepts.
 const linkCloser = "legion-implementer[bot]"
 
@@ -259,14 +378,25 @@ func linkCloseEvent(ctx context.Context, client *Client, token string) ([]string
 	return []string{fmt.Sprintf("event %d %s by %s", int(event.CreatedAt.Sub(linkEpoch)/time.Second), event.Event, event.Actor.Login)}, nil
 }
 
-// linkDeliveries is Deliveries of the App's webhook: each attempt by its ID.
+// linkDeliveries is the App webhook's attempts, read with DeliveryPage from the first page through
+// each page's Next to the last, as the redelivery sweep's listing reads them: each attempt by its
+// ID.
 func linkDeliveries(ctx context.Context, client *Client, _ string) ([]string, error) {
-	deliveries, err := client.Deliveries(ctx, linkEpoch, nil)
 	var ids []string
-	for _, delivery := range deliveries {
-		ids = append(ids, "delivery "+strconv.FormatInt(delivery.ID, 10))
+	link := ""
+	for {
+		page, err := client.DeliveryPage(ctx, link)
+		if err != nil {
+			return ids, err
+		}
+		for _, delivery := range page.Attempts {
+			ids = append(ids, "delivery "+strconv.FormatInt(delivery.ID, 10))
+		}
+		if page.Next == "" {
+			return ids, nil
+		}
+		link = page.Next
 	}
-	return ids, err
 }
 
 // linkIDs is the identities of kind numbered from from to to, counting down where to is below
@@ -368,18 +498,19 @@ func linkReplayed(t *testing.T, first, second []linkRequest) {
 	}
 }
 
-// linkGitHub is a GitHub that mints a token for any installation and pages three lists, each
+// linkGitHub is a GitHub that mints a token for any installation and pages four lists, each
 // page of per_page items (30 where a request names none, as GitHub's default): the comments and
-// the events of acme/widgets#7 by page number, oldest first, and the App's webhook deliveries by
-// cursor, newest first. It answers each page under an ETag of the page's body alone, as GitHub's
-// ETag covers it, with a Link naming the pages around it that GitHub's would name; a repository's
-// pages are linked in the /repositories/{id} form GitHub links them in, which names the same pages
-// as the /repos/{owner}/{repo} form the readers start from. It answers 304, with no body and no
-// Link, to an If-None-Match naming the ETag it would answer the page under.
+// the events of acme/widgets#7 and the commits of pull request 7 by page number, oldest first, and
+// the App's webhook deliveries by cursor, newest first. It answers each page under an ETag of the
+// page's body alone, as GitHub's ETag covers it, with a Link naming the pages around it that
+// GitHub's would name; a repository's pages are linked in the /repositories/{id} form GitHub links
+// them in, which names the same pages as the /repos/{owner}/{repo} form the readers start from.
+// It answers 304, with no body and no Link, to an If-None-Match naming the ETag it would answer
+// the page under.
 type linkGitHub struct {
 	mu sync.Mutex
-	// comments and deliveries are how many of each the stand-in holds, the nth with ID n.
-	comments, deliveries int
+	// comments, commits and deliveries are how many of each the stand-in holds, the nth with ID n.
+	comments, commits, deliveries int
 	// events is the issue's timeline, oldest first.
 	events []linkEvent
 	// seen is every page the stand-in answered since the last take, in order.
@@ -410,8 +541,8 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 			r.PathValue("id"), time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	for _, repository := range []string{"/repos/acme/widgets", "/repositories/42"} {
-		for _, list := range []string{"comments", "events"} {
-			mux.HandleFunc("GET "+repository+"/issues/7/"+list, func(w http.ResponseWriter, r *http.Request) {
+		for _, list := range []string{"issues/7/comments", "issues/7/events", "pulls/7/commits"} {
+			mux.HandleFunc("GET "+repository+"/"+list, func(w http.ResponseWriter, r *http.Request) {
 				f.numbered(w, r, list)
 			})
 		}
@@ -421,7 +552,7 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 		githubtest.Unexpected(t, w, r)
 	})
 	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -434,6 +565,13 @@ func (f *linkGitHub) addComments(count int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.comments += count
+}
+
+// addCommits adds count commits to the pull request.
+func (f *linkGitHub) addCommits(count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commits += count
 }
 
 // addEvents adds count events to the issue's timeline. The nth event of the timeline is a close
@@ -462,9 +600,9 @@ func (f *linkGitHub) addDeliveries(count int) {
 	f.deliveries += count
 }
 
-// numbered answers the page of list, the issue's comments or its events, that r names by number
-// (1 where it names none), with GitHub's Link: the previous and the first page past the first,
-// and the next and the last page before the last.
+// numbered answers the page of list, the issue's comments or its events or the pull request's
+// commits, that r names by number (1 where it names none), with GitHub's Link: the previous and
+// the first page past the first, and the next and the last page before the last.
 func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list string) {
 	query := r.URL.Query()
 	page, pageErr := strconv.Atoi(cmp.Or(query.Get("page"), "1"))
@@ -479,11 +617,17 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 	item := func(n int) string {
 		return fmt.Sprintf(`{"id":%d,"body":"comment %d","created_at":%q}`, n, n, linkMoment(n))
 	}
-	if list == "events" {
+	switch list {
+	case "issues/7/events":
 		count = len(f.events)
 		item = func(n int) string {
 			event := f.events[n-1]
 			return fmt.Sprintf(`{"event":%q,"actor":{"login":%q,"type":%q},"created_at":%q}`, event.kind, event.login, event.actorType, linkMoment(n))
+		}
+	case "pulls/7/commits":
+		count = f.commits
+		item = func(n int) string {
+			return fmt.Sprintf(`{"sha":"%040d","commit":{"message":"commit %d"}}`, n, n)
 		}
 	}
 	var items []string
@@ -494,7 +638,7 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 	var links []string
 	link := func(to int, relation string) {
 		query.Set("page", strconv.Itoa(to))
-		links = append(links, fmt.Sprintf(`<http://%s/repositories/42/issues/7/%s?%s>; rel=%q`, r.Host, list, query.Encode(), relation))
+		links = append(links, fmt.Sprintf(`<http://%s/repositories/42/%s?%s>; rel=%q`, r.Host, list, query.Encode(), relation))
 	}
 	if page > 1 {
 		link(page-1, "prev")
@@ -504,7 +648,7 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 		link(page+1, "next")
 		link(last, "last")
 	}
-	f.answer(w, r, list+" page "+strconv.Itoa(page), "["+strings.Join(items, ",")+"]", strings.Join(links, ", "))
+	f.answer(w, r, path.Base(list)+" page "+strconv.Itoa(page), "["+strings.Join(items, ",")+"]", strings.Join(links, ", "))
 }
 
 // cursored answers the page of the webhook's deliveries that r names, newest first: from the

@@ -183,7 +183,7 @@ func TestAPassReadsNoJobsOfACompletedRunWhoseJobsAreStored(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 940, 941, 942)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 
 	reconcile.runOnce(ctx)
 	if got := github.requests(); got != 3 {
@@ -206,7 +206,7 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 950)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	// The jobs read while the run ran: one job, not yet finished.
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 950),
@@ -215,7 +215,7 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the running run: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 950, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 950, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 950, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z")},
 	}, ListedWhileRunning()); err != nil {
 		t.Fatalf("store the jobs read while the run ran: %v", err)
@@ -243,7 +243,7 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	// The run as the intake stores it when it starts, and its jobs as the job intake lists them
 	// once build has finished, before GitHub has created release.
 	if err := UpsertRun(ctx, pool, runningDeployRun(960, 1, "2024-01-01T02:00:00Z")); err != nil {
@@ -275,7 +275,7 @@ func TestARerunRunIsReadAgainOnceItsNewAttemptEnds(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	// Attempt 1 ends with release failed, and a pass stores its jobs.
 	github.endAttempt1WithReleaseFailed(970)
 	reconcile.runOnce(ctx)
@@ -305,7 +305,7 @@ func TestARerunRunStoredWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	// Attempt 1 ends with release failed, and a pass stores its jobs.
 	github.endAttempt1WithReleaseFailed(980)
 	reconcile.runOnce(ctx)
@@ -334,7 +334,7 @@ func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
-	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 	github.endAttempt1WithReleaseFailed(990)
 	var rerun sync.Once
 	github.beforeJobs(func() {

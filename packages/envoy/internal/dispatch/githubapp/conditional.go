@@ -13,16 +13,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
-// ConditionalReadsLimit bounds the answers one process keeps for its conditional reads
-// (ConditionalReads): 64 MiB, the bound the same process holds its display trees and its list
-// answers to (pmdoc.DisplayCacheBytes, api's listAnswerCacheBytes), a bound a server carries beside
-// its pools rather than a target to fill. An answer is kept only within responseLimit, so the
+// conditionalReadsBytes is the least the answers one store of conditional reads keeps may hold,
+// and their bound where the process's memory is not known (ConditionalReads): 64 MiB, the floor
+// the same process holds its display trees and its list answers to (pmdoc.DisplayCacheBytes,
+// api's listAnswerCacheBytes). A store holds a share of the process's memory between this and
+// memorybudget.Ceiling (NewConditionalReads). An answer is kept only within responseLimit, so the
 // cache holds at least 63 of the largest, since each is charged a little past 1 MiB: its array's
 // size class rounds its body and its header's encoding up by as much as 8 KiB, and its key and
 // conditionalEntryBytes are charged beside it.
-const ConditionalReadsLimit = 64 << 20
+const conditionalReadsBytes = 64 << 20
 
 // conditionalEntryBytes is what one kept answer costs beyond its array and its key's bytes:
 // bytelru's entry (which holds the key's string header, the array's slice header and the charge),
@@ -47,7 +49,7 @@ const conditionalReadsLogEvery = time.Minute
 // each time an event or the listener names the head; the branch the architecture import reads;
 // and the check runs of a head the results read reads. So a client keeps each answer GitHub gave
 // 200 with an ETag, sends that ETag as If-None-Match on the next GET of the same request, and
-// turns GitHub's 304 into the kept 200, so no caller changes (conditionalTransport). That 200
+// turns GitHub's 304 into the kept 200, so no caller changes (conditionalRoundTrip). That 200
 // carries the kept header with the 304's own fields over it, as an HTTP cache freshens a stored
 // answer it has validated (RFC 9111 §4.3.4), so its rate-limit counters and its date are GitHub's
 // of that moment. The kept answer itself stays as GitHub's 200 left it (replay).
@@ -58,31 +60,36 @@ const conditionalReadsLogEvery = time.Minute
 // So the answer a 304 comes back as carries the kept answer's Link, and since the ETag covers the
 // body alone, a page whose body has not changed can since have gained a next page that Link does
 // not name. A reader that pages by GitHub's Link header reads conditionally all the same, and none
-// takes a kept Link's silence for the end of its list: Deliveries lists newest first, so a new
-// attempt changes the body of its first page, which GitHub then answers anew, Link and all;
-// ListIssueCommentsSince and NewestIssueCloseEventSince list oldest first by page number.
-// ListIssueCommentsSince reads every page in turn, and the page after each full one
-// (numberedPerPage) whatever its Link says. NewestIssueCloseEventSince goes from the first page to
-// the furthest page a Link names by last or next, and reads the page after a full one only where
-// that page's Link names nothing further; it then walks back, reading a page it skipped only when
-// it needs it. None of them reads a page again without its validator. No read of
-// ReadConditionalWithin is made conditional on a kept answer (Unconditional), since its callers
-// keep validators of their own and read the Link of each answer as GitHub gave it, nor is a GET
-// whose URL never repeats, which its caller marks so (the delivery reconcile's listing of the runs
-// created since its last pass). Every other GET is conditional, the reads that page by whether a
-// page came back full among them (the commit listings, which the CI reconcile and the results read
-// page by).
+// takes a replayed page's Link's silence for the end of its list. DeliveryPage lists newest first
+// by cursor, so a new attempt changes the body of the first page, which GitHub then answers anew,
+// Link and all, and a later page whose body has not changed still names the cursor after it. The
+// listings whose every page carries the list's total_count (the commit listings, CheckRunsAt, an
+// installation's repositories, the Actions listings, ReadListPages) change every page when the
+// list grows. The other listings walkPages reads, and ListIssueCommentsSince and
+// NewestIssueCloseEventSince, which list oldest first by page number, read the page after a
+// replayed full page whose Link names none (walkPages, numberedPerPage). NewestIssueCloseEventSince
+// goes from the first page to the furthest page a Link names by last or next, and then walks back
+// by each page's prev, reading a page it skipped only when it needs it. None of them reads a page
+// again without its validator. No read of ReadConditionalWithin, of CancelClient.Read, of
+// ReadPastHold or of BranchRuleChecks is made conditional on a kept answer (Unconditional): all
+// but ReadPastHold keep validators of their own and read the Link of each answer as GitHub gave
+// it, and the rate reading takes GitHub's counters off ReadPastHold's answer of that moment. Nor
+// is a GET whose URL never repeats, which its caller marks so (the delivery reconcile's listing of
+// the runs created since its last pass).
 //
-// It sits in the client's transport above the request observer and the rate counter, so each of
-// them sees GitHub's own answer: the request observer counts a 304 as the 304 it was, and
-// githubrate's counting transport counts no 304, since GitHub charged nothing for it. Below them,
-// the rate reading would count every 304 turned into a 200 as a request GitHub charged.
+// It sits in the REST transport above the rate counter, the native receipts and the request
+// observer (buildREST), so each of them sees GitHub's own answer: the request observer counts a
+// 304 as the 304 it was, and githubrate's counting transport counts no 304, since GitHub charged
+// nothing for it. Below them, the rate reading would count every 304 turned into a 200 as a
+// request GitHub charged.
 //
 // An answer is kept by the credential's scope as well as by the request (conditionalKey): the
 // App's, or one installation's. Two installations' tokens read the same URL and are answered
 // apart, so one installation's answer is never sent as another's validator, nor given to another
-// as its answer. A kept body never goes stale, however long it is held: GitHub validates it at
-// each use, and answers anew whatever has changed in it since.
+// as its answer. A call with no scope, which a token the client did not mint makes (TokenScope),
+// is sent as it is and its answer is not kept, since nothing says whose answer it would be. A
+// kept body never goes stale, however long it is held: GitHub validates it at each use, and
+// answers anew whatever has changed in it since.
 //
 // It is in the process alone, not in Postgres: what it keeps saves GitHub's points and decides
 // nothing, since a read that finds nothing kept is a whole read, so after a restart the first read
@@ -104,103 +111,100 @@ type ConditionalReads struct {
 	loggedNotModified, loggedKept int64
 }
 
-// NewConditionalReads is a store of conditional reads keeping at most limit bytes of answers, each
-// charged its whole entry (conditionalEntrySize). A process builds one, at ConditionalReadsLimit,
-// and hands it to every App client it builds (WithConditionalReads).
-func NewConditionalReads(limit int64) *ConditionalReads {
+// NewConditionalReads is a store of conditional reads holding a share of the process's memory, a
+// sixteenth of it between conditionalReadsBytes and memorybudget.Ceiling (conditionalReadsBound),
+// as the process's other caches are held. A process builds one and hands it to every App client
+// it builds (WithConditionalReads).
+func NewConditionalReads() *ConditionalReads {
+	return newConditionalReads(conditionalReadsBound())
+}
+
+// conditionalReadsBound is the bound of a store NewConditionalReads makes, read once a process.
+var conditionalReadsBound = sync.OnceValue(func() int64 {
+	return memorybudget.Share(memorybudget.Limit(), conditionalReadsBytes, memorybudget.Ceiling)
+})
+
+// newConditionalReads is a store of conditional reads keeping at most limit bytes of answers, each
+// charged its whole entry (conditionalEntrySize).
+func newConditionalReads(limit int64) *ConditionalReads {
 	return &ConditionalReads{kept: bytelru.New[string, []byte](limit)}
 }
 
 // WithConditionalReads makes the client keep its answers in reads, which every client of the
 // process shares, so the process's answers are held to one bound and an answer one client kept
 // validates another's read of the same request under the same scope. A nil reads keeps the
-// client's default, a store of its own at ConditionalReadsLimit.
+// client's default, a store of its own (NewConditionalReads).
 func WithConditionalReads(reads *ConditionalReads) Option {
 	return func(c *Client) { c.conditional = reads }
 }
 
-// conditionalScopeKey is the context key send puts the call's scope under on every request it
-// builds (send's scope: AppScope for a call the App's JWT signs, the installation's for a call
-// with a token the client minted), which conditionalTransport keys the answer by. A request whose
-// scope is empty is sent as it is and its answer is not kept. ReadPastHold sends with an empty
-// scope, which sends it past the shared limit (send), and so none of its reads is conditional
-// either: the rate reading takes GitHub's counters off each of its answers, and reads them off
-// GitHub's own answer of that moment, never off one put together from a kept 200 and a 304. A
-// token the client did not mint has an empty scope too (TokenScope), since nothing says whose
-// answer it would be.
-type conditionalScopeKey struct{}
-
 // unconditionalKey marks a context whose GETs the conditional reads leave alone: nothing is added
-// to them, and their answers are neither kept nor take away one kept. ReadConditionalWithin reads
-// under it, since its callers keep validators of their own and read the Link of each answer, which
-// a 304 does not carry (ConditionalReads), and so does a GET whose URL never repeats
-// (Unconditional).
+// to them, and their answers are neither kept nor take away one kept (Unconditional).
 type unconditionalKey struct{}
 
-// Unconditional is ctx with its GETs left unconditional (unconditionalKey). A caller reads under
-// it a GET whose URL never repeats, such as a listing whose window ends at the caller's own
-// moment: no later GET sends that URL, so a kept answer to it could never be sent as a validator
-// and would only push out answers that do repeat. It is not for a list paged by GitHub's Link
-// header, which is read conditionally, its kept Link taken as a hint (ConditionalReads); within
-// the package only ReadConditionalWithin reads under it, whose callers keep their own validators.
+// Unconditional is ctx with its GETs left unconditional (unconditionalKey). ReadConditionalWithin,
+// CancelClient.Read, ReadPastHold and BranchRuleChecks read under it (ConditionalReads), and so
+// does a caller's GET whose URL never repeats, such as a listing whose window ends at the caller's
+// own moment: no later GET sends that URL, so a kept answer to it could never be sent as a
+// validator and would only push out answers that do repeat. It is not for a list paged by GitHub's
+// Link header, which is read conditionally, its kept Link taken as a hint (ConditionalReads).
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }
 
-// conditionalTransport is the client's transport with its conditional reads (ConditionalReads):
-// each GET with a scope is sent with the ETag of the answer reads keeps for it, and GitHub's 304
-// comes back as that answer, the kept Link among its header, since a 304 carries none. base is the
-// request observer, over the rate counter, over the transport the client sends through (New).
-type conditionalTransport struct {
-	reads *ConditionalReads
-	base  http.RoundTripper
-}
-
-// RoundTrip sends request through base, conditional on the answer kept for it where it is a GET
-// with a scope (conditionalScopeKey), outside an unconditional read (unconditionalKey), and with
-// no If-None-Match of its own. A caller that sends one keeps its own ETags and reads GitHub's 304
-// itself, as the commit listings do when given an etag (CommitCheckRuns and the others). Presence,
-// not a value, makes the validator the caller's own, as the broker's conditional transport reads
-// it.
+// conditionalRoundTrip sends request, one round trip of call, through base, the rate counter over
+// the answer reading, the native receipts and the request observer (buildREST), conditional on the
+// answer the client keeps for it where it is a GET under a scope, outside an unconditional read
+// (unconditionalKey), and with no If-None-Match of its own. A caller that sends one keeps its own
+// ETags and reads GitHub's 304 itself, as ReadConditionalWithin's callers and BranchRuleChecks
+// do. Presence, not a value, makes the validator the caller's own, as the broker's conditional
+// transport reads it.
 //
 // Its answer is GitHub's, but for three: a 304 to an If-None-Match this sent is the kept answer
-// as the 200 it was, with the 304's own fields over its header (replay); a 200 with an ETag, whose
-// body fits responseLimit, is kept, and its body is read here, so the caller reads the bytes kept
-// (keep); and a 200 without an ETag, or one whose body is past responseLimit or failed to read,
-// drops the answer kept before it, since that is no longer GitHub's answer. Every other answer - a
-// redirect, a refusal, a failure - says nothing of the answer kept, and the next read sends it
-// again. It never changes request, as a RoundTripper must not: the conditional request is a clone.
-func (t conditionalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	scope, _ := request.Context().Value(conditionalScopeKey{}).(string)
+// as the 200 it was, with the 304's own fields over its header (replay), read as GitHub's 200 is
+// read, within call's limit (readRESTAnswer); a 200 with an ETag, whose body fits responseLimit,
+// is kept, and its body is read here, so the caller reads the bytes kept (keep); and a 200
+// without an ETag, or one whose body is past responseLimit or failed to read, drops the answer
+// kept before it, since that is no longer GitHub's answer. Every other answer - a redirect, a
+// refusal, a failure - says nothing of the answer kept, and the next read sends it again. It
+// never changes request, as a RoundTripper must not: the conditional request is a clone.
+func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, request *http.Request) (*http.Response, error) {
 	_, ownValidator := request.Header["If-None-Match"]
-	if request.Method != http.MethodGet || scope == "" || ownValidator || request.Context().Value(unconditionalKey{}) != nil {
-		return t.base.RoundTrip(request)
+	if request.Method != http.MethodGet || call.scope == "" || ownValidator || request.Context().Value(unconditionalKey{}) != nil {
+		return base.RoundTrip(request)
 	}
-	key := conditionalKey(scope, request.Header.Get("Accept"), request.URL.String())
+	reads := c.conditional
+	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
 	sent := request
-	held, conditional := t.reads.held(key)
+	held, conditional := reads.held(key)
 	if conditional {
 		sent = request.Clone(request.Context())
 		sent.Header.Set("If-None-Match", held.etag)
 	}
-	response, err := t.base.RoundTrip(sent)
+	response, err := base.RoundTrip(sent)
 	if err != nil {
 		return response, err
 	}
 	switch {
-	case response.StatusCode == http.StatusNotModified && conditional:
-		return t.reads.replay(request, response, held), nil
+	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
+		// The answer reading took the 304 for an answer go-github does not decode; the caller's
+		// answer is the kept 200.
+		call.answer, call.replayed = nil, true
+		replayed := reads.replay(request, response, held)
+		c.readRESTAnswer(request, replayed, call)
+		return replayed, nil
 	case response.StatusCode != http.StatusOK:
 		return response, nil
 	}
-	return t.reads.keep(key, response), nil
+	return reads.keep(key, response), nil
 }
 
 // conditionalKey is the key an answer is kept under: the credential's scope, the Accept the
 // request asks GitHub for, which decides the answer's shape (Ref asks for a SHA alone where every
 // other call asks for JSON), and the URL, its query included. They are joined by a NUL, which none
-// of them can hold: a scope is AppScope or InstallationScope's text, net/http refuses to send a
-// header value that holds one, and url.Parse refuses a URL that holds a control character.
+// of them can hold: a scope is the text of AppScope, AppIDScope or InstallationScope, net/http
+// refuses to send a header value that holds one, and url.Parse refuses a URL that holds a control
+// character.
 func conditionalKey(scope, accept, url string) string {
 	return scope + "\x00" + accept + "\x00" + url
 }
@@ -266,11 +270,12 @@ func (r *ConditionalReads) replay(request *http.Request, notModified *http.Respo
 
 // keep keeps response, a 200 to the GET key names, where GitHub gave it an ETag and its body fits
 // responseLimit, the most of a body the client keeps, in place of the answer kept under key. Its
-// body is read here, so the response it answers reads the bytes kept, and GitHub's body is closed.
-// Where it cannot be kept, the answer kept under key is dropped, since it is no longer GitHub's
-// answer, and send sees exactly what it would have seen: GitHub's body as it came where the answer
-// says its length is past responseLimit, and otherwise the bytes read here and then the rest of
-// GitHub's body, or the error its read met.
+// body is read here, through the answer reading's bound of the call (readRESTAnswer), so the
+// response it answers reads the bytes kept, and GitHub's body is closed. Where it cannot be kept,
+// the answer kept under key is dropped, since it is no longer GitHub's answer, and the caller
+// reads exactly what it would have read: GitHub's body as it came where the answer says its
+// length is past responseLimit, and otherwise the bytes read here and then the rest of GitHub's
+// body, or the error its read met, the call's bound among them.
 func (r *ConditionalReads) keep(key string, response *http.Response) *http.Response {
 	etag := response.Header.Get("ETag")
 	if etag == "" || response.ContentLength > responseLimit {
