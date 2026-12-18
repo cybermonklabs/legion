@@ -1,10 +1,11 @@
 package daemon
 
 // A launch whose write of the gateway-class mark Kubernetes refused, or whose answer was lost,
-// tells the daemon of its target (sandbox.Options.LaunchMarkRefused), at most once a try: before
-// its try fails, or at step 3's first write-back that fails its test, after which the try may still
-// start its pod. The daemon takes the word without waiting on its store and queues the row that
-// writes the mark at its own pace, whatever becomes of the launch and its budget.
+// tells the daemon of its target (sandbox.Options.LaunchMarkRefused) once for each refusal whose
+// line says a fresh write follows: before its try fails, and at each of step 3's write-backs that
+// fails its test and that the try goes on from, after which the try may still start its pod. The
+// daemon takes the word without waiting on its store and queues the row that writes the mark at
+// its own pace, whatever becomes of the launch and its budget.
 
 import (
 	"context"
