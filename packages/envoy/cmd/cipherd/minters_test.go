@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // appScope is the scope of a github-app profile of the one account that reads its repositories'
@@ -136,6 +138,33 @@ func TestTypeMinters(t *testing.T) {
 	}
 	if len(minters) != len(policy.Types) {
 		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+	}
+}
+
+// TestRequestMachineUserDataUsesTheConfiguredBinding: the broker's own request machine gives the
+// userdata minter BROKER_SERVICE_ACCOUNT_SECRETS, so a secret bound there reaches the person check,
+// and a stored value naming another account is refused as unbound. Both refusals come before any
+// credential or call, so the test needs no endpoint. A minter built without the setting would
+// refuse both as unbound.
+func TestRequestMachineUserDataUsesTheConfiguredBinding(t *testing.T) {
+	t.Parallel()
+	const account = "prefix-minter@example-project.iam.gserviceaccount.com"
+	cfg := config.Config{
+		Secrets:             awsSecretsConfig(t, policytest.Prefix),
+		PolicyConfiguration: policy.Configuration{ServiceAccounts: map[string]string{"USER_DATA": account}},
+	}
+	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData]
+	value := func(serviceAccount string) string {
+		return `{"service_account":"` + serviceAccount + `","bucket":"example-user-data","domain":"example.com"}`
+	}
+	ctx := testwait.Context(t)
+	_, err := mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value(account)})
+	if !errors.Is(err, secrets.ErrMintRefused) || !strings.Contains(err.Error(), "no person") {
+		t.Fatalf("mint of the bound secret for no person = %v; want ErrMintRefused naming no person, which only a bound secret reaches", err)
+	}
+	_, err = mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value("someone-else@example-project.iam.gserviceaccount.com"), Person: "ada@example.com"})
+	if !errors.Is(err, secrets.ErrMintNotBound) {
+		t.Fatalf("mint of a value naming another account = %v; want ErrMintNotBound", err)
 	}
 }
 

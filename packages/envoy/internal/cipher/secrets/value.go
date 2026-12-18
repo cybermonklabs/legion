@@ -92,8 +92,8 @@ type AnthropicFederationValue struct {
 
 // UserDataValue is a userdata secret's value: the Google service account whose token the broker
 // downscopes (an address ValidServiceAccountEmail accepts), the Cloud Storage bucket that holds a
-// prefix for each person (ValidUserDataBucket), and the domain whose people get one
-// (ValidUserDataDomain). A person's prefix is users/<their email>/ (UserDataPrefix).
+// prefix for each person (userDataBucket), and the domain whose people get one (userDataDomain).
+// A person's prefix is users/<their email>/ (userDataPrefix).
 type UserDataValue struct {
 	ServiceAccount string
 	Bucket         string
@@ -163,8 +163,8 @@ type (
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
 //   - userdata: a JSON object whose service_account is one account ValidServiceAccountEmail
-//     accepts, whose bucket is one bucket name ValidUserDataBucket accepts, and whose domain is
-//     one domain name ValidUserDataDomain accepts.
+//     accepts, whose bucket is one bucket name userDataBucket matches, and whose domain is one
+//     domain name userDataDomain matches.
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -341,18 +341,6 @@ var userDataBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$`)
 // person's address in it goes into the access boundary's condition as it is.
 var userDataDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
-// ValidUserDataBucket reports whether bucket is a bucket name a userdata secret may name
-// (userDataBucket).
-func ValidUserDataBucket(bucket string) bool {
-	return userDataBucket.MatchString(bucket)
-}
-
-// ValidUserDataDomain reports whether domain is a domain a userdata secret may name
-// (userDataDomain).
-func ValidUserDataDomain(domain string) bool {
-	return userDataDomain.MatchString(domain)
-}
-
 // parseUserData is ParseValue for a userdata value.
 func parseUserData(value string) (UserDataValue, error) {
 	var secret userDataSecret
@@ -362,9 +350,9 @@ func parseUserData(value string) (UserDataValue, error) {
 	switch {
 	case !ValidServiceAccountEmail(secret.ServiceAccount):
 		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one <id>@<project>.iam.gserviceaccount.com account in service_account", ErrMintStoredValue)
-	case !ValidUserDataBucket(secret.Bucket):
+	case !userDataBucket.MatchString(secret.Bucket):
 		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one Cloud Storage bucket, with no dot, in bucket", ErrMintStoredValue)
-	case !ValidUserDataDomain(secret.Domain):
+	case !userDataDomain.MatchString(secret.Domain):
 		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one lowercase domain in domain", ErrMintStoredValue)
 	}
 	return UserDataValue{ServiceAccount: secret.ServiceAccount, Bucket: secret.Bucket, Domain: secret.Domain}, nil

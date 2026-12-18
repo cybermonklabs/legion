@@ -3,12 +3,14 @@ package requests
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAUserDataReleaseMintsForTheSessionsPerson: a userdata secret shared at agent tier with the
@@ -18,7 +20,7 @@ import (
 // not name it, so its request is denied before any grant, and the minter is asked nothing for it.
 func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	m, operatorSession, operatorKey, _ := newFixture(t)
 	secret := policytest.TypeSecret("USER_DATA", policy.OwnerShared, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData))
 	secret.Tags[policy.TagRequesters] = fixtureOperator + " " + otherPerson
@@ -54,15 +56,80 @@ func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 		t.Fatalf("the minter was asked for %q, want the operator and then the other person, each lowercased", asked)
 	}
 
+	noPerson, noPersonKey := newEnrollment(t, m.Store, "session", "machine-"+t.Name(), nil, nil)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
-	req, err := m.Create(ctx, pod, signRequest(t, m, podKey, "read user data", "USER_DATA"), "")
-	if err != nil || req.State != "denied" || req.GrantID != nil {
-		t.Fatalf("Create(a service's pod, USER_DATA) = %+v, %v; want it denied with no grant", req, err)
+	for _, who := range []struct {
+		name, enrollment string
+		key              *ecdsa.PrivateKey
+	}{
+		{"a machine session with no person", noPerson, noPersonKey},
+		{"a service's pod", pod, podKey},
+	} {
+		req, err := m.Create(ctx, who.enrollment, signRequest(t, m, who.key, "read user data", "USER_DATA"), "")
+		if err != nil || req.State != "denied" || req.GrantID != nil {
+			t.Fatalf("Create(%s, USER_DATA) = %+v, %v; want it denied with no grant", who.name, req, err)
+		}
+		if want := "USER_DATA: " + policy.ReasonRequesterNotListed; req.Detail == nil || *req.Detail != want {
+			t.Fatalf("the denial reads %v, want %q", req.Detail, want)
+		}
+		if len(asked) != 2 {
+			t.Fatalf("the minter was asked %d times after %s's request, want still 2", len(asked), who.name)
+		}
 	}
-	if want := "USER_DATA: " + policy.ReasonRequesterNotListed; req.Detail == nil || *req.Detail != want {
-		t.Fatalf("the pod's denial reads %v, want %q", req.Detail, want)
-	}
-	if len(asked) != 2 {
-		t.Fatalf("the minter was asked %d times after the pod's request, want still 2", len(asked))
+}
+
+func TestUserDataReleasesKeepTheMappedPodsPerson(t *testing.T) {
+	t.Parallel()
+	for _, proxy := range []bool{false, true} {
+		for _, change := range []string{"removed", "reassigned"} {
+			name := "session/" + change
+			if proxy {
+				name = "proxy/" + change
+			}
+			t.Run(name, func(t *testing.T) {
+				m, pod, key := newPersonPodFixture(t)
+				secret := policytest.TypeSecret("USER_DATA", policy.OwnerShared, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData))
+				secret.Tags[policy.TagRequesters] = fixtureOperator + " " + otherPerson
+				if proxy {
+					secret = policytest.Proxied(secret, "gcp")
+				}
+				retag(t, m, secret)
+				if proxy {
+					rollProfiles(t, m, policytest.KindsFile())
+				}
+				asked := 0
+				m.Minters = map[string]Minter{policy.TypeUserData: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					asked++
+					if req.Person != fixtureOperator {
+						t.Errorf("the minter received person %q, want %q", req.Person, fixtureOperator)
+					}
+					return secrets.Minted{Value: "token-of-" + req.Person}, nil
+				}}
+				_, grantID := grantOf(t, m, pod, key, "read my user data", "USER_DATA")
+				release := func() (string, error) {
+					if proxy {
+						values, _, err := m.AirlockValues(testwait.Context(t), grantID)
+						return values["USER_DATA"].Slots[SlotValue], err
+					}
+					got, err := m.Values(testwait.Context(t), grantID, pod, ReleaseCall{})
+					return got.Values["USER_DATA"], err
+				}
+				if token, err := release(); err != nil || token != "token-of-"+fixtureOperator {
+					t.Fatalf("release before the mapping changes = %q, %v; want the original person's token", token, err)
+				}
+				switch change {
+				case "removed":
+					delete(m.Persons.PodOperators, samisPod.account)
+				case "reassigned":
+					m.Persons.PodOperators[samisPod.account] = otherPerson
+				}
+				if token, err := release(); token != "" || !errors.Is(err, ErrGrantNotLive) {
+					t.Fatalf("release after the mapping is %s = %q, %v; want nothing and ErrGrantNotLive", change, token, err)
+				}
+				if asked != 1 {
+					t.Fatalf("the minter was called %d times, want only the original release", asked)
+				}
+			})
+		}
 	}
 }

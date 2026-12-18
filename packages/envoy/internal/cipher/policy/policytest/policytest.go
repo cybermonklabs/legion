@@ -90,11 +90,11 @@ func TypeSecret(name, owner, tier, secretType, value string) memory.Secret {
 	if policy.TypeNeedsGitHubOwners(secretType) {
 		secret.Tags[policy.TagGitHubOwners] = FixtureGitHubOwners
 	}
-	if secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation {
+	switch secretType {
+	case policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation:
 		secret.Tags[policy.TagRequesters] = owner
 		secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
-	}
-	if secretType == policy.TypeUserData {
+	case policy.TypeUserData:
 		secret.Tags[policy.TagRequesters] = owner
 	}
 	return secret

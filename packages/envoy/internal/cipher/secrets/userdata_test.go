@@ -5,19 +5,24 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // userDataAccount, userDataBucket and userDataDomain are a userdata secret's account, bucket and
 // domain, and userDataValue its stored value.
 const (
-	userDataAccount = "user-data-minter@example-project.iam.gserviceaccount.com"
+	userDataAccount = "prefix-minter@example-project.iam.gserviceaccount.com"
 	userDataBucket  = "example-user-data"
 	userDataDomain  = "example.com"
 	userDataValue   = `{"service_account":"` + userDataAccount + `","bucket":"` + userDataBucket + `","domain":"` + userDataDomain + `"}`
@@ -114,6 +119,37 @@ type sentBoundary struct {
 	} `json:"accessBoundary"`
 }
 
+// wantBoundary is the access boundary of person's token in bucket, written out here from the
+// design rather than read from the minter, so a minter that builds another boundary fails the
+// comparison: one rule on the bucket, the object user role, and a condition that names the
+// person's prefix in its object half and in its list half, and nothing else.
+func wantBoundary(bucket, person string) sentBoundary {
+	var want sentBoundary
+	want.AccessBoundary.AccessBoundaryRules = make([]struct {
+		AvailableResource     string   `json:"availableResource"`
+		AvailablePermissions  []string `json:"availablePermissions"`
+		AvailabilityCondition struct {
+			Expression string `json:"expression"`
+		} `json:"availabilityCondition"`
+	}, 1)
+	rule := &want.AccessBoundary.AccessBoundaryRules[0]
+	rule.AvailableResource = "//storage.googleapis.com/projects/_/buckets/" + bucket
+	rule.AvailablePermissions = []string{"inRole:roles/storage.objectUser"}
+	rule.AvailabilityCondition.Expression = "resource.name.startsWith('projects/_/buckets/" + bucket + "/objects/users/" + person + "/') || " +
+		"api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('users/" + person + "/')"
+	return want
+}
+
+// decodeBoundary is the boundary options carries, failing the test when it is no JSON object.
+func decodeBoundary(t *testing.T, options string) sentBoundary {
+	t.Helper()
+	var got sentBoundary
+	if err := json.Unmarshal([]byte(options), &got); err != nil {
+		t.Fatalf("the boundary %q is no JSON object: %v", options, err)
+	}
+	return got
+}
+
 // TestUserDataMintsTheSessionsPersonsToken: a release for ada@example.com asks IAM for the bound
 // account's token as the broker's own credential, trades that token at the Security Token Service
 // for one whose access boundary is ada's prefix of the stored bucket, and hands over that token
@@ -122,7 +158,7 @@ type sentBoundary struct {
 func TestUserDataMintsTheSessionsPersonsToken(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(1800))
-	got, err := rig.minter(nil, now).Mint(t.Context(), userDataRequest("ada@example.com"))
+	got, err := rig.minter(nil, now).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -183,7 +219,7 @@ func TestUserDataTokenEndsWithTheAccountsToken(t *testing.T) {
 	whole := time.Date(2026, 12, 18, 12, 40, 0, 0, time.UTC)
 	for _, expiresIn := range []int64{0, 3600} {
 		rig := newUserDataRig(t, answerAccountToken(whole.Format(time.RFC3339)), answerUserDataToken(expiresIn))
-		got, err := rig.minter(nil, now).Mint(t.Context(), userDataRequest("ada@example.com"))
+		got, err := rig.minter(nil, now).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
 		if err != nil {
 			t.Fatalf("Mint (expires_in %d): %v", expiresIn, err)
 		}
@@ -199,14 +235,14 @@ func TestUserDataTokenEndsWithTheAccountsToken(t *testing.T) {
 func TestUserDataRefusesASessionWithNoPerson(t *testing.T) {
 	rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
 	minter := rig.minter(nil, time.Now())
-	got, err := minter.Mint(t.Context(), userDataRequest(""))
+	got, err := minter.Mint(testwait.Context(t), userDataRequest(""))
 	if got.Value != "" || !errors.Is(err, secrets.ErrMintRefused) || !strings.Contains(err.Error(), "no person") {
 		t.Fatalf("Mint with no person = %q, %v; want nothing and ErrMintRefused naming no person", got.Value, err)
 	}
 	if iam, sts := rig.calls(); iam != 0 || sts != 0 {
 		t.Fatalf("a refused mint made %d IAM and %d exchange calls, want none", iam, sts)
 	}
-	if got, err := minter.Mint(t.Context(), userDataRequest("ada@example.com")); err != nil || got.Value != userDataToken {
+	if got, err := minter.Mint(testwait.Context(t), userDataRequest("ada@example.com")); err != nil || got.Value != userDataToken {
 		t.Fatalf("the control, a request with a person, = %q, %v; want the token", got.Value, err)
 	}
 }
@@ -234,7 +270,7 @@ func TestUserDataRefusesAPersonWhoseAddressCouldLeaveThePrefix(t *testing.T) {
 		"ada @example.com",
 	} {
 		rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
-		got, err := rig.minter(nil, time.Now()).Mint(t.Context(), userDataRequest(person))
+		got, err := rig.minter(nil, time.Now()).Mint(testwait.Context(t), userDataRequest(person))
 		if got.Value != "" || !errors.Is(err, secrets.ErrMintRefused) {
 			t.Fatalf("Mint for %q = %q, %v; want nothing and ErrMintRefused", person, got.Value, err)
 		}
@@ -255,28 +291,110 @@ func TestUserDataRefusesAPersonWhoseAddressCouldLeaveThePrefix(t *testing.T) {
 // no reach into the other's objects.
 func TestUserDataBoundaryNamesThePersonsPrefixAlone(t *testing.T) {
 	for _, person := range []string{"ada@example.com", "adam@example.com", "a@example.com"} {
-		var boundary sentBoundary
-		if err := json.Unmarshal([]byte(secrets.UserDataBoundary(userDataBucket, person)), &boundary); err != nil {
-			t.Fatalf("UserDataBoundary for %q is no JSON object: %v", person, err)
+		got := decodeBoundary(t, secrets.UserDataBoundary(userDataBucket, person))
+		if want := wantBoundary(userDataBucket, person); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the boundary for %q = %+v, want %+v", person, got, want)
 		}
-		expression := boundary.AccessBoundary.AccessBoundaryRules[0].AvailabilityCondition.Expression
-		parts := strings.Split(expression, "users/")
-		if len(parts) != 3 {
-			t.Fatalf("the condition for %q names users/ %d times, want twice: %s", person, len(parts)-1, expression)
-		}
-		for _, after := range parts[1:] {
-			if !strings.HasPrefix(after, person+"/'") {
-				t.Fatalf("the condition for %q names a prefix other than %q: %s", person, secrets.UserDataPrefix(person), expression)
-			}
-		}
-		if got := secrets.UserDataCondition(userDataBucket, person); got != expression {
-			t.Fatalf("UserDataCondition = %q, want the boundary's own expression %q", got, expression)
+		if expression := got.AccessBoundary.AccessBoundaryRules[0].AvailabilityCondition.Expression; secrets.UserDataCondition(userDataBucket, person) != expression {
+			t.Fatalf("UserDataCondition for %q is not the boundary's own expression %q", person, expression)
 		}
 	}
-	// The control: a condition with a second person's prefix fails the same reading.
-	planted := secrets.UserDataCondition(userDataBucket, "ada@example.com") + " || resource.name.startsWith('projects/_/buckets/example-user-data/objects/users/bob@example.com/')"
-	if parts := strings.Split(planted, "users/"); len(parts) == 3 {
-		t.Fatalf("the planted condition names users/ twice; the reading cannot fail")
+	// The control: ada's boundary read against adam's expectation fails the same comparison, so a
+	// boundary naming another person's prefix, even one that starts like it, cannot pass.
+	if reflect.DeepEqual(decodeBoundary(t, secrets.UserDataBoundary(userDataBucket, "ada@example.com")), wantBoundary(userDataBucket, "adam@example.com")) {
+		t.Fatalf("ada's boundary compares equal to adam's: the comparison cannot fail")
+	}
+}
+
+// TestUserDataMintUsesEachRequestsPersonAndBucket: one minter, minting in turn for ada, bob and
+// ada again, sends each exchange the boundary of that request's person, and a second secret bound
+// to another bucket sends that bucket's; so no person, and no bucket, is fixed or kept from an
+// earlier mint. The expectations are written out from the design (wantBoundary).
+func TestUserDataMintUsesEachRequestsPersonAndBucket(t *testing.T) {
+	const otherBucket = "example-other-data"
+	rig := newUserDataRig(t, answerAccountToken(time.Now().Add(time.Hour).Format(time.RFC3339)), answerUserDataToken(3600))
+	minter := rig.minter(nil, time.Now())
+	minter.Accounts["OTHER_DATA"] = userDataAccount
+	other := func(person string) secrets.MintRequest {
+		request := userDataRequest(person)
+		request.Name, request.Source = "OTHER_DATA", "OTHER_DATA"
+		request.Value = strings.Replace(userDataValue, userDataBucket, otherBucket, 1)
+		return request
+	}
+	rows := []struct {
+		request        secrets.MintRequest
+		bucket, person string
+	}{
+		{userDataRequest("ada@example.com"), userDataBucket, "ada@example.com"},
+		{userDataRequest("bob@example.com"), userDataBucket, "bob@example.com"},
+		{userDataRequest("ada@example.com"), userDataBucket, "ada@example.com"},
+		{other("bob@example.com"), otherBucket, "bob@example.com"},
+	}
+	for i, row := range rows {
+		if _, err := minter.Mint(testwait.Context(t), row.request); err != nil {
+			t.Fatalf("mint %d for %s in %s: %v", i, row.person, row.bucket, err)
+		}
+		got := decodeBoundary(t, rig.stsBodies[i].Get("options"))
+		if want := wantBoundary(row.bucket, row.person); !reflect.DeepEqual(got, want) {
+			t.Fatalf("mint %d for %s in %s sent the boundary %+v, want %+v", i, row.person, row.bucket, got, want)
+		}
+	}
+}
+
+// TestUserDataRefusesAnUnusableExchangeAnswer: an exchange answered 200 with no JSON object, with
+// no token, or with an expiry that is no number releases nothing, as an upstream failure, and the
+// error quotes neither token nor the answer.
+func TestUserDataRefusesAnUnusableExchangeAnswer(t *testing.T) {
+	for _, body := range []string{
+		`{}`,
+		`not json ` + userDataToken,
+		`{"access_token":"` + userDataToken + `","expires_in":"3600"}`,
+	} {
+		rig := newUserDataRig(t, answerAccountToken(time.Now().Add(time.Hour).Format(time.RFC3339)), func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		got, err := rig.minter(nil, time.Now()).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
+		if got.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) {
+			t.Fatalf("Mint answered %s = %q, %v; want nothing and ErrMintUpstream", body, got.Value, err)
+		}
+		for _, quoted := range []string{userDataToken, userDataWholeToken, body} {
+			if strings.Contains(err.Error(), quoted) {
+				t.Fatalf("Mint's error %q quotes %q", err, quoted)
+			}
+		}
+	}
+}
+
+// TestUserDataRefusesBeforeResolvingTheBrokersCredential: the binding, the person and the stored
+// value are weighed before the broker's own Google credential is looked for. Each refused mint
+// runs with no Source and with GOOGLE_APPLICATION_CREDENTIALS naming a file that is not there, so
+// a minter that resolved the credential first would answer ErrMintUpstream instead, and neither
+// stand-in sees a request.
+func TestUserDataRefusesBeforeResolvingTheBrokersCredential(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
+	rig := newUserDataRig(t, answerAccountToken(time.Now().Add(time.Hour).Format(time.RFC3339)), answerUserDataToken(3600))
+	unbound := userDataRequest("ada@example.com")
+	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
+	malformed := userDataRequest("ada@example.com")
+	malformed.Value = `{"service_account":"` + userDataAccount + `","bucket":"example.user.data","domain":"example.com"}`
+	for _, row := range []struct {
+		name    string
+		request secrets.MintRequest
+		want    error
+	}{
+		{"no person", userDataRequest(""), secrets.ErrMintRefused},
+		{"a person of another domain", userDataRequest("ada@example.org"), secrets.ErrMintRefused},
+		{"an unbound secret", unbound, secrets.ErrMintNotBound},
+		{"a bucket with a dot", malformed, secrets.ErrMintStoredValue},
+	} {
+		minter := rig.minter(nil, time.Now())
+		minter.Source = nil
+		if _, err := minter.Mint(testwait.Context(t), row.request); !errors.Is(err, row.want) || errors.Is(err, secrets.ErrMintUpstream) {
+			t.Fatalf("Mint of %s = %v, want %v and no credential lookup", row.name, err, row.want)
+		}
+	}
+	if iam, sts := rig.calls(); iam != 0 || sts != 0 {
+		t.Fatalf("the refused mints made %d IAM and %d exchange calls, want none", iam, sts)
 	}
 }
 
@@ -288,12 +406,12 @@ func TestUserDataHoldsTheAccountToTheBinding(t *testing.T) {
 	minter := rig.minter(nil, time.Now())
 	unbound := userDataRequest("ada@example.com")
 	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
-	if _, err := minter.Mint(t.Context(), unbound); !errors.Is(err, secrets.ErrMintNotBound) {
+	if _, err := minter.Mint(testwait.Context(t), unbound); !errors.Is(err, secrets.ErrMintNotBound) {
 		t.Fatalf("Mint of an unbound secret = %v, want ErrMintNotBound", err)
 	}
 	other := userDataRequest("ada@example.com")
 	other.Value = strings.Replace(userDataValue, userDataAccount, "someone-else@example-project.iam.gserviceaccount.com", 1)
-	if _, err := minter.Mint(t.Context(), other); !errors.Is(err, secrets.ErrMintNotBound) {
+	if _, err := minter.Mint(testwait.Context(t), other); !errors.Is(err, secrets.ErrMintNotBound) {
 		t.Fatalf("Mint of a value naming another account = %v, want ErrMintNotBound", err)
 	}
 	if iam, sts := rig.calls(); iam != 0 || sts != 0 {
@@ -319,7 +437,7 @@ func TestUserDataRefusesAStoredValueItCannotBound(t *testing.T) {
 		rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
 		request := userDataRequest("ada@example.com")
 		request.Value = value
-		_, err := rig.minter(nil, time.Now()).Mint(t.Context(), request)
+		_, err := rig.minter(nil, time.Now()).Mint(testwait.Context(t), request)
 		if !errors.Is(err, secrets.ErrMintStoredValue) {
 			t.Fatalf("Mint of %s = %v, want ErrMintStoredValue", value, err)
 		}
@@ -350,7 +468,7 @@ func TestUserDataNamesTheExchangesVerdict(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"`+userDataWholeToken+`"}`)
 			})
 			retry, _, _ := testRetry(atTheTop)
-			got, err := rig.minter(retry, time.Now()).Mint(t.Context(), userDataRequest("ada@example.com"))
+			got, err := rig.minter(retry, time.Now()).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
 			if got.Value != "" || secrets.MintErrorClass(err) != tc.class {
 				t.Fatalf("Mint = %q, %v (class %s); want nothing and class %s", got.Value, err, secrets.MintErrorClass(err), tc.class)
 			}
@@ -363,5 +481,98 @@ func TestUserDataNamesTheExchangesVerdict(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUserDataExchangeFollowsNoRedirect: the exchange's body carries the account's own token,
+// which reaches every person's prefix, so a 307 or 308 answer is followed nowhere: the mint fails
+// as upstream after one attempt, and the redirect's target receives no exchange.
+func TestUserDataExchangeFollowsNoRedirect(t *testing.T) {
+	var elsewhere atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		answerUserDataToken(3600)(w, r)
+	}))
+	t.Cleanup(other.Close)
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL, status)
+		})
+		retry, _, _ := testRetry(atTheTop)
+		got, err := rig.minter(retry, time.Now()).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
+		if got.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) {
+			t.Errorf("Mint after HTTP %d = %q, %v; want nothing and ErrMintUpstream", status, got.Value, err)
+		}
+		if _, attempts := rig.calls(); attempts != 1 {
+			t.Errorf("the HTTP %d exchange made %d attempts, want one", status, attempts)
+		}
+	}
+	if got := elsewhere.Load(); got != 0 {
+		t.Fatalf("the redirect's target received %d exchanges carrying the account token, want none", got)
+	}
+}
+
+// TestUserDataExpiryDoesNotIncludeExchangeTime: the token's lifetime is counted from before the
+// exchange is sent, so an exchange that takes seven seconds does not move the expiry later.
+func TestUserDataExpiryDoesNotIncludeExchangeTime(t *testing.T) {
+	_, clock, _ := testRetry(atTheTop)
+	asked := clock.Now()
+	rig := newUserDataRig(t, answerAccountToken(asked.Add(time.Hour).Format(time.RFC3339)), func(w http.ResponseWriter, r *http.Request) {
+		clock.advance(7 * time.Second)
+		answerUserDataToken(1800)(w, r)
+	})
+	minter := rig.minter(nil, asked)
+	minter.Now = clock.Now
+	got, err := minter.Mint(testwait.Context(t), userDataRequest("ada@example.com"))
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	if want := asked.Add(30 * time.Minute); !got.Expires.Equal(want) {
+		t.Fatalf("Mint's expiry = %v, want %v: the lifetime starts before the exchange", got.Expires, want)
+	}
+}
+
+// TestUserDataExpiryHasAFiniteHourBound: an expires_in so large it would overflow, an answer with
+// no expiry at all, an account expiry the minter cannot read, and one more than an hour away each
+// give an expiry no later than an hour from the exchange, or than the account token's end.
+func TestUserDataExpiryHasAFiniteHourBound(t *testing.T) {
+	_, clock, _ := testRetry(atTheTop)
+	now := clock.Now()
+	for _, tc := range []struct {
+		name, accountExpiry string
+		expiresIn           int64
+		want                time.Duration
+	}{
+		{"duration overflow", now.Add(40 * time.Minute).Format(time.RFC3339), 1<<63 - 1, 40 * time.Minute},
+		{"missing expiries", "", 0, time.Hour},
+		{"unreadable account expiry", "not-a-time", 0, time.Hour},
+		{"account expiry beyond an hour", now.Add(2 * time.Hour).Format(time.RFC3339), 0, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newUserDataRig(t, answerAccountToken(tc.accountExpiry), answerUserDataToken(tc.expiresIn))
+			got, err := rig.minter(nil, now).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
+			if err != nil {
+				t.Fatalf("Mint: %v", err)
+			}
+			if want := now.Add(tc.want); !got.Expires.Equal(want) {
+				t.Fatalf("Mint's expiry = %v, want %v", got.Expires, want)
+			}
+		})
+	}
+}
+
+// TestUserDataRefusesANegativeLifetime: an exchange whose expires_in is negative names no
+// lifetime a token can have, so nothing is released and the error does not quote the token.
+func TestUserDataRefusesANegativeLifetime(t *testing.T) {
+	now := time.Now()
+	rig := newUserDataRig(t, answerAccountToken(now.Add(time.Hour).Format(time.RFC3339)), func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": userDataToken, "expires_in": -1})
+	})
+	got, err := rig.minter(nil, now).Mint(testwait.Context(t), userDataRequest("ada@example.com"))
+	if got.Value != "" || !errors.Is(err, secrets.ErrMintUpstream) {
+		t.Fatalf("Mint = %q, %v; want nothing and ErrMintUpstream", got.Value, err)
+	}
+	if strings.Contains(err.Error(), userDataToken) {
+		t.Fatalf("the error holds the token: %v", err)
 	}
 }
