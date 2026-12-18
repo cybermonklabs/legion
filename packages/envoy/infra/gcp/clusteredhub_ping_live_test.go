@@ -87,6 +87,9 @@ func stale(closes []routeClose) bool {
 // routePinEntry matches one entry of the routes' ping pin in the rendered nats.conf's cluster block.
 var routePinEntry = regexp.MustCompile(`"ping_(interval|max)":\s*("30s"|2),?\s*`)
 
+// burstSubject is the subject the burst is published on (routeRig.burst).
+const burstSubject = "load.burst"
+
 // routeRig is a route from A to B through a rate-limited proxy, on the rendered route
 // configuration it was started with, with B's subscriber and A's publisher connected. closedA and
 // closedB read the routes each server closed to the other after the rig began.
@@ -101,9 +104,9 @@ type routeRig struct {
 // startRouteRig starts B, then A routing to B through a proxy at routeRate, on natsConf; A takes
 // the shortened top-level ping (routePingLines). B names only itself as a peer, so it dials no
 // route, and its one route is the one A dials through the proxy, which the rate holds back.
-// When subject is set, B's subscriber takes every message on it through deliver before the
-// probe's subscription is confirmed at A, so that interest is at A by the time the rig returns.
-func startRouteRig(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string, deliver natsgo.MsgHandler) *routeRig {
+// When deliver is set, B's subscriber takes every message on burstSubject through it, and that
+// interest is at A by the time the rig returns; without it no subscriber takes the burst.
+func startRouteRig(t *testing.T, r *clusteredHubRender, binary, natsConf string, deliver natsgo.MsgHandler) *routeRig {
 	t.Helper()
 	ctx := testnats.Context(t)
 	host := testport.LoopbackIP().String()
@@ -134,20 +137,20 @@ func startRouteRig(t *testing.T, r *clusteredHubRender, binary, natsConf, subjec
 	sub, err := testnats.AwaitConnectSeed(t, b.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(sub.Close)
+	// Interest crosses the route in the order B subscribed: the burst's subject first, then the
+	// probe, so the probe arriving at B means the burst's interest reached A before it.
+	if deliver != nil {
+		_, err = sub.Subscribe(burstSubject, deliver)
+		require.NoError(t, err)
+	}
 	var probed atomic.Bool
 	_, err = sub.Subscribe("load.probe", func(*natsgo.Msg) { probed.Store(true) })
 	require.NoError(t, err)
-	if subject != "" {
-		_, err = sub.Subscribe(subject, deliver)
-		require.NoError(t, err)
-	}
 	require.NoError(t, sub.FlushWithContext(ctx))
 	pub, err := testnats.AwaitConnectSeed(t, a.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(pub.Close)
-	// Interest crosses the route in the order B subscribed, so the probe arriving means the
-	// subject's interest reached A first.
-	within(t, "B's subscription reaches A", func() error {
+	within(t, "B's subscriptions reach A", func() error {
 		require.NoError(t, pub.Publish("load.probe", nil))
 		require.NoError(t, pub.FlushWithContext(ctx))
 		if !probed.Load() {
@@ -160,12 +163,12 @@ func startRouteRig(t *testing.T, r *clusteredHubRender, binary, natsConf, subjec
 		closedB: closeLog{before: len(closeReasons(b.proc.Output.String(), a.name))}}
 }
 
-// burst publishes routeBurst bytes on load.burst at A, and returns once A has read every message,
-// so A has queued all the route payload it will send for them.
+// burst publishes routeBurst bytes on burstSubject at A, and returns once A has read every
+// message, so A has queued all the route payload it will send for them.
 func (g *routeRig) burst(t *testing.T) {
 	t.Helper()
 	for range routeBurst / len(g.payload) {
-		require.NoError(t, g.pub.Publish("load.burst", g.payload))
+		require.NoError(t, g.pub.Publish(burstSubject, g.payload))
 	}
 	require.NoError(t, g.pub.FlushWithContext(testnats.Context(t)))
 }
@@ -192,7 +195,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf string) d
 	t.Helper()
 	var received atomic.Int64
 	var drainedAt atomic.Pointer[time.Time]
-	rig := startRouteRig(t, r, binary, natsConf, "load.burst", func(m *natsgo.Msg) {
+	rig := startRouteRig(t, r, binary, natsConf, func(m *natsgo.Msg) {
 		size := int64(len(m.Data))
 		if received.Load()+size >= routeBurst {
 			now := time.Now()
@@ -234,7 +237,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf string) d
 // start, and returns the route closes both servers logged since the burst began.
 func idleRouteCloses(t *testing.T, r *clusteredHubRender, binary, natsConf string) []routeClose {
 	t.Helper()
-	rig := startRouteRig(t, r, binary, natsConf, "", nil)
+	rig := startRouteRig(t, r, binary, natsConf, nil)
 	began := time.Now()
 	rig.burst(t)
 	testwait.Span(t, time.Until(began.Add(routeStaleBound)),
