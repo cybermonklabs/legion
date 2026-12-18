@@ -402,15 +402,32 @@ test("whether a process holds the lock is read as every caller reads it: no lock
 });
 
 test("this process holds the lock from before its pid is in the lock file, so an exit decided on the read never leaves it empty", async () => {
-  // The lock is created, then its pid written one step later: a read between the two, by a process
-  // that exits on a "no", would leave an empty lock that every other process waits out as stale.
+  // The lock is created, then its pid written one step later (`createOwn`): a read between the
+  // two, by a process that exits on a "no", would leave an empty lock that every other process
+  // waits out as stale. The read here is made in that step, once the lock exists and is empty.
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
-  const read = await withDeviceLoginLock(path, async () => {
-    await writeFile(`${path}.lock`, "");
-    return loginLockHeldBy(path, process.pid);
-  });
-  expect(read).toBe(true);
+  const lock = `${path}.lock`;
+  let created: { value: string; held: boolean } | undefined;
+  const realOpen = fs.open;
+  const opens = spyOn(fs, "open").mockImplementation((async (
+    ...args: Parameters<typeof fs.open>
+  ) => {
+    const handle = await realOpen(...args);
+    if (String(args[0]) === lock && args[1] === "wx") {
+      created = {
+        value: await fs.readFile(lock, "utf8"),
+        held: loginLockHeldBy(path, process.pid),
+      };
+    }
+    return handle;
+  }) as typeof fs.open);
+  try {
+    await withDeviceLoginLock(path, async () => {});
+  } finally {
+    opens.mockRestore();
+  }
+  expect(created).toEqual({ value: "", held: true });
   expect(loginLockHeldBy(path, process.pid)).toBe(false);
 });
 

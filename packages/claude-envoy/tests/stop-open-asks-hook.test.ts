@@ -13,16 +13,7 @@ import type { Server, Subprocess } from "bun"
 import { OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { markUpdateAnswered } from "../src/update-answered-marker"
-import {
-  brokerRequestRecorder,
-  KEPT_ON_SECOND_SEND,
-  keptLogin,
-  loginRefreshedOnSecondSend,
-  loginSaved,
-  printed,
-  processTree,
-  readerDone,
-} from "./device-login-hooks"
+import { hostKillsWaitingHook } from "./device-login-hooks"
 import type { Census } from "./hook-timed-waits"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -407,65 +398,20 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
 
 // A read whose credential is a trade of this machine's device login is the detached reader's
 // (`hooks/detached-reader.ts`): the hook's own process sends the broker nothing, and the reader has
-// left the hook's process tree before the hook waits on it. With no snapshot within the read's 3 s
-// the hook sends no reminder. A SIGTERM to every process whose parent chain leads to the hook, as
-// runs of Claude Code 2.1.332 to 2.1.352 sent at a hook's timeout, then leaves the login whole: the
-// reader sends the refresh again 6 s on, keeps its answer and lets go of the lock.
-test("a hook whose read uses the device login sends the broker nothing, and a kill of its process tree once it printed leaves the login whole", async () => {
+// left the hook's process tree before the hook waits on it, so Claude Code's kill of the tree while
+// the hook waits leaves the login whole (`hostKillsWaitingHook`).
+test("a hook whose read uses the device login sends the broker nothing, and a kill of its process tree while it waits on the reader leaves the login whole", async () => {
   const scratch = makeScratch("held-refresh")
-  const state = join(scratch, "state")
-  const login = join(scratch, "legion", "device-login.json")
-  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
-  const recorder = await brokerRequestRecorder()
-  try {
-    const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
-    const run = Bun.spawn(
-      [process.execPath, "--preload", recorder.preload, hookEntry, "stop-open-asks"],
-      {
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          ...NO_TRANSPILER_CACHE,
-          HOME: scratch,
-          DISPATCH_STATE_DIR: state,
-          DISPATCH_URL: dispatch.base,
-          ...env,
-          ...recorder.env,
-        },
-        stdin: new TextEncoder().encode(
-          JSON.stringify({ session_id: "ses-held", stop_hook_active: false, cwd: scratch }),
-        ),
-        stdout: "pipe",
-        stderr: "pipe",
-        detached: true,
-      },
-    )
-    const stdout = collected(run.stdout)
-    const stderr = collected(run.stderr)
-    await settled(
-      "the stop-open-asks hook's line",
-      printed(stderr, "envoy: the turn-end stale-ask check sent no reminder — "),
-    )
-    expect(await recorder.requests(), "broker requests of the hook's own process").toEqual([])
-    const reader = Number(
-      readFileSync(join(state, "sessions", "ses-held", "answers-refresh.lock"), "utf8"),
-    )
-    expect(processTree(run.pid), "the hook's process tree").not.toContain(reader)
-    for (const pid of processTree(run.pid)) {
-      try {
-        process.kill(pid, "SIGTERM")
-      } catch {
-        // The process ended before its signal.
-      }
-    }
-    await settled("the stop-open-asks hook's exit", run.exited)
-    expect(await stdout.ended).toBe("")
-    await settled("the device login kept by the reader", loginSaved(login, refreshToken))
-    await settled("the reader's end", readerDone(state, "ses-held"))
-    expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
-  } finally {
-    broker.stop()
-    await recorder.remove()
-  }
+  const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
+  await hostKillsWaitingHook({
+    name: "the stop-open-asks hook",
+    args: [hookEntry, "stop-open-asks"],
+    input: { session_id: "ses-held", stop_hook_active: false, cwd: scratch },
+    scratch,
+    dispatchUrl: dispatch.base,
+    session: "ses-held",
+    kill: "tree",
+  })
 })
 
 test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_id is invalid", async () => {

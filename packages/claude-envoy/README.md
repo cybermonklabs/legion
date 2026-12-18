@@ -73,10 +73,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `bun -e` that starts it in a session of its own with no stdio and exits, so it is no process of
   the hook's tree, group or session, and it exits only once the lock is let go. Each hook waits on
   its result within its own read bound; tests/open-asks-hook.test.ts and
-  tests/stop-open-asks-hook.test.ts end a hook as each host was seen to (SIGKILL to its process
-  group for Codex, `codex-rs/hooks/src/engine/command_runner.rs` `ProcessTreeGuard`; SIGTERM to
-  every process whose parent chain leads to it, as runs of Claude Code 2.1.332 to 2.1.352 did at a
-  hook's timeout) and find the login whole. On every `UserPromptSubmit`,
+  tests/stop-open-asks-hook.test.ts end a hook while it waits, as each host ends one, and find the
+  login whole: SIGKILL to its process group for Codex, from its source
+  (`codex-rs/hooks/src/engine/command_runner.rs`, `ProcessTreeGuard`), and SIGTERM to every process
+  whose parent chain leads to it for Claude Code, as its runs of 2.1.332, 2.1.336, 2.1.339,
+  2.1.347, 2.1.351 and 2.1.352 did at a hook's timeout. On every `UserPromptSubmit`,
   `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),

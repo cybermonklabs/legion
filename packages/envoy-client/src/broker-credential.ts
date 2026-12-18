@@ -34,7 +34,7 @@ import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token
 import { BrokerRefusedError, isFinalRefusal } from "@legion/cipher-client/token-errors";
 import { PROXY_APPROVE_NAME, SCOPE_APPROVE } from "@legion/cipher-client/wire";
 import type { ApproveRoute, RequestCredential } from "./bearer";
-import { LoggableError, messageFor } from "./errors";
+import { LoggableError } from "./errors";
 
 /**
  * The session a trade writes under, which the broker records the minted token against and the
@@ -83,17 +83,11 @@ export function brokerRouteConfigured(env: BrokerEnvironment): BrokerRoute {
  * Whether a broker credential made under `env` trades this machine's device login, as
  * `brokerTokenClient` decides it (`machineIdentity(env) instanceof DeviceLoginIdentity`): such a
  * trade may refresh the login, which spends its refresh token and holds the login's lock until the
- * answer is kept. Where the identity cannot be read, why, so that a caller can take the stricter
- * answer and say so.
+ * answer is kept. It throws where the identity cannot be read, as `machineIdentity` does; a
+ * resolved Dispatch is on the broker route only once `brokerRouteConfigured` has read it.
  */
-export function brokerTradesDeviceLogin(
-  env: BrokerEnvironment
-): boolean | { readonly unknown: string } {
-  try {
-    return machineIdentity(env) instanceof DeviceLoginIdentity;
-  } catch (error) {
-    return { unknown: messageFor(error) };
-  }
+export function brokerTradesDeviceLogin(env: BrokerEnvironment): boolean {
+  return machineIdentity(env) instanceof DeviceLoginIdentity;
 }
 
 /** A client the factory made, and the sign-in it trades as {@link signInName} names one, or ""

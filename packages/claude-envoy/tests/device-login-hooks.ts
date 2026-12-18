@@ -1,7 +1,9 @@
 // A hook's read with this machine's device login, as the hook rows meet it: a login whose first
 // refresh is never answered in time, so only a process still running when the refresh is sent
-// again keeps the login, and a record of the broker requests a hook's own process makes.
+// again keeps the login; a record of the broker requests a hook's own process makes; and the row
+// that ends a hook while it waits on the detached reader, as its host would.
 
+import { expect } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -12,6 +14,9 @@ import {
 } from "@legion/cipher-client/test/device-logins"
 import { TRADE_ATTEMPT_VARIABLE } from "@legion/cipher-client/token-client"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { settled, until } from "@legion/test-fixtures/wait"
+import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 /**
  * A device login at `login`, with no access token kept, so its first trade refreshes it, made at a
@@ -76,52 +81,14 @@ export const KEPT_ON_SECOND_SEND = {
   lockLeft: false,
 } as const
 
-/** Settles once the login at `login` holds an answer in place of `refreshToken` and no lock is
- *  beside it: a detached process, which the row did not start and cannot await, saves it. The
- *  caller bounds the wait (`settled`). */
-export async function loginSaved(login: string, refreshToken: string): Promise<void> {
-  for (;;) {
-    const kept = await readFile(login, "utf8").then(
-      (text) => JSON.parse(text) as Record<string, unknown>,
-      () => undefined,
-    )
-    if (
-      kept !== undefined &&
-      kept["refresh_token"] !== refreshToken &&
-      !existsSync(`${login}.lock`)
-    ) {
-      return
-    }
-    await Bun.sleep(50)
-  }
-}
-
 /** Settles once the session's detached reader under `state` has written what it read and let go
- *  of the session's reader lock, so a row removes nothing it still writes to. The caller bounds
- *  the wait (`settled`). */
+ *  of the session's reader lock, so a row removes nothing it still writes to. */
 export async function readerDone(state: string, session: string): Promise<void> {
   const directory = join(state, "sessions", session)
-  while (
-    !existsSync(join(directory, "answers-refresh.json")) ||
-    existsSync(join(directory, "answers-refresh.lock"))
-  ) {
-    await Bun.sleep(50)
-  }
-}
-
-/** Settles once `stream` has carried `text`, and fails once it ended without it. */
-export async function printed(
-  stream: { readonly text: () => string; readonly ended: Promise<string> },
-  text: string,
-): Promise<void> {
-  let ended = false
-  void stream.ended.then(() => {
-    ended = true
-  })
-  while (!stream.text().includes(text)) {
-    if (ended) throw new Error(`the stream ended without ${JSON.stringify(text)}`)
-    await Bun.sleep(20)
-  }
+  await until(
+    "the reader's outcome written and its lock let go",
+    () => existsSync(join(directory, READER_OUTCOME)) && !existsSync(join(directory, READER_LOCK)),
+  )
 }
 
 /**
@@ -133,7 +100,6 @@ export async function printed(
  */
 export async function brokerRequestRecorder(): Promise<{
   readonly preload: string
-  readonly record: string
   readonly env: Readonly<Record<string, string>>
   requests(): Promise<string[]>
   remove(): Promise<void>
@@ -150,7 +116,7 @@ export async function brokerRequestRecorder(): Promise<{
       `const original = globalThis.fetch`,
       `const recording = (input: string | URL | Request, init?: RequestInit) => {`,
       `  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url`,
-      '  if (broker !== "" && record !== "" && url.startsWith(broker)) appendFileSync(record, `${process.pid} ${url}\\n`)',
+      `  if (broker !== "" && record !== "" && url.startsWith(broker)) appendFileSync(record, process.pid + " " + url + "\\n")`,
       `  return original(input, init)`,
       `}`,
       `globalThis.fetch = Object.assign(recording, original)`,
@@ -159,7 +125,6 @@ export async function brokerRequestRecorder(): Promise<{
   )
   return {
     preload,
-    record,
     env: { HOOK_BROKER_FETCHES: record },
     requests: async () =>
       (await readFile(record, "utf8").catch(() => "")).split("\n").filter((line) => line !== ""),
@@ -167,22 +132,32 @@ export async function brokerRequestRecorder(): Promise<{
   }
 }
 
+/** Process `pid`'s parent pid and whether it still runs (no zombie), from `/proc/<pid>/stat`;
+ *  undefined once no process has that pid. */
+function procStat(pid: number): { readonly parent: number; readonly running: boolean } | undefined {
+  let stat: string
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  } catch {
+    return undefined
+  }
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  const state = fields[0] ?? ""
+  return { parent: Number(fields[1]), running: !state.startsWith("Z") && !state.startsWith("X") }
+}
+
 /**
  * `root` and each process whose parent chain leads to it, read from every `/proc/<pid>/stat`: the
- * processes a run of Claude Code 2.1.332 to 2.1.352 sent SIGTERM at a hook's timeout, a child in a
- * session of its own included. A scan of /proc, since that walk by parent pid is the host's own
- * rule this row holds a hook to.
+ * processes runs of Claude Code 2.1.332, 2.1.336, 2.1.339, 2.1.347, 2.1.351 and 2.1.352 sent
+ * SIGTERM at a hook's timeout, a child in a session of its own included. A scan of /proc, since
+ * that walk by parent pid is the host's own rule this row holds a hook to.
  */
 export function processTree(root: number): number[] {
   const parents = new Map<number, number>()
   for (const entry of readdirSync("/proc")) {
     if (!/^\d+$/.test(entry)) continue
-    try {
-      const stat = readFileSync(`/proc/${entry}/stat`, "utf8")
-      parents.set(Number(entry), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]))
-    } catch {
-      // The process ended while the scan ran.
-    }
+    const stat = procStat(Number(entry))
+    if (stat !== undefined) parents.set(Number(entry), stat.parent)
   }
   const tree = [root]
   for (let at = 0; at < tree.length; at++) {
@@ -191,4 +166,79 @@ export function processTree(root: number): number[] {
     }
   }
   return tree
+}
+
+/**
+ * The row for a hook whose read uses the device login, ended by its host while it still waits on
+ * the session's detached reader: `tree`, SIGTERM to every process whose parent chain leads to the
+ * hook, as the runs of Claude Code named at `processTree` did at a hook's timeout; `group`,
+ * SIGKILL to the hook's process group, as Codex's source does at a timeout or a cancel
+ * (codex-rs/hooks/src/engine/command_runner.rs, `ProcessTreeGuard`). The hook (`args`, after
+ * `bun`, with `input` on stdin) runs in a group of its own, as both hosts start one. Once the
+ * reader holds the session's lock and the hook still runs, the reader must be no process of the
+ * hook's tree; after the kill, the hook's own process must have sent the broker nothing, and the
+ * reader must send the refresh again (6 s on), keep its answer and let go of the login's lock.
+ */
+export async function hostKillsWaitingHook(options: {
+  readonly name: string
+  readonly args: readonly string[]
+  readonly input: Readonly<Record<string, unknown>>
+  readonly scratch: string
+  readonly dispatchUrl: string
+  readonly session: string
+  readonly kill: "tree" | "group"
+}): Promise<void> {
+  const state = join(options.scratch, "state")
+  const login = join(options.scratch, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
+  const recorder = await brokerRequestRecorder()
+  try {
+    const run = Bun.spawn([process.execPath, "--preload", recorder.preload, ...options.args], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: options.scratch,
+        DISPATCH_STATE_DIR: state,
+        DISPATCH_URL: options.dispatchUrl,
+        ...env,
+        ...recorder.env,
+      },
+      stdin: new TextEncoder().encode(JSON.stringify(options.input)),
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+    })
+    const lock = join(state, "sessions", options.session, READER_LOCK)
+    const reader = await until(`the reader's lock while ${options.name} still waits`, () => {
+      if (procStat(run.pid)?.running !== true) {
+        throw new Error(`${options.name} ended before the reader held the session's lock`)
+      }
+      return existsSync(lock) && Number(readFileSync(lock, "utf8"))
+    })
+    expect(processTree(run.pid), `${options.name}'s process tree`).not.toContain(reader)
+    if (options.kill === "group") {
+      process.kill(-run.pid, "SIGKILL")
+    } else {
+      for (const pid of processTree(run.pid)) {
+        try {
+          process.kill(pid, "SIGTERM")
+        } catch {
+          // The process ended before its signal.
+        }
+      }
+    }
+    await settled(`${options.name}'s end`, run.exited)
+    expect(await recorder.requests(), `broker requests of ${options.name}'s own process`).toEqual(
+      [],
+    )
+    await until("the device login kept by the reader", async () => {
+      const kept = JSON.parse(await readFile(login, "utf8")) as Record<string, unknown>
+      return kept["refresh_token"] !== refreshToken && !existsSync(`${login}.lock`)
+    })
+    await readerDone(state, options.session)
+    expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+  } finally {
+    broker.stop()
+    await recorder.remove()
+  }
 }

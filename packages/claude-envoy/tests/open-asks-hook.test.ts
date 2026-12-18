@@ -3,6 +3,10 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
+import {
+  stubDeviceLoginBroker,
+  writeDeviceLoginFile,
+} from "@legion/cipher-client/test/device-logins"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
@@ -13,6 +17,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
+import { READER_OUTCOME } from "../hooks/detached-reader"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
   JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
@@ -20,16 +25,7 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import {
-  brokerRequestRecorder,
-  KEPT_ON_SECOND_SEND,
-  keptLogin,
-  loginRefreshedOnSecondSend,
-  loginSaved,
-  printed,
-  processTree,
-  readerDone,
-} from "./device-login-hooks"
+import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, rowStarted } from "./row-deadline"
@@ -212,10 +208,8 @@ const codexHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 /** The two hooks a session's start runs that read its open asks: the program and release each
  *  names itself to Dispatch as, its command, its input, and the kill its host makes of a hook it
- *  ends (`tree`: SIGTERM to every process whose parent chain leads to the hook, as runs of Claude
- *  Code 2.1.332 to 2.1.352 did at a hook's timeout; `group`: SIGKILL to the hook's process group,
- *  Codex's `ProcessTreeGuard`, codex-rs/hooks/src/engine/command_runner.rs, at a timeout or a
- *  cancel). */
+ *  ends (`hostKillsWaitingHook`: `tree` for Claude Code, from its runs; `group` for Codex, from its
+ *  source). */
 const SESSION_START_HOOKS = [
   {
     name: "the open-asks hook",
@@ -292,77 +286,151 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
 
 // A read whose credential is a trade of this machine's device login is the detached reader's
 // (`hooks/detached-reader.ts`): the hook's own process sends the broker nothing, and the reader has
-// left the hook's process tree before the hook waits on it. So the kill a host makes of a hook it
-// ends right after the hook printed leaves the login whole: the reader finishes the refresh, keeps
-// its answer and lets go of the lock. The broker withholds the first refresh's answer until the
-// reader sends it again, 6 s on, past the hook's 3 s wait.
+// left the hook's process tree before the hook waits on it, so the kill its host makes of it while
+// it waits leaves the login whole (`hostKillsWaitingHook`).
 test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
-  "%s sends the broker nothing, and its host's kill once it printed leaves the device login whole",
+  "%s sends the broker nothing, and its host's kill while it waits on the reader leaves the device login whole",
   async (name, { args, input, kill }) => {
     const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-"))
-    const state = join(scratch, "state")
     const dispatch = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: () => new Response("not found", { status: 404 }),
     })
-    const login = join(scratch, "legion", "device-login.json")
-    const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
-    const recorder = await brokerRequestRecorder()
     try {
-      const run = Bun.spawn(["bun", "--preload", recorder.preload, ...args], {
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          ...NO_TRANSPILER_CACHE,
-          HOME: scratch,
-          DISPATCH_STATE_DIR: state,
-          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
-          ...env,
-          ...recorder.env,
-        },
-        stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
-        stdout: "pipe",
-        stderr: "pipe",
-        detached: true,
+      await hostKillsWaitingHook({
+        name,
+        args,
+        input: input(scratch),
+        scratch,
+        dispatchUrl: `http://127.0.0.1:${dispatch.port}`,
+        session: "s-1",
+        kill,
       })
-      const stdout = collected(run.stdout)
-      collected(run.stderr)
-      await settled(
-        `${name}'s summary`,
-        printed(stdout, "Dispatch authored-ask summary unavailable: "),
-      )
-      expect(await recorder.requests(), "broker requests of the hook's own process").toEqual([])
-      const reader = Number(
-        readFileSync(join(state, "sessions", "s-1", "answers-refresh.lock"), "utf8"),
-      )
-      expect(processTree(run.pid), "the hook's process tree").not.toContain(reader)
-      if (kill === "group") {
-        try {
-          process.kill(-run.pid, "SIGKILL")
-        } catch {
-          // The group ended with the hook, the reader being in no group of the hook's.
-        }
-      } else {
-        for (const pid of processTree(run.pid)) {
-          try {
-            process.kill(pid, "SIGTERM")
-          } catch {
-            // The process ended before its signal.
-          }
-        }
-      }
-      await settled(`${name}'s exit`, run.exited)
-      await settled("the device login kept by the reader", loginSaved(login, refreshToken))
-      await settled("the reader's end", readerDone(state, "s-1"))
-      expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
     } finally {
-      broker.stop()
       dispatch.stop(true)
-      await recorder.remove()
       await rm(scratch, { recursive: true, force: true })
     }
   },
 )
+
+// The reader's wait runs where the session's state directory may not be usable: here
+// `DISPATCH_STATE_DIR` names a file, so the reader's lock cannot be read (ENOTDIR). The hook must
+// still print its summary line, naming why, and exit 0, so that a session still starts.
+test("the open-asks hook whose read uses the device login prints its summary line and exits 0 where the reader cannot run", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-error-"))
+  try {
+    const stateFile = join(scratch, "state-is-a-file")
+    await writeFile(stateFile, "")
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      DISPATCH_STATE_DIR: stateFile,
+      DISPATCH_URL: "http://127.0.0.1:9",
+      AGENT_SECRETS_URL: "http://127.0.0.1:9",
+      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+      AGENT_SECRETS_DEVICE_LOGIN_FILE: join(scratch, "legion", "device-login.json"),
+    })
+    expect({
+      exitCode: result.exitCode,
+      line: result.stdout.startsWith("Dispatch authored-ask summary unavailable: "),
+    }).toEqual({ exitCode: 0, line: true })
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+// A reader of the session already running when the hook started may have read the open asks
+// before the hook began, and finish after. The hook takes no such snapshot, which could name an
+// ask a person has since answered: it prints what a reader of its own read. The outcome planted
+// here is such a reader's: its read of the open asks began a minute before the hook started and
+// it finished a minute after, so whenever the hook's start-up ends, it can refuse that outcome
+// only for when its read began.
+test("the open-asks hook takes no open asks a reader read before the hook started", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-stale-"))
+  const state = join(scratch, "state")
+  const openAsksOf = (question: string) => ({
+    session_id: "s-1",
+    as_of: new Date().toISOString(),
+    opened_since: false,
+    count: 1,
+    waiting_on_human: 1,
+    waiting_on_agent: 0,
+    asks: [
+      {
+        id: "ask-9",
+        ref: "/issues/LEGION-9#ask-9",
+        question,
+        kind: "decision",
+        urgency: "med",
+        created_at: "2026-09-12T00:00:00Z",
+        age_seconds: 86_400,
+        priority: 1,
+        owner: { issue: { key: "LEGION-9", title: "Bundle" } },
+        human_replied: false,
+        last_reply: null,
+        waiting_on: "human",
+      },
+    ],
+  })
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => {
+      const { pathname } = new URL(request.url)
+      if (pathname === "/api/v1/asks/open") {
+        return Response.json(openAsksOf("Asked after the hook started?"))
+      }
+      if (pathname === "/api/v1/agents/s-1/answers") {
+        return Response.json({
+          session_id: "s-1",
+          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          total: 0,
+          items: [],
+        })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const broker = stubDeviceLoginBroker()
+  try {
+    const login = join(scratch, "legion", "device-login.json")
+    await writeDeviceLoginFile(login, broker.url)
+    const dispatchUrl = `http://127.0.0.1:${dispatch.port}`
+    const directory = join(state, "sessions", "s-1")
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const planted = Date.now()
+    await writeFile(
+      join(directory, READER_OUTCOME),
+      JSON.stringify({
+        finished_at: planted + 60_000,
+        dispatch_url: dispatchUrl,
+        text: null,
+        open_asks: {
+          snapshot: openAsksOf("Asked before the hook started?"),
+          as_of: null,
+          started_at: planted - 60_000,
+        },
+      }),
+      { mode: 0o600 },
+    )
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatchUrl,
+      AGENT_SECRETS_URL: broker.url,
+      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+      AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
+    })
+    await readerDone(state, "s-1")
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain("Asked after the hook started?")
+    expect(result.stdout).not.toContain("Asked before the hook started?")
+  } finally {
+    broker.stop()
+    dispatch.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
 
 // A replayed agent's read-only broker token carries a cut, and Dispatch answers the hook's open-asks
 // read at that cut whatever it sends: it names the cut in `Dispatch-As-Of` and leaves out the person
@@ -2279,6 +2347,14 @@ const REVIEWED_WAIT_SITES: readonly {
     bound: "the starter's stdout, the reader's pid, which ends as the starter exits",
   },
   {
+    file: "packages/claude-envoy/hooks/detached-reader.ts",
+    text: "Bun.spawn(reader, {",
+    count: 1,
+    bound:
+      "startReader's direct start of the reader for a read whose `!` command alone it takes (stdio " +
+      "ignored, a session of its own, unref'd), which no hook waits on",
+  },
+  {
     file: "packages/claude-envoy/hooks/session-hook.ts",
     text: "Bun.stdin.text",
     count: 1,
@@ -2374,12 +2450,12 @@ const REVIEWED_WAIT_SITES: readonly {
       "which requestInit merges with the caller's (broker-request.ts:112)",
   },
   {
-    file: "packages/claude-envoy/hooks/session-hook.ts",
+    file: "packages/claude-envoy/hooks/detached-reader.ts",
     text: "fetch",
     kind: "fetch handed on as a value",
-    count: 2,
+    count: 1,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsksClient) and to the reader's (readerOpenAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
+      "the fetch handed to the DispatchClient of readOpenAsks, the one open-asks read of the hooks and the reader, whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",

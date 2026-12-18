@@ -16,6 +16,7 @@ import {
 } from "@legion/envoy-client/session-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
@@ -1103,10 +1104,10 @@ test("a read with the device login is left to the refresher: the hook exits by i
   if (refresher === undefined) throw new Error("the hook started no refresher")
 
   // The refresher, not the hook, refreshes the login, holding the login's lock.
-  while (broker.refreshes.length === 0) {
+  await until("the refresher's refresh of the login", () => {
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return broker.refreshes.length > 0
+  })
   expect(loginLockHeldBy(login, refresher.pid)).toBe(true)
   // Its read gives up on the credential and it writes what it read, a failure line; then it goes on
   // to the refresh's second send and keeps its answer before it exits.

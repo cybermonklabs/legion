@@ -78,9 +78,9 @@ export interface ActiveDispatchConfig {
   readonly credential: RequestCredential;
   /**
    * Set where `credential` is the secrets broker's (`brokerCredential`): whether its trade spends
-   * this machine's device login, or why that could not be told (`brokerTradesDeviceLogin`).
+   * this machine's device login (`brokerTradesDeviceLogin`).
    */
-  readonly broker?: { readonly deviceLogin: boolean | { readonly unknown: string } };
+  readonly broker?: { readonly deviceLogin: boolean };
   readonly publicUrl?: string;
   /**
    * Set where the link base (`publicUrl`, else `url`) is not a plain http(s) URL, so every link
