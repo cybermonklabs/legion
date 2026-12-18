@@ -6062,6 +6062,46 @@
       "name": "Workflow.Witnesses.DoneUnattested.kept_passed",
       "module": "Cores.Workflow.Witnesses.DoneUnattested",
       "test": "TestLean_Witnesses_DoneUnattested_kept_passed"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_rejoins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_joins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_joins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoinsUnread_iff",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoinsUnread_iff"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoin_cases_disjoint",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoin_cases_disjoint"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.returnLacking_gate_frame",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_returnLacking_gate_frame"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.merged_stays",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_merged_stays"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.close_rejoins",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_close_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.readable_close_reads",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_readable_close_reads"
     }
   ],
   "faults": [
@@ -8168,6 +8208,16 @@
       "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared",
       "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
       "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "gate-unreadable-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateUnreadableWaits",
+      "refutes": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "witness": "Workflow.Faults.GateUnreadableWaits.refutes",
+      "test": "TestLean_Faults_GateUnreadableWaits_refutes",
+      "valid": "Workflow.Faults.GateUnreadableWaits.control",
+      "valid_test": "TestLean_Faults_GateUnreadableWaits_control"
     }
   ]
 }
