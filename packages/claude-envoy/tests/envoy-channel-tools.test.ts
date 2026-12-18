@@ -556,13 +556,21 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
     )
     chmodSync(join(dir, "agent-secrets"), 0o755)
     const posts: unknown[] = []
-    // The stand-in refuses by name a POST body that is no JSON object (`readStandinBody`). It stays on
-    // 127.0.0.1 rather than an address of its own (`loopbackHost`): the Slack post takes plain
-    // http only from 127.0.0.1, localhost or [::1] (`allowedAPIURL` in envoy-client's slack-post.ts).
+    // The stand-in stays on 127.0.0.1 rather than an address of its own (`loopbackHost`): the Slack
+    // post takes plain http only from 127.0.0.1, localhost or [::1] (`allowedAPIURL` in
+    // envoy-client's slack-post.ts). So a client of another test can still reach its port: it
+    // answers a request without the bearer the row's broker grants as Slack answers one, and records
+    // only the rest, and it refuses by name a POST body that is no JSON object (`readStandinBody`).
     slack = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
+        if (request.headers.get("authorization") !== "Bearer xoxb-granted") {
+          console.error(
+            `the Slack stand-in refused ${request.method} ${new URL(request.url).pathname}: it carries no granted bearer`,
+          )
+          return Response.json({ ok: false, error: "not_authed" })
+        }
         const { body, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
         posts.push({ authorization: request.headers.get("authorization"), body })
