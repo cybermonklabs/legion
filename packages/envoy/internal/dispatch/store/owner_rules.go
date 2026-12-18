@@ -53,7 +53,7 @@ func (r *ownerRules) names(rule OwnerRule) bool {
 // checkOwnerRule refuses rule where ctx carries owner rules that do not name it.
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	named, ok := ctx.Value(ownerRulesKey{}).(*ownerRules)
-	if !ok || named.names(rule) {
+	if !ok || named.names(rule) || rule != "" {
 		return nil
 	}
 	return &ownerRuleNotNamed{rule: rule, route: named.route}

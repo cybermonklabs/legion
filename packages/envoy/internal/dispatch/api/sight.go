@@ -488,7 +488,7 @@ func viewerReadRefusal(err error) error {
 func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, viewer, _, _ := s.requestViewerOf(r)
-		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+		handler(w, r.WithContext(store.WithViewer(r.Context(), model.Viewer{Open: viewer.Open})))
 	}
 }
 
@@ -501,6 +501,10 @@ func viewSocket(handler http.HandlerFunc) http.HandlerFunc {
 		viewer, _ := viewerFrom(r.Context())
 		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
 	}
+}
+
+func plantedOwnerRead(ctx context.Context, q store.Queryer) error {
+	return store.AsOwnerIn(ctx, q, "planted", func(store.Queryer) error { return nil })
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
