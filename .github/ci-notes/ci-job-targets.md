@@ -80,6 +80,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
 A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
+The selection takes the tests that universe names itself (`named_tests`): bazel-diff counts a `test_suite` impacted whenever a test it holds is, and that test is in the universe by its own label, so `tests()`'s expansion of the suite would add only tests the change does not reach, such as the other fifteen full browser shards through `//packages/dispatch:e2e_full_suite`.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
 The selector refuses an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.

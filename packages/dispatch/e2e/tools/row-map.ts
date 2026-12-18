@@ -244,8 +244,8 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 One line per file, with the text of its \`@stack real\` declaration.
 The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
 Every other row of these files that the last table does not name runs on the full lane alone:
-at the merge queue, which gates \`main\`, and on the nightly.
-What such a row loses is feedback on the pull request itself.
+on a pull request whose change reaches the row's group, at the merge queue, which gates \`main\`,
+and on the nightly.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;

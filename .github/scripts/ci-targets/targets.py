@@ -20,6 +20,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where it wrote that pattern), and //... on every other route: group (a merge group, the
      train or the merge bot's dispatch) requests every required test, and Bazel's test cache
      answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     Of an impacted list, only the tests it names are taken, never the rest of a test_suite it
+     names (named_tests): bazel-diff names each test it reaches by its own label.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
@@ -349,19 +351,31 @@ def one_line(text, limit=200):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def named_tests(rules, universe):
+    """The rules a query over universe answered, cut to the labels universe names. tests() expands
+    a test_suite to every test it holds, and bazel-diff counts a suite impacted whenever one of its
+    tests is, a test it names itself: a change that reaches one full browser shard would otherwise
+    run all sixteen through //packages/dispatch:e2e_full_suite. A test added to a suite is a new
+    target, so impacted too. None, for //..., cuts nothing."""
+    if universe is None:
+        return rules
+    named = set(universe)
+    return {label: rule for label, rule in rules.items() if label in named}
+
+
 def population(universe):
     """The tests of universe (a list of labels, or None for //...), without generated inners,
     without a test tagged ci-step, which a leg runs as a step of its own rather than in its
     selection (step_tests reads those), and without the rig's test executables (a rig_binaries
     collector's binaries), which the skill-scenario rig runs with its own selection, so no leg
-    runs them whole."""
+    runs them whole; of a list, only the tests it names (named_tests)."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
-    return query_xml(f'let t = tests({pattern}) in $t {held}'
-                     'except attr(tags, "\\bci-step\\b", $t) '
-                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+    return named_tests(query_xml(f'let t = tests({pattern}) in $t {held}'
+                                 'except attr(tags, "\\bci-step\\b", $t) '
+                                 f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))'), universe)
 
 
 def left_out(tags, route, job="", event=None):
@@ -396,11 +410,12 @@ def pull_request_only():
 def step_tests(universe):
     """The tests of universe tagged ci-step, which population leaves out: each runs as a step of a
     leg of its class (the test Docker's canary, .github/workflows/ci.yaml), on the leg fact its
-    tags name (STEP_FACTS), so the selection gives that fact to a leg wherever universe holds it."""
+    tags name (STEP_FACTS), so the selection gives that fact to a leg wherever universe holds it;
+    of a list, only the tests it names (named_tests)."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
-    return query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))')
+    return named_tests(query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))'), universe)
 
 
 def main_repository_label(label):
