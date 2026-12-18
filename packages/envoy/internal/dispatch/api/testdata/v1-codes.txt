@@ -290,6 +290,7 @@ CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results a
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
+COMPARISON_INPUT 400 # #6379, Dispatch stores the spec files of a spec source at each push and compares them with the approved spec
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
@@ -313,6 +314,7 @@ PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
+PULL_REQUEST_NOT_FOUND 404 # #6379, Dispatch stores the spec files of a spec source at each push and compares them with the approved spec
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
@@ -326,6 +328,7 @@ SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
+SPEC_COMPARISON_NOT_FOUND 404 # #6379, Dispatch stores the spec files of a spec source at each push and compares them with the approved spec
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request

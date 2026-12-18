@@ -132,6 +132,36 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
 }
 
+// MergeBase answers the merge base of branch's head and sha, the commit a change pushed as sha
+// is compared from (`GET /repos/{owner}/{repo}/compare/{branch}...{sha}`, its
+// `merge_base_commit.sha`). As in CommitOnBranch, one page of one commit is asked for, since only
+// a field of every page is read. A 403 or 404 is ErrRepositoryUnreadable; a 404 is also GitHub's
+// answer for a branch or a commit the repository does not hold. An answer whose merge base is no
+// full commit SHA is an error, never a base.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, branch, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := repoPath(owner, repo) +
+		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, ShownBody(branch), ShownBody(sha), ShownErr(err))
+	}
+	if !commitSHA.MatchString(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no merge base commit", owner, repo, ShownBody(branch), ShownBody(sha))
+	}
+	return comparison.MergeBase.SHA, nil
+}
+
 // HasCommit answers whether the repository holds sha
 // (`GET /repos/{owner}/{repo}/commits/{sha}`). Measured against GitHub on 2026-11-05: that
 // path answers 200 for a commit a repository the caller can read holds, 422 with the message

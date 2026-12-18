@@ -109,9 +109,14 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/architecture-source":  {target: "/api/v1/projects/$project/architecture-source", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture": {target: "/api/v1/projects/$project/architecture",
 		statement: statementOf(`\bfrom\s+components\s+c\s+join\s+architecture_sources\b`)},
+	"GET /api/v1/projects/{key}/spec-sources": {target: "/api/v1/projects/$project/spec-sources",
+		statement: statementOf(`\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)},
 	// A project's spec check results at one commit, which only a CI run's results token writes.
 	"GET /api/v1/projects/{key}/results": {target: "/api/v1/projects/$project/results?commit=0123456789abcdef0123456789abcdef01234567",
 		statement: statementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
+	// The comparison's read of the push of the commit (specpush.Read), which no other read sends.
+	"GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison": {target: "/api/v1/projects/$project/spec/$specOwner/$specRepo/comparison?commit=$specCommit",
+		statement: statementOf(`\bfrom\s+spec_pushes\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/plans": {target: "/api/v1/projects/$project/plans",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+left\s+join\s+\(\s*workflow_tuples\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",

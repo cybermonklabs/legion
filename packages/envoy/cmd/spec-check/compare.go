@@ -31,8 +31,9 @@ const ciVariable = "GITHUB_ACTIONS"
 // print writes them, so no comparison was made".
 //
 // It answers 2, before it reads an argument, in a CI job: R2 gives the comparison at each push to
-// Dispatch, and no CI job compares the files. No route of the Dispatch server calls
-// specgraph.Compare yet. The refusal is the command's and not specgraph's, since the tests of
+// Dispatch, and no CI job compares the files. Dispatch stores the spec files at each push of a
+// spec source and its comparison route reads them (internal/dispatch/specpush). The refusal is the
+// command's and not specgraph's, since the tests of
 // specgraph run in CI. It reads the environment of its own process, so it covers each route that
 // passes the runner's environment on to the command: a step, a package script, a make target, a
 // script in any directory, or a link to one. It does not cover a route that drops that

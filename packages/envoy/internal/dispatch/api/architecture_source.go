@@ -161,12 +161,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	// is not exactly the name of a branch the repository has (a commit SHA, a relative ref such as
 	// main~1, HEAD, a refs/ path) is refused like a missing branch, and a failed re-PUT leaves the
 	// stored source untouched.
-	installationID, err := s.checkArchitectureSource(r.Context(), owner, name, input.Branch)
+	installationID, err := s.checkSourceAccess(r.Context(), owner, name, input.Branch)
 	if err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-			writeError(w, r, apicode.SourceAccess, err.Error())
-			return
-		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -215,25 +211,38 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, source)
 }
 
-// checkArchitectureSource proves the GitHub App can read owner/name and that branch is the name of
-// a branch it has, and answers the installation that reads it. The sync refuses a missing branch
-// the same way, so a save that skipped the branch would store a source no sync can import. It
-// reads the branch's exact ref (githubapp.Client.Branch), not the commit the sync's Ref resolves:
-// GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be stored as
-// the source's branch.
-func (s *server) checkArchitectureSource(ctx context.Context, owner, name, branch string) (int64, error) {
+// checkSourceAccess proves the GitHub App can read owner/name and that branch is the name of a
+// branch it has, and answers the installation that reads it. Both kinds of source run it before
+// a save writes anything: an architecture source (putArchitectureSourceFrom), whose sync refuses a
+// missing branch the same way, so a save that skipped the branch would store a source no sync can
+// import, and a spec source (putSpecSource), whose branch The Spec of the repository is read
+// from. It reads the branch's exact ref (githubapp.Client.Branch), not the commit the sync's Ref
+// resolves: GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be
+// stored as the source's branch. A failure the caller must act on - no App key, no installation,
+// no Contents: read, no such branch - is 409 SOURCE_ACCESS naming it; any other is returned as it
+// is.
+func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
+}
+
+// sourceAccessError is err as checkSourceAccess answers it: 409 SOURCE_ACCESS for a failure the
+// caller must act on, and any other error as it is.
+func sourceAccessError(err error) error {
+	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
+		return errorf(apicode.SourceAccess, "%s", err.Error())
+	}
+	return err
 }
 
 // deleteArchitectureSource removes the source and, in the same transaction, the model it

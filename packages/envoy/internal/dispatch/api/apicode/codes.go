@@ -756,4 +756,16 @@ var (
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
 	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+
+	// The refusals of GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison, the comparison
+	// of the spec files of a pushed commit with the approved spec (spec_comparison.go): a route
+	// /api/v1 alone serves (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them.
+	//
+	// ComparisonInput refuses a read that names neither a commit nor a pull request, or both, or a
+	// pull request that is no number.
+	ComparisonInput = v1Only("COMPARISON_INPUT", http.StatusBadRequest)
+	// SpecComparisonNotFound is a commit Dispatch holds no push of to the spec source.
+	SpecComparisonNotFound = v1Only("SPEC_COMPARISON_NOT_FOUND", http.StatusNotFound)
+	// PullRequestNotFound is a pull request of the repository that Dispatch holds no head of.
+	PullRequestNotFound = v1Only("PULL_REQUEST_NOT_FOUND", http.StatusNotFound)
 )

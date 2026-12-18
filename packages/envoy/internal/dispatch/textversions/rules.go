@@ -140,6 +140,7 @@ var unchangingTypes = map[string]string{
 	"settings.architecture_source.updated":      "a setting is not an issue, comment, message or ask",
 	"settings.project_default_assignee.updated": "a setting is not an issue, comment, message or ask",
 	"settings.repo_project.updated":             "a setting is not an issue, comment, message or ask",
+	"settings.spec_source.updated":              "a setting is not an issue, comment, message or ask",
 	"architecture.synced":                       "an architecture sync is not an issue, comment, message or ask",
 	"architecture.sync_failed":                  "an architecture sync is not an issue, comment, message or ask",
 	"user_state.updated":                        "a person's state is not an issue, comment, message or ask",

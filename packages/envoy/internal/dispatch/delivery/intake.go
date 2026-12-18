@@ -11,7 +11,9 @@
 // Intake.deliver, headWriteMaxDeliveries). The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
-// that fails is logged and the message acked too, and that five-minute pass is its catch-up.
+// that fails is logged and the message acked too, and that five-minute pass is its catch-up. It
+// hands the same push to the comparer of the spec files (SpecPushes), which has no pass to catch
+// up: a push it could not store leaves its commit with no comparison, which a read names.
 package delivery
 
 import (
@@ -53,8 +55,9 @@ var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 const intakeCaller = "webhook_intake"
 
 // Intake wires the NATS consumer to the database, the GitHub App client, the event broker the
-// issue.deployed events go through (RecordDeployedEvents) and the importer a push of a branch is
-// handed to (PushImports). StartIntakes builds it, and only with the App configured.
+// issue.deployed events go through (RecordDeployedEvents), the importer a push of a branch is
+// handed to (PushImports) and the comparer of its spec files (SpecPushes). StartIntakes builds
+// it, and only with the App configured.
 type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -66,6 +69,10 @@ type Intake struct {
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
 	pushes PushImports
+	// specs is what a push of a branch is handed to beside pushes: the comparer of the spec files
+	// in the server, which StartIntakes sets. nil hands pushes to no comparer. A field for the
+	// reason pushes is one.
+	specs SpecPushes
 	// settings is the delivery settings every message is routed by, shared with the job intake
 	// (StartIntakes).
 	settings *SettingsCache
@@ -104,6 +111,22 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 // and the message acknowledged, as deliver does for a handler's error other than ErrHeadNotStored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
+}
+
+// SpecPushes is what the intake hands a push of a branch to beside the importer: the comparer of
+// the spec files (specpush.Comparer.SpecPushed), which stores the spec files of the pushed commit
+// and of the commit it is compared from for every project that names the repository a spec
+// source. repo and branch are as PushImports has them, and after is the commit the branch moved
+// to, the payload's `after`. The delivery package declares it rather than importing the comparer,
+// as it declares PushImports.
+//
+// SpecPushed runs as Pushed does, on the push's key's goroutine under the message's deadline
+// (intakeMessageTimeout), and its GitHub reads hold the message's in-flight slot as a pull
+// request's reads do; ctx holds no connection of the pool. A failure it answers is logged and the
+// message acknowledged: the commit then has no comparison, which a read answers as an error, never
+// as the empty tree.
+type SpecPushes interface {
+	SpecPushed(ctx context.Context, repo, branch, after string) error
 }
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
@@ -226,22 +249,31 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 }
 
 // handlePushEnvelope hands a push of a branch to the importer (PushImports): the payload's repo,
-// and its ref without `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere,
-// and so is every push where no importer is wired (in.pushes is nil). It reads no setting and
-// writes nothing of the delivery timeline, and the importer's failure is its answer, which deliver
-// logs before it acknowledges the envelope: the importer's five-minute pass imports the source
-// all the same.
+// and its ref without `refs/heads/`; and to the spec comparer (SpecPushes), with the payload's
+// after too. A push of any other ref, a tag's above all, is handed nowhere, and each of the two
+// that is not wired (nil) is handed nothing. It reads no setting and writes nothing of the delivery
+// timeline. The comparer is handed the push whether or not the importer failed, and the answer
+// joins the failures of both, which deliver logs before it acknowledges the envelope: the
+// importer's five-minute pass imports the source all the same, and a commit the comparer could not
+// store has no comparison.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
-// the pool on it, so the importer's read of its sources through the pool is not refused as a
+// the pool on it, so the importer's and the comparer's reads through the pool are not refused as a
 // second connection (store.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
-	if !isBranch || in.pushes == nil {
+	if !isBranch {
 		return nil
 	}
-	return in.pushes.Pushed(ctx, payload["repo"], branch)
+	var imported, compared error
+	if in.pushes != nil {
+		imported = in.pushes.Pushed(ctx, payload["repo"], branch)
+	}
+	if in.specs != nil {
+		compared = in.specs.SpecPushed(ctx, payload["repo"], branch, payload["after"])
+	}
+	return errors.Join(imported, compared)
 }
 
 // recordDeployed writes the issue.deployed of every pull request the envelope just handled may have

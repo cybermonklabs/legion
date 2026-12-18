@@ -48,6 +48,32 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+// specPush is one push the intake handed to its spec comparer: the payload's repository, the
+// branch its ref names, and the commit the branch moved to.
+type specPush struct {
+	repo, branch, after string
+	holdsConnection     bool
+}
+
+// recordingSpecPushes is a SpecPushes that records each push it is handed and stores nothing.
+type recordingSpecPushes struct {
+	mu     sync.Mutex
+	pushes []specPush
+}
+
+func (r *recordingSpecPushes) SpecPushed(ctx context.Context, repo, branch, after string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pushes = append(r.pushes, specPush{repo: repo, branch: branch, after: after, holdsConnection: store.HoldsPooledConnection(ctx)})
+	return nil
+}
+
+func (r *recordingSpecPushes) recorded() []specPush {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pushes)
+}
+
 // pushEnvelope is the one envelope Envoy's webhook publishes for GitHub's push of ref to
 // owner/name: the push fixture with its repository and ref set to these, normalized and checked
 // as the webhook normalizes and checks it (contracts.GithubEnvelopes, Envelope.Validate). Each
@@ -81,10 +107,11 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 
 // A push of a branch reaches the intake on notifications.github.<owner>.<repo>.push.branch.<branch>,
 // and the intake hands it to its importer, once, with the payload's repository and the branch its
-// ref names, dots and slashes included, on a context that holds no connection of the pool. A push
-// of a tag is handed nowhere. Delivery settings are saved for the freshness check below alone,
-// since that row is the one the event freshness is stamped on; a push's handler reads none of
-// them (handlePushEnvelope). A push is no
+// ref names, dots and slashes included, on a context that holds no connection of the pool; and to
+// its spec comparer, once, with the same and the commit the branch moved to, since the files are
+// compared at each push. A push of a tag is handed nowhere. Delivery settings are saved for the
+// freshness check below alone, since that row is the one the event freshness is stamped on; a
+// push's handler reads none of them (handlePushEnvelope). A push is no
 // delivery fact, so neither push moves the Delivery page's event freshness (last_event_at). A
 // workflow run of a repository other than the settings' deploy repository does move it: route
 // answers such a run handled, and routeWorkflowEnvelope fetches nothing for it, so it costs no
@@ -103,8 +130,10 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	}
 	fake := newFakeGitHub(t)
 	pushes := &recordingPushes{}
+	specs := &recordingSpecPushes{}
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, unrenamed())
 	intake.pushes = pushes
+	intake.specs = specs
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -121,6 +150,11 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
 			got, want)
 	}
+	wantSpecs := []specPush{{repo: "cybermonklabs/legion", branch: "release/1.2", after: "5555555555555555555555555555555555555555"}}
+	if got := specs.recorded(); !slices.Equal(got, wantSpecs) {
+		t.Fatalf("the spec comparer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the commit the push names, on a context that holds no connection of the pool",
+			got, wantSpecs)
+	}
 
 	tag := pushEnvelope(t, "cybermonklabs", "legion", "refs/tags/v1.2.0")
 	if want := "notifications.github.cybermonklabs.legion.push.tag.v1_2_0"; tag.Topic != want {
@@ -132,6 +166,9 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v once a push of a tag followed, want %+v: a tag starts no import", got, want)
+	}
+	if got := specs.recorded(); !slices.Equal(got, wantSpecs) {
+		t.Fatalf("the spec comparer was handed %+v once a push of a tag followed, want %+v: a tag is compared nowhere", got, wantSpecs)
 	}
 
 	stamped, err := GetSettings(ctx, pool)

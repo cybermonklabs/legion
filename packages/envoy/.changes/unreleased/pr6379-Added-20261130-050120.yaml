@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch stores the spec files of each spec source at each push of any branch, those of the
+  pushed commit and of its base (the merge base with the source's branch, or the commit itself
+  on that branch), and compares them with the approved spec at each read:
+  `GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison?commit=<sha>` or
+  `?pull_request=<n>` names each node in a text the approved spec never held, with its file,
+  line and rule, each approved node the files do not hold at its current text, each removed node
+  they still hold, and each statement the change writes. A commit with no push is 404
+  SPEC_COMPARISON_NOT_FOUND.
+time: 2026-11-30T05:01:20Z
+custom:
+    Issue: pr6379
