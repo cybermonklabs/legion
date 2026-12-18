@@ -114,7 +114,7 @@ func ciRecordSHA(number int) string {
 // route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
+	if _, err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
@@ -126,7 +126,7 @@ func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, 
 func (r *ciRecordRig) overflow(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		_, err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -438,7 +438,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 					if !ok {
 						t.Fatalf("the fixture's run %d maps to no observation", id)
 					}
-					if err := r.store.Record(testnats.Context(t), observation); err != nil {
+					if _, err := r.store.Record(testnats.Context(t), observation); err != nil {
 						t.Fatalf("record the fixture's run %d: %v", id, err)
 					}
 				}
@@ -3148,7 +3148,7 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 		t.Fatalf("open a listener with an old webhook clock: %v", err)
 	}
 	testcleanup.Add(t, listener.StopWatch)
-	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
+	if _, err := listener.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,
 	}); err != nil {

@@ -19,11 +19,15 @@ import (
 // reserves for a file store.
 const ciEventsBytes = 16 << 20
 
-// CIEvents is the tests' one declaration of the CI lane's stream, ENVOY_CI_EVENTS, which the hub's
-// topology provisioning makes and no program makes: limits retention over notifications.ci.>, file
-// storage, discard new, so a full stream refuses a publication and keeps each one it holds, a
-// duplicate window of ENVOY_NOTIFICATIONS' 72 hours (contracts.DeliveryDuplicateWindow), and copies
-// copies. The rig makes it beside the declaration's stores; a row that fills it lowers its limit.
+// CIEvents is the tests' one declaration of the CI lane's stream, ENVOY_CI_EVENTS (deployed, the
+// hub's topology provisioning makes it and no program does): limits retention over
+// notifications.ci.>, file storage, discard new, so a full stream refuses a publication and keeps
+// each one it holds, a duplicate window of ENVOY_NOTIFICATIONS' 72 hours
+// (contracts.DeliveryDuplicateWindow), and copies copies. The rig makes it beside the declaration's
+// stores; a row that fills it lowers its limit. The hub's own declaration (topology.CIEventsStream)
+// discards its oldest messages at its byte limit instead, so there a full stream stores each
+// publication and refuses none; discard new here is what lets a row drive the lane's failure path
+// that a stream's store refusal (bus.ErrCIStreamFull) takes.
 func CIEvents(copies int) natsgo.StreamConfig {
 	return natsgo.StreamConfig{
 		Name:       bus.CIEventsStream,
