@@ -2747,3 +2747,14 @@ go_control_test(
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
 )
+
+# The fence's files in this package that the dispatch-fence model names as its code, in the data
+# of its target, so a change to one reaches the model's run; its replay imports none of them.
+exports_files(
+    [
+        "handler_errors.go",
+        "legion_fence.go",
+        "server.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)

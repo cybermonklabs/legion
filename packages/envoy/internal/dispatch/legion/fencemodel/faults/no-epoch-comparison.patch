@@ -1,6 +1,6 @@
 # no-epoch-comparison: a step that passes every epoch commits an older write after a raise returns, which violates noOlderCommitAfterRaise.
---- a/tests/models/dispatch-fence/fence.qnt
-+++ b/tests/models/dispatch-fence/fence.qnt
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/fence.qnt
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/fence.qnt
 @@ -37,7 +37,7 @@ module fence {
  
    // The step's comparison: a write passes a fence at or below its epoch, and a fence above it
