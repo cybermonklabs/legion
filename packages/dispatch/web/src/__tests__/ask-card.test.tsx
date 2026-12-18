@@ -27,6 +27,7 @@ import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { UNNAMED_AGENT } from "../features/refs/AgentName";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
@@ -436,14 +437,15 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
   }
 });
 
-// An untitled session is named by its short form, which sessions started in the same minute
-// share; the asker's tooltip, the innermost title a browser shows, carries its full id.
+// An untitled session's author text is the unnamed agent's word (`UNNAMED_AGENT`), which every
+// untitled session shares; the asker's tooltip, the innermost title a browser shows, carries its
+// full id.
 test("an untitled session asker's tooltip carries its full id", () => {
   const input = ask({ author: { id: "0123456789abcdef-untitled", kind: "session" } });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.getByTitle("session:01234567… · 0123456789abcdef-untitled")).toBeTruthy();
+    expect(view.getByTitle(`${UNNAMED_AGENT} · 0123456789abcdef-untitled`)).toBeTruthy();
   } finally {
     view.unmount();
   }
