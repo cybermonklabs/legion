@@ -274,10 +274,8 @@ func exportedEntries(writer *recordFunction) []*recordFunction {
 // writerCases is the name of each writer a case of writerNamingTest runs, read from the test files
 // of dir, record's directory: the string literal of each case's writer field, controls left out. A
 // function is named alone, a method without its receiver. A case that is no control and names no
-// writer fails the test, and so does a case whose write calls no function of the name its writer
-// field holds: the call counts in the write's own closure, or in the closure or closure factory
-// that a := statement of the test's body declares and the write field names, never in a helper
-// that closure hands its work to; neither names a writer here.
+// writer fails the test. Whether the case's write runs that writer is the case's own test to show
+// (fact_writes_test.go), not a rule about how its closure is written.
 func writerCases(t *testing.T, dir string) map[string]bool {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
@@ -298,7 +296,6 @@ func writerCases(t *testing.T, dir string) map[string]bool {
 				continue
 			}
 			declared = true
-			values := declaredValues(test.Body)
 			ast.Inspect(test.Body, func(node ast.Node) bool {
 				literal, ok := node.(*ast.CompositeLit)
 				if !ok {
@@ -320,16 +317,12 @@ func writerCases(t *testing.T, dir string) map[string]bool {
 				}
 				at := fset.Position(literal.Pos())
 				writer, ok := stringLiteral(t, fset, fields["writer"])
-				switch {
-				case !ok:
+				if !ok {
 					t.Errorf("%s: the case %q of %s is no control and names no writer: set its writer field to a string literal that names the function of record its write runs",
 						at, name, writerNamingTest)
-				case !calledNames(fields["write"], values)[writer]:
-					t.Errorf("%s: the case %q of %s names the writer %s, and its write calls no function of that name: set its writer field to the function of record its write runs",
-						at, name, writerNamingTest, writer)
-				default:
-					cases[writer] = true
+					return true
 				}
+				cases[writer] = true
 				return true
 			})
 		}
@@ -354,54 +347,4 @@ func stringLiteral(t *testing.T, fset *token.FileSet, expr ast.Expr) (string, bo
 		t.Fatalf("%s: the string %s: %v", fset.Position(literal.Pos()), literal.Value, err)
 	}
 	return value, true
-}
-
-func declaredValues(body *ast.BlockStmt) map[string]ast.Expr {
-	values := map[string]ast.Expr{}
-	for _, statement := range body.List {
-		assign, ok := statement.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != len(assign.Rhs) {
-			continue
-		}
-		for i, name := range assign.Lhs {
-			if ident, ok := name.(*ast.Ident); ok {
-				values[ident.Name] = assign.Rhs[i]
-			}
-		}
-	}
-	return values
-}
-
-// The naming cases share closures and closure factories with their seeds, so the expression
-// supplying write must be resolved before its calls are read. Following values from the body,
-// arguments or receivers would credit calls the case itself does not make.
-func calledNames(expr ast.Expr, values map[string]ast.Expr) map[string]bool {
-	called := map[string]bool{}
-	read := map[string]bool{}
-	for expr != nil {
-		switch node := ast.Unparen(expr).(type) {
-		case *ast.Ident:
-			if read[node.Name] {
-				return called
-			}
-			read[node.Name] = true
-			expr = values[node.Name]
-		case *ast.CallExpr:
-			expr = node.Fun
-		default:
-			ast.Inspect(expr, func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok {
-					switch fn := ast.Unparen(call.Fun).(type) {
-					case *ast.Ident:
-						called[fn.Name] = true
-					case *ast.SelectorExpr:
-						called[fn.Sel.Name] = true
-					}
-				}
-				return true
-			})
-			return called
-		}
-	}
-	return called
 }

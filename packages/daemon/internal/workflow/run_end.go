@@ -106,19 +106,38 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 
 // StartTargetFact isolates a tentative new start from its surrounding fact's
 // bookkeeping. The caller runs it under a store savepoint. Refusal discards this
-// context, so outer settlement cannot act on rolled-back writes. Success settles
-// only the target's runs. It neither releases other parents nor hands agents on.
-// Starts still pass startStep/settleStart and emit their ordinary required notices.
+// context, so outer settlement cannot act on rolled-back writes. A start may write
+// issues of the target's own tree as well as the target: a re-admitted root's first
+// run brings back the members its re-admission left (admit's returnOwedMembers).
+// Success settles the runs of every issue it wrote; a write outside the tree is an
+// error. It neither releases other parents nor hands agents on. Starts still pass
+// startStep/settleStart and emit their ordinary required notices.
 func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, start func(context.Context, pgx.Tx) error) error {
+	target, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		return fmt.Errorf("target start of %s found no issue", key)
+	}
 	runs := &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}}
 	ctx = record.WithFreshIssueWrites(context.WithValue(ctx, factRunsKey{}, runs))
 	if err := start(ctx, tx); err != nil {
 		return err
 	}
+	settled := []string{key}
 	for _, written := range record.IssuesWritten(ctx) {
-		if written != key {
-			return fmt.Errorf("target start of %s wrote another issue %s", key, written)
+		if slices.Contains(settled, written) {
+			continue
 		}
+		member, err := e.store.Issue(ctx, tx, written)
+		if err != nil {
+			return err
+		}
+		if member == nil || member.Tree != target.Tree {
+			return fmt.Errorf("target start of %s wrote issue %s outside its tree %s", key, written, target.Tree)
+		}
+		settled = append(settled, written)
 	}
 	if len(runs.closed) != 0 || len(runs.unrested) != 0 {
 		return fmt.Errorf("target start of %s attempted a tree continuation", key)
@@ -131,8 +150,8 @@ func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, sta
 		return fmt.Errorf("target start of %s left no live issue", key)
 	}
 	// Neither a lingering root nor a closed linger can reach this call, so this
-	// settlement cannot expand its read to a tree's other members.
-	return e.settleRuns(ctx, tx, runs, []string{key}, nil)
+	// settlement reads only the issues the start wrote.
+	return e.settleRuns(ctx, tx, runs, settled, nil)
 }
 
 // DispatchParentChangedInFact says the workflow saw a newer observation change its issue's

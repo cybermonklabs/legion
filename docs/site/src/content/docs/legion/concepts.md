@@ -399,7 +399,9 @@ in none of the three.
 Use **Force start** on an issue page, `dispatch force-start --issue <KEY>`, or `legion issue force-start <KEY>`.
 Each uses the same keyed Dispatch operation, `POST /api/v2/issues/{key}/force-start-requests`.
 Dispatch authorizes the credential through the explicit `force-start` scope.
-The daemon decides whether that one run is eligible.
+The daemon decides whether that one run is eligible: any run the ceiling holds, one with no slot and no run permit, is.
+A run that holds a slot, or holds its permit and continues on it, needs no Force start and is refused.
+The first run of a re-admitted root brings back the members its re-admission left, as the ceiling's own promotion does.
 Force start bypasses only the admission ceiling and measured capacity signals.
 It bypasses no design gate, unfinished dependency, project pause or other start prerequisite.
 It changes neither board rank nor merge preference.

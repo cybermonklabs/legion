@@ -566,7 +566,10 @@ Pause, workflow membership, dependencies, the applicable design gate, tree lifec
 The operation changes no board rank, numeric classification or merge preference.
 A root's architect can start to produce its design.
 A member's first phase still waits for its tree's required design gate.
-An already-started run is not a new Force start.
+Force start starts any run the ceiling holds: a run that holds no admission slot and no run permit, a queued root, a released child, a member a re-admitted tree brought back and a root handed over from another tree among them.
+A run that already holds a slot, or holds its run permit and continues on it, is refused `FORCE_START_ALREADY_STARTED`: it takes its slot back without one.
+The first run of a re-admitted root brings back the members its re-admission left, as the ceiling's own promotion of it does.
+A daemon without `dispatch_token_broker` answers `FORCE_START_UNAVAILABLE` and records no decision.
 
 A decision committed within the request window remains valid after its deadline.
 Retries and restarts return that decision without starting another run.

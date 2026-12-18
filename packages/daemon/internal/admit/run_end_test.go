@@ -388,12 +388,18 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
-		// Force start grants only a new run, never a restart of a step already running. This
-		// prepared request names the running child's current fences, so the already-started
+		// Force start grants only a new run, never a restart of a step already running. The
+		// running child holds its run permit, as every run in flight does once the project's cutover
+		// has run, and this prepared request names its current fences, so the already-started
 		// refusal, not stale authorization, is what keeps its step and run open.
 		"ForceStart": {{name: "a new-start request on a running child is refused and keeps its step",
-			arrange: func(_ *testing.T, _ *pgxpool.Pool, admission *Admission, _ intake.Handler) {
+			arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ intake.Handler) {
 				admission.UseForceStart(true)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, _, err := record.NewStore().CutOverRunPermits(t.Context(), tx, testProject, fixedNow); err != nil {
+						t.Fatalf("cut over the runs in flight: %v", err)
+					}
+				})
 			},
 			fact: intake.ForceStart{Issue: planning, RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Prepared: true,
 				Request: &dispatch.ForceStartRequest{RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Issue: planning, Project: testProject,

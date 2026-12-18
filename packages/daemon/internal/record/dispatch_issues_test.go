@@ -822,9 +822,12 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 			unfinished, shownClosed, recordClosed, lastClosed, answered, approved, unanswered, answeredUnpermitted, delinked,
 			childThenLinkClosed, reopenClosed, lagging, echoClosed, movedClosed, todoClosed}, MainRule.KeepsSlotIn)
 		must(t, err)
+		// The candidates in one statement, then their children by the copy and those children's
+		// records, which the pass's own rule judges (closedByRecord, ChildOpen): three statements
+		// whatever the keys.
 		if want := []string{released, unmarked, delinked, awaiting, held, recordSibling, bothClosed, answered, approved, laggingParent,
-			echoParent}; !slices.Equal(got, want) || counting.statements != 1 {
-			t.Fatalf("the runs whose wait the keys ended = %v in %d statements, want %v in one", got, counting.statements, want)
+			echoParent}; !slices.Equal(got, want) || counting.statements != 3 {
+			t.Fatalf("the runs whose wait the keys ended = %v in %d statements, want %v in three", got, counting.statements, want)
 		}
 		for _, tc := range []struct {
 			project string

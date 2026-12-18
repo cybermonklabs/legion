@@ -415,8 +415,9 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 // the tick's own wake (tickWake). The judgement is taken after every write of the pass that any
 // judgement reads, and the rows these four write are none of those (finalJudgement says why), so
 // each reads the transaction's final state; each such row is output, so the pass's last read is
-// kept across its write (keepLastAcross). The pass's rank ask is made where its promotion ends
-// (finalRank), over the same final records these readers judge.
+// kept across its write (keepLastAcross). Where the pass admitted an issue and the judgement a
+// reader above took finds the decision not current or due a refresh, the pass asks for the next
+// rank read from that judgement (askRank), over the same final records these readers judge.
 func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
 	var judged *passJudgement
 	final := func() (*passJudgement, error) {
@@ -654,7 +655,7 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	// The pass's rank ask stands only where the settlement changed no input of its judgement and
 	// gave no row back; otherwise the ask is made again over the line the settlement leaves.
 	if judged != prior {
-		if err := op.finalRank(ctx, tx, false); err != nil {
+		if err := op.finalRank(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -3304,7 +3305,8 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // last decision ranks, in its order (record.LineFacts.RankRanked). The order the line takes where
 // Dispatch serves no delivery-rank route (record.LineFacts.RankFallback) starts none. Where the
 // decision is not current, or is due a fresh read for the slots reading, the pass asks for one
-// (promotable, finalRank).
+// before it promotes (needRank, askRank), and again at its end where its promotions left the
+// decision behind (endPass).
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
 // (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
@@ -3644,13 +3646,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
-			// A run that continues, a candidate that already holds a row, and one that stands in a
-			// phase keeping none are never held by the ceiling: a run that continues takes its
-			// row back whatever the count, a root another tree handed to Legion carrying the
-			// phase it ran there opens its tree at once on the row it brought. The phases are the
-			// pass's rule's (slotFor, over its facts), and so is what the ceiling lets through
-			// (capHold).
-			takes := slotFor(candidate, facts)
+			// A run that continues takes its row back whatever the count and is never held here.
+			// Every other entry is a new run the ceiling counts (capHold), whatever phase it stands
+			// in and whether or not that phase keeps a row: a queued root, a first phase, a
+			// returned run that holds no permit, and a root another tree handed over carrying the
+			// phase it ran there among them.
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
 				// A full ceiling, or a signal over its limit, starts no further new run, and the
 				// scan goes on. This is not the hold above and must not be read as one: a hold is
@@ -3663,126 +3663,22 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, reason)
 				continue
 			}
-			if candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase {
-				slot, refusal, err := a.startNewCandidate(ctx, tx, candidate, slots, issues, rows, facts, nil)
-				if err != nil {
-					return admitted, released, err
-				}
-				if refusal != nil {
-					moves.pass(candidate, place, record.PassedTreeCleanup)
-					continue
-				}
-				if slot != nil {
-					slots = append(slots, *slot)
-					held.Count++
-					a.logSlot(ctx, "taken", issue.Key, held.Count)
-					moves.give(issue.Key, candidate.Kind, held.Count)
-				}
-				opened = opened || candidate.Kind == record.LineQueuedRoot && facts.Gates[issue.Tree].Open()
-				admitted++
-				promoted = append(promoted, issue.Key)
+			promotion, err := a.promoteOne(ctx, tx, candidate, slots, issues, rows, facts, nil)
+			if err != nil {
+				return admitted, released, err
+			}
+			if promotion.passed != "" {
+				moves.pass(candidate, place, promotion.passed)
 				continue
 			}
-			if candidate.Kind == record.LineAnswered {
-				// The root's tree already runs: only a reason it may not resume in its own
-				// session holds it here (its label gone, a foreign Dispatch claim), which
-				// releaseUnslotted takes out of the workflow on this same pass. Its links hold
-				// nothing here: a root waiting on a person waits on that person alone
-				// (blockers.waitsOf), and its permit takes its row back now (record.Continues).
-				reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
-				if err != nil {
-					return admitted, released, fmt.Errorf("check whether answered root %s can resume: %w", issue.Key, err)
-				}
-				if reason != "" {
-					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "reason", reason)
-					moves.pass(candidate, place, record.PassedNotResumable)
-					continue
-				}
-			}
-			now := a.now()
-			if takes {
-				// An entry carries whether its issue held a row when the line was built
-				// (record.LineEntry.Holds), and the line this loop reads holds each issue once,
-				// so no grant here changes the answer slotFor gives a candidate behind it; what
-				// the grant does change is held, the holders the ceiling counts, which grow with it
-				// and which the ceiling reads for every new run behind it (capHold). A new run's grant also
-				// grants its run permit in the same statement (record.Store.PutSlot), and a run
-				// that continues keeps the permit it holds. finishFencedStarts keeps the line to
-				// one entry an issue, not record.Waiting: Waiting would list an issue at admitted
-				// that holds no row and still owes a start both as a return and as a first phase,
-				// but every owed start names a worker phase, and finishFencedStarts ends each one
-				// whose phase is not the issue's own before the line is built, so none is left
-				// owed at admitted.
-				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
-				if err != nil {
-					return admitted, released, err
-				}
-				slots = append(slots, slot)
+			if promotion.slot != nil {
+				slots = append(slots, *promotion.slot)
 				held.Count++
 				a.logSlot(ctx, "taken", issue.Key, held.Count)
 				moves.give(issue.Key, candidate.Kind, held.Count)
-			} else if !continues {
-				// A new run that takes no row now — one that brought the row it holds, or one
-				// standing where its phase keeps none — begins its run here all the same, so the
-				// permit its later starts continue on is granted with this promotion.
-				if _, err := a.store.GrantRunPermit(ctx, tx, issue.Key, record.RunPermit{Generation: issue.Generation,
-					GrantedAt: now, Source: record.RunPermitAdmission}); err != nil {
-					return admitted, released, err
-				}
 			}
-			switch candidate.Kind {
-			case record.LineReturning:
-				// The transition that sent this issue's work back wrote its worker's task in its
-				// own transaction and left it unclaimable until a slot row of this issue existed
-				// (record.SuperviseRequest.NeedsSlot). The slot above is the whole promotion:
-				// the row is claimable the moment it commits, and the grant wakes the issue's
-				// lifecycle lane (the daemon's projectRecords.PutSlot), so the task is delivered
-				// in the same second rather than at the next sweep.
-				// The grant is that task's start, so it is the issue's movement, as the architect
-				// start of a queued root is (record.Store.MarkIssueMoved): a later pass's stall
-				// measure reads the issue from here, not from when its work came back.
-				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
-					return admitted, released, err
-				}
-				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
-			case record.LineWaitingOnIssue:
-				// The wait is over — a candidate still waiting never reaches here, the skip
-				// above passes over it — and the row granted above is the whole of this
-				// promotion: nothing of the issue's work ever stopped, so there is nothing to
-				// start again. What its phase needs next, a first phase at admitted among it,
-				// the line offers from the record this grant leaves, the mark cleared, which is
-				// why this round is read again below (record.Waiting).
-				a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
-				resumed = true
-			case record.LineAnswered:
-				awaiting := issue.Awaiting
-				// An answered root keeps the status it ran with, so its resume writes none,
-				// unless a person set it back to todo while it waited: then, like a fresh root,
-				// it is written in_progress.
-				writeInProgress := issue.Status == "todo"
-				issue.OwnState, issue.Awaiting = record.IssueAdmitted, nil
-				if writeInProgress {
-					issue.Status = "in_progress"
-				}
-				issue.Ancestry = nil
-				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
-				}
-				if writeInProgress {
-					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
-						return admitted, released, err
-					}
-				}
-				// ResumeAwaitedRoot is the resume's handout (record.Store.StartHandout), and it
-				// is where this promotion's movement is marked: the resume starts the root's
-				// architect, and the mark sits at that write so that the other resume carries
-				// it too — the root whose person had already acted, which workflow tells where
-				// it stands (its tellInPlace). The reasoning is in ResumeAwaitedRoot.
-				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
-					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
-				}
-				opened = opened || facts.Gates[issue.Tree].Open()
-			}
+			opened = opened || promotion.opened
+			resumed = resumed || promotion.resumed
 			admitted++
 			promoted = append(promoted, issue.Key)
 		}
@@ -3837,33 +3733,21 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	return admitted, released, nil
 }
 
-// finalRank ends a pass that ran past the project's pause on the judgement of the transaction's
-// final records (finalJudgement), which the readers of the pass's end (endPass) take again
-// without judging again, and asks for the next delivery rank read where that judgement finds the
-// decision not current, so the ask lists the line, the holders and the waiters the pass leaves
-// (rankAskOf). A current decision, one due a refresh for the slots reading among them, asks nothing
-// here: the pass asked for that refresh over the line before its new runs (promoteHolds), and the
-// pass's end asks again where its own new runs left the decision behind (endPass). decided says
-// whether a current decision ordered the line before the pass gave any row (promoteHolds). Where
-// none did, the pass started no new run the last decision does not rank, and it marks the rank
-// unread as it asks (needRank). Where the pass's own rows left that decision behind, it asks and
-// writes no rank state: no later fact is sure to run a pass that asks (the pass rule, Apply). The
-// fact's settlement asks again with decided false where its own writes changed the line after the
-// pass (SettleFact), since no decision ordered the line its rows leave. The ask's serial is above
-// that of every ask the pass made before it and above the one a rank read's answer reserved
-// (applyRankRead), so it is the ask that stands once the fact commits (askRank). A pass the
-// project's pause stops asks nothing: the resume's own pass finds the line with no current
-// decision and asks then.
-func (a *operation) finalRank(ctx context.Context, tx pgx.Tx, decided bool) error {
+// finalRank asks for the next delivery rank read where the fact's settlement wrote the line after
+// its pass (SettleFact), on the judgement of the transaction's final records (finalJudgement),
+// which the readers of the pass's end (endPass) take again without judging again. A current
+// decision asks nothing here: the pass asked for any refresh over the line before its new runs
+// (promoteHolds), and the pass's end asks again where its own new runs left the decision behind
+// (endPass). Otherwise no decision ordered the line the settlement's rows leave, so finalRank
+// marks the rank unread as it asks (needRank). The ask's serial is above that of every ask the pass
+// made before it and above the one a rank read's answer reserved (applyRankRead), so it is the ask
+// that stands once the fact commits (askRank).
+func (a *operation) finalRank(ctx context.Context, tx pgx.Tx) error {
 	judged, err := a.finalJudgement(ctx, tx)
 	if err != nil || judged.judgedFacts.RankCurrent {
 		return err
 	}
-	if !decided {
-		return a.needRank(ctx, tx, judged)
-	}
-	a.askRank(ctx, rankAskOf(a.project, judged))
-	return nil
+	return a.needRank(ctx, tx, judged)
 }
 
 // reread is the project's live read as every pass takes it (readLive) — its live records, the

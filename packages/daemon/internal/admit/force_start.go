@@ -40,7 +40,9 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 		return nil, nil
 	}
 	if !a.forceStart {
-		return nil, errors.New("Force start requires the own-project broker decision publisher")
+		// A daemon without its own broker credential cannot publish a decision, so it stores none
+		// and answers a refusal intake acknowledges, rather than an error intake would retry.
+		return intake.ForceStartRefusal("FORCE_START_UNAVAILABLE", "this daemon has no broker credential to publish a Force start decision"), nil
 	}
 	if !fact.Prepared {
 		return intake.ForceStartRefusal("FORCE_START_UNAUTHORIZED", "read the persisted Dispatch request before applying Force start"), nil
@@ -123,12 +125,14 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 			selfHoldStamp = stamp
 		}
 	}
-	heldBeforeStart := target.Phase == phase.Held && target.Hold != nil && target.Hold.From == phase.Admitted
-	if heldBeforeStart && target.Hold.Reason == record.HoldTaskStopped {
+	if target.Phase == phase.Held && target.Hold != nil && target.Hold.From == phase.Admitted && target.Hold.Reason == record.HoldTaskStopped {
 		return refuse("FORCE_START_TASK_STOPPED", "the task is stopped before its first step")
 	}
-	if record.Continues(*target) || target.CarriesRun() && !heldBeforeStart || target.Awaiting != nil || target.ReleasedForWaitAt != nil || target.HandedOverFrom != "" {
-		return refuse("FORCE_START_ALREADY_STARTED", "this run already has permission or started work; Force start is not a resume")
+	// Force start starts what the ceiling holds and nothing else: a run that does not continue and
+	// holds no row (capHold). A run that continues takes its row back whatever the count, so it
+	// needs no Force start.
+	if record.Continues(*target) {
+		return refuse("FORCE_START_ALREADY_STARTED", "this run already holds its run permit and continues on it; Force start is not a resume")
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
@@ -158,14 +162,11 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 		}
 		return refuse("FORCE_START_NOT_ELIGIBLE", "the normal admission judgement offers no new start for this issue")
 	}
-	if selected.Kind != record.LineQueuedRoot && selected.Kind != record.LineFirstPhase {
-		return refuse("FORCE_START_ALREADY_STARTED", "the normal candidate is returned or resumed work, not a new run")
-	}
 	if on := blockers.LineWaitsOn(judged.rows, *selected); len(on) != 0 {
 		return refuse("FORCE_START_DISPATCH_BLOCKER", "unfinished dependencies hold this issue: "+strings.Join(on, ", "))
 	}
-	// No capHold, gateFor, promoteHolds or ordering walk: only this target's
-	// ceiling and measured signals are bypassed. Every other judgement above is
+	// The start is the pass's own promotion of this one entry (promoteOne), past capHold alone:
+	// only this target's ceiling and measured signals are bypassed. Every other judgement above is
 	// the ordinary candidate judgement, made under the same fact lock.
 	session := ""
 	if request.Actor.Act != nil && request.Actor.Act.SessionProven {
@@ -174,22 +175,27 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 	permit := record.RunPermit{Generation: target.Generation, GrantedAt: a.now().UTC(), Source: record.RunPermitForce, Owner: request.Actor.ID, Session: session}
 	err = store.Savepoint(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return a.engine.StartTargetFact(ctx, tx, fact.Issue, func(ctx context.Context, tx pgx.Tx) error {
-			_, refusal, err := a.startNewCandidate(ctx, tx, *selected, read.slots, read.issues, judged.rows, judged.judgedFacts, &permit)
+			started, err := a.promoteOne(ctx, tx, *selected, read.slots, read.issues, judged.rows, judged.judgedFacts, &permit)
 			if err != nil {
 				return err
 			}
-			if refusal != nil {
-				return &forceNoStart{refusal}
+			if started.passed != "" {
+				return &forceNoStart{started.refusal}
+			}
+			if selected.Kind != record.LineQueuedRoot && selected.Kind != record.LineFirstPhase {
+				// A returned or answered run's work was queued when it came back; the row and
+				// permit granted above are its whole start.
+				return a.forceStartInTime(request)
 			}
 			current, err := a.store.Issue(ctx, tx, fact.Issue)
 			if err != nil {
 				return err
 			}
-			started, err := a.store.InitialStartQueued(ctx, tx, fact.Issue, target.Generation)
+			queued, err := a.store.InitialStartQueued(ctx, tx, fact.Issue, target.Generation)
 			if err != nil {
 				return err
 			}
-			if current == nil || current.Phase == phase.Held || !started {
+			if current == nil || current.Phase == phase.Held || !queued {
 				message := "the initial task did not start; a required role or task prerequisite is unavailable"
 				plan, err := a.store.Plan(ctx, tx, fact.Issue, target.Generation)
 				if err != nil {
@@ -204,10 +210,7 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 				}
 				return &forceNoStart{intake.ForceStartRefusal("FORCE_START_INITIAL_TASK_HELD", message)}
 			}
-			if !a.now().Before(request.Deadline) {
-				return &forceNoStart{intake.ForceStartRefusal("FORCE_START_EXPIRED", "the request expired before the initial task decision")}
-			}
-			return nil
+			return a.forceStartInTime(request)
 		})
 	})
 	if err != nil {
@@ -257,4 +260,12 @@ func forceHeldBy(keys []string) string {
 		return ""
 	}
 	return ": " + strings.Join(keys, ", ")
+}
+
+// forceStartInTime refuses a start whose request expired before its decision.
+func (a *operation) forceStartInTime(request dispatch.ForceStartRequest) error {
+	if !a.now().Before(request.Deadline) {
+		return &forceNoStart{intake.ForceStartRefusal("FORCE_START_EXPIRED", "the request expired before the initial task decision")}
+	}
+	return nil
 }

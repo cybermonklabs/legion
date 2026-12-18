@@ -104,6 +104,7 @@ go_test(
         "finished_root_test.go",
         "force_start_atomic_test.go",
         "force_start_broker_test.go",
+        "force_start_returns_test.go",
         "force_start_sequence_test.go",
         "force_start_test.go",
         "gate_steps_test.go",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -307,11 +308,13 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 //     that applies the act writes on the root's own record (workflow's answerWait), so the root is
 //     a key of that fact's.
 //
-// It is one statement and makes no read of the project's live records (LiveIssues): the keys' own
-// rows of the copy and their records are read by primary key and a run's children by the copy's
-// parent column, and the project's unfinished records are searched for the runs whose links name
-// a key only where the copy shows that key done, so a fact that closes nothing costs the read of
-// its own keys' rows. No keys read nothing.
+// It reads the candidate runs in one statement and makes no read of the project's live records
+// (LiveIssues): the keys' own rows of the copy and their records are read by primary key, and the
+// project's unfinished records are searched for the runs whose links name a key only where the
+// copy shows that key done, so a fact that closes nothing costs the read of its own keys' rows.
+// The children of the candidates that wait in a phase are then read by the copy's parent column
+// with their records, and judged in Go by the rule the pass uses (closedByRecord, ChildOpen), so
+// the rule of an open child is stated once. No keys read nothing.
 //
 // This filters candidates without the reads the pass needs to judge them. A tree no longer live,
 // a root's linger (NeedsSlot), a catch-up hold held only in memory, or a held parent's unfinished
@@ -332,7 +335,7 @@ func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, 
 			where exists (select 1 from done) and linked.project = $1 and linked.phase <> 'done'
 				and links.blockers && array(select key from done)
 		)
-		select run.key from issues run
+		select run.key, false from issues run
 			left join dispatch_issues links on links.key = run.key
 			cross join lateral (select case when run.phase = 'held' and run.held_from is not null
 				then case when run.hold_reason = $4 then 'retro' else run.held_from end
@@ -343,29 +346,58 @@ func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, 
 			and not exists (select 1 from slots where slots.issue = run.key)
 			and (stands.at = any($6) or not exists (select 1 from unnest(links.blockers) as link (key)
 				left join dispatch_issues blocker on blocker.key = link.key where blocker.status is distinct from 'done'))
-			and not exists (select 1 from dispatch_issues child left join issues kept on kept.key = child.key and kept.project = $1
-				where child.parent = run.key and child.status not in ('done', 'icebox') and kept.phase is distinct from 'verifying'
-					and not (kept.key is not null and kept.status = any($3)
-						and not (child.status = 'todo' and kept.status = 'done' and kept.handed_over_from = '' and kept.key <> kept.tree
-							and child.dispatch_seq > kept.last_dispatch_seq)
-						and not (child.dispatch_seq > kept.last_dispatch_seq and child.status <> kept.dispatch_status))
-					and case when kept.key is null then true
-						when kept.handed_over_from <> '' or kept.key = kept.tree then kept.phase <> 'done' and kept.status <> all($3)
-						when kept.status = 'done' and child.dispatch_seq > 0 then child.dispatch_seq > kept.last_dispatch_seq
-							and (child.status = 'todo' or kept.dispatch_status = 'done' and child.status <> all($3))
-						when child.status in ('backlog', 'triage') then kept.phase <> 'done' and kept.status <> all($3)
-						else true end)
 		union
-		select answered.key from issues answered
+		select answered.key, true from issues answered
 		where answered.key = any($2) and answered.project = $1 and answered.run_permit_generation = answered.generation
 			and answered.phase = 'awaiting_person' and answered.awaiting_answered_at is not null and answered.status <> all($3)
 		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren), keepsSlotIn, pastReviewSlotPhases[:])
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
 	}
-	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type candidate struct {
+		key      string
+		answered bool
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		return c, row.Scan(&c.key, &c.answered)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
+	}
+	var waiting []string
+	for _, c := range candidates {
+		if !c.answered {
+			waiting = append(waiting, c.key)
+		}
+	}
+	children, err := s.DispatchChildren(ctx, tx, waiting)
+	if err != nil {
+		return nil, err
+	}
+	var childKeys []string
+	for _, rows := range children {
+		for _, row := range rows {
+			childKeys = append(childKeys, row.Key)
+		}
+	}
+	recorded, err := s.IssuesOf(ctx, tx, project, childKeys)
+	if err != nil {
+		return nil, err
+	}
+	records := make(map[string]*Issue, len(recorded))
+	for i := range recorded {
+		records[recorded[i].Key] = &recorded[i]
+	}
+	var runs []string
+	for _, c := range candidates {
+		open := slices.ContainsFunc(children[c.key], func(row DispatchIssueRow) bool {
+			kept := records[row.Key]
+			return !closedByRecord(row, kept) && ChildOpen(row, kept)
+		})
+		if c.answered || !open {
+			runs = append(runs, c.key)
+		}
 	}
 	return runs, nil
 }
