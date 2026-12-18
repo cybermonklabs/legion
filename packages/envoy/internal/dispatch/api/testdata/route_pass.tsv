@@ -148,6 +148,8 @@ pattern	reads	checked	leak
 /api/v2/broadcasts	S	no	
 /api/v2/broadcasts/{id}	S	no	
 /api/v2/ci-reconcile-passes	D	no	
+/api/v1/ci-verification	P	yes	
+/api/v2/ci-verification	P	yes	
 /api/v2/comments/{id}	P	yes	
 /api/v2/comments/{id}/body	P	yes	
 /api/v2/comments/{id}/corrections	P	yes	
