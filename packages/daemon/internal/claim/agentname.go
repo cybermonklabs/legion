@@ -69,3 +69,64 @@ func NumberedAgentRole(name string, roles []Role) (Role, bool) {
 	}
 	return "", false
 }
+
+// NumberedAgentRoles is NumberedAgentRole of each of names over roles, in time linear in names and
+// roles: the role each name is the numbered agent name of, for each name that is one. A numbered
+// name `<prefix>-<n>` is the agent of a role that is prefix itself, or, where the name fills
+// maxAgentName, of a role longer than prefix that starts with it (NumberedAgentName cuts such a role
+// to fit). One pass over roles, in their order, reads each role's prefixes once and answers every
+// name asked of each, so the first role a name is of answers it, as NumberedAgentRole's scan would.
+func NumberedAgentRoles(names []string, roles []Role) map[string]Role {
+	type asked struct {
+		name string
+		n    int
+	}
+	exact := map[string][]asked{}
+	cut := map[string][]asked{}
+	for _, name := range names {
+		prefix, n, ok := agentNumber(name)
+		if !ok {
+			continue
+		}
+		exact[prefix] = append(exact[prefix], asked{name, n})
+		if len(name) == maxAgentName {
+			cut[prefix] = append(cut[prefix], asked{name, n})
+		}
+	}
+	found := map[string]Role{}
+	// answer answers each name of byPrefix[prefix] that role is the numbered agent of and keeps
+	// the others, which a later role may answer.
+	answer := func(byPrefix map[string][]asked, prefix string, role Role) {
+		left := byPrefix[prefix][:0]
+		for _, a := range byPrefix[prefix] {
+			if _, done := found[a.name]; done {
+				continue
+			}
+			if role != Role(a.name) && NumberedAgentName(role, a.n) == Agent(a.name) {
+				found[a.name] = role
+				continue
+			}
+			left = append(left, a)
+		}
+		if len(left) == 0 {
+			delete(byPrefix, prefix)
+			return
+		}
+		byPrefix[prefix] = left
+	}
+	for _, role := range roles {
+		if !IsRole(role) {
+			continue
+		}
+		name := string(role)
+		if _, ok := exact[name]; ok {
+			answer(exact, name, role)
+		}
+		for k := 1; k < len(name) && len(cut) > 0; k++ {
+			if _, ok := cut[name[:k]]; ok {
+				answer(cut, name[:k], role)
+			}
+		}
+	}
+	return found
+}

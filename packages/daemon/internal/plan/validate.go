@@ -325,6 +325,10 @@ func Validate(p Plan, d Deployment) []Refusal {
 				element.ID, element.Of, under, element.ID, wordList(element.Names))
 		})
 	}
+	unread := make(map[string]bool, len(d.Unread))
+	for _, name := range d.Unread {
+		unread[name] = true
+	}
 	for _, task := range p.Tasks {
 		for _, word := range task.ElementNeeds {
 			found.add(elementNeed, task.ID, func() string {
@@ -351,7 +355,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 						i+1, task.ID, quoted(step.Key), MostKeyBytes)
 				})
 			}
-			if _, ok := roles[step.Role]; ok || refused[step.Role] || d.unread(step.Role) {
+			if _, ok := roles[step.Role]; ok || refused[step.Role] || unread[step.Role] {
 				continue
 			}
 			refused[step.Role] = true
@@ -372,8 +376,9 @@ func Validate(p Plan, d Deployment) []Refusal {
 
 // numberedRoleRefusals adds to found a refusal for each role the plan defines or names unread
 // (roleNames), in that order, whose name is the name Legion gives a second or later agent of
-// another role (claim.NumberedAgentRole): of Legion's (claim.Roles, and d's roles of a step) or of
-// the plan's own. An agent of each role would hold one claim token, and so one slot and one session.
+// another role (claim.NumberedAgentRoles, one pass over the names): of Legion's (claim.Roles, and
+// d's roles of a step) or of the plan's own. An agent of each role would hold one claim token, and
+// so one slot and one session.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	own := roleNames(p, d)
 	if len(own) == 0 {
@@ -388,8 +393,9 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	for _, name := range own {
 		names = append(names, claim.Role(name))
 	}
+	numbered := claim.NumberedAgentRoles(own, names)
 	for _, name := range own {
-		if of, ok := claim.NumberedAgentRole(name, names); ok {
+		if of, ok := numbered[name]; ok {
 			found.add(numberedRole, "", func() string {
 				return fmt.Sprintf("%s, the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim.",
 					planRole(d, name), quoted(string(of)))
@@ -410,7 +416,9 @@ func roleNames(p Plan, d Deployment) []string {
 }
 
 // planRole is how a reason names the role name: one the plan defines, or one a step names that d
-// has not read yet (Deployment.Unread), for which no reason claims a definition.
+// has not read yet (Deployment.Unread), for which no reason claims a definition. A reason's words
+// are made only for the reasons named (reasons.add), at most MostReasons of a kind, so its scan of
+// d.Unread stays within that bound.
 func planRole(d Deployment, name string) string {
 	if d.unread(name) {
 		return "the plan names the role " + quoted(name)

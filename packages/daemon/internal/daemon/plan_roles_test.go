@@ -32,9 +32,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,34 +89,57 @@ func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, i
 // servingRoleFile has the rig's GitHub hold text's answer as liveRepo's role file for role at every
 // commit, read at each request, and GitHub's 404 for a file the commit does not hold where text
 // answers "", in front of the walk's stand-in (newStepRecordsGitHub), which answers every other
-// request. It lists the directory `.legion/roles` as GitHub does, the one file with its size while
-// text answers one, and 404 for the directory while it answers "" (register_plan's read lists the
-// directory before it reads a file). The daemon reads GitHub at the stand-in's url as it stands
-// when the daemon boots.
+// request. The rig's GitHub lists the directory `.legion/roles` as GitHub does: each role file the
+// rig serves (ownerStepsRig.roleFiles) whose text answers one, with its size, and 404 for the
+// directory where none does (register_plan's read lists the directory before it reads a file). The
+// first call puts the one stand-in in front; each later call adds its role to it. The daemon reads
+// GitHub at the stand-in's url as it stands when the daemon boots.
 func servingRoleFile(role claim.Role, text func() string) func(*ownerStepsRig) {
 	return func(r *ownerStepsRig) {
+		if r.roleFiles != nil {
+			r.roleFiles[role] = text
+			return
+		}
+		r.roleFiles = map[claim.Role]func() string{role: text}
 		behind, err := url.Parse(r.github.url)
 		if err != nil {
 			r.t.Fatalf("parse the GitHub stand-in's address: %v", err)
 		}
 		proxy := httputil.NewSingleHostReverseProxy(behind)
 		dir := "/repos/" + liveRepo + "/contents/" + repositoryRolesDir
-		path := "/repos/" + liveRepo + "/contents/" + repositoryRolePath(role)
 		r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
-			if request.Method != http.MethodGet || (request.URL.Path != path && request.URL.Path != dir) {
+			if request.Method != http.MethodGet {
 				proxy.ServeHTTP(w, request)
 				return
 			}
-			served := text()
-			switch {
-			case served == "":
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-			case request.URL.Path == dir:
-				_, _ = fmt.Fprintf(w, `[{"name":%q,"type":"file","size":%d}]`, string(role)+".md", len(served))
-			default:
-				_, _ = io.WriteString(w, served)
+			if request.URL.Path == dir {
+				var entries []string
+				for _, served := range slices.Sorted(maps.Keys(r.roleFiles)) {
+					if text := r.roleFiles[served](); text != "" {
+						entries = append(entries, fmt.Sprintf(`{"name":%q,"type":"file","size":%d}`, string(served)+".md", len(text)))
+					}
+				}
+				if len(entries) == 0 {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+					return
+				}
+				_, _ = io.WriteString(w, "["+strings.Join(entries, ",")+"]")
+				return
 			}
+			for served, text := range r.roleFiles {
+				if request.URL.Path != "/repos/"+liveRepo+"/contents/"+repositoryRolePath(served) {
+					continue
+				}
+				body := text()
+				if body == "" {
+					w.WriteHeader(http.StatusNotFound)
+					body = `{"message":"Not Found"}`
+				}
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			proxy.ServeHTTP(w, request)
 		}})
 	}
 }

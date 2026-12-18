@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,56 @@ func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
 			t.Logf("FromBlocks(%s) spent %v of its thread's CPU", tc.name, spent)
 		})
 	}
+}
+
+// unreadBound is the most CPU time of its own thread that Refusals may spend on the plan of
+// TestAPlanOfManyUnreadRolesIsJudgedInLinearTime.
+const unreadBound = time.Second
+
+// register_plan judges a plan before it reads any role file, each step role no role of the plan
+// defines a role not read yet (Deployment.Unread), and one task's steps can name about 200,000
+// distinct roles within Dispatch's document limit. So the judgment takes time linear in those
+// names: the undefined-role check and the reasons that name a role read one set of them, and the
+// check of a second agent's name (numberedRoleRefusals) indexes the role names once
+// (claim.NumberedAgentRoles). The plan below, a task of 100,000 unread roles, half of them the
+// name a second agent of the other half takes (`r<n>-2`), is judged within unreadBound of the
+// thread's own CPU time, and its refusals name the first plan.MostReasons such names and count the
+// rest. The faults are a scan of Deployment.Unread for each step, and a scan of every role name for
+// each numbered name: about 5×10⁹ comparisons each at this size. The bound catches either; it proves
+// no bound of time in general.
+func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
+	const half = 50_000
+	names := numbered("r", half)
+	for i := range half {
+		names = append(names, names[i]+"-2")
+	}
+	steps := make([]Step, 0, 1+len(names))
+	steps = append(steps, Step{Role: "implementer"})
+	for _, name := range names {
+		steps = append(steps, Step{Role: name})
+	}
+	p := Plan{Tasks: []Task{{ID: "a", Steps: steps}}}
+	d := Deployment{Roles: BuiltinRoles(), Unread: names}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before := threadCPU(t)
+	refusals := Validate(p, d)
+	spent := threadCPU(t) - before
+	numbered := 0
+	for _, refusal := range refusals {
+		if strings.Contains(refusal.Reason, "the name Legion gives a second or later agent of the role") {
+			numbered++
+		}
+	}
+	want := fmt.Sprintf("Legion leaves out %d more of", half-MostReasons)
+	if numbered != MostReasons || !slices.ContainsFunc(refusals, func(r Refusal) bool { return strings.HasPrefix(r.Reason, want) }) {
+		t.Fatalf("Validate of %d unread roles named %d second agents' names and counted the rest as %q in %d refusals, want %d named and the rest counted",
+			len(names), numbered, want, len(refusals), MostReasons)
+	}
+	if spent > unreadBound {
+		t.Fatalf("Validate of %d unread roles spent %v of its thread's CPU, want at most %v", len(names), spent, unreadBound)
+	}
+	t.Logf("Validate of %d unread roles spent %v of its thread's CPU", len(names), spent)
 }
 
 // parentsBound is the most CPU time of its own thread that FromBlocks may spend reading each plan
