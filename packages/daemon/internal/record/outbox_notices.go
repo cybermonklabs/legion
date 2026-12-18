@@ -51,7 +51,7 @@ type Notice struct {
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
+	// lostStop, and an earlier release's stop of a failed step no step could take back). The architect that made the call is answered by its own call,
 	// so the daemon's notice executor publishes the notice only when the architect the issue's
 	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
 	// copy is judged the same way.

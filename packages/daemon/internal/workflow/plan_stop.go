@@ -216,27 +216,6 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 	return nil
 }
 
-// stopUnreturned stops s's task, whose step standing in the phase s's task stands at failed with
-// no step before it of the type implementation to take its work back (returnTarget), as stop_task
-// stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
-	issue, w, at := s.issue, s.walk, s.at()
-	place, _ := w.placeIn(at)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
-	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
-}
-
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it
 // stands, in the fact's own transaction, as stopTask stops it, its running step ending stopped,
 // with the reason that its owner stopped it, and each other task of its plan goes on, the tasks
