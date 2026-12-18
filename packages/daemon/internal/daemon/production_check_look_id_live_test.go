@@ -861,12 +861,16 @@ func (f *lookIDFixture) move(key, status string) string {
 	}
 	issue.seq++
 	f.board.place(key, status, issue.parent, issue.handed)
+	// Dispatch's issue event carries parent on every issue, null on a root (model.Issue), and the
+	// daemon looks up the parent of an event that leaves it out (prepareIssueOn), which the
+	// board's history, beginning at the fixture's seed, cannot answer.
+	var parent any
+	if issue.parent != "" {
+		parent = issue.parent
+	}
 	fields := map[string]any{
 		"key": key, "status": status, "title": issue.title, "rank": issue.rank, "labels": liveDispatchLabels(issue.handed),
-		"last_seq": issue.seq, "project": f.cfg.Project, "resolved_repo": liveRepo,
-	}
-	if issue.parent != "" {
-		fields["parent"] = issue.parent
+		"last_seq": issue.seq, "project": f.cfg.Project, "resolved_repo": liveRepo, "parent": parent,
 	}
 	subject := "notifications.dispatch.issue." + key + ".issue.updated"
 	event := map[string]any{

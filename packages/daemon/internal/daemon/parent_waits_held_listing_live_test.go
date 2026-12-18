@@ -156,11 +156,13 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		r.listVerifyingChild(personRoundTrip, server.URL)
 		// This is a different root, absent from the project listing. Its real envelope keeps
 		// the consumer behind the target without delivering the child's history-only change.
+		// Dispatch's issue event carries parent on every issue, null on a root, and the daemon
+		// looks up the parent of an event that leaves it out (prepareIssueOn).
 		subject := "notifications.dispatch.issue." + blocker + ".issue.updated"
 		r.publishDispatch(subject, map[string]any{
 			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
 			"actor": map[string]string{"kind": "session", "id": "unrelated-session"}, "notify": true,
-			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z",
+			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z", "parent": nil,
 				"labels": []string{"legion"}, "resolved_repo": liveRepo, "changed": []string{"labels"}},
 		})
 		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
