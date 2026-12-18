@@ -149,7 +149,7 @@ theorem endOverRuns_grows (A : Stepping) (starting : Option StartPlace) : Progre
 
 /-- An open run of an idle task at its place in the generation is over only where the `SettleStart` names that place. -/
 theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option StartPlace} (h : InvAt P s)
-    {t : Task} (ht : t ∈ s.tasks) (hc : Carried s t) (hi : Idle t) {r : OpenRun} (hrt : r.task = t.id)
+    {t : Task} (ht : t ∈ s.tasks) (hst : (stepAt t t.«at»).2 = true) (hi : Idle t) {r : OpenRun} (hrt : r.task = t.id)
     (hrp : r.place = t.«at») (hrg : r.generation = s.generation)
     (hs : ∀ p, starting = some p → (p.task, p.place) ≠ (t.id, t.«at»)) : ¬ RunOver s starting r := by
   rintro (hR | ⟨-, hg | hL⟩)
@@ -163,7 +163,7 @@ theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option 
     rw [hrt, taskWithId_self h.1.1.1 ht] at hL
     dsimp only at hL
     rcases hL with hL | ⟨hl, -⟩
-    · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hc.2.2.1 hi.1⟩
+    · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
     · rw [h.2.1.1] at hl
       exact absurd hl (by decide)
 
@@ -186,14 +186,17 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
   have hc : Carried A.s t := (hi.2.2.1 t ht).2 fun hp => hq' (hPQ _ hp)
   have hpr : (endOverRuns A starting).s.pullRequest = A.s.pullRequest := by rw [hE]
   have hgen : (endOverRuns A starting).s.generation = A.s.generation := by rw [hE]
+  by_cases hz : t.«at» = 0
+  · exact Or.inr (Or.inr (Or.inr (Or.inr hz)))
+  have hst : (stepAt t t.«at»).2 = true := (hc.2.2.1 hidle.1).resolve_right fun h => hz h.1
   by_cases hor : OpenRunAt A.s t
   · -- an open run of the task at its place in the generation stays open
     obtain ⟨r, hr, hrt, hrp, hrg⟩ := hor
     refine Or.inr (Or.inl ⟨r, ?_, hrt, hrp, by rw [hgen]; exact hrg⟩)
     rw [hEr]
     refine List.mem_filter.mpr ⟨hr, ?_⟩
-    simp only [decide_eq_false (not_runOver hi ht hc hidle hrt hrp hrg hns), Bool.not_false]
-  rcases hic with ⟨o, ho, hot, hop⟩ | hic | hic | hic
+    simp only [decide_eq_false (not_runOver hi ht hst hidle hrt hrp hrg hns), Bool.not_false]
+  rcases hic with ⟨o, ho, hot, hop⟩ | hic | hic | hic | hic
   · -- the owe stays: a run that withdraws it is at its place in the generation, which `hor` refutes
     refine Or.inl ⟨o, hEo ▸ hF.2.1 o ho fun r hr _ _ _ => ?_, hot, hop⟩
     cases hw : OwedFor r o
@@ -205,7 +208,8 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
       exact hor ⟨r, hr, by rw [← h1, hot], by rw [hp, hop], hg⟩
   · exact absurd hic hor
   · exact Or.inr (Or.inr (Or.inl hic))
-  · exact Or.inr (Or.inr (Or.inr (by rw [hpr]; exact hic)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl (by rw [hpr]; exact hic))))
+  · exact absurd hic hz
 
 /-! ## `SettleStart` -/
 
