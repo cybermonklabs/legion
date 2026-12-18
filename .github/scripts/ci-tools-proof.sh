@@ -1005,9 +1005,11 @@ shorten_ladder() {
   echo "  what it measures goes to $curl_log, which the ladder-report verb reads"
 }
 
-# fault_env <proxy>: every variable curl, bun, gh and git read before they decide where to send a
-# request, written to $GITHUB_ENV and printed as it was written.
-# The four spellings are the whole of what those four read; node's fetch reads https_proxy and
+# fault_env <proxy>: the proxy variables of each scheme that curl, bun, gh and git read before they
+# decide where to send a request, written to $GITHUB_ENV and printed as it was written.
+# curl and git also read ALL_PROXY and all_proxy, which a non-empty name of the request's scheme
+# outranks and an empty one does not, so an ALL_PROXY the step inherits still sends a step this
+# function cleared through that proxy. node's fetch reads https_proxy and
 # HTTPS_PROXY only beside NODE_USE_ENV_PROXY=1, which this function does not set
 # (.github/scripts/ci-fault-proxy.py's header has the measurement). The two bypass lists are
 # emptied with a proxy set because either one holding a star sends every host past it. A cleared

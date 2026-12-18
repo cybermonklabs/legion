@@ -941,11 +941,14 @@ RUN test -n "$LEGION_REVISION" \
 # Because the file proxy comes first, this cache serves a module's bytes, but not its checksum (the
 # go-modules stage says why), so the first fetch of a module into a go.sum that lacks it asks
 # sum.golang.org, and a module the cache does not hold falls through proxy.golang.org to `direct`,
-# which is git. A download fault rig for the go command therefore faults all three hosts,
-# proxy.golang.org, sum.golang.org and github.com: with proxy.golang.org alone faulted, a module
-# comes through `direct` and the build goes on. It names a module the image's cache does not hold,
-# and runs with an empty GOMODCACHE of its own (`GOMODCACHE=$(mktemp -d)`), since a role's own
-# GOMODCACHE keeps what an earlier run fetched.
+# which fetches from the host the module's path names: github.com for a github.com path, and for
+# a vanity path such as golang.org/x that host and then the source host it points to
+# (go.googlesource.com). A download fault rig for the go command therefore faults
+# proxy.golang.org, sum.golang.org and the module's source host: with proxy.golang.org alone
+# faulted, the module comes through `direct` and the build goes on. It names a module the image's
+# cache does not hold, runs with an empty GOMODCACHE of its own (`GOMODCACHE=$(mktemp -d)`), since
+# a role's own GOMODCACHE keeps what an earlier run fetched, and judges its result by the fault
+# proxy's log as well as the exit status.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
