@@ -36,6 +36,3 @@ begin
   return new;
 end;
 $$;
-
-create trigger meaning_vectors_default_written before insert or update on public.meaning_vectors_default
-for each row execute function public.meaning_vectors_default_written();
