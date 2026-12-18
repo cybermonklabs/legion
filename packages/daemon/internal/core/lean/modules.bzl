@@ -473,6 +473,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+        "Cores.Workflow.Faults.AttestationReleasable",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
         "Cores.Workflow.Faults.AttestingFail",
@@ -492,6 +493,7 @@ MODULES = {
         "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.FinishOwed",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -543,6 +545,7 @@ MODULES = {
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
+        "Cores.Workflow.Faults.StaleJoinUnrejoined",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
@@ -566,6 +569,7 @@ MODULES = {
         "Cores.Workflow.Rows.ReturnRule",
         "Cores.Workflow.Rows.ReturnWhole",
         "Cores.Workflow.SettleDetermined",
+        "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
@@ -592,6 +596,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
+        "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
@@ -616,6 +621,7 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -661,6 +667,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
+        "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
@@ -672,6 +679,9 @@ MODULES = {
         "Cores.Workflow.StartAgentRelease",
         "Cores.Workflow.StartAgentReport",
         "Cores.Workflow.Witnesses.Restated",
+    ],
+    "Cores.Workflow.Faults.AttestationReleasable": [
+        "Cores.Workflow.Witnesses.SettleAgain",
     ],
     "Cores.Workflow.Faults.AttesterUnreadWaits": [
         "Cores.Workflow.UnreadRules",
@@ -735,6 +745,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.FinishOwed": [
+        "Cores.Workflow.Witnesses.SettleAgain",
     ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
@@ -902,6 +915,9 @@ MODULES = {
     "Cores.Workflow.Faults.StaleEntryReowes": [
         "Cores.Workflow.StartAgentStep",
     ],
+    "Cores.Workflow.Faults.StaleJoinUnrejoined": [
+        "Cores.Workflow.Witnesses.SettleAgain",
+    ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
@@ -978,6 +994,7 @@ MODULES = {
     "Cores.Workflow.ProofsSettle": [
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
@@ -985,9 +1002,12 @@ MODULES = {
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.RejoinMono": [
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
-        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -1053,12 +1073,21 @@ MODULES = {
     "Cores.Workflow.SettleDetermined": [
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Workflow.SettleFixpoint": [
+        "Cores.Workflow.SettleKeeps",
+        "Cores.Workflow.SettleStill",
+        "Cores.Workflow.SettleWaits",
+    ],
     "Cores.Workflow.SettleKeeps": [
         "Cores.Workflow.SettleRules",
     ],
     "Cores.Workflow.SettlePasses": [
         "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.SettleRepeat": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.SettleRerun": [
         "Cores.Workflow.C5",
@@ -1067,6 +1096,13 @@ MODULES = {
     "Cores.Workflow.SettleRules": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.SettleStill": [
+        "Cores.Workflow.RejoinMono",
+    ],
+    "Cores.Workflow.SettleWaits": [
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.Rows.EnterFields",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
@@ -1157,6 +1193,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.RevokeInputs": [
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Witnesses.SettleAgain": [
+        "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
