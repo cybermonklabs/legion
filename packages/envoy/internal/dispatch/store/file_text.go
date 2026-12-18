@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
 // file_text (migrations 20261218080734 and 20261218080735) holds the file text of the latest
@@ -26,18 +27,25 @@ const WriteFileText = `
 	 where artifact_id = $1 and number = $2 and state = 'pending'`
 
 // FileTextColumns is WriteFileText's state and text for a file's bytes: text and its file text
-// where they are a text file (files.Text), and not_text and no text where they are not.
+// where they are a text file (filetext.Text), and not_text and no text where they are not.
 func FileTextColumns(content []byte) (state string, text *string) {
-	if text, isText := files.Text(content); isText {
+	if text, isText := filetext.Text(content); isText {
 		return "text", &text
 	}
 	return "not_text", nil
 }
 
+// FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
+// caller closes, and the length the store declares for it. api's RunFileTextExtractor makes one
+// of the deployment's files.Store, or passes nil where none is configured. It is a function here
+// rather than that store, so this package, which the daemon and other modules build, links none
+// of the S3 and Cloud Storage clients that the file store's package does.
+type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int64, error)
+
 // FileTextBatch is how many owed rows one batch of the extractor claims. The worker runs a batch
 // every second and runs another at once while one comes back full, so the size bounds a batch and
-// not the rate. Each row is a read of its version's bytes, up to files.MaxObjectSize from the row
-// or from the file store, one at a time, so 16 rows keep a batch to seconds and well inside the
+// not the rate. Each row is a read of its version's bytes, up to 25 MiB (files.MaxObjectSize),
+// from the row or from the file store, one at a time, so 16 rows keep a batch to seconds and well inside the
 // claim's minute (claimFileTextsQuery) even for files near that size.
 const FileTextBatch = 16
 
@@ -72,7 +80,7 @@ type fileTextClaim struct {
 // ExtractFileTexts runs one batch of the file text extractor: it claims up to FileTextBatch owed
 // rows of file_text (claimFileTextsQuery), and for each one reads its version's bytes as serving
 // the version reads them - from the row where the row holds them, and otherwise from objects by
-// the row's hash - applies the text test (files.Text, files.ReadText) and writes the result
+// the row's hash - applies the text test (filetext.Text, filetext.ReadText) and writes the result
 // (WriteFileText), which writes nothing where the row has moved to a newer version since the
 // claim. It answers how many rows it claimed, so the loop that calls it runs again at once while
 // a batch comes back full.
@@ -84,7 +92,7 @@ type fileTextClaim struct {
 // missing from the store or of the wrong size, a failed read - is logged and stays owed, and its
 // claim keeps every batch from reading it again for a minute. A failure of the claim or of a write
 // is the batch's, answered as its error.
-func (s *Store) ExtractFileTexts(ctx context.Context, objects files.Store) (int, error) {
+func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) (int, error) {
 	claims, err := s.claimFileTexts(ctx)
 	if err != nil {
 		return 0, err
@@ -132,7 +140,7 @@ func (s *Store) claimFileTexts(ctx context.Context) ([]fileTextClaim, error) {
 var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
 
 // readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.
-func (s *Store) readFileText(ctx context.Context, objects files.Store, claim fileTextClaim) (string, *string, error) {
+func (s *Store) readFileText(ctx context.Context, objects FileObjectOpener, claim fileTextClaim) (string, *string, error) {
 	var content []byte
 	var sha *string
 	var size *int64
@@ -146,16 +154,16 @@ func (s *Store) readFileText(ctx context.Context, objects files.Store, claim fil
 	if objects == nil || sha == nil {
 		return "", nil, errNoFileBytes
 	}
-	object, err := objects.Get(ctx, *sha)
+	body, objectSize, err := objects(ctx, *sha)
 	if err != nil {
 		return "", nil, fmt.Errorf("open the object %s: %w", *sha, err)
 	}
-	defer object.Body.Close()
+	defer body.Close()
 	// An object of another length than the row records is not the file, as serving it refuses it.
-	if size != nil && object.Size != *size {
-		return "", nil, fmt.Errorf("the object %s is %d bytes and the row records %d", *sha, object.Size, *size)
+	if size != nil && objectSize != *size {
+		return "", nil, fmt.Errorf("the object %s is %d bytes and the row records %d", *sha, objectSize, *size)
 	}
-	text, isText, err := files.ReadText(object.Body, object.Size)
+	text, isText, err := filetext.ReadText(body, objectSize)
 	if err != nil {
 		return "", nil, fmt.Errorf("read the object %s: %w", *sha, err)
 	}

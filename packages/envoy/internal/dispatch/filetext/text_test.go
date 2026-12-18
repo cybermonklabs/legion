@@ -1,4 +1,4 @@
-package files_test
+package filetext_test
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
 // textCase is one file's bytes and what the text test answers for them: whether they are a text
@@ -20,7 +20,7 @@ type textCase struct {
 	want    string
 }
 
-// mib is files.TextLimit, the 1 MiB a file text holds at most.
+// mib is filetext.TextLimit, the 1 MiB a file text holds at most.
 const mib = 1 << 20
 
 // textCases are the files the text test is read against. Each row that is text past 1 MiB, or
@@ -55,13 +55,13 @@ func textCases() []textCase {
 // to the last whole character.
 func TestATextFileIsValidUTF8WithNoNULAndItsTextIsItsFirstMiBCutAtACharacter(t *testing.T) {
 	t.Parallel()
-	if files.TextLimit != mib {
-		t.Fatalf("files.TextLimit = %d, want 1 MiB (%d)", files.TextLimit, mib)
+	if filetext.TextLimit != mib {
+		t.Fatalf("filetext.TextLimit = %d, want 1 MiB (%d)", filetext.TextLimit, mib)
 	}
 	for _, row := range textCases() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			text, isText := files.Text(row.content)
+			text, isText := filetext.Text(row.content)
 			requireText(t, "Text", row, text, isText)
 		})
 	}
@@ -86,7 +86,7 @@ func TestReadTextAnswersAsTextDoesWhateverPiecesTheBytesArriveIn(t *testing.T) {
 		for _, reader := range readers {
 			t.Run(row.name+"/"+reader.name, func(t *testing.T) {
 				t.Parallel()
-				text, isText, err := files.ReadText(reader.of(row.content), int64(len(row.content)))
+				text, isText, err := filetext.ReadText(reader.of(row.content), int64(len(row.content)))
 				if err != nil {
 					t.Fatalf("ReadText: %v", err)
 				}
@@ -102,7 +102,7 @@ func TestReadTextAnswersTheReadersFailure(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the bucket went away")
 	reader := io.MultiReader(strings.NewReader("a text file's first bytes "), iotest.ErrReader(failure))
-	text, isText, err := files.ReadText(reader, 64)
+	text, isText, err := filetext.ReadText(reader, 64)
 	if !errors.Is(err, failure) || isText || text != "" {
 		t.Fatalf("ReadText of a reader that fails = (%d bytes, %v, %v), want (0 bytes, false, %v)", len(text), isText, err, failure)
 	}

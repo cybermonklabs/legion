@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"time"
 
@@ -36,10 +37,11 @@ const fileTextExtractorInterval = time.Second
 // A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
 // loop stops and is no failure.
 func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store) {
+	open := fileObjectOpener(objects)
 	tick := time.NewTicker(fileTextExtractorInterval)
 	defer tick.Stop()
 	for {
-		extractFileTexts(ctx, database, objects)
+		extractFileTexts(ctx, database, open)
 		select {
 		case <-ctx.Done():
 			return
@@ -50,9 +52,9 @@ func RunFileTextExtractor(ctx context.Context, database *store.Store, objects fi
 
 // extractFileTexts runs the extractor's batches until one claims fewer than a full batch
 // (store.FileTextBatch), fails, or ctx ends.
-func extractFileTexts(ctx context.Context, database *store.Store, objects files.Store) {
+func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener) {
 	for ctx.Err() == nil {
-		claimed, err := database.ExtractFileTexts(ctx, objects)
+		claimed, err := database.ExtractFileTexts(ctx, open)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses", "error", err)
@@ -62,5 +64,20 @@ func extractFileTexts(ctx context.Context, database *store.Store, objects files.
 		if claimed < store.FileTextBatch {
 			return
 		}
+	}
+}
+
+// fileObjectOpener is the store's way to open the object objects holds under a hash
+// (store.FileObjectOpener), nil where objects is: no file store is configured.
+func fileObjectOpener(objects files.Store) store.FileObjectOpener {
+	if objects == nil {
+		return nil
+	}
+	return func(ctx context.Context, sha string) (io.ReadCloser, int64, error) {
+		object, err := objects.Get(ctx, sha)
+		if err != nil {
+			return nil, 0, err
+		}
+		return object.Body, object.Size, nil
 	}
 }

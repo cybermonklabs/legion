@@ -4,7 +4,7 @@
 -- uploaded text file (a .sql, .txt or .json file, a log) as it reads a Markdown document of the
 -- same text (INFRA-9261). A file is text when all of its bytes are valid UTF-8 and none is NUL,
 -- whatever type its client declared, and its file text is its first 1 MiB, cut back to the last
--- whole character (files.Text). One row for each artifact of kind file that an issue or a project
+-- whole character (filetext.Text). One row for each artifact of kind file that an issue or a project
 -- owns and that has a version; a file an agent session owns has none, since search reads the files
 -- of issues and projects alone (INFRA-9261's decision d-scope):
 --

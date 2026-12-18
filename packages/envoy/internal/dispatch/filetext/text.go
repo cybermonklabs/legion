@@ -1,4 +1,8 @@
-package files
+// Package filetext is the text test of an uploaded file: whether its bytes are a text file, and
+// the file text Dispatch search reads of it (INFRA-9261). It imports nothing beyond the standard
+// library, so the store, which the daemon and other modules build, can run it without linking the
+// S3 and Cloud Storage clients of the file store's package (files).
+package filetext
 
 import (
 	"bytes"
@@ -29,12 +33,12 @@ const textReadBuffer = 32 << 10
 
 // ReadText is Text of the bytes r holds, read to their end: the text test of a file read from the
 // file store, which holds no more of the file than its first TextLimit bytes and one read's
-// buffer, where reading the whole file first would hold up to MaxObjectSize. size is the length
-// the store declares (Object.Size), which sizes the text's buffer and nothing else.
+// buffer, where reading the whole file first would hold up to files.MaxObjectSize. size is the
+// length the store declares (files.Object.Size), which sizes the text's buffer and nothing else.
 //
 // It stops at the first NUL byte or invalid character and answers not text without reading the
 // rest, so for such a file the reader's own check of the whole body against its hash
-// (VerifyingReader) never runs, and the answer rests on the bytes read. That is accepted: the text
+// (files.VerifyingReader) never runs, and the answer rests on the bytes read. That is accepted: the text
 // test checks no file's integrity, and every download of the file still checks its hash. A read
 // that fails answers its error, which is no answer about the file.
 func ReadText(r io.Reader, size int64) (string, bool, error) {

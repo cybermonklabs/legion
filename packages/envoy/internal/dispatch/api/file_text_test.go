@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -108,7 +109,7 @@ func insertFileVersionAsThePreviousBuild(t *testing.T, database *store.Store, me
 // file store.
 func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 	t.Parallel()
-	firstMiB := strings.Repeat("a first MiB phrase ", files.TextLimit/19+1)[:files.TextLimit]
+	firstMiB := strings.Repeat("a first MiB phrase ", filetext.TextLimit/19+1)[:filetext.TextLimit]
 	uploads := []struct {
 		name, declared string
 		content        []byte
@@ -116,8 +117,8 @@ func TestSearchSkipsFilesThatAreNotText(t *testing.T) {
 	}{
 		{"nul.log", "text/plain", []byte("a phrase before the NUL byte " + strings.Repeat("x", 600) + "\x00 and after it"), "not_text", ""},
 		{"latin1.txt", "text/plain", []byte("caf\xe9 au lait, a phrase in Latin-1\n"), "not_text", ""},
-		{"large.txt", "text/plain", []byte(firstMiB + strings.Repeat("a phrase only after the first MiB ", files.TextLimit/34)), "text", firstMiB},
-		{"crossing.txt", "application/octet-stream", []byte(firstMiB[:files.TextLimit-1] + "é crosses the point"), "text", firstMiB[:files.TextLimit-1]},
+		{"large.txt", "text/plain", []byte(firstMiB + strings.Repeat("a phrase only after the first MiB ", filetext.TextLimit/34)), "text", firstMiB},
+		{"crossing.txt", "application/octet-stream", []byte(firstMiB[:filetext.TextLimit-1] + "é crosses the point"), "text", firstMiB[:filetext.TextLimit-1]},
 	}
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, _ *filestest.Memory) {
 		for _, file := range uploads {
@@ -180,7 +181,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := database.ExtractFileTexts(testwait.Context(t), gated)
+		claimed, err := database.ExtractFileTexts(testwait.Context(t), fileObjectOpener(gated))
 		done <- batch{claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"testing"
 
@@ -137,11 +138,26 @@ func insertFileVersion(t *testing.T, store *Store, objects *filestest.Memory, ar
 // extractFileTexts runs one batch of the extractor and fails t if it fails.
 func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 	t.Helper()
-	claimed, err := store.ExtractFileTexts(context.Background(), objects)
+	claimed, err := store.ExtractFileTexts(context.Background(), openerOf(objects))
 	if err != nil {
 		t.Fatalf("a batch of the file text extractor: %v", err)
 	}
 	return claimed
+}
+
+// openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where
+// objects is.
+func openerOf(objects files.Store) FileObjectOpener {
+	if objects == nil {
+		return nil
+	}
+	return func(ctx context.Context, sha string) (io.ReadCloser, int64, error) {
+		object, err := objects.Get(ctx, sha)
+		if err != nil {
+			return nil, 0, err
+		}
+		return object.Body, object.Size, nil
+	}
 }
 
 // TestFileTextReachesFilesFromBeforeTheChange: files stored before the migration, one with its
@@ -263,7 +279,7 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := store.ExtractFileTexts(testwait.Context(t), objects)
+		claimed, err := store.ExtractFileTexts(testwait.Context(t), openerOf(objects))
 		done <- batch{claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 1 from the file store", objects.reached)
