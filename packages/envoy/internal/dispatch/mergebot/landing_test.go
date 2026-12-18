@@ -528,7 +528,8 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 // A merge already done counts as the bot's own when the pull request merged at the head its
 // staging tested and main stands at that merge, on the commit the landing expected: GitHub applied
 // a merge whose answer the bot lost, and the bot neither merges it again nor fails. A merge at
-// another head, or with main moved past it, is none of the bot's, and the landing ends.
+// another head, onto a parent other than the commit the bot read, or with main moved past it, is
+// none of the bot's, and the landing ends.
 func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	t.Run("answer lost", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -540,7 +541,7 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 			t.Fatalf("lost answer: merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
 		}
 	})
-	for _, tc := range []string{"merged at another head", "main moved past the merge"} {
+	for _, tc := range []string{"merged at another head", "merged onto another parent", "main moved past the merge"} {
 		t.Run(tc, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			g.lose[1] = true
@@ -548,6 +549,10 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 			switch tc {
 			case "merged at another head":
 				g.pulls[1].head = "pushed-before-the-merge"
+			case "merged onto another parent":
+				g.mu.Lock()
+				g.commits["squash-1-of-1"] = mergebot.Commit{Tree: g.commits["squash-1-of-1"].Tree, Parents: []string{"another-parent"}}
+				g.mu.Unlock()
 			case "main moved past the merge":
 				g.pushMain()
 			}
