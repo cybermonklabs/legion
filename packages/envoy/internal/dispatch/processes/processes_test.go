@@ -48,27 +48,11 @@ func setInterval(t *testing.T, interval *time.Duration, value time.Duration) {
 	t.Cleanup(func() { *interval = previous })
 }
 
-// quickRegistry shortens the heartbeat to 100ms and the live window to a second for the test, so
-// Register's wait beside a refusing peer (LiveWindow and one HeartbeatInterval) takes about a
-// second, and a peer registered in the test heartbeats ten times a window.
-func quickRegistry(t *testing.T) {
-	t.Helper()
-	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
-	setInterval(t, &LiveWindow, time.Second)
-}
-
 // instanceHolding is what a process holding setting registers, its registry's timers on clk, or on
 // the real clock where clk is nil.
 func instanceHolding(t *testing.T, commit, setting string, clk clock.Clock) Instance {
 	t.Helper()
 	return Instance{Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
-}
-
-// register registers a process holding setting and deregisters it when the test ends, unless the
-// test has.
-func register(t *testing.T, database *store.Store, commit, setting string) (*Registration, error) {
-	t.Helper()
-	return registerInstance(t, database, instanceHolding(t, commit, setting, nil))
 }
 
 // registerInstance registers instance and deregisters it when the test ends, unless the test has.
