@@ -1591,10 +1591,13 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // for the delivery again.
 //
 // A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
-// observation it has not seen: that is the record's own outcome, logged here, and the write goes
-// on to the commit's other records. Any other failed write is the error, with the heads changed
-// before it: the webhook route logs those and answers the delivery as it answers a failed
-// attributed write, and nothing is published.
+// observation it has not seen: that is the record's own outcome, and the write goes on to the
+// commit's other records. The refusals are answered once the write is done, beside the heads it
+// wrote, as one error that is a bus.ErrTooLarge naming each refusing record: the webhook route
+// logs it on the line the webhook-refused alarm counts and goes on with the delivery. Any other
+// failed write is the error at once, with the heads changed before it: the webhook route logs
+// those and answers the delivery as it answers a failed attributed write, and nothing is
+// published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
@@ -1604,6 +1607,7 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 	}
 	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
 	written := make([]contracts.CIHead, 0, len(heads))
+	var refused error
 	for _, head := range heads {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
@@ -1613,9 +1617,11 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 		}
 		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
 		if errors.Is(err, bus.ErrTooLarge) {
-			s.logger.Warn("cistore: a held observation is past the bounds of a record of its commit, which keeps none of it",
-				slog.String("owner", held.Owner), slog.String("repo", held.Repo), slog.String("number", held.Number),
-				slog.String("sha", held.SHA), slog.String("error", err.Error()))
+			if refused == nil {
+				refused = err
+			} else {
+				refused = fmt.Errorf("%w; %w", refused, err)
+			}
 			continue
 		}
 		if err != nil {
@@ -1625,7 +1631,7 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 			written = append(written, head)
 		}
 	}
-	return written, nil
+	return written, refused
 }
 
 // heldHeads is the head of every record the copy holds of one commit, by the commit index: each

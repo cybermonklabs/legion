@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -145,6 +146,27 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		}
 		if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 {
 			t.Fatalf("a failed held write logged the outcomes %q, want none", outcomes)
+		}
+	})
+	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
+		logged := captureLog(t)
+		// The store wrote #7 and a record past its bounds refused the run (bus.ErrTooLarge), as it
+		// refuses every run of that record: the refusal logs the line the webhook-refused alarm
+		// counts, and the delivery goes on, so a finished job of the default branch is published.
+		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
+		recorder := &mockRecorder{heldHeads: held, heldErr: refused}
+		publisher := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
+		if response.Code != http.StatusOK || len(publisher.published) == 0 {
+			t.Fatalf("status=%d published=%d, want 200 and the default-branch job's envelope past the refusing record", response.Code, len(publisher.published))
+		}
+		counted := linesStarting(lines, "github ci record refused: ")
+		if len(counted) != 1 || !strings.Contains(counted[0], "past its 393216-byte bound") {
+			t.Fatalf("refusal lines = %q, want one counted `github ci record refused:` line naming the bound", counted)
+		}
+		if recordedLines := linesStarting(lines, "github recorded "); len(recordedLines) != 1 || !strings.Contains(recordedLines[0], `number="7" held="true"`) {
+			t.Fatalf("recorded lines = %q, want the line of #7, which the write changed", recordedLines)
 		}
 	})
 	t.Run("a completed check suite that names no pull request", func(t *testing.T) {

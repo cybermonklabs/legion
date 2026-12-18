@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -243,11 +244,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				recorded.Number = head.Number
 				logRecorded(recorded, true)
 			}
-			if err != nil {
-				action := "github ci record"
-				if o.CheckName == "" {
-					action = "github ci suite record"
-				}
+			action := "github ci record"
+			if o.CheckName == "" {
+				action = "github ci suite record"
+			}
+			// A record past its bounds refuses the run, as it refuses every run of that record, so
+			// a redelivery would meet the same refusal: it is logged on the line the
+			// webhook-refused alarm counts, and the delivery goes on to the envelope below.
+			if errors.Is(err, bus.ErrTooLarge) {
+				failures.logFailure(delivery, action, err)
+			} else if err != nil {
 				failures.deliveryFailed(w, delivery, action, err)
 				return
 			}

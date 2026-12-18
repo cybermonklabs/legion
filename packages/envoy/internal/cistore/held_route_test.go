@@ -122,9 +122,10 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 
 // A record of the commit past its bounds refuses the held run (bus.ErrTooLarge), which is that
 // record's own outcome, as it is on every delivery that record meets: the write goes on to the
-// commit's other records, and a finished job of the default branch is still published. A
-// redelivery would meet the same refusal, so failing the delivery on it would cost the other
-// records the run, and the job its envelope, for good.
+// commit's other records and answers the refusal beside the heads it wrote, which the route logs
+// on the line the webhook-refused alarm counts, and a finished job of the default branch is still
+// published. A redelivery would meet the same refusal, so failing the delivery on it would cost
+// the other records the run, and the job its envelope, for good.
 func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -153,8 +154,8 @@ func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
 	big := heldRun(full.owner, full.repo, full.sha)
 	big.CheckName, big.CheckRunID = name(900), 4000
 	heads, err := s.RecordHeld(t.Context(), big)
-	if err != nil || len(heads) != 1 || heads[0].Number != other.number {
-		t.Fatalf("RecordHeld past #7's full record answered %+v, %v, want #8 written and no error", heads, err)
+	if !errors.Is(err, bus.ErrTooLarge) || len(heads) != 1 || heads[0].Number != other.number {
+		t.Fatalf("RecordHeld past #7's full record answered %+v, %v, want #8 written and #7's refusal answered as bus.ErrTooLarge, which the route counts", heads, err)
 	}
 	if run, held := getState(t, s, other.owner, other.repo, other.number, other.sha).Checks[contracts.CheckNameKey(big.CheckName)]; !held || run.CheckRunID != 4000 {
 		t.Fatalf("#8's record holds the held run as %+v, want run 4000 past #7's full record", run)

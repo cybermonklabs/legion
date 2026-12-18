@@ -156,7 +156,9 @@ names none) goes onto every record the listener already holds of that commit, un
 of the repository; it makes no record. Each record it changes logs one `github recorded` line with
 the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
 already holds the run changes nothing and logs no line, and a record past its bounds keeps none
-of it and logs a WARN. While the listener's copy of the CI records cannot be served (until it has
+of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
+the webhook-refused alarm counts, and the delivery goes on to the commit's other records and its
+envelope. While the listener's copy of the CI records cannot be served (until it has
 read them whole after a start, and whenever it has stopped following them for longer than its
 2-minute stale bound), such a delivery is answered 503 (`github ci record failed`) and publishes
 nothing, a finished default-branch job's envelope included, so it is asked for again.
