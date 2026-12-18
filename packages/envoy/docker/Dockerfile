@@ -115,7 +115,7 @@ COPY packages/envoy ./
 # what gen:go writes.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/internal/contracts/dispatch_frame_generated.go ./internal/contracts/dispatch_frame_generated.go
-COPY --from=web /repo/packages/envoy/internal/contracts/dispatch_tool*_generated.go ./internal/contracts/
+COPY --from=web /repo/packages/envoy/internal/dispatch/toolspec/*_generated.go ./internal/dispatch/toolspec/
 COPY --from=web /repo/packages/envoy/internal/dispatch/pmdoc/schema_generated.go ./internal/dispatch/pmdoc/schema_generated.go
 COPY --from=web /repo/packages/envoy/internal/dispatch/text/dashboard-pages.json ./internal/dispatch/text/dashboard-pages.json
 COPY --from=web /repo/packages/envoy/internal/projectkeys/generated.go ./internal/projectkeys/generated.go
