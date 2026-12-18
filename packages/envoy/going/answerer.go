@@ -326,8 +326,9 @@ func readFaultCode(ctx context.Context, err error) string {
 // before it makes it, so this process never spends more of that quota a minute than the
 // deployment has, whichever of its parts call the deployment: the call's estimated tokens wait on
 // the deployment's one limiter and on the answerer's own ceiling. A call is charged as every
-// caller's is (modelpace.Caller.WaitFor): the characters its request sends at
-// modelpace.CharsPerToken, and no reply bound, since the answerer's request names none.
+// caller's is (modelpace.Caller.Reserve): the characters its request sends at
+// modelpace.CharsPerToken, and no reply bound, since the answerer's request names none. It keeps
+// that charge: Client.Chat answers no usage to settle it with.
 //
 // The swap to agentloop (dispatch://INFRA-1311) moves the reservation rather than keeping this
 // wrapper: agentloop builds its own transport from an Endpoint whose Token closure it calls on
@@ -345,7 +346,7 @@ var _ Client = (*pacedClient)(nil)
 // which wraps context.DeadlineExceeded: the run reaching its deadline), because waiting it out
 // would spend the whole window to make no call at all.
 func (p *pacedClient) Chat(ctx context.Context, request ChatRequest, onText func(string) error) ([]ToolCall, error) {
-	if err := p.pace.WaitFor(ctx, requestRunes(request), 0); err != nil {
+	if _, err := p.pace.Reserve(ctx, requestRunes(request), 0); err != nil {
 		return nil, err
 	}
 	return p.inner.Chat(ctx, request, onText)

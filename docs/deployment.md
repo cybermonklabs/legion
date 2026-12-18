@@ -153,12 +153,22 @@ At boot it runs each App's command once to read the App's login and once more to
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts
-`LEGION_GITHUB_`, with three variables the daemon sets:
+`LEGION_GITHUB_`, with four variables the daemon sets:
 `LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
 installation the command may release, which the boot's read of the App's login asks for);
-`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise; and
+`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise;
 `LEGION_GITHUB_REPOSITORY`, the repositories the token is to reach, each as `owner/name` of that
-account, sorted, each once and separated by single spaces, empty where the daemon names no owner.
+account, sorted, each once and separated by single spaces, empty where the daemon names no owner; and
+`LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a role of Legion's by its name
+(`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner`
+or `acceptance`), and a role of `roles` or of an issue's plan by its type, `implementer` for the type
+`implementation` and `architect` for `design`, `planning`, `testing` and `review`.
+It is empty for a call that is no role's: a read-only token, the read of every installation and of
+the App's login, and a token the daemon asks for its own reads and writes.
+A role of `roles` or of a plan whose type is none of those five (no type, or a type of
+`role_types`) gets no token from a `token_command`: its gh files fail, naming the role.
+Two roles told different `LEGION_GITHUB_ROLE` values never share a token, so a command may give
+them two releases of one App; roles told the same value share one.
 The command maps each repository onto a `--target owner/name` of its own, which narrows the
 profile to those repositories, falls back to `--target "$LEGION_GITHUB_OWNER"` only where the list
 is empty, and maps the read-only flag onto the read profile.
@@ -1339,6 +1349,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
 | `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
+| `OMP_SESSION_STORAGE` | sets | `sql`, only on a pane of a runtime given a session database, so its Oh My Pi keeps its session as a row of that database, as a pod's does. This release's daemon gives the runtime none, whatever `session_store` says, so no pane is told it yet. |
+| `OMP_SESSION_SQL_DSN_FILE` | sets | Only beside `OMP_SESSION_STORAGE`: the file holding the session database's URL, never the URL itself, which is a credential. No pane is told it yet, for the same reason. |
 | `JJ_USER` | sets | The git identity the launch's role commits as, which jj reads over every configuration scope. |
 | `JJ_EMAIL` | sets | The same identity's address for jj. |
 | `GIT_AUTHOR_NAME` | sets | The same identity for a plain `git commit`'s author. |
@@ -2438,7 +2450,7 @@ Rotate the keys in the broker's `github-app` secrets, not on the daemon's machin
    its value is the JSON document `{"app_id": …, "private_key": "<the new PEM>"}`, set with `agent-secrets secret set <NAME> < app-key.json`, never the bare PEM.
    Keep the secret's `github-app` type and its GitHub owners.
 
-3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY` and `LEGION_GITHUB_REPOSITORY` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
+3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY`, `LEGION_GITHUB_REPOSITORY` and `LEGION_GITHUB_ROLE` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
    Then confirm a fresh worker pane's `gh auth status` succeeds with account `x-access-token`.
    The daemon needs no restart: `token_command` gets fresh tokens as its cached leases near expiry.
 

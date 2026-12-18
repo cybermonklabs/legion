@@ -335,8 +335,12 @@ stretch of starts shows that the start read recovers nothing only where both `re
 `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
-project serves. Two roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
+project's repositories is on. An installation on any other owner gets an INFO line instead
+(`github rate reading: the project names no repository of the installation's owner, so this daemon
+does not read it`): the reading's token names one of the project's repositories on the owner, so
+this daemon mints none there, and a daemon of a project with repositories there reads it. Two
+roles of one App read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -359,7 +363,14 @@ on each counter since its reset, by the code path that made them (`core_own`, `g
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `handoff_pull_request`, `token_identity`, `leak_check`,
 `rate_reading`, and
-`other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
+`other` for every other call), and the GraphQL points of the daemon's own calls by the same kinds:
+`graphql_points_own`, how far each answer raised GitHub's used count over the largest the daemon's
+earlier answers in that hour named, and `graphql_points_bound`, for each answer with no such count
+before it, such as the first of an hour, the whole used count it named, which includes its own
+cost. Both can include points other programs spent, so each is an upper bound of the points of the
+answers it counts. Their sum is the largest used count the daemon's answers named in that hour, so
+it bounds the points of every call of the daemon's that GitHub charged up to that answer; an error
+line carries neither. An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
 The used count is the largest observed in the established window, not necessarily the latest
@@ -390,7 +401,8 @@ spans two rate windows"), since the two would be of different hours.
 
 Each App's list has thirty seconds to finish, and each installation's mint and reads share a
 separate thirty-second bound, so one stalled installation does not stop every later reading. An
-installation whose token or read fails, or that GitHub lists as suspended, still has its line,
+installation the daemon reads whose token or read fails, or that GitHub lists as suspended, still
+has its line,
 carrying `error` and no counter; its `before_reset` is true where the failed try was in the last
 minute of a reset the reading knows of the installation, so that minute shows as tried and read
 nothing rather than as a minute no line came from. A suspended installation that GitHub lists
