@@ -5703,6 +5703,106 @@
       "test": "TestLean_StaleInputOnMain_rerunDone_doneCovered"
     },
     {
+      "name": "Workflow.EvidenceSorted.putAttestation_sorted",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_putAttestation_sorted"
+    },
+    {
+      "name": "Workflow.EvidenceSorted.evidenceOf_putAttestation_self",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_evidenceOf_putAttestation_self"
+    },
+    {
+      "name": "Workflow.EvidenceSorted.evidenceOf_putAttestation_other",
+      "module": "Cores.Workflow.EvidenceSorted",
+      "test": "TestLean_EvidenceSorted_evidenceOf_putAttestation_other"
+    },
+    {
+      "name": "Workflow.EvidenceSortedStep.step_sorted",
+      "module": "Cores.Workflow.EvidenceSortedStep",
+      "test": "TestLean_EvidenceSortedStep_step_sorted"
+    },
+    {
+      "name": "Workflow.EvidenceSortedStep.unsorted_shadows",
+      "module": "Cores.Workflow.EvidenceSortedStep",
+      "test": "TestLean_EvidenceSortedStep_unsorted_shadows"
+    },
+    {
+      "name": "Workflow.settle_keeps_heads",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_settle_keeps_heads"
+    },
+    {
+      "name": "Workflow.core_event_keeps",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_core_event_keeps"
+    },
+    {
+      "name": "Workflow.core_events_keep",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_core_events_keep"
+    },
+    {
+      "name": "Workflow.KeepsHeadsBut.moveOn",
+      "module": "Cores.Workflow.HeadsWalk",
+      "test": "TestLean_KeepsHeadsBut_moveOn"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.rerun_once",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_rerun_once"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.pass_writes_current",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_pass_writes_current"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.approve_writes_current",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_approve_writes_current"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.report_refused_records_nothing",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_report_refused_records_nothing"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.onMain_failure_refused",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_onMain_failure_refused"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.fail_outcome",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_fail_outcome"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.afterKeep_frame",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_afterKeep_frame"
+    },
+    {
+      "name": "Workflow.StaleEvidenceOnce.report_pass_after",
+      "module": "Cores.Workflow.StaleEvidenceOnce",
+      "test": "TestLean_StaleEvidenceOnce_report_pass_after"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.bound_instance",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_bound_instance"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.bound_control",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_bound_control"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunOnce.nolater_control",
+      "module": "Cores.Workflow.Witnesses.RerunOnce",
+      "test": "TestLean_Witnesses_RerunOnce_nolater_control"
+    },
+    {
       "name": "Workflow.Faults.RerunGuard.guard_rule",
       "module": "Cores.Workflow.Faults.RerunGuard",
       "test": "TestLean_Faults_RerunGuard_guard_rule"

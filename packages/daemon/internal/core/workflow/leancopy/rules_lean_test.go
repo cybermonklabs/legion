@@ -2317,6 +2317,116 @@ func TestLean_StaleInputOnMain_rerunDone_doneCovered(t *testing.T) {
 	staleInputOnMain.Check(t, "Workflow.StaleInputOnMain.rerunDone_doneCovered")
 }
 
+var evidenceSorted = leanlink.NewTheorems("../../lean", "Cores.Workflow.EvidenceSorted",
+	"Workflow.EvidenceSorted.putAttestation_sorted",
+	"Workflow.EvidenceSorted.evidenceOf_putAttestation_self",
+	"Workflow.EvidenceSorted.evidenceOf_putAttestation_other")
+
+func TestLean_EvidenceSorted_putAttestation_sorted(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.putAttestation_sorted")
+}
+
+func TestLean_EvidenceSorted_evidenceOf_putAttestation_self(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.evidenceOf_putAttestation_self")
+}
+
+func TestLean_EvidenceSorted_evidenceOf_putAttestation_other(t *testing.T) {
+	evidenceSorted.Check(t, "Workflow.EvidenceSorted.evidenceOf_putAttestation_other")
+}
+
+var evidenceSortedStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.EvidenceSortedStep",
+	"Workflow.EvidenceSortedStep.step_sorted",
+	"Workflow.EvidenceSortedStep.unsorted_shadows")
+
+func TestLean_EvidenceSortedStep_step_sorted(t *testing.T) {
+	evidenceSortedStep.Check(t, "Workflow.EvidenceSortedStep.step_sorted")
+}
+
+func TestLean_EvidenceSortedStep_unsorted_shadows(t *testing.T) {
+	evidenceSortedStep.Check(t, "Workflow.EvidenceSortedStep.unsorted_shadows")
+}
+
+var headsWalk = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeadsWalk",
+	"Workflow.settle_keeps_heads",
+	"Workflow.core_event_keeps",
+	"Workflow.core_events_keep",
+	"Workflow.KeepsHeadsBut.moveOn")
+
+func TestLean_settle_keeps_heads(t *testing.T) {
+	headsWalk.Check(t, "Workflow.settle_keeps_heads")
+}
+
+func TestLean_core_event_keeps(t *testing.T) {
+	headsWalk.Check(t, "Workflow.core_event_keeps")
+}
+
+func TestLean_core_events_keep(t *testing.T) {
+	headsWalk.Check(t, "Workflow.core_events_keep")
+}
+
+func TestLean_KeepsHeadsBut_moveOn(t *testing.T) {
+	headsWalk.Check(t, "Workflow.KeepsHeadsBut.moveOn")
+}
+
+var staleEvidenceOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StaleEvidenceOnce",
+	"Workflow.StaleEvidenceOnce.rerun_once",
+	"Workflow.StaleEvidenceOnce.pass_writes_current",
+	"Workflow.StaleEvidenceOnce.approve_writes_current",
+	"Workflow.StaleEvidenceOnce.report_refused_records_nothing",
+	"Workflow.StaleEvidenceOnce.onMain_failure_refused",
+	"Workflow.StaleEvidenceOnce.fail_outcome",
+	"Workflow.StaleEvidenceOnce.afterKeep_frame",
+	"Workflow.StaleEvidenceOnce.report_pass_after")
+
+func TestLean_StaleEvidenceOnce_rerun_once(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.rerun_once")
+}
+
+func TestLean_StaleEvidenceOnce_pass_writes_current(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.pass_writes_current")
+}
+
+func TestLean_StaleEvidenceOnce_approve_writes_current(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.approve_writes_current")
+}
+
+func TestLean_StaleEvidenceOnce_report_refused_records_nothing(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.report_refused_records_nothing")
+}
+
+func TestLean_StaleEvidenceOnce_onMain_failure_refused(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.onMain_failure_refused")
+}
+
+func TestLean_StaleEvidenceOnce_fail_outcome(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.fail_outcome")
+}
+
+func TestLean_StaleEvidenceOnce_afterKeep_frame(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.afterKeep_frame")
+}
+
+func TestLean_StaleEvidenceOnce_report_pass_after(t *testing.T) {
+	staleEvidenceOnce.Check(t, "Workflow.StaleEvidenceOnce.report_pass_after")
+}
+
+var witnessesRerunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RerunOnce",
+	"Workflow.Witnesses.RerunOnce.bound_instance",
+	"Workflow.Witnesses.RerunOnce.bound_control",
+	"Workflow.Witnesses.RerunOnce.nolater_control")
+
+func TestLean_Witnesses_RerunOnce_bound_instance(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.bound_instance")
+}
+
+func TestLean_Witnesses_RerunOnce_bound_control(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.bound_control")
+}
+
+func TestLean_Witnesses_RerunOnce_nolater_control(t *testing.T) {
+	witnessesRerunOnce.Check(t, "Workflow.Witnesses.RerunOnce.nolater_control")
+}
+
 var faultsRerunGuard = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunGuard",
 	"Workflow.Faults.RerunGuard.guard_rule",
 	"Workflow.Faults.RerunGuard.order_rule",

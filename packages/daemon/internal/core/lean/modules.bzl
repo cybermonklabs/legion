@@ -472,6 +472,8 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.EvidenceSorted",
+        "Cores.Workflow.EvidenceSortedStep",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttestationReleasable",
@@ -558,6 +560,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.HeadsWalk",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -580,6 +583,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StaleEvidenceOnce",
         "Cores.Workflow.StaleEvidenceRules",
         "Cores.Workflow.StaleInputOnMain",
         "Cores.Workflow.StartAgentExclusive",
@@ -602,6 +606,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+        "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
@@ -687,6 +692,10 @@ MODULES = {
     ],
     "Cores.Workflow.EvidenceSorted": [
         "Cores.Workflow.CoverSpec",
+    ],
+    "Cores.Workflow.EvidenceSortedStep": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.EvidenceSorted",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -973,6 +982,10 @@ MODULES = {
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.HeadsWalk": [
+        "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.RerunDone",
+    ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
     ],
@@ -1146,7 +1159,8 @@ MODULES = {
         "Cores.Workflow.Rows.EnterFields",
     ],
     "Cores.Workflow.StaleEvidenceOnce": [
-        "Cores.Workflow.EvidenceSorted",
+        "Cores.Workflow.EvidenceSortedStep",
+        "Cores.Workflow.HeadsWalk",
         "Cores.Workflow.StaleEvidenceRules",
     ],
     "Cores.Workflow.StaleEvidenceRules": [
@@ -1236,6 +1250,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.OwnHeadRead": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.RerunOnce": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.StaleEvidenceOnce",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",

@@ -148,6 +148,11 @@ import Cores.Workflow.RerunDone
 import Cores.Workflow.Faults.RerunGuard
 import Cores.Workflow.Faults.RerunLater
 import Cores.Workflow.StaleInputOnMain
+import Cores.Workflow.EvidenceSorted
+import Cores.Workflow.EvidenceSortedStep
+import Cores.Workflow.HeadsWalk
+import Cores.Workflow.StaleEvidenceOnce
+import Cores.Workflow.Witnesses.RerunOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
