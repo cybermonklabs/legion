@@ -3993,7 +3993,8 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 }
 
 /**
- * `nextFrame`, in `act`, for the label rows below, whose frames wait on nothing else: a frame
+ * `nextFrame`, in `act`, for the frames of the grid's states (`driveLabelGrid`) and of the
+ * narrowing row (`expectLabelsFitAfterInFrameChange`), which wait on nothing else: a frame
  * that ends with no time left before its row's deadline, a margin before the row's guard, ends
  * the row there, as the preload ends one at a wait or a user action that starts then
  * (`setup.ts`). A guard does not stop a row's body, and the grid's body, which made no wait
@@ -4472,8 +4473,9 @@ test(
 );
 
 // The label grid, a row for each drive and part, so each row's states take a part of the
-// command's guard. As one row, its 3,952 states took 8 s alone on an 8-CPU pod and ran past that
-// guard inside the whole web suite on the same pod.
+// command's guard. As one row, its 3,952 states took 10.0 s and 14.5 s alone on an 8-CPU pod,
+// and inside the whole web suite on the same pod one run reached its deadline, 57 s into that
+// guard (run 20261218T205423Z-ced65a7c6e3d-30dd).
 for (const drive of ["stub", "depth"] as const) {
   for (const part of LABEL_GRID_PARTS) {
     test(`the label grid's ${drive} drive, ${part.name}: no state draws a chip it hides, and each count names every chip left out`, async () => {
