@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The pull-request body line of a result (`POST /api/v1/issues/{key}/results`, its dry run, and the
+  line of a check CI proves in the results read) keeps every plain word of the reading or the
+  check's words: an issue key, a link, a host below or ending in `.internal`, a Tailscale MagicDNS
+  host and Dispatch's own host now stay. It still drops whole each word that holds a rune other
+  than a visible letter, a digit or `. , ; : ! ? ' " - + ( ) /`, such as `@`, `#` or markup, so the
+  line mentions and pings nobody and renders as written. The record no longer reads the project
+  keys before it writes.
+time: 2026-12-18T08:58:54Z
+custom:
+  Issue: result-line-plain-words

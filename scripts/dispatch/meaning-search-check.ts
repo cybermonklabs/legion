@@ -22,9 +22,9 @@ import {
 
 /** A production check of Dispatch meaning search. Everything it prints is from an
  * allowlist: validated keys, kind names, positions, counts, the validated build commit, the
- * place, match or mismatch, and a fixed failure category. It never prints a URL, the token, a
- * response body, an issue title, a query, the coverage identity or an exception's text, since
- * the repository is public and those carry private hosts and names. */
+ * place, match or mismatch, and a fixed failure category. It never prints the token or an issue
+ * title, nor a response body, a query or an exception's text, which can hold either: the
+ * repository is public, and a token is a credential while an issue title can name a customer. */
 
 const WHOLE_SECONDS = /^[0-9]+$/;
 const POSTGRES_URL = /^postgres(?:ql)?:\/\//;

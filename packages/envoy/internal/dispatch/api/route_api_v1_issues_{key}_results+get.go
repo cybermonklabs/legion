@@ -278,8 +278,8 @@ var _ = declareRoute(routeDecl{
 		"JSON message, not the response body or token.\n\n" +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
 		"<check words>. In other states it is - Check <id> (before_merge): CI run <name> has no result " +
-		"(<case>). The line applies the same word and length rules as a recorded result. text can keep an " +
-		"issue key that line drops. Dispatch joins retained run-name words with single spaces. If any word " +
+		"(<case>). The line applies the same word and length rules as a recorded result. text can keep a " +
+		"word that line drops, such as one holding @ or markup. Dispatch joins retained run-name words with single spaces. If any word " +
 		"must be removed, line uses the CI run the check names instead. ci_check and ci.run retain the name " +
 		"rather than that replacement.\n\n" +
 		"Each passing or failing head contributes a derived result. Its id is ci-run:<check run id>, role is " +

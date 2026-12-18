@@ -527,8 +527,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 // where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
 // URL with a host is still left out, including one written straight after an address in the same
 // word. `dispatch results` prints a check's text as the read answers it, and
-// the Spec tab a requirement's, so a sentence that names an issue still names it there. The
-// pull-request line still leaves the address out (lineWords, ciVerdictLine).
+// the Spec tab a requirement's, so a sentence that names an issue still names it there.
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -580,17 +579,18 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 
 // TestAResultsDryRunAnswersOneLineUnderBothVersions: POST /api/v2/issues/{key}/results/dry-run
 // answers the line POST /api/v1/issues/{key}/results/dry-run answers for the same body, the line
-// the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
-// out the issue's own key, a key of a project this Dispatch holds, under both versions.
+// the /api/v2 record then answers, and records nothing, no result and no event. Under both
+// versions the line keeps the issue's own key, a plain word, and marks the mention it leaves out.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
-	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
+	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": "@reviewer saw " + issue.Key + "'s guard hold on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … saw " +
+		issue.Key + "'s guard hold on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {
