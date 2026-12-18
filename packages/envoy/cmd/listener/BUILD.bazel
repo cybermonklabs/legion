@@ -296,17 +296,55 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["census_records"]},
 )
 
-# The observation builds (listenertest.ObservationTag) the census, traffic and JetStream request
-# tests start, each with the -X assignments its test gives listenertest.Binary, in that order.
-_LISTENER_OBSERVATION_DEFS = {
-    "observation": [],
+# The observation builds the listener's tests ask cmdtest for (listenertest.Build with
+# listenertest.ObservationTag), each with the -X assignments its test gives listenertest.Binary, in
+# that order: the store wait of the delivery-outcome, relay-move and barrier tests, the census pin of
+# the census tests, and none for the census store and JetStream request tests. The tag compiles
+# observation_hooks_control.go into the listener.
+_OBSERVATION_DEFS = {
+    "observation": [("main.storeRequestWaitBuild", "150s")],
     "observation_census": [("main.censusPinnedTTLBuild", "3s")],
     "observation_census_holes": [("main.censusPinnedTTLBuild", "15s")],
+    "observation_plain": [],
+    "observation_role_keep": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.roleKeepWindowBuild", "20s"),
+    ],
 }
 
 # keep
 go_binary(
     name = "listener_test_observation",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_census",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_census"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_census_holes",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_census_holes"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_plain",
     embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
     race = "off",
@@ -318,26 +356,16 @@ go_binary(
 
 # keep
 go_binary(
-    name = "listener_test_observation_census",
+    name = "listener_test_observation_role_keep",
     embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {key: value for key, value in _LISTENER_OBSERVATION_DEFS["observation_census"]},
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
 )
 
-# keep
-go_binary(
-    name = "listener_test_observation_census_holes",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {key: value for key, value in _LISTENER_OBSERVATION_DEFS["observation_census_holes"]},
-)
-
-# The builds of the listener that cmd/dispatch's live tests start besides listener_test_observation
-# and :listener (its ENVOY_TEST_BINARIES).
+# The builds of the listener that cmd/dispatch's live tests start besides
+# listener_test_observation_plain and :listener (its ENVOY_TEST_BINARIES).
 # keep
 go_binary(
     name = "listener_test_dispatch_acks",
@@ -412,7 +440,7 @@ _LISTENER_BINARIES = [
         ] if defs else []),
         "path": "$(rlocationpath :listener_test_%s)" % name,
     }
-    for name, defs in _LISTENER_OBSERVATION_DEFS.items()
+    for name, defs in _OBSERVATION_DEFS.items()
 ]
 
 go_test(
@@ -860,6 +888,8 @@ go_test(
         ":listener_test_observation",  # keep
         ":listener_test_observation_census",  # keep
         ":listener_test_observation_census_holes",  # keep
+        ":listener_test_observation_plain",  # keep
+        ":listener_test_observation_role_keep",  # keep
         ":listener_test_prompt",  # keep
         ":listener_test_short_budget",  # keep
         ":listener_test_short_grant",  # keep

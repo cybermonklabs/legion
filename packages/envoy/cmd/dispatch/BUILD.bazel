@@ -70,7 +70,7 @@ _LISTENER_BUILDS = {
         "-ldflags",
         "-X main.consumerMaxDeliverBuild=" + _ACKS_LIMIT + " -X main.durableRetryDelayBuild=1s",
     ],
-    "//packages/envoy/cmd/listener:listener_test_observation": [
+    "//packages/envoy/cmd/listener:listener_test_observation_plain": [
         "-tags",
         "envoy_observation_test",
     ],
@@ -401,8 +401,8 @@ go_test(
         # (jsapi_commands_test.go).
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_dispatch_acks",  # keep
-        "//packages/envoy/cmd/listener:listener_test_observation",  # keep
         "//packages/envoy/cmd/listener:listener_test_observation_counts_off",  # keep
+        "//packages/envoy/cmd/listener:listener_test_observation_plain",  # keep
         "//packages/envoy/cmd/listener:listener_test_observation_recipients",  # keep
         "//packages/envoy/cmd/listener:listener_test_observation_traffic",  # keep
         "//packages/envoy/cmd/mcp",  # keep
