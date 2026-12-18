@@ -55,7 +55,8 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	if !optedIn {
 		t.Skipf("set %s to opt in on a disposable clone of `dispatch-seed --profile expert-press --inbox-reader %s`", expertPressDatabaseEnv, meInboxSpeedReader)
 	}
-	database := openInboxSpeedClone(t, dsn, os.Getenv(expertPressScaleEnv))
+	scale := os.Getenv(expertPressScaleEnv)
+	database := openInboxSpeedClone(t, dsn, scale)
 	bench := newMeInboxBench(t, database)
 	var others int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from user_threads where login <> $1`, meInboxSpeedReader).Scan(&others); err != nil {
@@ -100,7 +101,7 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 			}
 		})
 	}
-	t.Run("body", func(t *testing.T) { bench.checkBody(t) })
+	t.Run("body", func(t *testing.T) { bench.checkBody(t, scale) })
 	t.Run("the /api/v2 pair, reported", func(t *testing.T) {
 		// A list that renders each ask whole reads at most includedPageMax a page, so the asks are
 		// read in as many pages of that as the reader's waiting asks fill.
@@ -261,8 +262,11 @@ func (b *meInboxBench) decide(t *testing.T, newer, older []string) meInboxVerdic
 // checkBody holds the one read's body to the reads it replaces: no larger than the page's two
 // reads together, GET /api/v1/inbox and GET /api/v1/me/replies?kind=reply,agent&state=inbox, and
 // no larger than the items its entries equal, GET /api/v1/inbox?assignee=me's and the
-// /api/v2/me/threads pages', with meInboxSpeedEntryBytes an entry for what an entry adds.
-func (b *meInboxBench) checkBody(t *testing.T) {
+// /api/v2/me/threads pages', with meInboxSpeedEntryBytes an entry for what an entry adds. On the
+// scale-1 corpus, where the reader can see other people's open asks as production readers do, it
+// is also smaller than GET /api/v1/inbox's alone (dispatch://INFRA-1152/spec#b-r-p99): at 0.001
+// that read answers little more than the reader's own asks.
+func (b *meInboxBench) checkBody(t *testing.T, scale string) {
 	t.Helper()
 	read := func(target string) []byte {
 		request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -303,6 +307,9 @@ func (b *meInboxBench) checkBody(t *testing.T) {
 		len(one), len(entries.Items), every+replies, every, replies, items, mine, threads, meInboxSpeedEntryBytes)
 	if len(one) > every+replies || len(one) > items {
 		t.Errorf("the one read's body is %d bytes, want at most the page's reads' %d and the items' %d", len(one), every+replies, items)
+	}
+	if scale == "1" && len(one) >= every {
+		t.Errorf("the one read's body is %d bytes, want less than GET /api/v1/inbox's %d", len(one), every)
 	}
 }
 
