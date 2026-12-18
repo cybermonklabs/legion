@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -107,7 +108,7 @@ func TestRestoreGitWorktreeAnswersAPointerThatIsAFifo(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- restoreGitWorktree(context.Background(), NewRunner(testTimeout, testTools(t)), located, func(string) {})
+		done <- restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), located, func(string) {})
 	}()
 	err = testwait.Receive(t, "restoreGitWorktree over the fifo "+pointer, done)
 	if err == nil {
@@ -126,10 +127,10 @@ func (worktreesToFifo) Timeout() time.Duration { return testTimeout }
 
 func (r worktreesToFifo) Run(_ context.Context, command Command) (Result, error) {
 	if command.Argv[0] == "jj" {
-		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+		return restoreJJ(command)
 	}
 	if !slices.Contains(command.Argv, "read-tree") {
-		return Result{}, errors.New("worktreesToFifo runs jj log and git read-tree alone")
+		return Result{}, errors.New("worktreesToFifo runs only jj reads and git read-tree")
 	}
 	if err := os.Rename(r.worktrees, r.worktrees+".aside"); err != nil {
 		return Result{}, err
@@ -187,7 +188,7 @@ func (gitDirAway) Timeout() time.Duration { return testTimeout }
 func (r gitDirAway) Run(_ context.Context, command Command) (Result, error) {
 	switch {
 	case command.Argv[0] == "jj":
-		if r.away != "" {
+		if r.away != "" && slices.Contains(command.Argv, "op") {
 			gitDir := filepath.Join(r.clone, ".git")
 			if err := os.Rename(gitDir, gitDir+".aside"); err != nil {
 				return Result{}, err
@@ -196,11 +197,25 @@ func (r gitDirAway) Run(_ context.Context, command Command) (Result, error) {
 				return Result{}, err
 			}
 		}
-		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+		return restoreJJ(command)
 	case slices.Contains(command.Argv, "read-tree"):
 		return Result{}, nil
 	}
-	return Result{}, errors.New("gitDirAway runs jj log and git read-tree alone")
+	return Result{}, errors.New("gitDirAway runs only jj reads and git read-tree")
+}
+
+func restoreJJ(command Command) (Result, error) {
+	switch {
+	case slices.Contains(command.Argv, "op"):
+		return Result{Stdout: "operation\n"}, nil
+	case slices.Contains(command.Argv, "operation"):
+		return Result{Stdout: `view_id: ViewId("view"),`}, nil
+	case slices.Contains(command.Argv, "view"):
+		return Result{Stdout: "git_heads: {},\n"}, nil
+	case slices.Contains(command.Argv, "log"):
+		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+	}
+	return Result{}, fmt.Errorf("unexpected jj arguments: %v", command.Argv)
 }
 
 // A restore makes a directory and three files under the shared clone's .git/worktrees, through
@@ -443,6 +458,96 @@ func TestExcludeCodegraphDirectoryAppendsToAnOrdinaryFile(t *testing.T) {
 				if info, err := os.Stat(filepath.Dir(exclude)); err != nil || info.Mode().Perm() != 0o700 {
 					t.Errorf("%s was made as %v (%v), want mode 0700", filepath.Dir(exclude), info, err)
 				}
+			}
+		})
+	}
+}
+
+// gitHeadInView returns an error when jj's view holds no git_heads field at all, when git_heads
+// is unclosed, or when an entry under the workspace's name does not parse as a resolved commit id;
+// it returns ok=false with a nil error only for a git_heads map that holds no entry for name
+// (an empty map included).
+func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name    string
+		view    string
+		ws      string
+		want    string
+		wantOK  bool
+		wantErr bool
+	}{
+		{
+			name:   "resolved commit for workspace",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			want:   commit,
+			wantOK: true,
+		},
+		{
+			name:   "empty inline git_heads map",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {},\n}\n",
+			wantOK: false,
+		},
+		{
+			name:   "empty multiline git_heads map",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n    },\n}\n",
+			wantOK: false,
+		},
+		{
+			name:   "map holds only another workspace",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n    wc_commit_ids: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): CommitId(\n            \"" + commit + "\",\n        ),\n    },\n}\n",
+			wantOK: false,
+		},
+		{
+			name:    "no git_heads field at all",
+			ws:      "widgets-42.d",
+			view:    "View {\n    wc_commit_ids: {},\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "unclosed git_heads map",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name is truncated",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name has unexpected shape",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            None,\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name has unquoted commit line",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    " + commit + ",\n                ),\n            ),\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name holds non-commit id",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"not-a-commit\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok, err := gitHeadInView(tc.view, tc.ws)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("gitHeadInView(%s) err = %v, wantErr %t", tc.name, err, tc.wantErr)
+			}
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("gitHeadInView(%s) = %q, %t; want %q, %t", tc.name, got, ok, tc.want, tc.wantOK)
 			}
 		})
 	}

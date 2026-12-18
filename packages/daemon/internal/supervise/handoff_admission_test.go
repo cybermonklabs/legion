@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPr
 // follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the task
 // was confirmed by that unrelated turn and retired at the release, never having run.
 func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	minting, minted := make(chan struct{}, 1), make(chan struct{})
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
@@ -94,13 +96,18 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndA
 // test lets it go.
 func takeCompactionWithSendInFlight(t *testing.T, h *harness, fail error) (*gatedConn, string, func(), chan error) {
 	t.Helper()
+	return takeCompactionWithDelivery(t, h, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}, fail)
+}
+
+func takeCompactionWithDelivery(t *testing.T, h *harness, req RequestDeliver, fail error) (*gatedConn, string, func(), chan error) {
+	t.Helper()
 	h.reach(StateReady)
 	gated := newGatedConn()
 	if fail != nil {
 		gated.FailPrompt(fail)
 	}
 	h.conns.Register(testToken, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+	if err := h.m.Handle(h.ctx, req); err != nil {
 		t.Fatal(err)
 	}
 	sent := waitFor(t, "the send", gated.entered)
@@ -140,6 +147,7 @@ func sendRunsOutUnderTheHandoff(t *testing.T, h *harness, gated *gatedConn, sent
 // that turn, and the entry those calls serve is the confirmed task's. Read as lost, the send left
 // nothing to take the turn for the task's, and the task stayed unconfirmed through its own turn.
 func TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompactionsEnd(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -171,6 +179,7 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompaction
 // that then starts confirms the task, and its result settles it. Read as lost, the send was made
 // again at the compaction's end.
 func TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -207,6 +216,7 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst(
 // under the same id (noTurn): the shim answers a prompt it has a record of from that record,
 // without a second turn.
 func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -229,6 +239,147 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 	}
 }
 
+// heldPhasePrompt holds a phase task's send past its wait under the handoff and lets the
+// compaction end, so the task's prompt is held and the wait for its turn is armed. It answers the
+// harness, the gated connection, the delivery id the send carried, and whether another claim of
+// the issue is in a turn (Deps.IssueInTurn), false until the test sets it.
+func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
+	t.Helper()
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	otherInTurn := new(bool)
+	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return testerToken, *otherInTurn }
+	h.restart()
+	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
+		RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7},
+		unansweredPrompt)
+	sendRunsOutUnderTheHandoff(t, h, gated, sent)
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	h.m.Wait()
+	h.wantCalls("AdoptWorkingCopy", 1)
+	return h, gated, sent, otherInTurn
+}
+
+// A phase task's held prompt reached Oh My Pi, which is in its pre-turn work (streaming) when the
+// wait for its turn runs out, while another claim of the issue is in a turn. noTurn asks the agent
+// before any adoption hold, so the claim is recorded working for that prompt's turn with the
+// prompt still outstanding, nothing is adopted or prompted again, and the onTurnTimer row allows
+// StateWorking. The prompt's own agent_start confirms the task and its result settles it.
+func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
+	t.Parallel()
+	h, gated, sent, otherInTurn := heldPhasePrompt(t)
+
+	*otherInTurn = true
+	gated.SetStreaming(true)
+	h.advance(2 * testRPC)
+
+	if lines := h.logs.lines("supervise: timer"); len(lines) != 0 {
+		t.Fatalf("timer errors = %v, want none: onTurnTimer allows StateWorking", lines)
+	}
+	if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
+		t.Fatalf("outside-row errors = %v, want none", lines)
+	}
+	h.wantState(StateWorking)
+	h.wantCalls("AdoptWorkingCopy", 1)
+	if prompts := gated.Prompts(); len(prompts) != 1 {
+		t.Fatalf("prompts after streaming noTurn = %+v, want only the first send", prompts)
+	}
+	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
+		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
+	}
+	if lines := h.logs.lines("a claim of this issue is in a turn"); len(lines) != 0 {
+		t.Fatalf("hold lines = %v, want none: the agent is asked before any adoption hold", lines)
+	}
+	if got := h.outstanding(); !slices.Equal(got, []string{sent}) {
+		t.Fatalf("outstanding after noTurn = %v, want held prompt %s kept", got, sent)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after its turn started the claim holds %+v, want %s confirmed", p, sent)
+	}
+	if run := h.claim().ServingRun(); run != 7 {
+		t.Fatalf("during the turn the claim serves run %d, want 7", run)
+	}
+	begun := h.records.of(busyTurnBegunLine)
+	if len(begun) != 1 {
+		t.Fatalf("agent-reported turn start lines = %d, want one", len(begun))
+	}
+	if delivery, named := begun[0].attr("delivery"); !named || delivery.String() != sent {
+		t.Fatalf("begun line delivery = %v (named %v), want %s", delivery, named, sent)
+	}
+
+	gated.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	if prompts := gated.Prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
+	}
+}
+
+// A phase task's held prompt never reached Oh My Pi: the agent is in no turn when the wait for
+// its turn runs out, and another claim of the issue is in one, so the retry is held (noTurn,
+// adoptionHeld). A turn of the agent's own that starts during the hold, as an Envoy message
+// starts one, confirms nothing. When the hold ends the task goes again under its id, charged
+// nothing, and its own turn confirms it. Kept outstanding through the hold, the held prompt made
+// that unrelated turn the task's: the task was confirmed, its retry refused as confirmed, and no
+// result for it ever came.
+func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *testing.T) {
+	t.Parallel()
+	h, gated, sent, otherInTurn := heldPhasePrompt(t)
+	before := h.claim().Budgets
+
+	*otherInTurn = true
+	h.advance(2 * testRPC)
+	h.wantState(StateReady)
+	if got := h.claim().Budgets; got != before {
+		t.Fatalf("budgets after the held prompt's wait ran out = %+v, want %+v: charged nothing", got, before)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.claim().Pending; p == nil || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after an unrelated turn started during the hold the claim holds %+v, want %s unconfirmed", p, sent)
+	}
+	if got := h.outstanding(); len(got) != 0 {
+		t.Fatalf("outstanding during the hold = %v, want none: the held prompt never arrived", got)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.wantCalls("AdoptWorkingCopy", 1)
+	if prompts := gated.Prompts(); len(prompts) != 1 {
+		t.Fatalf("prompts while another claim is in a turn = %+v, want only the first send", prompts)
+	}
+
+	gated.FailPrompt(nil)
+	*otherInTurn = false
+	h.must(IssueTurnEnded{Claim: testToken})
+	prompts := gated.Prompts()
+	if len(prompts) != 2 || prompts[1].DeliveryID != sent {
+		t.Fatalf("prompts = %+v, want the task again under %s", prompts, sent)
+	}
+	h.wantCalls("AdoptWorkingCopy", 2)
+	if got := h.claim().Budgets; got != before {
+		t.Fatalf("budgets after the retry = %+v, want %+v: charged nothing", got, before)
+	}
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after its own turn started the claim holds %+v, want %s confirmed", p, sent)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+}
+
 // The ladder has just sent the owed task and Oh My Pi has accepted the prompt — acknowledged,
 // with the wait for its turn armed — when the compaction is taken. The compaction is a handoff,
 // which aborts no turn (dispatch://INFRA-5798 R1): the turn of a prompt Oh My Pi has admitted is
@@ -236,6 +387,7 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 // nothing sends it again: taken back and sent again, as the daemon did around Oh My Pi's
 // `compact`, which aborted that turn, the task would reach the agent twice.
 func TestACompactionTakenWhileTheOwedPromptIsInFlightLeavesTheTaskToThatPromptsTurn(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -280,6 +432,7 @@ func TestACompactionTakenWhileTheOwedPromptIsInFlightLeavesTheTaskToThatPromptsT
 // the task was sent, and the wait for its turn holds the send (compactEnded, sendPending). The
 // turn that follows is the task's, and its result settles it.
 func TestACompactionRefusedWhileTheOwedPromptIsAcceptedSendsTheTaskNoSecondTime(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -315,6 +468,7 @@ func TestACompactionRefusedWhileTheOwedPromptIsAcceptedSendsTheTaskNoSecondTime(
 // Oh My Pi starts no turn while it writes the handoff document, so the turn has not been late, and the
 // claim given back does not prompt the task a second time (compactEnded).
 func TestTheWaitForTheAcceptedPromptsTurnStartsAgainWhenTheCompactionEnds(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -353,6 +507,7 @@ func TestTheWaitForTheAcceptedPromptsTurnStartsAgainWhenTheCompactionEnds(t *tes
 // The compaction's end gives the claim back with that turn still to start and sends the task no
 // second time; the turn that follows is the task's, and its result settles it.
 func TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -406,6 +561,7 @@ func TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent(t *testing.T)
 // end arms no wait for a turn that has already run, and nothing is charged for a turn that did
 // not start: the result, when it comes, settles the task.
 func TestATurnThatRanUnderTheCompactionIsChargedNothingWhileItsResultIsLate(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -446,6 +602,7 @@ func TestATurnThatRanUnderTheCompactionIsChargedNothingWhileItsResultIsLate(t *t
 // fenceOutcome drops that late acknowledgement before acked and takeAck read it. The compaction's
 // end then retires the task: no task stays owed, the claim is idle, and no second prompt goes out.
 func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -500,6 +657,7 @@ func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *te
 // compaction's end retires it (settle). The send then fails, and its refusal takes the
 // confirmation back: the task is owed again rather than retired unsent.
 func TestAForeignTurnUnderTheCompactionRetiresNothingWhileTheSendIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()

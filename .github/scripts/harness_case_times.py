@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """Print the wall-clock start and end of every test case each pooled shell harness of a CI run
-ran, one JSON object per line.
+from before the graph-only cut ran, one JSON object per line.
 
-harness-pool.sh runs a job's shell harnesses in the background, each into a log of its own, and
-only the job's wait step prints those logs into the job's log, once every harness has ended.
-GitHub stamps each line of a job's log with the time the line reached it, so every line a pooled
-harness wrote carries the time the wait printed it, and the time each of its cases started and
-ended was lost: in the job's log a case of two minutes looks like a case of two milliseconds. So
-the pool now stamps each line of a harness's log with the time the line was written, and each job
-that waits for the pool uploads the pool's records as the artifact `harness-times-<job id>`,
-where the job id is the number in the job's URL (`.../job/<id>`). This script reads them back.
+Only such runs have the record it reads. Before the cut, harness-pool.sh ran a job's shell
+harnesses in the background, each into a log of its own, and only the job's wait step printed
+those logs into the job's log, once every harness had ended. GitHub stamps each line of a job's
+log with the time the line reached it, so every line a pooled harness wrote carries the time the
+wait printed it: in the job's log a case of two minutes looks like a case of two milliseconds. So
+the pool stamped each line of a harness's log with the time the line was written, and each job
+whose shell harnesses the pool ran uploaded the pool's records as the artifact
+`harness-times-<job id>`, where the job id is the number in the job's URL (`.../job/<id>`).
+This script reads them back.
+
+The cut deleted those jobs and the upload. ci.yaml's test legs now run each harness as a Bazel
+target, and what a leg keeps (.github/scripts/leg-evidence.sh) holds no time for each case. Given
+jobs that ran a test leg (the step LEG_EVIDENCE_STEP) and no pooled record, the script refuses
+with exit 2 and says what a reader of such a run reads instead: the harness target's label in the
+`ordinary/bep.json` of the run's `bazel-bep-<job>-<leg>` artifacts, whose test result gives each
+attempt's start and duration, and, beside it, `ordinary/testlogs/<package>/<target>/test.xml` and
+`test.log`, which give the target's verdict and its cases without their times.
 
 It reads, for each job of the run, the job's steps from the run's jobs payload, and, from the
 job's artifact, the pool's numbered entries (`NNN` = 000, 001, ...), one per harness:
@@ -85,8 +94,8 @@ rather than left out because a reader of the rows sees only what is there: a job
 left out reads as one that ran no case, and a total of case times over the run would count a
 lost record as no time at all. The exit status says it too: 1 when any row
 is UNKNOWN; otherwise 3 when any row fails, a case's or a harness's, so that a harness's exit
-status reaches the reader's; otherwise 0; and 2 for a usage error or a `gh` call that failed
-outright.
+status reaches the reader's; otherwise 0; and 2 for a usage error, a run whose jobs ran test legs
+and no pool, or a `gh` call that failed outright.
 
 GitHub keeps the artifacts for 90 days, so a run older than that reads as one UNKNOWN row per job
 that ran a pool: the record is gone, and the reader says so.
@@ -131,6 +140,15 @@ POOL_STEPS = frozenset(
         "Name the script harnesses a cancelled job left",
     }
 )
+# The step each test leg of ci.yaml runs to upload its evidence as bazel-bep-<job>-<leg>.
+LEG_EVIDENCE_STEP = "Keep this leg's evidence"
+GRAPH_RUN = (
+    "the jobs read ran test legs and no harness pool, and a test leg keeps no time for each case: this reader "
+    "reads only the historical harness-times-<job id> records of runs from before the graph-only cut. Read a "
+    "graph run's harness in its bazel-bep-<job>-<leg> artifacts by the harness target's label: ordinary/bep.json "
+    "gives each attempt's start and duration, and ordinary/testlogs/<package>/<target>/test.xml and test.log "
+    "its verdict and cases"
+)
 # A passing harness gets a row for the time after its last case line when its end is more than
 # this many seconds after that line. It is the stamper's poll, harness_line_times.py's default.
 TAIL_SECONDS = 0.05
@@ -146,7 +164,7 @@ STAMP = re.compile(rb"\d+(?:\.\d+)?")
 
 
 class Failure(Exception):
-    """A usage error, or a gh call that failed outright: its reason goes to stderr, and exit 2."""
+    pass
 
 
 def artifact_name(job_id: int) -> str:
@@ -166,7 +184,6 @@ def run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def listing(repo: str, run: int, path: str, key: str) -> list[object]:
-    """Every item of one of the run's listings, `jobs` or `artifacts`, a page at a time."""
     items: list[object] = []
     page = 1
     query = "filter=all&" if key == "jobs" else ""
@@ -208,7 +225,6 @@ def jobs_from_file(path: str) -> list[object]:
 
 
 def checked_jobs(jobs: list[object]) -> list[dict]:
-    """The run's jobs in the payload's order, each once, every one with a whole-number id."""
     seen: set[int] = set()
     out: list[dict] = []
     for job in jobs:
@@ -227,6 +243,15 @@ def ran_pool(job: dict) -> bool:
     steps = job.get("steps") or []
     return any(
         isinstance(step, dict) and step.get("name") in POOL_STEPS and step.get("conclusion") != "skipped"
+        for step in steps
+    )
+
+
+def ran_leg(job: dict) -> bool:
+    """Whether the job is a test leg of the graph that ran far enough to keep its evidence."""
+    steps = job.get("steps") or []
+    return any(
+        isinstance(step, dict) and step.get("name") == LEG_EVIDENCE_STEP and step.get("conclusion") != "skipped"
         for step in steps
     )
 
@@ -268,7 +293,6 @@ def whole(data: bytes | None) -> int | None:
 
 
 def number(data: bytes | None) -> float | None:
-    """A number of seconds, or None; a number too large for a float is none."""
     match = NUMBER.fullmatch(data) if data is not None else None
     value = float(match.group(1)) if match else None
     return value if value is not None and math.isfinite(value) else None
@@ -309,13 +333,11 @@ def records(data: bytes, entry: str, started: float) -> tuple[list[tuple[float, 
             return [], 0, f"record {count} of its {entry}.lines has the time {shown}, earlier than {before}: its times do not run forwards"
         out.append((value, text))
         previous = value
-        # The line's bytes and the newline that ended it in the log.
         covered += len(text) + 1
     return out, covered, None
 
 
 def classify(line: str, head: str | None) -> tuple[str, str, bool] | None:
-    """(name, status, whether it is a head) for a case line, None for any other line."""
     text = line.strip()
     match = CASE_HEAD.match(text)
     if match:
@@ -353,7 +375,6 @@ def entry_rows(job: dict, base: str, entry: str) -> list[dict]:
         return [unknown(job, harness, f"its {entry}.exit is not a whole number")]
 
     def lost(why: str) -> list[dict]:
-        """The harness's one UNKNOWN row, with the exit status its record does hold."""
         return [unknown(job, harness, why, status)]
 
     raw = read_file(f"{base}.ended")
@@ -445,11 +466,9 @@ def job_rows(job: dict, directory: str) -> list[dict]:
 
 
 class RunArtifacts:
-    """The artifacts of a run on GitHub, each downloaded through gh into a directory of ours."""
 
     def __init__(self, repo: str, run: int, scratch: str):
         self.repo, self.run, self.scratch = repo, run, scratch
-        # Name to whether it has expired; a name with a copy that has not expired is not expired.
         self.expired: dict[str, bool] = {}
         for item in listing(repo, run, "artifacts", "artifacts"):
             if isinstance(item, dict) and isinstance(item.get("name"), str):
@@ -472,7 +491,6 @@ class RunArtifacts:
 
 
 class DirArtifacts:
-    """Artifacts already downloaded, one directory `harness-times-<job id>` each under a root."""
 
     def __init__(self, root: str):
         if not os.path.isdir(root):
@@ -501,10 +519,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="harness_case_times.py",
         description="Print, one JSON object per line, the wall-clock start and end of every test case each "
-        "pooled shell harness of a GitHub Actions run ran, from the run's harness-times-<job id> artifacts.",
+        "pooled shell harness of a GitHub Actions run from before the graph-only cut ran, from the run's "
+        "harness-times-<job id> artifacts.",
         epilog="Exit status: 1 when any row is UNKNOWN, a record that is missing or incomplete; otherwise 3 "
         "when any row fails, a case's or a harness's, so that a harness's exit status reaches this one; "
-        "otherwise 0; and 2 for a usage error or a gh call that failed.",
+        "otherwise 0; and 2 for a usage error, a run whose jobs ran test legs and no pool, or a gh call that failed.",
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--run", type=positive_int, metavar="RUN_ID", help="the run to read, through the gh CLI")
@@ -568,6 +587,8 @@ def main(argv: list[str]) -> int:
                 any_failed = any_failed or one["status"] == "fail"
             printed += len(rows)
         if printed == 0:
+            if any(ran_leg(job) for job in jobs):
+                raise Failure(GRAPH_RUN)
             print(
                 f"harness_case_times: none of the {len(jobs)} jobs read ran a harness in a pool, so there is no case to print",
                 file=sys.stderr,

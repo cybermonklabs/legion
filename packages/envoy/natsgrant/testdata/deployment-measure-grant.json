@@ -1,5 +1,5 @@
 {
-  "source": "the measurement user's grant as the deployment renders it once its stream calls and envoy-measure.> are removed and its cutover inbox is added (not yet deployed)",
+  "source": "the deployment repository's envoy-cluster/hub.go hubMeasurePublish and hubMeasureSubscribe at fbdb369178fe30499afde363eb432172967cda6c",
   "publish": [
     "$JS.API.INFO",
     "$JS.API.STREAM.NAMES",
@@ -9,7 +9,8 @@
     "$JS.API.CONSUMER.LIST.*",
     "$JS.API.CONSUMER.INFO.*.*",
     "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.>",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "_INBOX_envoy_measure.cutover.>"
   ],
-  "subscribe": ["_INBOX_envoy_measure.>"]
+  "subscribe": ["_INBOX_envoy_measure.>", "_INBOX_envoy._measure.>"]
 }

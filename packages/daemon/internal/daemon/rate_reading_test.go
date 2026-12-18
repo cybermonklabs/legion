@@ -48,6 +48,8 @@ type rateInstallation struct {
 	// listing and workflows are the status GitHub answers GET /installation/repositories and the
 	// workflows read with, zero for 200. A refusal names the core counter spent, used at its limit.
 	listing, workflows int
+	// workflowsUsed overrides the workflows response's used count when nonzero.
+	workflowsUsed int
 	// listingBody, when set, is the body GitHub answers the repository listing with, 200 and the
 	// installation's core counter in its headers: a listing that names no repository to read.
 	listingBody string
@@ -59,6 +61,9 @@ type rateInstallation struct {
 	// without resources.graphql.
 	rateLimit int
 	noGraphQL bool
+	// graphQLUsed and graphQLAhead override nonzero values on the rate-limit answer.
+	graphQLUsed  int
+	graphQLAhead time.Duration
 	// permissions is what the list names the installation granted (listedPermissions), and
 	// suspended lists it as suspended.
 	permissions map[string]string
@@ -303,8 +308,15 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 			return
 		}
+		used, graphQLReset := graphQLUsed(installation.id), g.graphQLReset
+		if installation.graphQLUsed != 0 {
+			used = installation.graphQLUsed
+		}
+		if installation.graphQLAhead != 0 {
+			graphQLReset = g.start.Add(installation.graphQLAhead)
+		}
 		graphQL := fmt.Sprintf(`,"graphql":{"limit":%d,"used":%d,"remaining":%d,"reset":%d}`,
-			readingLimit, graphQLUsed(installation.id), readingLimit-graphQLUsed(installation.id), g.graphQLReset.Unix())
+			readingLimit, used, readingLimit-used, graphQLReset.Unix())
 		if installation.noGraphQL {
 			graphQL = ""
 		}
@@ -340,7 +352,11 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 		case installation.workflows != 0:
 			spentRefusal(w, installation.workflows, reset)
 		default:
-			counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
+			used := coreUsed(installation.id)
+			if installation.workflowsUsed != 0 {
+				used = installation.workflowsUsed
+			}
+			counterHeaders(w, githubrate.Core, used, reset)
 			fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
 		}
 	case "/users/example-implement[bot]", "/users/example-review[bot]":
@@ -422,9 +438,23 @@ func newRateRig(t *testing.T, github *rateGitHub, apps config.GitHubApps) *rateR
 	tokens, counter := rateTokens(t, github, apps)
 	logs := &testlog.Buffer{}
 	clock := &rateClock{at: github.start}
-	reader := newRateReader(tokens, counter, apps, "ACME", github.url, slog.New(slog.NewJSONHandler(logs, nil)))
+	reader := newRateReader(tokens, counter, apps, "ACME", github.url, github.repositories, nil, slog.New(slog.NewJSONHandler(logs, nil)))
 	reader.now = clock.now
 	return &rateRig{github: github, tokens: tokens, counter: counter, reader: reader, logs: logs, clock: clock}
+}
+
+// repositories is the first repository each installation the stand-in holds lists, as the
+// project's repositories the reading names one of in each read lease.
+func (g *rateGitHub) repositories() []ghrepo.Repository {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	repos := make([]ghrepo.Repository, 0, len(g.byID))
+	for _, installation := range g.byID {
+		if repo, err := ghrepo.Parse("an installation's repository", installation.repository); err == nil {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
 }
 
 // passes runs the reader for n passes and stops it: each wait it asks for passes at once, moving
@@ -621,7 +651,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	rig := newRateRig(t, github, apps)
 
 	outbox := githubrate.WithCaller(context.Background(), "outbox")
-	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme")
+	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme", []string{"legion"})
 	if err != nil {
 		t.Fatalf("mint acme's write token: %v", err)
 	}
@@ -1282,7 +1312,7 @@ func TestRateReadingLogsNoStartLineWithoutAKey(t *testing.T) {
 		Review:    config.GitHubApp{AppID: "2", TokenCommand: "exit 1"},
 	}
 	var logs testlog.Buffer
-	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
+	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", nil, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.run(context.Background())
 	if started := strings.Count(logs.String(), rateReadingStarts); started != 0 {
 		t.Errorf("a daemon holding no key says %d times that the reading starts, want never:\n%s", started, logs.String())
@@ -1300,25 +1330,126 @@ func TestRateReadingUsesAKeyHeldByEitherRoleOfASharedApp(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "1", TokenCommand: "exit 1"},
 		Review:    config.GitHubApp{AppID: "1", PrivateKey: "a key held by the review role"},
 	}
-	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", quietLogger())
+	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", nil, nil, quietLogger())
 	if len(reader.keyed) != 1 || reader.keyed[0].role != appauth.Review || len(reader.keyless) != 0 {
 		t.Fatalf("the App's reading roles = keyed %v, keyless %v, want the review role's key once", reader.keyed, reader.keyless)
 	}
 }
 
 // rateReadCalls supplies the two token-source calls whose cancellation and deadlines the reader
-// owns, without a second HTTP server standing between those contexts and the test.
+// owns, without a second HTTP server standing between those contexts and the test. named, when
+// set, is told the repositories each read lease names.
 type rateReadCalls struct {
-	list func(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
-	mint func(context.Context, appauth.AppRole, string) (appauth.Lease, error)
+	list  func(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
+	mint  func(context.Context, appauth.AppRole, string) (appauth.Lease, error)
+	named func(owner string, repositories []string)
 }
 
 func (a rateReadCalls) ListInstallations(ctx context.Context, role appauth.AppRole) (appauth.AppInstallations, error) {
 	return a.list(ctx, role)
 }
 
-func (a rateReadCalls) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (a rateReadCalls) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
+	if a.named != nil {
+		a.named(owner, repositories)
+	}
 	return a.mint(ctx, role, owner)
+}
+
+// Each installation's read lease names one repository the project works on that installation's
+// owner, the first by name, and no other: a lease naming none would reach every repository the
+// installation holds. An installation of an owner no repository of the project is of is not this
+// daemon's to read: nothing is minted for it, and each pass says so on an informational line, not
+// an error line, since a daemon of a project with repositories there reads it.
+func TestTheRateReadingNamesOneRepositoryOfTheProjectOnEachOwner(t *testing.T) {
+	t.Parallel()
+	named := map[string][]string{}
+	source := rateReadCalls{
+		list: func(context.Context, appauth.AppRole) (appauth.AppInstallations, error) {
+			return appauth.AppInstallations{Slug: "example-app", Installations: []appauth.ListedInstallation{{ID: "77", Owner: "acme"}, {ID: "79", Owner: "globex"}}}, nil
+		},
+		mint: func(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+			return appauth.Lease{}, errors.New("GitHub refused the token")
+		},
+		named: func(owner string, repositories []string) { named[owner] = repositories },
+	}
+	project := func() []ghrepo.Repository {
+		return []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("Acme/gadgets"), ghrepo.MustParse("other/thing")}
+	}
+	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
+	var logs testlog.Buffer
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", project, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+
+	for range 2 {
+		reader.pass(context.Background())
+	}
+
+	if want := map[string][]string{"acme": {"gadgets"}}; !maps.EqualFunc(named, want, slices.Equal) {
+		t.Errorf("the read leases named %v, want %v: acme's first repository of the project, and no lease for globex", named, want)
+	}
+	lines := rateLines(t, logs.String())
+	if !slices.Equal(lineIDs(lines), []string{"77", "77"}) {
+		t.Fatalf("the passes wrote reading lines for %v, want acme's alone on each", lineIDs(lines))
+	}
+	checkErrorLine(t, lines[0], "GitHub refused the token")
+	var unread []string
+	for _, text := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var line struct {
+			Msg            string `json:"msg"`
+			Level          string `json:"level"`
+			Owner          string `json:"owner"`
+			InstallationID string `json:"installation_id"`
+		}
+		if err := json.Unmarshal([]byte(text), &line); err == nil && line.Msg == rateReadingNoRepository {
+			if line.Level != "INFO" {
+				t.Errorf("the line for %s is at %s, want INFO", line.Owner, line.Level)
+			}
+			unread = append(unread, line.Owner+"/"+line.InstallationID)
+		}
+	}
+	if want := []string{"globex/79", "globex/79"}; !slices.Equal(unread, want) {
+		t.Errorf("the passes said %q of the installations no repository of the project is on, want %q: one line each pass", unread, want)
+	}
+}
+
+// The first pass waits for the daemon's first read of the live records (ready), so a boot's
+// reading names the project's repositories in each read lease rather than finding none.
+func TestTheFirstRateReadingWaitsForTheLiveRepositories(t *testing.T) {
+	t.Parallel()
+	listed := make(chan struct{}, 1)
+	source := rateReadCalls{list: func(context.Context, appauth.AppRole) (appauth.AppInstallations, error) {
+		select {
+		case listed <- struct{}{}:
+		default:
+		}
+		return appauth.AppInstallations{Slug: "example-app"}, nil
+	}}
+	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
+	ready := make(chan struct{})
+	var logs testlog.Buffer
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", nil, ready, slog.New(slog.NewJSONHandler(&logs, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		reader.run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-listed:
+		t.Fatal("the reader listed the installations before the live records were read")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(ready)
+	select {
+	case <-listed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reader listed no installation once the live records were read")
+	}
 }
 
 // A cancelled reader starts no list at all, so stopping a daemon makes no new GitHub work.
@@ -1330,7 +1461,7 @@ func TestRateReadingDoesNotStartAListAfterItStops(t *testing.T) {
 		return appauth.AppInstallations{}, nil
 	}}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", quietLogger())
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", nil, nil, quietLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	reader.run(ctx)
@@ -1368,7 +1499,10 @@ func TestRateReadingBoundsEachListAndEachInstallationOnItsOwn(t *testing.T) {
 	}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
 	var logs testlog.Buffer
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
+	project := func() []ghrepo.Repository {
+		return []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("globex/gadgets")}
+	}
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", project, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.readBound = 100 * time.Millisecond
 
 	reader.pass(context.Background())
@@ -1512,4 +1646,85 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 	}
 	checkErrorLine(t, passes[0][0], "GET /rate_limit")
 	checkDueAt(t, "the second pass", dues[0], github.coreReset(acme).Add(-githubrate.BeforeReset))
+}
+
+func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
+	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
+		t.Run(resource, func(t *testing.T) {
+			installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
+			rawUsed, rawAhead := 5477, 70*time.Minute
+			passCount, addedCoreCalls := 3, 1
+			if resource == githubrate.GraphQL {
+				installation.coreAhead = 2 * time.Hour
+				rawUsed, rawAhead = 3477, 3*time.Hour
+				passCount, addedCoreCalls = 4, 3
+			}
+			github := rateStandIn(t, installation)
+			heldReset := github.coreReset(installation)
+			if resource == githubrate.GraphQL {
+				heldReset = github.graphQLReset
+			}
+			app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+			rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+			dues, passes := rig.passes(t, passCount, func(next int) {
+				changed := installation
+				if next == 2 {
+					if resource == githubrate.Core {
+						changed.coreAhead, changed.workflowsUsed = rawAhead, rawUsed
+					} else {
+						changed.graphQLAhead, changed.graphQLUsed = rawAhead, rawUsed
+					}
+				}
+				github.list("1", changed)
+			})
+			if len(passes) != passCount {
+				t.Fatalf("got %d passes, want %d: %+v", len(passes), passCount, passes)
+			}
+			for _, pass := range passes {
+				if len(pass) != 1 {
+					t.Fatalf("want one installation in each pass: %+v", passes)
+				}
+			}
+			checkReadLine(t, github, passes[1][0], installation)
+			conflicts := 0
+			var normal map[string]any
+			for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {
+				var line map[string]any
+				if err := json.Unmarshal([]byte(text), &line); err != nil {
+					t.Fatal(err)
+				}
+				if line["msg"] == githubrate.Msg {
+					normal = line
+				}
+				if line["msg"] != githubrate.ConflictMsg {
+					continue
+				}
+				conflicts++
+				if _, hasError := line["error"]; hasError || line["conflict"] == nil || line["conflict"] == "" {
+					t.Errorf("a conflict must have conflict text and no error field: %v", line)
+				}
+				if line["counter"] != resource || line[resource+"_used"] != float64(rawUsed) || line[resource+"_limit"] != float64(readingLimit) || line[resource+"_reset"] != github.start.Add(rawAhead).UTC().Format(time.RFC3339) {
+					t.Errorf("the conflict must carry the raw counter: %v", line)
+				}
+				for _, field := range []string{"program", "process", "app_id", "owner", "installation_id"} {
+					if normal == nil || line[field] == nil || line[field] == "" || line[field] != normal[field] {
+						t.Errorf("the conflict identity differs from the reading's at %s: conflict %v, reading %v", field, line, normal)
+					}
+				}
+			}
+			if conflicts != 1 {
+				t.Fatalf("got %d conflict diagnostics, want 1: %s", conflicts, rig.logs.String())
+			}
+			checkDueAt(t, "the last pass", dues[passCount-2], heldReset.Add(-githubrate.BeforeReset))
+			last := passes[passCount-1][0]
+			checkReadLine(t, github, last, installation)
+			if !last.BeforeReset {
+				t.Errorf("the recovered reading missed the established window's last minute: %+v", last)
+			}
+			if last.CoreOwn["rate_reading"] != passes[0][0].CoreOwn["rate_reading"]+addedCoreCalls {
+				t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
+			}
+		})
+	}
 }

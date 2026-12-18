@@ -1,9 +1,14 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+// First: an ES module's imports evaluate in order, and the schemas of @legion/contracts are made
+// when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
+import "./zod-jitless";
+
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
+import { oneTaskNotifications } from "./api/notify-scheduler";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
@@ -11,27 +16,19 @@ import {
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { observeBrowserTimings } from "./lib/browser-timings";
+import { loadRum, readRumConfig } from "./lib/rum";
+import { preloadRouteAt } from "./route-table";
 import "./styles.css";
+
+// TanStack Query tells each query's observers in a timer of its own, so each can force a React
+// commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
+notifyManager.setScheduler(oneTaskNotifications());
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
-// never on the focus below, a reconnect or a refresh of the live feed (`api/query-client.ts`).
-const queryClient = new DispatchQueryClient({
-  defaultOptions: {
-    queries: {
-      // Two quick retries for a transient failure, none for a 401, and the sign-in check's
-      // EVENT_HEAD_UNAVAILABLE for as long as it lasts (`queryRetry`), each after the wait a
-      // server refusing excess load asks for (`Retry-After`, `queryRetryDelay`), or 500 ms.
-      retry: queryRetry,
-      retryDelay: queryRetryDelay,
-      // The live socket's event feed is the source of freshness; a stale query still gets
-      // invalidated the moment a relevant event arrives. This just avoids an unconditional
-      // refetch-on-mount for data the feed keeps current.
-      refetchOnWindowFocus: true,
-      staleTime: 30_000,
-    },
-  },
-});
+// never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
+const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -39,6 +36,18 @@ if (root === null) {
 }
 
 installChunkFailureRecovery();
+
+// The page at this address loads beside the sign-in read, after the chunk failure handler is in
+// place, rather than once the shell first draws it: a page whose code the browser holds then draws
+// in the shell's first render, with no loading view and no wait for React's retry throttle after
+// one (`preloadRouteAt`, `route-table.tsx`).
+void preloadRouteAt(window.location.pathname);
+
+const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
+if (rumConfig !== undefined) {
+  observeBrowserTimings();
+  loadRum(rumConfig);
+}
 
 createRoot(root).render(
   <StrictMode>

@@ -19,14 +19,14 @@
 # the file CI runs: it resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
 #
-# The last case is the ordering ci.yaml's ci-images job keeps: the package mode of
+# The last case is the ordering a copy and the gate keep: the package mode of
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
 # CI_IMAGES_MANIFEST_HEAD seam.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -109,15 +109,21 @@ SH
 chmod +x "$work/bin/crane"
 
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
-# holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
-# `labels` pairs with that digest. The label is not decoration: the gate's rule 10 reads it
-# back out of a `built` row's image, and refuses a built row this stand-in answered a status
-# alone for, since a status alone answers for the manifest and not for the label.
+# holds, and after it the legion.browser-image.source-sha256 label `labels` pairs with that
+# digest; 404 for the one row `missing` names until a copy lands it; and 200 for any other digest,
+# a pin no row holds, which the real package keeps after its row moves. The label is not
+# decoration: the gate's rule 10 reads it back out of a `built` row's image, and refuses a built
+# row this stand-in answered a status alone for, since a status alone answers for the manifest
+# and not for the label.
 head_script="$work/head.sh"
 cat > "$head_script" <<'SH'
 #!/usr/bin/env bash
 if ! grep -qxF -- "$1" "${CRANE_STATE:?}/package"; then
-  echo 404
+  if grep -qxF -- "$1" "$CRANE_STATE/missing"; then
+    echo 404
+  else
+    echo 200
+  fi
   exit 0
 fi
 label=$(awk -F'\t' -v digest="$1" '$1 == digest { print $2 }' "$CRANE_STATE/labels")
@@ -181,7 +187,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/browser-image.yaml pushes. The stand-in registry is given no tag and no
+# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -230,7 +236,7 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
+# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
 # and that workflow pushes it: this script copies nothing for it and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
@@ -268,7 +274,7 @@ check "copies nothing" "$(is "$(cat "$root/state/copied")" "")"
 check "asks crane for no docker.io reference" \
   "$(is "$(contains "$(cat "$root/state/references")" '^docker\.io/')" false)"
 check "and for no reference outside the package at all" \
-  "$(is "$(grep -v "^$REGISTRY[:@]" "$root/state/references" || true)" "")"
+  "$(is "$(grep -v "^${REGISTRY}[:@]" "$root/state/references" || true)" "")"
 
 echo "case: a held library/golang row whose image carries another Go than its tag names"
 # The row is labelled 1.27.1-alpine and its digest holds a Go 1.26.3 image. Every other gate
@@ -318,12 +324,6 @@ check "names the Go the row's bytes carry" \
 check "and copies the row" "$(contains "$out" "copied $REGISTRY:golang-1.27.1-alpine-3d4e5f60 $GOLANG")"
 
 echo "case: a library/golang row whose upstream names a host with a port"
-# One parser: ci_images.py's upstream_parts reads the repository off the host, as rules 3 and 7
-# of check-ci-images.sh do, so this row is a library/golang row to the gate and to this script
-# alike. The hand-written split this script carried before read the host as part of the
-# repository, so `registry.example.com:5000/library/golang` was not library/golang to it and the
-# row went past the Go check and into the package. Its bytes carry Go 1.26.3 and its tag names
-# 1.27.1, and the stand-in can copy it, so a run that skipped the check would pass.
 root=$(fixture golang-host-with-port)
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - upstream: registry.example.com:5000/library/golang:1.27.1-alpine
@@ -352,7 +352,7 @@ check "names the reference it copied" "$(contains "$out" "This copy read docker.
 check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
 
 echo "case: the gate's rule 9 before the copy, and after it"
-# ci.yaml's ci-images job runs this script and then the gate's package mode, in that order,
+# The copy (image-publish.yaml's ci-images job) runs before the gate's package mode reads the package,
 # because that mode reads which rows the package holds. Here the stand-in package holds every
 # row of .github/ci-images.yaml but the last one this script copies.
 state="$work/ordering"
@@ -366,7 +366,7 @@ import sys
 
 import yaml
 
-from ci_images import recipe_sha256
+from ci_images import BUILT_WORKFLOW, recipe_sha256
 
 repository, state = sys.argv[1], sys.argv[2]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
@@ -400,6 +400,8 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
         if "built" not in row:
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
+with open(f"{state}/missing", "w") as missing:
+    missing.write(f"{held_back['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
 # Dockerfile belongs to — every file of its context directory and the workflow that builds it
 # — which that workflow stamps into the image it pushes and the gate's rule 10 reads back out
@@ -412,7 +414,7 @@ os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
+            recipe = recipe_sha256(row["built"], BUILT_WORKFLOW)
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY

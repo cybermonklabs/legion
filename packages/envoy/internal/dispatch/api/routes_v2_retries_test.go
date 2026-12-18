@@ -16,6 +16,7 @@ import (
 // putChangesNothing), while a PUT that changes a field is a change. A case whose route /api/v2
 // does not serve fails (requireMounted).
 func TestV2Retries(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice, bob := tourPerson("alice"), tourPerson("bob")
 

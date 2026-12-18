@@ -2,7 +2,9 @@ import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Issue } from "../web/src/api/types";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { statusGlyph } from "../web/src/components/status-glyph";
+import { statusText } from "../web/src/features/project/board-model";
+import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -16,8 +18,12 @@ import {
 } from "./api";
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
+import { clickWithRendererDiagnosis } from "./settled";
 
 /**
  * The one world every reference spec is walked across, and the surfaces it is read on.
@@ -25,14 +31,20 @@ import { sessionIds } from "./session-ids";
  * One fixture rather than four: the forms a reference is written in (a `dispatch://` reference, a
  * dashboard address, an issue key on its own, a `#` and a question block's id, and any of their
  * ids written short) all resolve against the same records, so the margin, the Conversation, the
- * Inbox's thread rows, the Answers page, the live editor and a past version are read against
+ * Inbox's thread rows, Done's answered asks, the live editor and a past version are read against
  * one seeding.
  * `seedReferenceWorld` makes it; the helpers below are how each surface is reached.
  */
 
-/** The agent session these specs write as, so a write is never the reader's own. */
+/** The agent session these specs write as, so a write is never the reader's own. Its write
+ *  carries its title, which names it wherever a post it wrote is cited, on every surface alike. */
+export const REFERENCE_AGENT_TITLE = "Reference agent";
 export const referenceAgent = {
-  actor: { id: "e2e-references-agent", kind: "session" as const },
+  actor: {
+    id: "e2e-references-agent",
+    kind: "session" as const,
+    origin: { session_title: REFERENCE_AGENT_TITLE },
+  },
   as: "agent" as const,
 };
 
@@ -97,9 +109,14 @@ export async function settledQuestions(
   return read();
 }
 
-/** One reference and the title every surface reads it as. */
+/** One reference: its title, which its card and its peek head it with, and the name a bare
+ *  address of it reads as on every surface. An issue reads as its status mark and its key, so
+ *  its name is its key; its title is in the reference's accessible name (`issueReferenceName`).
+ *  A document reads as its title, and a post as its citation: its issue's key, its kind and its
+ *  author. */
 export interface Target {
   readonly address: string;
+  readonly name: string;
   readonly title: string;
 }
 
@@ -131,8 +148,8 @@ export const SESSION_REFERENCE = `dispatch://agent/${SESSION_ID}`;
 export const ROLE_TOKEN = "reference-reviewer";
 export const ROLE_REFERENCE = `dispatch://role/${ROLE_TOKEN}`;
 
-/** The session the world's live list holds. */
-const referenceSession: FakeSession = {
+/** The session the world's live list holds, which a row that sets the list again keeps in it. */
+export const referenceSession: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reference",
   machine_id: "box-reference",
@@ -278,6 +295,16 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     }
   }
 
+  // The records the specs find by their words through the picker's search, each searchable
+  // before a spec types its words: search reads the search items, which the server fills from
+  // these writes a tick later. A key or a number is answered from the issues themselves.
+  await searchable("warm", "issue", target.key);
+  await searchable("Cross-project", "issue", other.key);
+  await searchable("notes", "document", document.artifact.id);
+  await searchable("warmed", "ask", targetAsk.id);
+  await searchable("halves", "comment", targetComment.id);
+  await searchable("noon", "message", targetMessage.id);
+
   return {
     acme,
     host,
@@ -299,19 +326,27 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     targets: {
       Comment: {
         address: `dispatch://${target.key}/comment/${targetComment.id}`,
+        name: `${target.key} · comment by ${REFERENCE_AGENT_TITLE}`,
         title: "The warm cache halves start-up time.",
       },
       Document: {
         address: `dispatch://${target.key}/artifact/notes-md`,
+        name: "notes.md",
         title: "notes.md",
       },
-      Issue: { address: `dispatch://${target.key}`, title: `${target.key} Warm the cache` },
+      Issue: {
+        address: `dispatch://${target.key}`,
+        name: target.key,
+        title: `${target.key} Warm the cache`,
+      },
       Message: {
         address: `dispatch://${target.key}/message/${targetMessage.id}`,
+        name: `${target.key} · message by ${REFERENCE_AGENT_TITLE}`,
         title: "The rollout finished at noon.",
       },
       Question: {
         address: `dispatch://${target.key}/ask/${targetAsk.id}`,
+        name: `${target.key} · question by ${REFERENCE_AGENT_TITLE}`,
         title: "Should the cache be warmed first?",
       },
     },
@@ -334,31 +369,79 @@ export const FOUND_REFERENCE = `${DRAWN_REFERENCE}, [data-dispatch-missing]`;
  *  it (a reference card's two lines of its target, a reply's quote of its parent). */
 export const RENDERED_BODY = ".dispatch-markdown:not([data-markdown-preview])";
 
-/** The reference each element in scope matching `selector` names, in the order they are drawn:
- *  a Dispatch picture's `data-dispatch-picture`, a missing target's `data-dispatch-missing`,
- *  any other's `data-dispatch-ref`. */
-export function referenceTargetsIn(scope: Locator, selector: string): Promise<string[]> {
-  return scope
-    .locator(selector)
-    .evaluateAll((elements) =>
-      elements.map(
-        (element) =>
-          element.getAttribute("data-dispatch-picture") ??
-          element.getAttribute("data-dispatch-missing") ??
-          element.getAttribute("data-dispatch-ref") ??
-          ""
-      )
-    );
+/** What a bare issue reference reads its issue by: the key, the status and the title. */
+export type NamedIssue = Pick<Issue, "key" | "status" | "title">;
+
+/** The accessible name of a bare reference to `issue` once its issue is read: its key, its status's
+ *  words and its title, as `CORE-2, Triage, Warm the cache`. The reference draws no title, so its
+ *  name is where the title, and a rename of it, is read. */
+export function issueReferenceName(issue: NamedIssue): string {
+  return `${issue.key}, ${statusText(issue.status)}, ${issue.title}`;
 }
 
-/** The `data-dispatch-href` of every title a document editor draws in scope, in the order it
- *  draws them (`@legion/proof-editor`'s reference decorations). */
-export function editorTitlesIn(scope: Locator): Promise<string[]> {
-  return scope
-    .locator("a.dispatch-reference")
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("data-dispatch-href") ?? "")
-    );
+/** Holds `mark` to the one status mark of `status` that `subject` draws: its shape, named by the
+ *  status's words. */
+export async function expectStatusMark(
+  mark: Locator,
+  status: string,
+  subject = "the reference"
+): Promise<void> {
+  await expect(mark, `${subject} draws one status mark`).toHaveCount(1);
+  await expect(mark, `${subject} draws the mark of ${status}`).toHaveAttribute(
+    "data-status-glyph",
+    statusGlyph(status)
+  );
+  await expect(mark).toHaveAttribute("role", "img");
+  await expect(mark, `${subject}'s mark is named by its status`).toHaveAttribute(
+    "aria-label",
+    statusText(status)
+  );
+}
+
+/** What a drawn reference shows, as `expectIssueReference` reads it in the page: its accessible
+ *  name, its text with white space folded as `toHaveText` folds it, and each status mark in it. */
+interface DrawnIssueReference {
+  readonly label: string | null;
+  readonly marks: readonly {
+    readonly glyph: string | null;
+    readonly label: string | null;
+    readonly role: string | null;
+  }[];
+  readonly text: string;
+}
+
+/** Reads `element` as `DrawnIssueReference`; it runs in the page, so it names nothing outside. */
+function readIssueReference(element: Element): DrawnIssueReference {
+  return {
+    label: element.getAttribute("aria-label"),
+    marks: Array.from(element.querySelectorAll("svg[data-status-glyph]"), (mark) => ({
+      glyph: mark.getAttribute("data-status-glyph"),
+      label: mark.getAttribute("aria-label"),
+      role: mark.getAttribute("role"),
+    })),
+    text: (element.textContent ?? "")
+      .replace(/\u200b/gu, "")
+      .replace(/\s+/gu, " ")
+      .trim(),
+  };
+}
+
+/** Holds `reference` to a bare reference to `issue`, read: the issue's status mark and its key,
+ *  and no title, named by `issueReferenceName`, its one mark held to what `expectStatusMark`
+ *  holds a mark to. The same in a rendered body, the document editor and a row of the new issue
+ *  page. It reads all of it in one call to the page, polled until it holds: each assertion is a
+ *  round trip that finds the reference again, and a page can cite hundreds of issues, as the live
+ *  editor row of `bare-references.e2e.ts` does. */
+export async function expectIssueReference(reference: Locator, issue: NamedIssue): Promise<void> {
+  await expect
+    .poll(() => reference.evaluate(readIssueReference), {
+      message: `${issue.key} draws its status mark and its key, named by its key, status and title`,
+    })
+    .toEqual({
+      label: issueReferenceName(issue),
+      marks: [{ glyph: statusGlyph(issue.status), label: statusText(issue.status), role: "img" }],
+      text: issue.key,
+    });
 }
 
 /** A margin thread's collapsed card: the toggle holding its one-line preview. On the phone
@@ -387,7 +470,10 @@ export async function openMarginThread(
   project: string,
   rootId: string
 ): Promise<Locator> {
-  await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
+  await clickWithRendererDiagnosis(
+    "the margin thread preview",
+    (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
+  );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
   await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
@@ -404,11 +490,17 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
   await expect(thread).toHaveCount(0);
 }
 
+/** The inert one-line preview of an answered ask's question inside its row of Done
+ *  (`inboxRow`): in the row's head from 768 px, in the row's text under it on a phone. */
+export const ANSWER_PREVIEW =
+  "[data-inbox-row-head] [data-markdown-preview], [data-inbox-row-text] [data-markdown-preview]";
+
 /**
- * The one-line preview a reader still meets: an answered ask's question on the Answers page
- * (`web/src/features/answers/AnswersPage.tsx`, a `MarkdownPreview`). Its host is a record a
- * reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
- * links (`ReferenceHostIs`).
+ * The one-line preview a reader still meets: an answered ask's question on its row of Done, the
+ * Inbox's view of what the reader answered (`AnsweredShortRow` in `web/src/features/inbox/
+ * Inbox.tsx`, a `MarkdownPreview`): line one from 768 px, the row's text under it on a phone.
+ * Its host is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its
+ * references are live links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
  * lands on the Inbox, and the Inbox draws a thread row's thread whole with `MarkdownBody` and
@@ -416,16 +508,21 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  * read.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return page.locator(`[data-answer-row="${askId}"]`).locator("[data-markdown-preview]").first();
+  return inboxRow(page, askId).locator(ANSWER_PREVIEW).first();
+}
+
+/** A reply's preview, in the record of the answered ask `askId` that its opened pane holds
+ *  (`answerEntries`): three lines of the reply, its surface `answers-reply`. */
+export function answeredReplyPreview(page: Page, askId: string): Locator {
+  return answerEntries(page, askId, "reply").locator("[data-markdown-preview]").first();
 }
 
 /** Opens the Inbox drawer, whose every row is the card that draws its own thread rather than a
  *  title alone: the Inbox page draws short rows at every width and reads one row at a time
  *  (`e2e/inbox-pane.ts`). The drawer opens over another page, so this navigates to one. */
 export async function openInboxReplies(page: Page): Promise<void> {
-  await page.goto("/agents");
-  await page.locator("body").focus();
-  await page.keyboard.press("i");
+  await openAgents(page);
+  await pressOnceTheShellListens(page, "i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }
 
@@ -446,4 +543,14 @@ export function conversationTurn(
   id: string
 ): Locator {
   return page.locator(`[data-turn="${kind}:${id}"]`);
+}
+
+/** A comment's Conversation card, expanded. A collapsed card draws the inert one-line preview,
+ *  whose references are spans rather than links; the comment itself, with live links and the
+ *  card a body of one reference draws, is what the expanded card holds. */
+export async function expandedComment(page: Page, id: string): Promise<Locator> {
+  const card = conversationTurn(page, "comment", id);
+  await card.getByRole("button", { name: "Expand thread" }).click();
+  await expect(card.getByRole("button", { name: "Collapse thread" })).toBeVisible();
+  return card;
 }

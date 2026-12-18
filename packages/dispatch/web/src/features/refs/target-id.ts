@@ -1,4 +1,5 @@
-import { MAX_BLOCK_ID_BYTES, referenceTargetFits, utf8Bytes } from "@legion/contracts";
+import { MAX_BLOCK_ID_BYTES } from "@legion/contracts/dispatch-block-ref";
+import { referenceTargetFits, utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 
 import { itemOfBlock } from "./block-reference";
 import type { DispatchReferenceRoute } from "./routes";
@@ -94,7 +95,7 @@ function routeTarget(route: DispatchReferenceRoute): string {
 }
 
 /** Whether text citing `route` cites it, as the server's `text.Extract` reads text (Go's
- *  `inBound`): its target id fits (`referenceTargetFits` of `routeTarget`), and a block's id holds
+ *  `text.InBound`): its target id fits (`referenceTargetFits` of `routeTarget`), and a block's id holds
  *  at most MAX_BLOCK_ID_BYTES. Those bounds decide only what the graph indexes: the reference a
  *  node the server returned carries, or a page it links to, is read whatever its length
  *  (`parseNodeReference`, `nodeRouteFromHref`). */

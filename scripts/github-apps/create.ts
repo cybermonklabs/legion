@@ -96,7 +96,6 @@ if (positionals.length === 0) fail("name at least one manifest file");
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail("--port must be a TCP port");
 
-/** One random state per App: the callback's state names the App its code belongs to. */
 const apps = new Map<string, App>();
 const labels = new Set<string>();
 for (const file of positionals) {

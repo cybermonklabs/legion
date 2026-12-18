@@ -18,12 +18,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A broadcast is one human's message to many sessions. It is a grouping over the targeted
@@ -48,7 +51,7 @@ import (
 
 // broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
 // request has already answered. Each worker takes a tracking context of its own
-// (store.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
+// (poolguard.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
 // one would both trip it and race on its flag. Four keeps a large send's wall time down without
 // holding more than four of the shared pool's connections for one broadcast.
 const broadcastDeliveryWorkers = 4
@@ -67,11 +70,15 @@ type broadcastSend struct {
 // resolution may take. See resolveBroadcastSessions for why a send needs both.
 const broadcastResolveConcurrency = 8
 
+// broadcastResolveTimeout runs on the server's clock (Deps.Clock), as the listener client's
+// window on each read does: a test whose stand-in holds a read runs the server on a clocktest
+// fake and holds it still, so that neither the budget nor the window ends the read before the
+// test lets the listener answer.
 const broadcastResolveTimeout = 5 * time.Second
 
-// broadcastResolveAllowance is the budget a send's recipient resolution runs under:
-// broadcastResolveTimeout on every server the deployment builds, since register sets no
-// broadcastResolveBudget, and whatever a test set otherwise.
+// broadcastResolveAllowance is the budget a send's recipient resolution runs under, on the
+// server's clock: broadcastResolveTimeout on every server the deployment builds, since register
+// sets no broadcastResolveBudget, and whatever a test set otherwise.
 func (s *server) broadcastResolveAllowance() time.Duration {
 	return cmp.Or(s.broadcastResolveBudget, broadcastResolveTimeout)
 }
@@ -84,15 +91,17 @@ type broadcast struct {
 	Body   string      `json:"body"`
 	// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	BodyTree  model.DisplayTree `json:"body_tree,omitempty"`
-	Delivery  string            `json:"delivery"`
-	CreatedAt time.Time         `json:"created_at"`
+	BodyTree  displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Delivery  string                   `json:"delivery"`
+	CreatedAt time.Time                `json:"created_at"`
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
-// from the table's row of that text or, where there is none, from a reading of it.
+// from the table's row of that text or, where there is none, from a reading of it. A broadcast is
+// a message, so its body is read in the body mode (displayTreeReader.body), as each recipient's
+// copy of it is (shapedMessage.shape).
 func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.text(&b.BodyTree, b.Body)
+	reader.body(&b.BodyTree, b.Body)
 }
 
 // broadcastSummary is one row of the broadcast list: the send, how many sessions it reached,
@@ -177,6 +186,8 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
 // delivery running behind the answer, with the sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+	body = pmdoc.LineFeeds(body)
+	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -255,9 +266,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
 	}
 	sending := detachedFrom(r.Context())
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
-	// The send's own answer carries the body it has just stored the tree of, so it is read where
-	// it stands rather than from the table.
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
+	// The send's own answer carries the body whose tree it stores, so it is read where it stands
+	// rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
@@ -349,17 +360,19 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // session the listener knows nothing about is still missing from the map, and still excluded.
 //
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
-// request's context (broadcastResolveAllowance), and those two together are what keep a send's
-// resolution short: one request may name contracts.MaxBroadcastRecipients sessions, so a
-// hundred reads that each wait out a five-second listener timeout, run one after another,
-// would hold the request for the better part of ten minutes. Bounded at eight in flight and
-// cut off at five seconds altogether, the resolution costs a send five seconds at worst,
-// whatever the listener does.
+// request's context (broadcastResolveAllowance) on the server's clock, and those two together
+// are what keep a send's resolution short: one request may name contracts.MaxBroadcastRecipients
+// sessions, so a hundred reads that each wait out a five-second listener timeout, run one after
+// another, would hold the request for the better part of ten minutes. Bounded at eight in flight
+// and cut off at five seconds altogether, the resolution costs a send five seconds at worst,
+// whatever the listener does. The budget ends the reads by its context's end, and nothing here
+// reads it back through ctx.Deadline(): on a clocktest fake that context reports its parent's
+// deadline, never the fake's own, so a test's budget reaches no wall-clock deadline of net/http's.
 func (s *server) resolveBroadcastSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
 	budget := s.broadcastResolveAllowance()
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
@@ -426,7 +439,7 @@ func resolveBroadcastTargets(
 		session, ok := live[sessionID]
 		switch {
 		case !ok, session.State == dispatchenvoy.StateGone:
-			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
+			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
 				sessionID: sessionID, title: session.Title, reason: "does not advertise " + delivery,
@@ -564,8 +577,9 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
-	// and all of them share the one row keying on the text alone gives them.
-	s.storeDisplayTrees(ctx, sent.ID, body)
+	// and all of them share the one row keying on the text alone gives them, in the body mode
+	// every copy and the broadcast itself are read in.
+	s.storeBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 
@@ -580,7 +594,7 @@ func (s *server) writeBroadcast(
 // resumeOwedDeliveries), or a repeat under the send's key (sendOwedBroadcastRecipients), resumes
 // once the claim lease has passed.
 func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, delivery string, actor model.Actor) {
-	// A hold mark of this delivery's own (store.ForConcurrentWorker), as hardening: nothing sets
+	// A hold mark of this delivery's own (poolguard.ForConcurrentWorker), as hardening: nothing sets
 	// the request's mark during a delivery today. ctx is the request's, detached from its
 	// cancellation but not from its mark, and the request goroutine lives on past the hand-off -
 	// it writes its JSON, records the answer and releases the key (settleRequestKey,
@@ -588,11 +602,11 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 	// never sets it; only Pool.Query, whose cursor holds its connection, and Pool.Begin do. Were
 	// that bookkeeping to move into a transaction, or a handler to read through Pool.Query after
 	// the hand-off, the shared mark would refuse a worker's ForConcurrentRead below
-	// (store.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
+	// (poolguard.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
 	// hand the delivery over with no connection of their own held - the create's transaction
 	// committed before it detached, and a repeat's reads are closed before it resumes anyone -
 	// which is what a mark of its own needs.
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	workers := min(broadcastDeliveryWorkers, len(sends))
 	pending := make(chan broadcastSend)
 	var wait sync.WaitGroup
@@ -602,9 +616,9 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 			defer wait.Done()
 			for send := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire), and nothing but this delivery's own
+				// connection (poolguard.ErrNestedAcquire), and nothing but this delivery's own
 				// workers holds the mark it runs on.
-				sending, err := store.ForConcurrentRead(ctx)
+				sending, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
 						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
@@ -658,7 +672,7 @@ func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcast
 	// Detached from the request and counted in the server's background wait, as the original
 	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
 	sending := detachedFrom(ctx)
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
 	return nil
 }
 

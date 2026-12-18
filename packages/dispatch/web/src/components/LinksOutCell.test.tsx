@@ -3,9 +3,6 @@ import { render, screen } from "@testing-library/react";
 
 import { LinksOutCell } from "./LinksOutCell";
 
-// The caller that asked for it: the evals tab of dispatch://INFRA-2918, whose rows behind a
-// number draw each row's links out to the results they were read from, each with its label, its
-// relation and its host, and each opening away from the application.
 test("draws each of a row's links out with its relation and its host, opening elsewhere", () => {
   const view = render(
     <LinksOutCell
@@ -30,7 +27,6 @@ test("draws each of a row's links out with its relation and its host, opening el
   }
 });
 
-// A reading can carry no link at all, and the cell says so rather than drawing an empty line.
 test("says the caller's own words where the row has no link", () => {
   const view = render(<LinksOutCell empty="no results" links={[]} />);
   try {

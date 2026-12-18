@@ -192,14 +192,15 @@ type operatorCall struct {
 	method, path, does string
 }
 
-// operatorCalls are the four routes that read their caller's operator (operatorOf), each aimed at
-// box.
+// operatorCalls are the five routes that read their caller's operator (operatorOf), each aimed at
+// box or at what ada owns.
 func operatorCalls(box personsBox) []operatorCall {
 	return []operatorCall{
 		{http.MethodGet, "/v1/operator/machines", "lists ada's machine logins, her box login " + box.login + " among them"},
 		{http.MethodPost, "/v1/operator/machines/" + box.login + "/revoke", "ends ada's box login " + box.login + " and her box session " + box.session},
 		{http.MethodGet, "/v1/operator/grants", "lists ada's grants, grant " + box.grant + " of her box session among them"},
 		{http.MethodPost, "/v1/operator/grants/" + box.grant + "/revoke", "ends grant " + box.grant + " of ada's box session " + box.session},
+		{http.MethodPut, "/v1/operator/containers/githubtoken.ada", "stores a credential in ada's container githubtoken.ada, which her pods are served"},
 	}
 }
 
@@ -226,6 +227,7 @@ func requirePersonPodLoginRefused(t *testing.T, rig *ciphertest.Rig, key *ecdsa.
 // refused the caller alone, and the mapped account's release of that name leaves the daemon's
 // registration unreleased.
 func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
+	t.Parallel()
 	rig := newPersonPodRig(t)
 	const session, pod = "implementer-g1", "pod-uid-roles"
 	podToken := rig.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, pod, 20*time.Minute)
@@ -282,12 +284,13 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 }
 
 // TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox: a person's pod login acts
-// for the person on secrets alone. Each of the four operator routes refuses it, 403
+// for the person on secrets alone. Each of the five operator routes refuses it, 403
 // PERSON_POD_LOGIN, and the person's box login, its session and the session's grant stay live.
-// The same four routes then serve the person's box login. Its machine list names the box, a
+// The four machine and grant routes then serve the person's box login. Its machine list names the box, a
 // second machine of the person and the pod's login. Its grant list names the box session's
 // grant. It revokes that grant and the second machine's login.
 func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *testing.T) {
+	t.Parallel()
 	rig := newPersonPodRig(t)
 	box := newPersonsBox(t, rig)
 	_, _, laptop := approvedLogin(t, rig)
@@ -344,6 +347,7 @@ func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *test
 // GET /v1/enrollments/self, under the new enrollment's own proof, names the pod's enrollment and
 // the person as its operator.
 func TestAPersonPodLoginEnrolsItsOwnPodForItsPersonOverTheWire(t *testing.T) {
+	t.Parallel()
 	rig := newPersonPodRig(t)
 	login, key := personPodTokenLogin(t, rig, personPodUID)
 	podKey := newSigningKey(t)
@@ -374,6 +378,7 @@ func TestAPersonPodLoginEnrolsItsOwnPodForItsPersonOverTheWire(t *testing.T) {
 // person's box stays live. No route reads the stale login as the person's machine login.
 // POST /v1/enrollments refuses the same enrolment of its own pod, 403 OPERATOR_MISMATCH.
 func TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod(t *testing.T) {
+	t.Parallel()
 	for _, change := range []struct{ name, person string }{
 		{"the setting drops the account", ""},
 		{"the setting moves the account to another person", personPodOther},
@@ -408,6 +413,7 @@ func TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod(t *testing.T
 // grant to the person as the pod's automatic grant with the person as its operator. It does not
 // list the grant to another person.
 func TestAPersonPodsGrantIsListedToItsPersonOnTheGrantsRoute(t *testing.T) {
+	t.Parallel()
 	rig := newPersonPodRig(t)
 	login, key := personPodTokenLogin(t, rig, personPodUID)
 	podKey := newSigningKey(t)

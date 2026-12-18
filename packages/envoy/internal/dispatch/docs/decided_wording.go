@@ -15,21 +15,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
 // earlier release wrote a document's rewording into the row (LEGION-651): an answered or resolved
-// ask with an ask.edited after its latest ask.answered or ask.resolved, and no ask.opened between,
-// gets that edit's previous wording - the first such edit's - wherever its row asks something else
-// (decidedWordingDiffers). An answer changed after the edit is a decision on the edited wording, so
-// its ask is left as it is, as is a field an older event did not record. $1 names the asks it may
-// restore, through their primary key; null, it reads every decided ask, at boot. Either way it
-// reads events through events_ask_payload_id (migration 0030).
+// ask with an ask.edited after its latest ask.answered or ask.resolved not marked quiet, and no
+// ask.opened between, gets that edit's previous wording - the first such edit's - wherever its row
+// asks something else (decidedWordingDiffers). An answer changed after the edit is a decision on
+// the edited wording, so its ask is left as it is, as is a field an older event did not record. An
+// ask.resolved marked quiet (model.AskEventPayload.Quiet) decides nothing: on a closed issue it is
+// an earlier build's rewrite, at the delete or the restore of a document, of the resolution of an
+// ask the close withdrew; no route of this build writes one. Taken for the latest decision, it
+// would leave an edit written between the withdrawal and it before the decision, and the row would
+// keep that edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite
+// carries the key, which is omitted when false, so every other one is distinct from 'true'. $1
+// names the asks it may restore, through their primary key; null, it reads every decided ask, at
+// boot. Either way it reads events through events_ask_payload_id (migration 0030); the condition
+// on quiet filters the rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
 			(select max(d.id) from events d
-			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text) as decision
+			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text
+				and (d.payload->>'quiet') is distinct from 'true') as decision
 		from asks a
 		where a.state in ('answered', 'resolved') and ($1::uuid[] is null or a.id = any($1::uuid[]))
 	),
@@ -43,26 +52,15 @@ const decidedWordingEdits = `
 		order by d.id, e.id
 	)`
 
-// decidedWordingColumns is the wording an ask a gets back from its first edit's previous wording
-// f: the question the edit recorded, and options, multiple and urgency, each the row's own where
-// the edit recorded none.
 const decidedWordingColumns = `
 	f.wording->>'question', coalesce(f.wording->'options', a.options),
 	coalesce((f.wording->>'multiple')::boolean, a.multiple), coalesce(f.wording->>'urgency', a.urgency)`
 
-// decidedWordingDiffers holds for an ask a whose row asks something other than its first edit's
-// previous wording f.
 const decidedWordingDiffers = `
 	a.id = f.id
 	and f.wording ? 'question'
 	and (a.question, a.options, a.multiple, a.urgency) is distinct from (` + decidedWordingColumns + `)`
 
-// decidedWordingPlan reads each ask decidedWordingRestore would give back its decided wording,
-// writing nothing: its id, its document and block (both null for an ask no block holds), the
-// wording, the answer the decision was given on, which the restore leaves as it is and the
-// restored ask's parts are indexed with (restoreWordings), and the ask's author, whom the restored
-// question's and parts' short ids resolve for (refs.NewReader). The answer is read as its
-// canonical jsonb text, which the restore's guard compares the row against.
 const decidedWordingPlan = decidedWordingEdits + `
 	select a.id::text, a.block_artifact_id::text, a.block_id, ` + decidedWordingColumns + `, a.answer::text, a.author
 	from asks a join first_edit f on a.id = f.id
@@ -95,7 +93,6 @@ const decidedWordingRestore = decidedWordingEdits + `
 // restores its own asks (restoreDocumentDecidedWordings).
 var errDecidedWordingsMoved = errors.New("the decided asks to restore changed between their plan and their restoration")
 
-// restoredWording is one ask decidedWordingRestore gave back its decided wording.
 type restoredWording struct {
 	ask      string
 	document *string
@@ -135,7 +132,7 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // its copy lock and an answer or a resolution its ask's owner lock before SettleCopiesOf, so none
 // of them waits on a lock this holds once it holds the copy lock.
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
@@ -167,10 +164,6 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 	return len(wordings), copies, nil
 }
 
-// owedSettlementsOfRestored marks owed, in one upsert (markSettlementPending), the settlement of
-// each document holding the block of an ask of restored and of every document showing a copy of
-// one (lockedCopiesOf, which takes the copy locks first), reading each such document's owner, and
-// returns them with how many are copies. An ask no block holds has neither.
 func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restoredWording) ([]string, int, error) {
 	var documents []documentAsks
 	index := map[string]int{}
@@ -190,7 +183,7 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 		}
 		documents[at].asks = append(documents[at].asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
 	}
-	copies, err := lockedCopiesOf(ctx, tx, documents...)
+	copies, err := lockedCopiesOf(ctx, tx, nil, documents...)
 	if err != nil {
 		return nil, 0, err
 	}

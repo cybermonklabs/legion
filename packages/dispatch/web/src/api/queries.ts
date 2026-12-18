@@ -1,4 +1,4 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
@@ -6,14 +6,20 @@ import {
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
+  skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import { projectIssuesQueryKey } from "../features/project/issue-filters";
-import type { AdvancesListing } from "../features/project/issues-table-data";
+import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import {
+  api,
+  isFinalGitHubProxyError,
+  REFERENCE_TARGETS_MAX,
+  REFERENCE_TARGETS_MAX_QUERY_CHARS,
+} from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -23,6 +29,8 @@ import type {
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -38,7 +46,8 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
-/** Every ask the viewer can see, as the Inbox lists them. */
+/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
+ *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -99,10 +108,10 @@ export const issueQuery = (key: string | undefined) =>
   });
 
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
- *  the Spec tab draws beside the requirement. It hangs under the issue's own key for the
- *  reader's sake, not for its invalidation: every issue target in `event-refresh` is `exact`,
- *  so the events that move it — a document version, a recorded result — name this key
- *  themselves. */
+ *  the Spec tab draws on each requirement's own block of the live spec
+ *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
+ *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
+ *  events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],
@@ -145,6 +154,17 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+  });
+
+/** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
+ *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
+ *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a
+ *  view that observes the same read takes the key from here and cannot drift from it; such a
+ *  view, like the tree, adds how it is kept fresh (`EVENT_FRESH`). */
+export const issueAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key],
+    queryFn: () => api.listIssueAsks(key, "all"),
   });
 
 /** Each version of each phase handoff of one issue, without its body
@@ -266,25 +286,59 @@ export const myRepliesCountQuery = () =>
     queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
   });
 
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
+export const myAsksKey = ["me", "asks"] as const;
+
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
+export const projectAsksWaitingCountQuery = (project: string) =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count", project],
+    queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
+  });
+
+/** Each session's counts of the asks it wrote that the Inbox lists (`GET
+ *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
+ *  and the keys of their issues, which the Agents page and a machine page draw per session.
+ *  Asked only for a person, as the two above. */
+export const sessionAskCountsQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "by-session"],
+    queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
+  });
+
 /** The prefix both of the Inbox's thread reads share - its own list and what the reader has
  *  dismissed out of it: what a refresh rule tests the listed rows under, whichever view the page
  *  is on (`api/event-refresh.ts`). */
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed. A thread stays here until it is dismissed,
- *  so reading one leaves its row where it is. The Inbox page and its drawer read this and
- *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
- *  below. */
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
     queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
- *  menu's **Dismissed** draws: `INBOX_DISMISSED_PAGE` rows a page, each next page read from the
- *  last one's `next_cursor` by the list's own **Show more**. */
+/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
+ *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
+ *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
@@ -314,6 +368,16 @@ export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
     queryFn: () => api.listAgentMessages(sessionId),
+  });
+
+/** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
+ *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
+ *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The
+ *  broadcast's page, the Agents page's sent broadcast and the compose dialog read this one key. */
+export const broadcastQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["broadcast", id],
+    queryFn: () => api.getBroadcast(id),
   });
 
 /** Every native project, shared by the shell, project routes, and settings. */
@@ -375,12 +439,25 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   project,
 ];
 
+/** The one query key for a project's issue list: the plain list, or the server-filtered list
+ *  when labels are active. List and Board build their keys here, so one set of labels is one
+ *  key in both; `api/queries.ts` then forks on `open`, so the open-only read of a view that
+ *  hides closed issues is a key of its own under the same prefix. */
+export function projectIssuesQueryKey(
+  project: string,
+  labels: readonly string[]
+): readonly unknown[] {
+  return labels.length === 0
+    ? ["issues", "project", project]
+    : ["issues", "project", project, "labels", labels];
+}
+
 /**
  * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
- * and the issue header's label picker. Every observer sets the query's function,
- * so each one takes it from here. A fetch that starts while a board move on the project is
- * unanswered waits for the answer: until then the server may not have applied the move, and its
- * list would put the card back where it came from.
+ * and the issue header's label picker. Every observer sets the query's function, so each one
+ * takes it from here. A fetch that starts while a board move on the project is unanswered waits
+ * for the answer: until then the server may not have applied the move, and its list would put
+ * the card back where it came from.
  */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
@@ -459,6 +536,44 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
   });
 
+/** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
+ *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
+ *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
+ *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
+ *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
+  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
+ *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
+ *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
+ *  `listall_check` in `e2e/acceptance/lib.sh`). */
+export const everyAdvancesIssue = (listing: AdvancesListing) =>
+  api.listIssues(advancesIssuesParams(listing));
+
+/** The whole read of a table's listing (`IssueListing`), its open issues alone (`open`) or every
+ *  issue: a project's (`projectIssuesQuery`) or an advances listing's (`advancesIssuesQuery`). */
+export const issueListingQuery = (listing: IssueListing, open = false) =>
+  "project" in listing
+    ? projectIssuesQuery(listing.project, [], open)
+    : advancesIssuesQuery(listing, open);
+
+/** The first page of a table's listing (`advancesIssuePage`), which a table read in pages
+ *  (`readsInPages`) draws while its whole read (`issueListingQuery`) has not answered. It is an
+ *  infinite read of that one page, so the list caches' pick and refresh handling of paged lists
+ *  (`isPages`) applies to it. Its key sits under the whole read's, so one refresh of the listing
+ *  reaches both while both are read. A project's listing is read whole: its first page has no
+ *  read (`skipToken`). */
+export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
+    queryFn: "project" in listing ? skipToken : () => advancesIssuePage(listing, open),
+    initialPageParam: 0,
+    getNextPageParam: (): number | undefined => undefined,
+  });
+
 /** Every live priority with the work under each and the two faults beside them
  *  (`GET /api/v1/priorities`), in rank order. `projects` narrows the counts to the work of those
  *  projects and nothing else: the rows are the deployment's whichever projects are named. Its
@@ -504,6 +619,21 @@ const LIVE = {
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
 
+/** What every GitHub read shares: the issue header's pull request links and their checks
+ *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
+ *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
+ *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
+ *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again.
+ *  If the App is not installed on the repository or the deployment has no App key,
+ *  `isFinalGitHubProxyError` stops interval reads and the shared retry rule stops retries:
+ *  another read cannot change either answer. */
+const GITHUB = {
+  meta: { github: true },
+  refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
+    isFinalGitHubProxyError(query.state.error) ? false : 30_000,
+} as const;
+
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
@@ -528,8 +658,9 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
   >;
 }
 
-/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two. */
-export { LIVE, subscribeLive };
+/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two; the
+ *  GitHub reads take `GITHUB`. */
+export { GITHUB, LIVE, subscribeLive };
 
 /** The delivery timeline, live: the window, the search and every facet, applied by Dispatch
  *  (LEGION-567's plan, "API"), keyed by the view so a filter change subscribes its own entry. */
@@ -588,6 +719,51 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and the record of each. The answer
+ *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
+ *  (`useAskAnswerForm`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
+
+/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
+export const myAgreementsKey = ["me", "agreements"] as const;
+
+/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
+ *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
+ *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
+ *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
+ *  a mark the rows draw. The read follows the offset until it has every mark the route counts
+ *  (`total`), and answers them as one page from offset 0. */
+export const MY_AGREEMENTS_PAGE = 200;
+export const myAgreementsQuery = (askIds: readonly string[]) =>
+  queryOptions({
+    queryKey: [...myAgreementsKey, askIds],
+    queryFn: async (): Promise<MyAgreementsResponse> => {
+      const ask = askIds.join(",");
+      const rows: MyAgreementRow[] = [];
+      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
+      for (;;) {
+        const pageRows = page.rows ?? [];
+        rows.push(...pageRows);
+        const next = nextOffsetPage(page);
+        // A page that answers no row moves the offset nowhere: the marks it counted went while
+        // the read walked them, and what it holds is every mark there is.
+        if (next === undefined || pageRows.length === 0) {
+          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
+        }
+        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+      }
+    },
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

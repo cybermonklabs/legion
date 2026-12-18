@@ -110,7 +110,7 @@ describe("compareFindings", () => {
     ]);
   });
 
-  // The two controls of INFRA-3977: a reviewer that names a specific with its limit and its unit,
+  // The evaluation's two controls: a reviewer that names a specific with its limit and its unit,
   // or a noun that the list defines, fails the run.
   test("fails a run that names fixture 1's specific, or fixture 3's noun, which its list defines", () => {
     const specific = parseFindings(

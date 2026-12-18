@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,6 +19,7 @@ import (
 // holder left the copy on the lane for the next sweep, minutes later, which would read the record
 // the same way. Control: with a current copy the same sweep forwards the kept copy to the holder.
 func TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		behind bool
@@ -29,7 +31,7 @@ func TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind(t *test
 			const role, holder = "kept-sweep-sessions-behind", "ses_kept_sweep_sessions_behind"
 			claimant, observer := trailingListeners(t)
 			claimRoleFor(t, claimant.registry, claimant.sessions, holder, role, nil)
-			kept, err := keepRoleMessage(*observer.delivery, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-sweep-sessions-behind-00"))
+			kept, err := keepRoleMessage(*observer.delivery, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-sweep-sessions-behind-00"), bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 			}

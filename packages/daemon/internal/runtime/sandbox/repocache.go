@@ -175,12 +175,13 @@ func (r *Runtime) cacheManifest(repo ghrepo.Repository) sandbox {
 // Secret's projection are the same either way. The token automount stays off with the bucket on
 // too: on GKE the cache's Google identity comes from the node's metadata server through Workload
 // Identity, never from a mounted Kubernetes token. The pod carries the Cluster Autoscaler's
-// safeToEvictAnnotation as "true", with the bucket on or off, where an issue pod's and the
-// controller's carry "false" (podTemplate): a Sandbox is no controller the cluster autoscaler
-// knows, so without the annotation the autoscaler keeps every node a cache pod runs on
-// (no.scale.down.node.pod.not.backed.by.controller). A move makes the pod again on the same volume,
-// in the same zone; a /tar stream the move cuts fails its fetch, and the daemon makes that issue
-// pod again. Karpenter's do-not-disrupt, which the cluster autoscaler ignores, stays "true".
+// safeToEvictAnnotation as "true", with the bucket on or off, where the controller's pod, and an
+// issue pod while its reservation is Guaranteed, carry "false" (podTemplate): a Sandbox is no
+// controller the cluster autoscaler knows, so without the annotation the autoscaler keeps every
+// node a cache pod runs on (no.scale.down.node.pod.not.backed.by.controller). A move makes the
+// pod again on the same volume, in the same zone; a /tar stream the move cuts fails its fetch,
+// and the daemon makes that issue pod again. Karpenter's do-not-disrupt, which the cluster
+// autoscaler ignores, stays "true".
 func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTemplate {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	container := corev1.Container{
@@ -213,6 +214,7 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 	if r.cacheConfig.Bucket != "" {
 		container.Env = append(container.Env, corev1.EnvVar{Name: repocache.BucketEnv, Value: r.cacheConfig.Bucket})
 	}
+	container.Env = append(container.Env, r.gitOriginEnvironment()...)
 	kubeletLiteral(&container)
 	return podTemplate{
 		Metadata: podMetadata{
@@ -239,10 +241,8 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: cacheClaimName(name)},
 				}},
 				{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: cacheSecretName(name),
-					Items: []corev1.KeyToPath{
-						{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-					},
+					SecretName:  cacheSecretName(name),
+					Items:       r.provisionItems(),
 					DefaultMode: new(int32(0o440)),
 				}}},
 				{Name: tempVolume, VolumeSource: memory},
@@ -393,11 +393,16 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 }
 
 // writeCacheSecret brings s's Secret, cacheSecretName, to the implement App's token for repo
-// (Options.Tokens) and the cache's bearer token: the one the Secret holds already, else 32
-// random bytes, hex. It is left alone when it already holds both under the cache's labels,
-// annotation and owner, and otherwise written through upsertSecret: created when absent, updated
-// in place when s owns it, replaced when another uid owns it (a Secret an earlier Sandbox of the
-// name left). The bearer token is kept for the runtime's own reads (cacheBearer).
+// (Options.Tokens) and the cache's bearer token: the one the Secret holds if it matches
+// cacheBearerShape, else 32 random bytes, hex. It is left alone when it already holds both under
+// the cache's labels, annotation and owner, and otherwise written through upsertSecret: created
+// when absent, updated in place when s owns it, replaced when another uid owns it (a Secret an
+// earlier Sandbox of the name left). The bearer token is kept for the runtime's own reads
+// (cacheBearer). The issue pods' boot Secrets follow the token in the cache Secret at the next
+// walk of refreshGitHubCredentials, including when a launch or the sweep makes the cache again.
+// Where a CA bundle is configured (Options.GitCA) the Secret holds it under gitOriginCAKey, its
+// bytes as configured now, and where none is it holds none, but for a bundle s's pod template
+// still projects, which it keeps until that template is replaced (keptGitOriginCA).
 //
 // The token source is handed repo itself, since a configured rename resolves one repository at a
 // time and only there (ProvisionTokens). The cache keeps repo as it was recorded in everything
@@ -425,11 +430,11 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		}
 		bearer = hex.EncodeToString(random)
 	}
-	want := corev1.Secret{
-		ObjectMeta: r.cacheSecretMeta(s, repo),
-		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)},
+	data := r.provisionData(token, bearer)
+	if err == nil {
+		data = keptGitOriginCA(data, s, existing)
 	}
+	want := corev1.Secret{ObjectMeta: r.cacheSecretMeta(s, repo), Type: corev1.SecretTypeOpaque, Data: data}
 	if err == nil && ownedBySandbox(existing.OwnerReferences, s.UID) && len(existing.OwnerReferences) == 1 &&
 		maps.EqualFunc(existing.Data, want.Data, func(a, b []byte) bool { return string(a) == string(b) }) &&
 		maps.Equal(existing.Labels, want.Labels) && existing.Annotations[annotationCacheRepo] == repo.String() {
@@ -471,27 +476,31 @@ func (r *Runtime) cacheURL(name string) string {
 // failed earlier run left Suspended), s's pod template reserves other than the configuration's
 // runtime.kubernetes.repository_cache.resources (templateResized: the operator changed them),
 // binds the cache to another bucket or account than the configuration now does (templateRebound:
-// the bucket turned on or off, or another bucket or account configured), or places the pod other
-// than cachePodTemplate places it now (templateMoved: its RuntimeClass, node selector or
-// tolerations differ, as for a cache an earlier release made on the retired Legion pool, or after
-// the operator changed runtime.kubernetes.scheduling's node_selector or tolerations; a change of
-// its priority_class alone does not make the pod again), or the pod it owns runs an image other
-// than the runtime's (imageDrift), runs as a ServiceAccount other than the one a cache pod runs as
-// now (cachePodAccount, accountDrift: the account is fixed for the pod's life, so a cache pod
-// reaches the new one only by being made again), or has ended (terminal: evicted, say). The
-// account is the cache's own while its bucket is on, so a cache pod on the issue pods' account is
-// made again then, and the configuration's runtime.kubernetes.pod.service_account otherwise. A pod
-// it would replace while that pod still runs waits until the cache serves no stream
-// (cacheStreams), whichever of those replaces it: replacing it ends every tar it is sending, which
-// fails each fetch reading one and has the daemon make its issue pod again, so the replacement is
-// left to a later sweep while a tar is sent or queued. It then suspends s when it is not already,
-// waits the old pod out (awaitPodGone), and sets the pod template, on the runtime's image,
-// reservation, placement, bucket and account, and Running in one patch, as relaunch does. The
-// Sandbox and its volume are kept through every replacement: a drifted pod costs a new pod, not a
-// new clone. A Running Sandbox whose template reserves, binds and places as the configuration
-// does, and whose pod is live on the right image under the right account or not made yet — the
-// controller makes one — is left alone, so the pod a replacement makes is accepted by the next
-// ensure.
+// the bucket turned on or off, or another bucket or account configured), tells the cache another
+// git origin than the configuration now names (templateReoriginated: git_base_url or git_ca_file
+// set, changed or removed; a renewed bundle's bytes alone reach the pod through its Secret), or
+// places the pod other than cachePodTemplate places it now (templateMoved: its RuntimeClass, node
+// selector or tolerations differ, as for a cache an earlier release made on the retired Legion
+// pool, or after the operator changed runtime.kubernetes.scheduling's node_selector or
+// tolerations; a change of its priority_class alone does not make the pod again), or the pod it
+// owns runs an image other than the runtime's (imageDrift), runs as a ServiceAccount other than
+// the one a cache pod runs as now (cachePodAccount, accountDrift: the account is fixed for the
+// pod's life, so a cache pod reaches the new one only by being made again), or has ended
+// (terminal: evicted, say). The account is the cache's own while its bucket is on, so a cache pod
+// on the issue pods' account is made again then, and the configuration's
+// runtime.kubernetes.pod.service_account otherwise. A pod it would replace while that pod still
+// runs waits until the cache serves no stream (cacheStreams), whichever of those replaces it:
+// replacing it ends every tar it is sending, which fails each fetch reading one and has the daemon
+// make its issue pod again, so the replacement is left to a later sweep while a tar is sent or
+// queued. It suspends s if needed, waits for the controller to confirm suspension and checks that
+// the pod is gone (awaitPodGone). It then sets the pod template with the current image,
+// reservation, placement, bucket, account and git origin, and sets the Sandbox Running in the same
+// patch, as relaunch does. The Sandbox and its volume are kept through every replacement: a
+// drifted pod costs a new pod, not a new clone. A Running Sandbox whose template reserves, binds,
+// places and names the git origin as the configuration does, and whose pod is live on the right
+// image under the right account or not made yet — the controller makes one — is left alone, so the
+// pod a replacement makes is accepted by the next ensure. While a pod waits for its streams, its
+// Secret keeps the bundle its template projects (writeCacheSecret, keptGitOriginCA).
 func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo.Repository) error {
 	pod := r.storedPod(s.Name)
 	owned := ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil
@@ -499,7 +508,8 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	_, imageDrifted := imageDrift(pod, r.image)
 	_, accountDrifted := accountDrift(pod, account)
 	drifted := imageDrifted || accountDrifted
-	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling)
+	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
+		r.templateReoriginated(s)
 	if s.mode() != modeSuspended && !retemplated && (!owned || (!drifted && !terminal(pod))) {
 		return nil
 	}
@@ -510,11 +520,13 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 		}
 	}
 	if s.mode() != modeSuspended {
-		if err := r.setMode(ctx, s, modeSuspended); err != nil {
+		suspended, err := r.suspend(ctx, s)
+		if err != nil {
 			return fmt.Errorf("suspend sandbox %s: %w", s.Name, err)
 		}
+		s = suspended
 	}
-	if _, err := r.awaitPodGone(ctx, s); err != nil {
+	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
 	if _, err := r.patch(ctx, s,
@@ -824,7 +836,7 @@ func (r *Runtime) cacheStreams(ctx context.Context, pod *corev1.Pod, repo ghrepo
 	address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
 	health, err := cacheHealthOf(ctx, r.cacheHealthClient(), address, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement", "pod", pod.Name, "repo", repo.String(), "error", err)
+		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement or its deletion", "pod", pod.Name, "repo", repo.String(), "error", err)
 		return 0
 	}
 	if health.Streams == nil {
@@ -877,14 +889,16 @@ func (r *Runtime) storedCaches() []*unstructured.Unstructured {
 	return caches
 }
 
-// refreshCacheTokens runs on the gh refresher's tick, after the role Secrets: for every stored cache
-// Sandbox whose repository parses, it brings the Secret to a fresh lease through writeCacheSecret —
-// which also recreates a Secret that is gone, owned by the Sandbox's uid, and replaces one another
-// uid owns — so the cache's fetches never run on an expired token and a lost Secret comes back
-// within a tick. The Sandbox is neither suspended nor replaced for a lost Secret: a pod stuck
-// Pending on the missing mount starts once the kubelet retries it, and a running pod has the file
-// re-projected within the kubelet's sync period. A write that fails is logged with the Sandbox's
-// name and tried at the next tick.
+// refreshCacheTokens runs on the gh refresher's tick, after the walk of the role and boot Secrets:
+// for every stored cache Sandbox whose repository parses, it brings the Secret to a fresh lease
+// through writeCacheSecret. That also recreates a Secret that is gone, owned by the Sandbox's uid,
+// and replaces one another uid owns, so the cache's fetches never run on an expired token and a
+// lost Secret comes back within a tick. The issue pods' boot Secrets follow the token this writes
+// at the next tick's walk, one tick after this pass restores a lost Secret or repairs a malformed
+// token. The Sandbox is neither suspended nor replaced for a lost Secret: a pod stuck Pending on
+// the missing mount starts once the kubelet retries it, and a running pod has the file re-projected
+// within the kubelet's sync period. A write that fails is logged with the Sandbox's name and tried
+// at the next tick.
 func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 	for _, u := range r.storedCaches() {
 		repo, err := cacheRepository(u.GetAnnotations())
@@ -920,16 +934,23 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // none of whose marks parses is marked with now in that patch, with a warning naming each value,
 // and kept one retention. Then every member's cache is ensured (EnsureRepositoryCache): one
 // missing is made — at boot, whose reconciliation runs this, and after a launch's own ensure
-// failed — and a drifted or dead cache pod is replaced, all on the sweep's schedule. Each runs
-// under the cache's launch turn, fenced to the Sandbox as the store held it. Every failure is
-// logged, as a warning naming the cache, and tried at the next sweep; none is ReconcileOrphans'
-// error, which holds the claims' launches back at boot (reconcileBootOrphans): each launch
-// ensures its own repository's cache and fails, naming why, when it cannot be made, so one
-// repository's cache never stops another's launches.
+// failed — and a drifted or dead cache pod is replaced, all on the sweep's schedule. While the
+// project is paused (Options.Paused) the pass keeps no cache: it reads no cache set, ensures none,
+// and retires every stored cache it can judge, its marks and its retention aside, once no launch
+// begun before the pause still reads it (retirePausedCache), so the first pass after the resume
+// makes the set's caches again. Each runs under the cache's launch turn, fenced to the Sandbox as
+// the store held it. Every failure is logged, as a warning naming the cache, and tried at the next
+// sweep; none is ReconcileOrphans' error, which holds the claims' launches back at boot
+// (reconcileBootOrphans): each launch ensures its own repository's cache and fails, naming why,
+// when it cannot be made, so one repository's cache never stops another's launches.
 func (r *Runtime) sweepCaches(ctx context.Context) {
-	cached := r.cacheRepositories()
+	pause, paused := r.projectPaused()
+	var cached []ghrepo.Repository
+	if !paused {
+		cached = r.cacheRepositories()
+	}
 	for _, u := range r.storedCaches() {
-		if err := r.sweepCache(ctx, u, cached); err != nil && ctx.Err() == nil {
+		if err := r.sweepCache(ctx, u, cached, pause, paused); err != nil && ctx.Err() == nil {
 			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", u.GetName(), "err", err)
 		}
 	}
@@ -940,13 +961,23 @@ func (r *Runtime) sweepCaches(ctx context.Context) {
 	}
 }
 
-// sweepCache is sweepCaches' judgement of one stored cache Sandbox, u, against cached, the cache
-// set, with one of four outcomes. In the set, a cache that carries annotationCacheUnusedAt loses
-// it. Outside the set, a cache with no mark is marked with now; one whose mark is not a time is
-// logged and kept; and one whose mark is a time is retired once now minus that mark reaches the
-// retention, and kept until then. A cache an earlier release marked under
-// annotationCacheOldUnusedAt is judged by sweepOldMarkedCache instead, under the same lock.
-func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository) error {
+// projectPaused is the project's pause flag (Options.Paused): the open pause and true while the
+// project is paused, and 0 and false for a runtime handed no flag.
+func (r *Runtime) projectPaused() (int64, bool) {
+	if r.paused == nil {
+		return 0, false
+	}
+	return r.paused()
+}
+
+// sweepCache is sweepCaches' judgement of one stored cache Sandbox, u. While the project stands
+// paused under pause, every cache is retirePausedCache's. While it runs, the cache is judged
+// against cached, the cache set, with one of four outcomes. In the set, a cache that carries
+// annotationCacheUnusedAt loses it. Outside the set, a cache with no mark is marked with now; one
+// whose mark is not a time is logged and kept; and one whose mark is a time is retired once now
+// minus that mark reaches the retention, and kept until then. A cache an earlier release marked
+// under annotationCacheOldUnusedAt is judged by sweepOldMarkedCache instead, under the same lock.
+func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, cached []ghrepo.Repository, pause int64, paused bool) error {
 	repo, err := cacheRepository(u.GetAnnotations())
 	if err != nil {
 		return fmt.Errorf("%w; kept", err)
@@ -962,6 +993,9 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return err
+	}
+	if paused {
+		return r.retirePausedCache(ctx, s, repo, pause)
 	}
 	held := slices.ContainsFunc(cached, func(m ghrepo.Repository) bool { return sameRepository(m, repo) })
 	if old, markedBefore := s.Annotations[annotationCacheOldUnusedAt]; markedBefore {
@@ -997,6 +1031,60 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 	}
 	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache no longer in the cache set",
 		"repo", repo.String(), "kept", kept.Truncate(time.Second).String())
+}
+
+// retirePausedCache is sweepCache's judgement of s, repo's cache, while the project stands paused
+// under pause: it is deleted whatever marks it carries and however much of its retention is left
+// (deleteFenced, in the foreground, so its volume and Secret go with it), logged with the
+// repository and the pause. Two readers a launch that passed the pause's gate just before the pause
+// can leave keep it to a later sweep, the first sweep that finds neither: an issue pod of repo that
+// has not finished setting up and is not stuck before it starts (settingUpFrom), whose
+// workspace-init waits for the cache and then fills the clone from it, so it would wait out its
+// whole cache wait for a cache that is gone; and a pod of the cache still sending or queueing a
+// tar, as reconcileCachePod keeps a pod it would replace, since deleting it would end the tar and
+// fail that fill.
+func (r *Runtime) retirePausedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, pause int64) error {
+	if pod, setting := r.settingUpFrom(repo); setting {
+		r.log.Info("sandbox runtime: repository cache of a paused project is retired once no issue pod sets up from it",
+			"sandbox", s.Name, "repo", repo.String(), "pause", pause, "pod", pod)
+		return nil
+	}
+	if pod := r.storedPod(s.Name); ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil && !terminal(pod) {
+		if streams := r.cacheStreams(ctx, pod, repo); streams > 0 {
+			r.log.Info("sandbox runtime: repository cache of a paused project is retired once it serves no stream",
+				"sandbox", s.Name, "repo", repo.String(), "pause", pause, "streams", streams)
+			return nil
+		}
+	}
+	return r.deleteFenced(ctx, s, "sandbox runtime: retired a repository cache while the project is paused",
+		"repo", repo.String(), "pause", pause)
+}
+
+// settingUpFrom is the name of a pod of the store that still sets up from repo's cache, and whether
+// there is one: a pod whose workspace-init names repo (fetchRepository), which only an issue pod's
+// does, that has not finished setting up (settingUp), and that its node has not left unstarted past
+// its start bound (neverStarted, against the bound a launch reads for its Sandbox, startBoundFor).
+// A pod so stuck runs no workspace-init, and while the project is paused no launch replaces it, so
+// it would otherwise keep the cache for the whole pause. Of several, it names the first by name.
+func (r *Runtime) settingUpFrom(repo ghrepo.Repository) (string, bool) {
+	now := r.now()
+	var names []string
+	for _, obj := range r.pods.GetStore().List() {
+		pod := obj.(*corev1.Pod)
+		if fetched, named := fetchRepository(pod); !named || !sameRepository(fetched, repo) || !settingUp(pod) {
+			continue
+		}
+		u, err := r.storedObject(pod.Name)
+		keptVolume := err == nil && u != nil && storedOwnsKeptVolume(u)
+		if _, _, stuck := neverStarted(pod, now, r.startBoundFor(keptVolume)); stuck {
+			continue
+		}
+		names = append(names, pod.Name)
+	}
+	if len(names) == 0 {
+		return "", false
+	}
+	return slices.Min(names), true
 }
 
 // sweepOldMarkedCache is sweepCache's judgement of s, a cache an earlier release marked under

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -33,8 +34,9 @@ import (
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded and the role of each
-// phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
+// a controller grant on the same server, with the workflow's facts recorded. The routes read which
+// role works each place of an issue's line from record.PlaceRole, as the start of a phase worker
+// whose process is gone reads it.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
@@ -49,7 +51,7 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{handler},
 		Stopping: stopping, Decisions: decisions,
 	}).Handler
 	return h
@@ -310,7 +312,10 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 					return
 				}
 				// The daemon started the claim itself, and with no recorded session the launch
-				// is a spawn rather than a resume of the session being dropped.
+				// is a spawn rather than a resume of the session being dropped. The answer is
+				// given once the start is written launching, and the start goes on past it
+				// (startUnderWay), so the runtime's calls are read once it has ended.
+				startEnded(h, token)
 				launches := h.runtime.Calls()[calls:]
 				if len(launches) == 0 {
 					t.Fatalf("the fresh session asked the runtime nothing, want the claim launched again")
@@ -543,6 +548,9 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 				if after.State != supervise.StateLaunching || after.Session != "" || after.SessionFile != "" {
 					t.Errorf("the claim is %s recording session %q (%q), want it launching in a new session", after.State, after.Session, after.SessionFile)
 				}
+				// The answer is given once the start is written launching, and the start goes on
+				// past it (startUnderWay), so the runtime's calls are read once it has ended.
+				startEnded(h, token)
 				if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
 					t.Errorf("the fresh session made %d spawns, want one more than the %d before it", got, spawns)
 				}
@@ -555,7 +563,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 }
 
 // ruleResumingRestart is the phase's restart with the outbox lane behind it: the fact's own
-// commit hook posts the rule's resume that lane posts once the fact commits (store.OnCommit,
+// commit hook posts the rule's resume that lane posts once the fact commits (pg.OnCommit,
 // which is how the lane is woken), and that resume is what relaunches a claim no operator
 // suspended. The hook runs after the commit, as the lane does, because a machine event posted
 // inside the fact's transaction would wait on the fact lock that transaction holds.
@@ -567,7 +575,7 @@ type ruleResumingRestart struct {
 }
 
 func (r *ruleResumingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		r.posted = true
 		r.failed = r.resume()
 	})
@@ -911,8 +919,9 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 	}
 }
 
-// `controller` is no role the controller's own tool may name: the roles are the six a claim can
-// be on, and the project's controller is none of them. The refusal comes before the grant is
+// `controller` is no role the controller's own tool may name: the roles a claim can be on are
+// Legion's six and each role of the deployment, and the project's controller is none of them. The
+// refusal comes before the grant is
 // redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -922,7 +931,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 
@@ -940,17 +949,16 @@ func TestAFreshSessionRefusesTheControllersOwnClaim(t *testing.T) {
 	refused(t, recorder, http.StatusConflict, "NOT_THE_CONTROLLER")
 }
 
-// A controller held for OpenAI's cyber-policy refusal is the one controller its keeper does not
-// retry (the daemon's controllerKeeper), so the operator's `legion claims retry` is its way back,
-// and both of its forms are admitted. Each leaves the recorded session, which holds the refused
-// content, behind, and starts the controller in a new one: without --fresh-session the machine's
-// retry forgets it (supervise's freshSession), since a resume would send that content to OpenAI
-// again with the keeper's start message.
-func TestTheOperatorsRetryStartsAHeldControllerInANewSession(t *testing.T) {
+// A controller that failed on OpenAI's cyber-policy refusal is no exception to the rule above: an
+// earlier daemon held it, its keeper retried it no more and the operator's `legion claims retry`
+// was its way back, but no hold is left, so its keeper retries it as any failed controller and
+// both forms of the operator's retry are refused, leaving the claim failed with its session.
+func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fresh bool
-	}{{"asking for a new session", true}, {"asking for none", false}} {
+		code  string
+	}{{"asking for a new session", true, "NOT_THE_CONTROLLER"}, {"asking for none", false, ""}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
@@ -960,21 +968,19 @@ func TestTheOperatorsRetryStartsAHeldControllerInANewSession(t *testing.T) {
 				Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
 			}, "")
 			if err != nil {
-				t.Fatalf("create the held controller: %v", err)
+				t.Fatalf("create the failed controller: %v", err)
 			}
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: tc.fresh})
 
-			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-				t.Fatalf("the operator's retry of the held controller = %d %s, want it admitted", recorder.Code, recorder.Body)
+			if tc.code != "" {
+				refused(t, recorder, http.StatusConflict, tc.code)
+			} else if recorder.Code != http.StatusConflict {
+				t.Fatalf("the operator's retry of the failed controller = %d %s, want 409: its keeper retries it", recorder.Code, recorder.Body)
 			}
 			m.Wait()
-			c := m.Claim()
-			if c.State != supervise.StateLaunching || c.FailureCause != "" {
-				t.Fatalf("the controller is %s (%q), want it launching with no failure record", c.State, c.FailureCause)
-			}
-			if c.Session != "" || c.Abandoned.Session != "ses_controller" {
-				t.Fatalf("the controller records session %q and abandoned %q; want the recorded session left behind", c.Session, c.Abandoned.Session)
+			if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_controller" {
+				t.Fatalf("the controller is %s recording session %q, want it failed with ses_controller as before", c.State, c.Session)
 			}
 		})
 	}
@@ -1271,7 +1277,10 @@ type podSupervisor struct {
 	claims []supervise.Claim
 }
 
-func (s podSupervisor) Claims(context.Context) ([]supervise.Claim, error) {
+// IssueClaims answers the pod's claims for the pod's issue, which is what places a caller that
+// states no contract (placingClaims).
+func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
 	return s.claims, nil
 }
 
@@ -1284,9 +1293,9 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}}, RoleFor: phase.RoleFor,
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
+		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
+		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
+			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
 		},
 	}).Handler
 	return h

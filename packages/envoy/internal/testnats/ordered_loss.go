@@ -3,7 +3,6 @@
 package testnats
 
 import (
-	"encoding/json"
 	"slices"
 	"strconv"
 	"sync"
@@ -20,9 +19,7 @@ const heartbeatEvery = 500 * time.Millisecond
 
 // ConsumerHold is a consumer HoldConsumerLost deleted and holds lost.
 type ConsumerHold struct {
-	conn    *natsgo.Conn
-	stream  string
-	creates chan *natsgo.Msg
+	creates *ConsumerCreates
 	once    sync.Once
 	stopped chan struct{}
 	done    chan struct{}
@@ -62,45 +59,18 @@ func HoldConsumerLost(t testing.TB, conn *natsgo.Conn, stream, consumer string) 
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	info, err := js.ConsumerInfo(stream, consumer)
-	if err != nil {
-		t.Fatalf("read the consumer %s on %s: %v", consumer, stream, err)
-	}
-	if info.Config.DeliverSubject == "" {
-		t.Fatalf("the consumer %s on %s has no deliver subject: it is no ordered consumer", consumer, stream)
-	}
+	info := orderedConsumerInfo(t, js, stream, consumer)
 	hold := &ConsumerHold{
-		conn:     conn,
-		stream:   stream,
-		creates:  make(chan *natsgo.Msg, 1024),
 		stopped:  make(chan struct{}),
 		done:     make(chan struct{}),
 		startSeq: info.Delivered.Stream + 1,
 		filter:   info.Config.FilterSubject,
 		filters:  info.Config.FilterSubjects,
 	}
-	// Every consumer create on the stream is a request to the server's JetStream API, which a
-	// subscriber of the API's subject is sent a copy of; nats.go's replacement is one that starts
-	// at the lost consumer's next sequence (resetOrderedConsumer). Subscribed before the delete,
-	// the hold misses none, and a stall of the test leaves them queued on the connection.
-	_, err = conn.ChanSubscribe("$JS.API.CONSUMER.CREATE."+stream+".>", hold.creates)
-	if err != nil {
-		t.Fatalf("follow the consumer creates on %s: %v", stream, err)
-	}
-	if err := conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("follow the consumer creates on %s: %v", stream, err)
-	}
-	heartbeat := &natsgo.Msg{
-		Subject: info.Config.DeliverSubject,
-		Header: natsgo.Header{
-			// What nats.go reads a status line as (DecodeHeadersMsg), and the sequences the
-			// server's own idle heartbeat carries (nats-server consumer.go, sendIdleHeartbeat).
-			"Status":             []string{"100"},
-			"Description":        []string{"Idle Heartbeat"},
-			"Nats-Last-Consumer": []string{strconv.FormatUint(info.Delivered.Consumer, 10)},
-			"Nats-Last-Stream":   []string{strconv.FormatUint(info.Delivered.Stream, 10)},
-		},
-	}
+	// nats.go's replacement is a consumer create that starts at the lost consumer's next sequence
+	// (resetOrderedConsumer). Followed before the delete, the hold misses none.
+	hold.creates = FollowConsumerCreates(t, conn, stream)
+	heartbeat := idleHeartbeat(info.Config.DeliverSubject, info.Delivered.Consumer, info.Delivered.Stream)
 	if err := js.DeleteConsumer(stream, consumer); err != nil {
 		t.Fatalf("delete the consumer %s on %s: %v", consumer, stream, err)
 	}
@@ -140,34 +110,93 @@ func (h *ConsumerHold) Release() {
 // the server sent before its call, so none is left unread.
 func (h *ConsumerHold) Replaced(t testing.TB) bool {
 	t.Helper()
-	// nats.go's flush takes only a context that carries a deadline. Context gives it testDeadline,
-	// and under -timeout 0, where there is none, shows it the farthest deadline, which bounds
-	// nothing a test reaches: the flush ends on the server's answer, or at testDeadline, and decides
-	// nothing a server that answers late would.
-	if err := h.conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("read the consumer creates on %s: %v", h.stream, err)
-	}
-	for {
-		select {
-		case msg := <-h.creates:
-			var request struct {
-				Config struct {
-					DeliverPolicy  string   `json:"deliver_policy"`
-					OptStartSeq    uint64   `json:"opt_start_seq"`
-					FilterSubject  string   `json:"filter_subject"`
-					FilterSubjects []string `json:"filter_subjects"`
-				} `json:"config"`
-			}
-			if err := json.Unmarshal(msg.Data, &request); err != nil {
-				t.Fatalf("read a consumer create on %s (%s): %v", h.stream, msg.Subject, err)
-			}
-			config := request.Config
-			if config.DeliverPolicy == "by_start_sequence" && config.OptStartSeq == h.startSeq &&
-				config.FilterSubject == h.filter && slices.Equal(config.FilterSubjects, h.filters) {
-				h.replaced++
-			}
-		default:
-			return h.replaced > 0
+	for _, create := range h.creates.Take(t) {
+		if create.DeliverPolicy == "by_start_sequence" && create.OptStartSeq == h.startSeq &&
+			create.FilterSubject == h.filter && slices.Equal(create.FilterSubjects, h.filters) {
+			h.replaced++
 		}
+	}
+	return h.replaced > 0
+}
+
+// ConsumerGap is an ordered consumer's idle heartbeat that reports one delivery more than the
+// consumer had made when OrderedConsumerGap read it, for Send to publish to its subscription.
+type ConsumerGap struct {
+	heartbeat *natsgo.Msg
+}
+
+// OrderedConsumerGap reads the ordered consumer named consumer on stream, through conn, for a test
+// that has the server lose the consumer, as a restart loses one, and then waits for its client to
+// put a new one in its place. nats.go does that at its heartbeat check, every two 5 s heartbeat
+// intervals (js.go, activityCheck), and only at a check that finds the subscription has heard
+// nothing since the check before: a record delivered before the loss counts as heard, so the new
+// consumer comes 10 to 20 s after the loss. The idle heartbeat Send publishes has nats.go make it
+// as soon as the subscription reads the heartbeat: its last consumer sequence is one past the last
+// the consumer had delivered when it was read, at or past the one the subscription expects next,
+// which nats.go reads as a gap (js.go, checkForSequenceMismatch) and answers with the reset its
+// heartbeat check makes (tryResetOrderedConsumer): a new consumer starting at the stream sequence
+// after the last record the subscription took. HoldConsumerLost's heartbeat carries the sequences
+// the consumer had delivered, at the last delivery rather than past it, which reads as no gap.
+//
+// The consumer is read now and the heartbeat sent later, since a server that restarts loses the
+// consumer and its sequences with it. A record the subscription takes between the two moves the
+// sequence it expects past the heartbeat's, and nats.go then reads no gap, so nothing may be
+// written to what the consumer reads in between.
+func OrderedConsumerGap(t testing.TB, conn *natsgo.Conn, stream, consumer string) *ConsumerGap {
+	t.Helper()
+	js, err := conn.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	info := orderedConsumerInfo(t, js, stream, consumer)
+	// The stream sequence is the least a delivery after the last could carry; nats.go reads only
+	// the consumer sequence of an ordered consumer's heartbeat.
+	return &ConsumerGap{heartbeat: idleHeartbeat(info.Config.DeliverSubject, info.Delivered.Consumer+1, info.Delivered.Stream+1)}
+}
+
+// Send publishes the heartbeat on the consumer's deliver subject through conn, and returns once the
+// server has taken it. After a restart, conn is the connection that holds the consumer's
+// subscription, once it has reconnected: nats.go sends a connection's subscriptions to the server
+// again as it reconnects, ahead of anything published on it after, so the server holds the
+// subscription when the heartbeat comes, where one published on another connection could come
+// first and reach nobody.
+func (g *ConsumerGap) Send(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
+	if err := conn.PublishMsg(g.heartbeat); err != nil {
+		t.Fatalf("publish the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
+	}
+}
+
+// orderedConsumerInfo is the info of the ordered consumer named consumer on stream, read through
+// js. It fails the test where the consumer has no deliver subject, which every ordered one has.
+func orderedConsumerInfo(t testing.TB, js natsgo.JetStreamContext, stream, consumer string) *natsgo.ConsumerInfo {
+	t.Helper()
+	info, err := js.ConsumerInfo(stream, consumer)
+	if err != nil {
+		t.Fatalf("read the consumer %s on %s: %v", consumer, stream, err)
+	}
+	if info.Config.DeliverSubject == "" {
+		t.Fatalf("the consumer %s on %s has no deliver subject: it is no ordered consumer", consumer, stream)
+	}
+	return info
+}
+
+// idleHeartbeat is the idle heartbeat the server sends an ordered consumer's subscription on
+// subject, carrying lastConsumer and lastStream as the last consumer and stream sequences the
+// consumer delivered.
+func idleHeartbeat(subject string, lastConsumer, lastStream uint64) *natsgo.Msg {
+	return &natsgo.Msg{
+		Subject: subject,
+		Header: natsgo.Header{
+			// What nats.go reads a status line as (DecodeHeadersMsg), and the sequences the
+			// server's own idle heartbeat carries (nats-server consumer.go, sendIdleHeartbeat).
+			"Status":             []string{"100"},
+			"Description":        []string{"Idle Heartbeat"},
+			"Nats-Last-Consumer": []string{strconv.FormatUint(lastConsumer, 10)},
+			"Nats-Last-Stream":   []string{strconv.FormatUint(lastStream, 10)},
+		},
 	}
 }

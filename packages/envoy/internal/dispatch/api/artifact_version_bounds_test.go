@@ -44,6 +44,7 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 // 500. The control is the largest number the column holds, which the version read answers 404
 // VERSION_NOT_FOUND and the change set the 404 NOT_FOUND of a version the document does not have.
 func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	artifactID := uploadDocumentVersions(t, handler, "plan.md", "# Plan\n\nOne.\n", "# Plan\n\nTwo.\n")
 

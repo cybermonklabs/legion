@@ -87,7 +87,7 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	// machine writes the claim before it decides anything else.
 	rig.awaitClaim(claim.RoleImplementer, "its round over the pod that went to end at the sweep that read the claims recording another pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims the store holds: %v", err)
 	}
@@ -332,7 +332,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		Session: "ses_" + key, SessionFile: "/sessions/" + key + ".jsonl",
 		Locator: podUpdateLocator(token, key, pod),
 	})
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.IssueClaims(r.ctx, key)
 	if err != nil {
 		r.t.Fatalf("read the claims of %s: %v", key, err)
 	}
@@ -348,8 +348,8 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	return token
 }
 
-// machineClaim is the claim of token as its machine holds it, for a claim of an issue the rig's
-// roles do not name (driftingIssue).
+// machineClaim is the claim of token as its machine holds it: claimOf by token, which also reads a
+// claim of an issue the rig's roles do not name (driftingIssue, secondIssue).
 func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
@@ -464,15 +464,23 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 }
 
 // awaitPosted waits until role's machine has decided every event posted to it so far, the round's
-// ends among them: a mark goes on the claim's queue behind them (supervisor.drained).
+// ends among them (awaitPostedOf).
 func (r *podUpdateRig) awaitPosted(role claim.Role) {
 	r.t.Helper()
+	r.awaitPostedOf(r.tokens[role], "the "+string(role)+"'s machine")
+}
+
+// awaitPostedOf waits until the machine of token's claim has decided every event posted to it so
+// far: a mark goes on the claim's queue behind them (supervisor.drained). who names the machine in
+// a failure.
+func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
+	r.t.Helper()
 	done := make(chan struct{})
-	r.sup.drained(r.tokens[role], done)
+	r.sup.drained(token, done)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		r.t.Fatalf("the %s's machine did not decide what was posted to it", role)
+		r.t.Fatalf("%s did not decide what was posted to it", who)
 	}
 }
 

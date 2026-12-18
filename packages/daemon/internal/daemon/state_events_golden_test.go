@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
@@ -164,6 +166,25 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
+// onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
+// the time itself where it is the instant of a step, since every time the rig hands a write is its
+// clock's instant (now), and otherwise the fixed instant of a time the database stamped (stamped),
+// such as the moment a claim's start began (claims.starting_since, which the claim store's write
+// stamps with Postgres's now()).
+func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
+	t.Helper()
+	if at == nil {
+		return nil
+	}
+	for _, window := range r.windows {
+		if at.Equal(window.fixed) {
+			return at
+		}
+	}
+	fixed := r.stamped(t, *at)
+	return &fixed
+}
+
 // pass commits write in one transaction that ends as an admission pass that judges the block ends
 // a fact (admit's block rule, Admission.Apply, and queueAdmissionBlock): the project's admission
 // block judged afresh at the clock's instant, through the one judgement the state route serves it
@@ -171,7 +192,7 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
@@ -218,11 +239,14 @@ func stateGoldenID(of string, firstSeq int64) string {
 // of the step commits (the message's at, OutboxRow.StateAt) one millisecond after the one before
 // it, the first one millisecond after the step's instant, which is when the transaction began; the
 // envelope is issued at its commit's millisecond; a time the database stamped at a transaction's
-// start (an issue's first recording, its tree's treeMovedAt) is the instant of the step that ran
-// it (stamped); and the state is read one millisecond after the step's last commit, which is the
-// instant its quietHours is measured at (record.QuietTrees). So within each step every write's own
-// time comes before its commit, the commit before the state that holds it, and nothing after the
-// next step's instant.
+// start (an issue's first recording, its tree's treeMovedAt, the moment a claim's start began,
+// which dates its slot's `working` and the slots reading's oldest working) is the instant of the
+// step that ran it (stamped), wherever the state serves it among the times the rig handed the
+// writes (onFixedClock); the slots reading's line is its sentence again (record.SlotsLine), once
+// record has held the line the state served to the reading it served; and the state is read one
+// millisecond after the step's last commit, which is the instant its quietHours is measured at
+// (record.QuietTrees). So within each step every write's own time comes before its commit, the
+// commit before the state that holds it, and nothing after the next step's instant.
 func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	t.Helper()
 	r.drain(t)
@@ -296,13 +320,25 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	// Left out: each contract bump would stale it, at a path check-daemon-api-contract.sh cannot name.
 	state.Contract = nil
 	for key, issue := range state.Issues {
-		if issue.TreeMovedAt == nil {
-			continue
+		if issue.Slot != nil {
+			issue.Slot.Since = r.onFixedClock(t, issue.Slot.Since)
 		}
-		moved := r.stamped(t, *issue.TreeMovedAt)
-		quiet := max(0, read.Sub(moved)).Hours()
-		issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		if issue.TreeMovedAt != nil {
+			moved := r.stamped(t, *issue.TreeMovedAt)
+			quiet := max(0, read.Sub(moved)).Hours()
+			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		}
 		state.Issues[key] = issue
+	}
+	if slots := state.Admission.Slots; slots != nil {
+		if line := record.SlotsLine(*slots); slots.Line != line {
+			t.Fatalf("after step %q the state serves the slots line %q, want %q, the sentence of the reading it serves", name, slots.Line, line)
+		}
+		for _, count := range []*record.StateCount{&slots.Working, &slots.Stopped, &slots.Person, &slots.Issue, &slots.Idle,
+			&slots.WaitOnlyForSlot, &slots.StartedWithoutSlot} {
+			count.Oldest = r.onFixedClock(t, count.Oldest)
+		}
+		slots.Line = record.SlotsLine(*slots)
 	}
 	var err error
 	if step.State, err = json.Marshal(state); err != nil {
@@ -370,7 +406,7 @@ func TestStateEventsGolden(t *testing.T) {
 	r.begin(t, stateGoldenStart.Add(-time.Minute))
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, seeded := range []record.Issue{issue("LEGION-2", phase.Admitted, "todo", "B"), shipped} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
 		}
@@ -384,7 +420,11 @@ func TestStateEventsGolden(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		// Dispatch has not answered the delivery rank read since this daemon began waiting.
+		// Keep the recorded time through every step of the event sequence.
+		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{
+			Reason: "Dispatch has not answered the delivery rank read.", Since: r.now,
+		}})
 	})
 
 	steps := []struct {
@@ -407,7 +447,7 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
 					return err
 				}
-				if err := r.scoped.PutIssue(ctx, tx, root); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
@@ -425,25 +465,34 @@ func TestStateEventsGolden(t *testing.T) {
 			architect = admitted
 		}},
 		{"the root's architect claim is working", func(t *testing.T) {
-			architect.State, architect.Session = supervise.StateWorking, "ses_legion_1_architect"
+			// The daemon dates the turn as it stores the claim working (supervise's beginTurn and
+			// startTurn: Claim.LastTurnStart).
+			architect.State, architect.Session, architect.LastTurnStart = supervise.StateWorking, "ses_legion_1_architect", r.now
 			if err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
 		{"the root's architect claim is idle", func(t *testing.T) {
-			architect.State = supervise.StateIdle
+			// The daemon ends the turn as the claim goes idle (supervise's turnEnded: Claim.LastTurnEnd).
+			architect.State, architect.LastTurnEnd = supervise.StateIdle, r.now
 			if err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
 		{"the root waits on a person", func(t *testing.T) {
 			root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 2, At: r.now}}
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		{"the person answers the root", func(t *testing.T) {
 			answered := r.now
 			root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByAsk, "ask-1"
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		// One pass takes the root's slot away for a wait and grants it again, as promotion does,
 		// clearing the wait's mark: the slot the transaction commits is the one it began with.
@@ -460,7 +509,10 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the shipped root's tree is cleared", func(t *testing.T) {
 			shipped.Tree = ""
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, shipped) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, shipped, phase.Done)
+				return err
+			})
 		}},
 		// An operator's claim on an issue the workflow does not record lists the issue at
 		// unrecorded (projection/project.go), so its first claim write names that phase too.

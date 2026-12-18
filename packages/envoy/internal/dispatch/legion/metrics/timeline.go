@@ -38,12 +38,14 @@ const (
 
 // childWorkingPhases are the phases "from planning to awaiting merge": a root with a child in one
 // of them is waiting on its children (segment 4), `step` among them, where a role the deployment
-// defines works a step of the child's task. `awaiting_children`, which dispatch://INFRA-3320
-// added, is one of them too: a child enters it from one of planning through accepting, and waits
-// there on children of its own, which are still at work, so its root waits on it. `done` is none
-// of them: a child in `done` before its close is out of the workflow, whose hours are outside its
-// own work time too (the spec's "Out of the workflow before the close", outOfWorkflowSpans), so
-// its root waits on it through none.
+// defines works a step of the child's task. `awaiting_children`, which dispatch://INFRA-3320 added,
+// is one of them too: a child enters it from one of planning through accepting, and waits there on
+// children of its own, which are still at work, so its root waits on it. `done` is none of them: a
+// child in `done` before its close is out of the workflow, whose hours are outside its own work
+// time too (the spec's "Out of the workflow before the close", outOfWorkflowSpans), so its root
+// waits on it through none. `verifying`, where a merged child waits for its checks, is none of them
+// either, as `held` is none: nothing of that child is at work, so the hours are its own wait, which
+// its own facts count under its own part, and a root over it is not waiting on a working child.
 var childWorkingPhases = []string{
 	legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseStep,
 	legion.PhaseAccepting, legion.PhaseRetro, legion.PhaseMerging, legion.PhaseAwaitingMerge,
@@ -142,7 +144,8 @@ func (i *Issue) phaseLine(at time.Time) []string {
 
 // rolePhase is the phase each role's first event on the issue starts, until the issue is first
 // sent back (phaseSteps). The implementer works two phases, implementing and retro, "because the
-// daemon gives retro to the implementer" (RoleFor in packages/daemon/internal/phase), and its
+// daemon gives retro to the implementer" (the daemon's record.PlaceRole, the rule of the role each
+// start writes on its run, in packages/daemon/internal/record), and its
 // first event starts the first of them: retro starts at the `retro` status the workflow writes
 // for it (statusPhase). The merger's first event starts merging, which the event log tells from
 // retro by nothing else, since the workflow keeps the status `retro` through both: so before

@@ -21,6 +21,7 @@ import (
 // workflow, and builds that spawn for a claim that knows its session was lost, so the new agent is
 // told in its own prompt.
 func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	var reported []Claim
 	var details []string
@@ -36,7 +37,7 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's own charge, and nothing for the lost session
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	spawn := h.wantCalls("Spawn", 2)[1]
 	if spawn.Spec.ResumeSessionFile != "" {
 		t.Errorf("the fresh start is %+v, want it to resume nothing", spawn.Spec)
@@ -60,6 +61,7 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 // keeps its session, nothing is charged, the same session is started again a minute later, and the
 // issue and the controller are told at once and then hourly rather than every minute.
 func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	var faults []string
 	h.deps.SessionStoreFault = func(_ Claim, detail string) { faults = append(faults, detail) }
@@ -76,7 +78,7 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 	}
 
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's charge alone: the store fault costs nothing
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	c := h.claim()
 	if c.Session != session || c.SessionFile != sessionFile {
 		t.Fatalf("claim %+v after the store fault, want its session kept", c)
@@ -113,12 +115,13 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 // A suspension of a claim whose start is still running stops that start and suspends the claim,
 // rather than waiting out a launch that can take minutes; the stopped start is charged nothing.
 func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	started, cut := make(chan struct{}), make(chan error, 1)
 	h.rt.OnResume = func(ctx context.Context) error {
 		close(started)
-		<-ctx.Done() // the start waits in the runtime until something ends its context
+		<-ctx.Done()
 		cut <- ctx.Err()
 		return ctx.Err()
 	}
@@ -145,7 +148,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	h.rt.OnResume = nil
 
 	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's charge alone: the cancelled start is charged nothing
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	if c := h.claim(); c.SuspendedBy != SuspendedByOperator || c.Session != session {
 		t.Fatalf("claim %+v, want it suspended by the operator with its session kept", c)
 	}

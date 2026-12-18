@@ -1,4 +1,4 @@
-import { encodeBlockId, parseBlockFragment } from "@legion/contracts";
+import { encodeBlockId, parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 
 import type { DispatchReferenceRoute } from "./routes";
 
@@ -36,6 +36,16 @@ export function itemOfBlock(
     return undefined;
   }
   return routeItem(route);
+}
+
+/** Whether the reference names a block of the document itself, not of an item on it. */
+export function isDocumentBlock(route: DispatchReferenceRoute | undefined): boolean {
+  return (
+    route !== undefined &&
+    "block" in route &&
+    route.block !== undefined &&
+    itemOfBlock(route) === undefined
+  );
 }
 
 /** The ask, comment or issue message `route` names, itself or through a block of it; undefined

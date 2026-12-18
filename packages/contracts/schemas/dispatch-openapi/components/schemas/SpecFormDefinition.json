@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "definition": {
+      "type": "string"
+    },
+    "term": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "term",
+    "definition"
+  ],
+  "type": "object"
+}

@@ -27,7 +27,6 @@ function dispatchShape(schema: z.ZodType) {
   return shape;
 }
 
-/** The JSON Schema of the shapes, as schemas/dispatch-frame.schema.json holds it. */
 export function renderDispatchFrameSchema() {
   return `${JSON.stringify(
     {
@@ -47,7 +46,6 @@ export function renderDispatchFrameSchema() {
   )}\n`;
 }
 
-/** fixtures/dispatch-frame-verdicts.json: readDispatchPayload's kind for each corpus payload. */
 export function renderDispatchFrameVerdicts() {
   return `${JSON.stringify(
     dispatchFrameCorpus().map(({ name, payload }) => {
@@ -64,8 +62,6 @@ export function renderDispatchFrameVerdicts() {
   )}\n`;
 }
 
-/** The Go file that carries the schema for DispatchPayloadIsEvent, rendered from the same string
- *  as schemas/dispatch-frame.schema.json. */
 export function renderDispatchFrameSchemaGo(schema: string) {
   if (schema.includes("`")) {
     throw new Error("the Dispatch frame schema holds a backtick, which a Go raw string cannot");

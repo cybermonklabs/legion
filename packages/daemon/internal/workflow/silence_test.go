@@ -21,10 +21,10 @@ import (
 )
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
-// entry its phase row already names with the work that entry was raised with. The role is the
-// tester of an issue in testing, which is the shape the incident this work was filed for was
-// read in (dispatch://INFRA-3163). The entry is above 1 so that a start that wrote some other
-// number than the row's reads as a failure.
+// entry its run already names with the work that entry was raised with. The role is the tester of
+// an issue in testing, which is the shape the incident this work was filed for was read in.
+// The entry is above 1 so that a start that wrote some other number than
+// the run's reads as a failure.
 const (
 	silenceIssue     = "LEGION-209"
 	silenceEntry     = 3
@@ -45,10 +45,10 @@ type silenceRecord struct {
 	// generation is the issue's, which the fact's own generation is held against.
 	generation uint64
 	lingers    bool
-	// entry is the entry the phase row names (record.PhaseRow.Entry) and entryTask the work it
-	// was raised with; given is the entry the claim was last given work of (claims.given_entry,
-	// record.RoleClaim.GivenEntry). A given equal to entry is a claim level with its row, one
-	// under it a claim behind it (OwedEntry).
+	// entry is the entry the run of the role's step names (record.RunEntry.Entry), 0 for none, and
+	// entryTask the work it was raised with; given is the entry the claim was last given work of
+	// (claims.given_entry, record.RoleClaim.GivenEntry). A given equal to entry is a claim level
+	// with its run, one under it a claim behind it (OwedEntry).
 	entry     int64
 	entryTask string
 	given     int64
@@ -76,8 +76,8 @@ type silenceRecord struct {
 
 // aSilentTester is the record of a tester nothing will prompt: an issue in testing at work, a
 // claim up and between turns holding no task, in no update round, with no supervise row of its
-// own, and a phase row naming the entry that claim was last given the work of, so the claim is
-// level with its row.
+// own, and the run of its step naming the entry that claim was last given the work of, so the
+// claim is level with its run.
 func aSilentTester() silenceRecord {
 	return silenceRecord{phase: phase.Testing, generation: 1, entry: silenceEntry, entryTask: silenceEntryTask,
 		given: silenceEntry, state: supervise.StateReady}
@@ -97,15 +97,20 @@ func silenceToken(t *testing.T, role claim.Role) claim.Token {
 	return token
 }
 
-// seedSilence writes rec as the store holds it: the issue, the admission slot its phase keeps
+// seedSilence writes rec as the store holds it: the issue standing at its phase (seedAt; held,
+// from testing, the phase of the role these cases read), the admission slot its phase keeps
 // (record.KeepsSlot: none in accepting, retro or merging) and its open tree, the role's phase row
-// with the completion it carries, the claim with the moment its agent last stepped, the task it
-// holds and the start already queued for it.
+// with the completion it carries, the entry on the run of the role's step (seedEntry: the open
+// run the seed left, which the silence repair reads, record.RunOfStep), the claim with the moment
+// its agent last stepped, the task it holds and the start already queued for it.
 func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Issue {
 	t.Helper()
 	issue := record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Phase: rec.phase,
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
+	if rec.phase == phase.Held {
+		issue.Hold = &record.Hold{From: phase.Testing}
+	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)
 		issue.LingerUntil = &until
@@ -113,15 +118,17 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	if rec.unrecorded {
 		return issue
 	}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, rec.phase)
 	if record.KeepsSlot(issue) {
 		seedSlot(t, pool, record.Slot{Issue: silenceIssue, Index: 0, AdmittedAt: silenceClock()})
 	} else {
 		seedTreeLifecycle(t, pool, silenceIssue)
 	}
 	token := silenceToken(t, claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: token,
-		Entry: rec.entry, EntryTask: rec.entryTask, EntryRaisedAt: silenceStep(), CompletedAt: rec.completedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: token, CompletedAt: rec.completedAt})
+	if rec.entry > 0 {
+		seedEntry(t, pool, silenceIssue, claim.RoleTester, record.RunEntry{Entry: rec.entry, Task: rec.entryTask}, silenceStep())
+	}
 	stepped := rec.stepped
 	if stepped.IsZero() {
 		stepped = silenceStep()
@@ -151,7 +158,12 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	}
 	if rec.queuedStart {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			task, err := testEngine(config.DesignGateRootIssues, nil).ResumeTask(t.Context(), tx, issue)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			s, err := firstScope(t.Context(), tx, engine, issue)
+			if err != nil {
+				return err
+			}
+			task, err := engine.ResumeTask(t.Context(), tx, s)
 			if err != nil {
 				return err
 			}
@@ -173,7 +185,7 @@ func silenceStep() time.Time { return silenceClock().Add(-2 * time.Hour) }
 // moment of the last step are the fact's identity.
 func applySilence(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", silenceEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", silenceEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -207,7 +219,7 @@ func aStalledTester() silenceRecord {
 // claim token and the moment of that report are the fact's identity.
 func applyBackground(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerBackgroundStalled) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", backgroundEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", backgroundEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -223,15 +235,16 @@ func aStandingReportOf(role claim.Role, generation uint64) intake.WorkerBackgrou
 		ReportedAt: silenceReport(), Kinds: []string{"async-job"}, Bound: backgroundBound}
 }
 
-// silenceSuperviseRow is one supervise row of the issue as the outbox holds it: with the entry
-// its start is of, 0 for none, and whether it is marked the phase's resume task.
+// silenceSuperviseRow is one supervise row of the issue as the outbox holds it, with its entry,
+// resume marker and resend marker.
 type silenceSuperviseRow struct {
-	op         string
-	role       claim.Role
-	task       string
-	stands     phase.Phase
-	entry      int64
-	resumeTask bool
+	op          string
+	role        claim.Role
+	task        string
+	stands      phase.Phase
+	entry       int64
+	resumeTask  bool
+	resendEntry bool
 }
 
 // silenceSuperviseRows is every supervise row of silenceIssue, oldest first. It reads every
@@ -241,7 +254,7 @@ func silenceSuperviseRows(t *testing.T, pool *pgxpool.Pool) []silenceSuperviseRo
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select coalesce(payload->>'op', ''), coalesce(payload->>'role', ''),
 		coalesce(payload->>'task', ''), coalesce(payload->>'phase', ''), coalesce((payload->>'entry')::bigint, 0),
-		coalesce((payload->>'resumeTask')::boolean, false)
+		coalesce((payload->>'resumeTask')::boolean, false), coalesce((payload->>'resendEntry')::boolean, false)
 		from outbox where kind = 'supervise' and issue = $1 order by id`, silenceIssue)
 	if err != nil {
 		t.Fatalf("read the supervise rows of %s: %v", silenceIssue, err)
@@ -250,7 +263,7 @@ func silenceSuperviseRows(t *testing.T, pool *pgxpool.Pool) []silenceSuperviseRo
 	var read []silenceSuperviseRow
 	for rows.Next() {
 		var row silenceSuperviseRow
-		if err := rows.Scan(&row.op, &row.role, &row.task, &row.stands, &row.entry, &row.resumeTask); err != nil {
+		if err := rows.Scan(&row.op, &row.role, &row.task, &row.stands, &row.entry, &row.resumeTask, &row.resendEntry); err != nil {
 			t.Fatalf("scan a supervise row of %s: %v", silenceIssue, err)
 		}
 		read = append(read, row)
@@ -277,9 +290,9 @@ func namesTheSilence(t *testing.T, reason string, outcome string, absent string)
 	}
 }
 
-// A silent phase worker level with the phase entry its row names is sent its phase's task again
-// at no entry, marked the phase's resume task, and its architect is told what the daemon read
-// and what it did, naming that entry. The task is the phase's resume task (Engine.ResumeTask):
+// A silent worker level with its phase entry is sent its phase's resume task with that entry as
+// the start-row fence and a resend mark. Its architect is told what the daemon read and did.
+// The delivery itself carries entry zero. The task is the phase's resume task (Engine.ResumeTask):
 // the phase the worker is in is already under way, and no handoff begins it again. A silent
 // worker behind that entry is sent the entry's own work instead
 // (TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind).
@@ -294,9 +307,9 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	}
 
 	want := []silenceSuperviseRow{{op: "start", role: claim.RoleTester, task: phaseResumeTask(t, pool, engine, silenceIssue),
-		stands: phase.Testing, entry: 0, resumeTask: true}}
+		stands: phase.Testing, entry: silenceEntry, resumeTask: true, resendEntry: true}}
 	if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the supervise rows of %s = %+v, want %+v: the worker comes back on one start row carrying the phase's resume task at no entry, the claim being on the entry its row names already",
+		t.Fatalf("the supervise rows of %s = %+v, want %+v: the resume start uses the existing entry as its fence",
 			silenceIssue, got, want)
 	}
 	notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
@@ -306,7 +319,7 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
 	}
-	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its phase row names", silenceEntry), "")
+	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("phase entry %d", silenceEntry), "")
 	if rows := noticeRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the notice rows = %d, want the architect's one: the project's controller is told this fact on its own periodic wake", len(rows))
 	}
@@ -514,9 +527,9 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 	if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 		t.Fatalf("the supervise rows of %s = %+v, want none: this worker is told of and never prompted", silenceIssue, got)
 	}
-	notices := noticesOfKind(t, pool, silenceIssue, workerBackgroundNotice)
+	notices := noticesOfKind(t, pool, silenceIssue, record.WorkerBackgroundStalledNotice)
 	if len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerBackgroundNotice, silenceIssue, len(notices))
+		t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", record.WorkerBackgroundStalledNotice, silenceIssue, len(notices))
 	}
 	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
@@ -699,7 +712,7 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 // the moment of the last step are its identity, under an id of its own beside the repair's.
 func applyWaitNotice(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", waitNoticeEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -750,7 +763,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 	repaired := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, notices int) {
 		t.Helper()
 		want := []silenceSuperviseRow{{op: "start", role: claim.RoleTester, task: phaseResumeTask(t, pool, engine, silenceIssue),
-			stands: phase.Testing, entry: 0, resumeTask: true}}
+			stands: phase.Testing, entry: silenceEntry, resumeTask: true, resendEntry: true}}
 		if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the supervise rows of %s = %+v, want %+v: the repair sends the worker its phase's task again", silenceIssue, got, want)
 		}

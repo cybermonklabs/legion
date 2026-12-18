@@ -78,7 +78,7 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 	}
 	requireAbsent("before any write of the server's")
 
-	body, err := json.Marshal(map[string]any{"session_id": inHouse, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),
+	body, err := json.Marshal(map[string]any{"session_id": inHouse, "machine_id": "shared-listener", "updated_at": rig.harness.sessionClock.Now().UnixMilli(),
 		"projects": []string{"PRIV"}, "self_subscribed": true, "title": "a title its writer chose"})
 	if err != nil {
 		t.Fatalf("encode the republished record: %v", err)
@@ -154,7 +154,7 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 		t.Fatalf("O's registration: status %d (%s)", recorder.Code, recorder.Body.String())
 	}
 	conn := rig.harness.client.Conn
-	body, err := json.Marshal(map[string]any{"session_id": outside, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),
+	body, err := json.Marshal(map[string]any{"session_id": outside, "machine_id": "shared-listener", "updated_at": rig.harness.sessionClock.Now().UnixMilli(),
 		"projects": []string{project, forged}, "self_subscribed": true})
 	if err != nil {
 		t.Fatalf("encode the republished record: %v", err)

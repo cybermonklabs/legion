@@ -12,7 +12,7 @@ import (
 
 // A project's default repository on /api/v2 is the default_repository member of PATCH
 // /api/v2/projects/{key} (R1.7: a field of an item is a member of its PATCH), the write PUT
-// /api/v1/projects/{key}/default-repository makes (#4457, writeProjectDefaultRepository), and
+// /api/v1/projects/{key}/default-repository makes (writeProjectDefaultRepository), and
 // /api/v2 reads of a project row answer it: GET /api/v2/projects and the PATCH's own answer.
 
 // patchDefaultRepositoryV2 sends PATCH /api/v2/projects/{project} naming default_repository alone,
@@ -57,6 +57,7 @@ func patchedDefaultRepository(t *testing.T, what string, response *httptest.Resp
 // project.updated. null clears it, and a second null appends nothing. A patch that names other
 // members and not default_repository leaves it as it stands.
 func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "CORE", "BARE")
 
@@ -117,6 +118,7 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 // default_repository with, and the one PUT /api/v1/projects/{key}/default-repository answers for
 // the same values; the project keeps the default it had and no event is appended.
 func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "CORE")
 	patchedDefaultRepository(t, "the set", patchDefaultRepositoryV2(t, handler, "CORE", "acme/widgets"))
@@ -150,6 +152,7 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 // a patch naming default_repository, 403 PROJECT_SCOPE_DEPLOYMENT, though the path names that very
 // project, and nothing is written. The credential the deployment configured writes it.
 func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-that-may-not-move-a-projects-default-repository-on-v2"

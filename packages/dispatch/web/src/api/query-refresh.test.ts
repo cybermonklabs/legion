@@ -1,7 +1,20 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
-
+import {
+  focusManager,
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
+import { GITHUB } from "./queries";
+import { replaceQueryData } from "./query-client";
 import {
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
@@ -132,29 +145,123 @@ test("events during a fetch give exactly one more fetch, once it settles", async
   }
 });
 
-// A search whose last answer was that it ran past the server's bound is never sent again on its
-// own (`heldAfterSearchTimeout`). A refresh that arrives while the search is out is owed all the
-// same, since the search's start cleared its last answer; once the search answers `503
-// SEARCH_TIMEOUT` the debt is dropped, not paid, while a search refused for another reason pays it.
-test("a refresh during a search that answers 503 SEARCH_TIMEOUT fetches nothing more, and one during a search refused otherwise fetches once more", async () => {
+// The Conversation appends older pages as each read settles. Such an append cannot answer an
+// event about a new root above its cursor: the first page still owes that event's refresh.
+test("an older-page fetch does not lose a new comment announced during the first page's read", async () => {
+  const client = newClient();
+  const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  type Page = { readonly before: string | null; readonly comments: readonly string[] };
+  let newest = ["standing"];
+  const observer = new InfiniteQueryObserver<
+    Page,
+    Error,
+    InfiniteData<Page, string | null>,
+    QueryKey,
+    string | null
+  >(client, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null,
+    queryFn: ({ pageParam }) => {
+      const answer: Page =
+        pageParam === null
+          ? { before: "older", comments: [...newest] }
+          : { before: null, comments: ["older"] };
+      const { promise, resolve } = Promise.withResolvers<Page>();
+      setTimeout(() => resolve(answer), 400);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(100);
+    newest = ["new", "standing"];
+    refreshQueries(client, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(300);
+    const nextPage = observer.fetchNextPage();
+    await advance(3_000);
+    await nextPage;
+
+    expect(observer.getCurrentResult().data?.pages.flatMap((page) => page.comments)).toEqual([
+      "new",
+      "standing",
+      "older",
+    ]);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
+// A refresh that arrives during a fetch is owed unless the fetch settles with a search timeout.
+test("a refresh during a search timeout does not repeat the meaning statement", async () => {
   const starts: Record<string, readonly number[]> = {};
-  for (const code of ["SEARCH_TIMEOUT", "DATABASE_BUSY"]) {
+  const refused = (code: string) => () =>
+    Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
+  const cases = [
+    ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
+    ["DATABASE_BUSY", refused("DATABASE_BUSY")],
+    ["meaning_timeout", () => ({ degraded: "meaning_timeout", results: [{ id: "ACME-1" }] })],
+  ] as const;
+  for (const [name, respond] of cases) {
     const queryClient = newClient();
-    const refusal = new ApiError(503, { code, error: "the search was refused" });
-    const search = servedQuery(queryClient, ["search", "astrolabe"], 400, () =>
-      Promise.reject(refusal)
-    );
+    const search = servedQuery(queryClient, ["search", "astrolabe"], 400, respond);
     try {
       // The search is out from 0 to 400 ms; the refresh arrives at 100 ms.
       await advance(100);
       refreshQueries(queryClient, [{ queryKey: ["search"] }]);
       await advance(3_000);
-      starts[code] = search.starts;
+      starts[name] = search.starts;
     } finally {
       search.stop();
     }
   }
-  expect(starts).toEqual({ DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS], SEARCH_TIMEOUT: [0] });
+  expect(starts).toEqual({
+    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
+    SEARCH_TIMEOUT: [0],
+    meaning_timeout: [0],
+  });
+});
+
+// A marked result does not suppress refresh during a later fetch or after a later failure.
+test.each([
+  { name: "during the reader's retry", busy: false, refreshAfterMs: 100, correct: false },
+  { name: "after a busy retry", busy: true, refreshAfterMs: 500, correct: false },
+  {
+    name: "after a busy retry and a post correction",
+    busy: true,
+    refreshAfterMs: 500,
+    correct: true,
+  },
+])("a marked search pays a live refresh $name", async ({ busy, refreshAfterMs, correct }) => {
+  const queryClient = newClient();
+  const key = ["search", "astrolabe"];
+  const search = servedQuery(queryClient, key, 400, (fetch) => {
+    if (fetch === 1) return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }] };
+    if (fetch === 2 && busy) {
+      return Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }));
+    }
+    return { results: [{ id: "ACME-1" }] };
+  });
+  try {
+    await advance(2_000);
+    void queryClient.refetchQueries({ queryKey: key });
+    await advance(refreshAfterMs);
+    if (correct) {
+      replaceQueryData(queryClient, key, {
+        degraded: "meaning_timeout",
+        results: [{ id: "ACME-1", edited: true }],
+      });
+    }
+    refreshQueries(queryClient, [{ queryKey: key }]);
+    await advance(2_000);
+    expect(search.starts).toEqual([0, 2_000, 3_000]);
+  } finally {
+    search.stop();
+    queryClient.clear();
+  }
 });
 
 test("a fetch slower than a second is fetched again the moment it settles", async () => {
@@ -186,6 +293,84 @@ test("an idle read last fetched over a second ago is fetched at once", async () 
     expect(detail.starts).toEqual([0, 2_000]);
   } finally {
     detail.stop();
+  }
+});
+
+/** Hides the page as a browser does: `visibilityState` reads `hidden`, and `visibilitychange`
+ *  fires on the document, bubbling to the window, where TanStack's `focusManager` listens. */
+function hideTab(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+/** Shows the page again: the override goes, and `visibilitychange` fires once more. */
+function showTab(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+// The client is never mounted, so TanStack's own refetch on focus does not run here: a fetch on
+// show is the scheduler's.
+test("a hidden tab starts no read for an event", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+
+    expect(detail.starts).toEqual([0]);
+  } finally {
+    detail.stop();
+    showTab();
+  }
+});
+
+test("a tab that shows again reads each held read once", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  const list = servedQuery(queryClient, ["issues", "project", "CORE"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "project", "CORE"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(detail.starts).toEqual([0]);
+    expect(list.starts).toEqual([0]);
+
+    showTab();
+    await advance(3_000);
+
+    expect(detail.starts).toEqual([0, 5_000]);
+    expect(list.starts).toEqual([0, 5_000]);
+  } finally {
+    detail.stop();
+    list.stop();
+    showTab();
+  }
+});
+
+// The client is never mounted, so the scheduler's hold is `focusManager`'s one listener here.
+test("a hidden tab holds no subscription to its visibility once it owes no read", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(focusManager.hasListeners()).toBe(true);
+
+    queryClient.removeQueries({ queryKey: ["issue", "CORE-1"] });
+
+    expect(focusManager.hasListeners()).toBe(false);
+  } finally {
+    detail.stop();
+    showTab();
   }
 });
 
@@ -232,14 +417,14 @@ test("a live-owned read is never touched, by a target or by the whole-cache refr
 test("the whole-cache refresh keeps the same rules: a recent fetch waits out its second, an idle read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   const projects = servedQuery(queryClient, ["projects"], 50);
-  queryClient.setQueryData(["github", "acme/widgets/pull/1"], { state: "open" });
+  queryClient.setQueryData(["inactive-dispatch-read"], { state: "open" });
   try {
     await advance(300);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(projects.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
-    expect(queryClient.getQueryState(["github", "acme/widgets/pull/1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["inactive-dispatch-read"])?.isInvalidated).toBe(true);
   } finally {
     projects.stop();
   }
@@ -392,3 +577,127 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient);
   expect(heard).toBe(3);
 });
+
+test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+  const client = newClient();
+  const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
+  const queries = [
+    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
+    github(["github", "/repos/acme/widgets/issues/7"]),
+    servedQuery(client, ["issues", "project", "CORE"], 10),
+  ];
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(1_100);
+    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    for (const key of ["github-link", "github-link-checks", "github"]) {
+      expect(
+        client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
+      ).toBe(false);
+    }
+    // An explicit refresh still reaches a GitHub query: only the event feed's catch-all skips it.
+    refreshQueries(client, [{ queryKey: ["github"] }]);
+    await advance(1_100);
+    expect(queries[2].starts.length).toBe(2);
+  } finally {
+    for (const query of queries) query.stop();
+    client.clear();
+  }
+});
+
+/** What draws a hook under `queryClient`. */
+function under(queryClient: QueryClient): (props: { children: ReactNode }) => ReactNode {
+  return ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+/** A rendered query under `["issue", name]` for each of `names`, made in that order, each of whose
+ *  fetches puts its name on `asked` and answers at once. */
+function askedQueries(
+  queryClient: QueryClient,
+  names: readonly string[],
+  asked: string[]
+): () => void {
+  const stops = names.map((name) =>
+    new QueryObserver(queryClient, {
+      queryFn: () => {
+        asked.push(name);
+        return name;
+      },
+      queryKey: ["issue", name],
+      retry: false,
+      staleTime: 30_000,
+    }).subscribe(() => {})
+  );
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+// A refresh's reads may be sent a few at a time, in the order it owes them, so the queries a
+// component reports on screen come first, however many the page made before them, and the rest
+// keep the order they were made in.
+test("the whole-cache refresh reads first the query a component reports on screen, made after 200 others", async () => {
+  const queryClient = newClient();
+  const asked: string[] = [];
+  const offScreen = Array.from({ length: 200 }, (_, index) => `CORE-${index + 1}`);
+  const stop = askedQueries(queryClient, [...offScreen, "CORE-seen"], asked);
+  const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+    wrapper: under(queryClient),
+  });
+  try {
+    await advance(2_000);
+    expect(asked.splice(0)).toEqual([...offScreen, "CORE-seen"]);
+
+    refreshQueries(queryClient);
+    await settle();
+
+    expect(asked).toEqual(["CORE-seen", ...offScreen]);
+  } finally {
+    card.unmount();
+    stop();
+  }
+});
+
+// A query whose component no longer stands on screen, or no longer reports it at all, is read
+// again in the order it was made.
+for (const left of ["off screen", "unmounted"] as const) {
+  test(`the whole-cache refresh reads a query in the order it was made again once its component is ${left}`, async () => {
+    const screen = installIntersectionObserver();
+    const queryClient = newClient();
+    const asked: string[] = [];
+    const before = ["CORE-1", "CORE-2", "CORE-3"];
+    const stop = askedQueries(queryClient, [...before, "CORE-seen"], asked);
+    const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+      wrapper: under(queryClient),
+    });
+    const element = document.createElement("div");
+    const unwatch = card.result.current[1](element);
+    let mounted = true;
+    try {
+      await advance(2_000);
+      asked.splice(0);
+      refreshQueries(queryClient);
+      await settle();
+      expect(asked.splice(0)).toEqual(["CORE-seen", ...before]);
+
+      await advance(2_000);
+      if (left === "off screen") {
+        act(() => screen.hide(element));
+      } else {
+        card.unmount();
+        mounted = false;
+      }
+      refreshQueries(queryClient);
+      await settle();
+
+      expect(asked).toEqual([...before, "CORE-seen"]);
+    } finally {
+      unwatch?.();
+      if (mounted) card.unmount();
+      stop();
+      screen.restore();
+    }
+  });
+}

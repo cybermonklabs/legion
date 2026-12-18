@@ -9,22 +9,25 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
   borderStrongHover,
+  focusBorder,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusBorder,
   focusVisibleRing,
   inputClasses,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
 import {
   answered,
   arrival,
@@ -127,6 +130,13 @@ function stopTimer(timer: { current: number | undefined }): void {
 function heldText(draft: string, base: string, required: boolean): string {
   const typed = draft.trim();
   return required && typed === "" ? base : typed;
+}
+
+/** What the open box holds, as the field takes it: one line. A heading's box is a textarea, so
+ *  its title wraps as the heading does; it holds one line all the same, and a line break pasted
+ *  into it goes, as a one-line field drops it. */
+function oneLine(text: string): string {
+  return text.replace(/[\r\n]/g, "");
 }
 
 /** The type an issue's title is drawn in, in its header (`IssueHeader.tsx`): a field drawn as a
@@ -390,6 +400,19 @@ export function InPlaceField({
     );
   const describedBy = notice === null ? undefined : noticeId;
   const placed = noticeAt ? createPortal(notice, noticeAt) : notice;
+  // What the reader writes, as the box's change writes it and, where the browser makes no native
+  // edit, an undo of the box's.
+  const took = (text: string) => {
+    setDraft(oneLine(text));
+    stopTimer(timer);
+    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+  };
+  const headingBox = useTextareaHistory({
+    hostRef: box,
+    normalize: oneLine,
+    value: draft,
+    write: took,
+  });
   // What the open box does, in every shape: it is the one place the reader writes the text.
   const typing = {
     "aria-describedby": describedBy,
@@ -400,18 +423,10 @@ export function InPlaceField({
       setDraft((typed) => heldText(typed, base.current, required));
       setOpened(false);
     },
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      // A heading's box is a textarea, so its title wraps as the heading does; it holds one line
-      // all the same, and a line break pasted into it goes, as a one-line field drops it.
-      setDraft(event.target.value.replace(/[\r\n]/g, ""));
-      stopTimer(timer);
-      timer.current = window.setTimeout(save, SAVE_AFTER_MS);
-    },
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      took(event.target.value),
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      // The Enter that ends an input method's composition takes the word composed, and is no
-      // Enter of the reader's: it neither writes nor leaves the field. Safari sends it after its
-      // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-      if (event.key !== "Enter" || inputMethodKey(event.nativeEvent)) return;
+      if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
       save();
       event.currentTarget.blur();
@@ -433,6 +448,7 @@ export function InPlaceField({
             <textarea
               {...typing}
               className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              ref={headingBox}
               rows={1}
             />
           </h1>
@@ -495,7 +511,6 @@ export function InPlaceField({
           <span>{draft === "" ? placeholder : draft}</span>
         </button>
       )}
-      {/* The suggestions of an open box: a chip draws no input that could offer them. */}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>
           {(options ?? []).map((option) => (

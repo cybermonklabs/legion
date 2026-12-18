@@ -1,14 +1,14 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -20,27 +20,15 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { claimIsTakeable } from "./ClaimChip";
+import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
-import { issuePriority } from "./issue-priority";
 import { stateForIssue } from "./pins";
-import type { IssuePriorityWrite } from "./useIssuePriority";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/** These rows are about the claim chip, not the priority: the header's write never runs, and it
- *  draws no priority, as `base` has none. */
-const idlePriorityWrite: IssuePriorityWrite = {
-  failed: false,
-  pending: false,
-  retry: () => undefined,
-  shown: issuePriority({ priority: null }),
-  stopped: undefined,
-  submit: () => undefined,
-};
 
 function header(
   issue: Issue,
@@ -63,9 +51,7 @@ function header(
     referenced_by_count: 0,
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The components line reads the project's architecture sources at once, and a project with
-  // none offers no picker, so the read does not reach the network.
-  const architectureSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  const restoreReads = mockHeaderReads();
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -88,7 +74,7 @@ function header(
     client,
     unmount: () => {
       view.unmount();
-      architectureSources.mockRestore();
+      restoreReads();
     },
     user,
   };
@@ -96,17 +82,15 @@ function header(
 
 test("a claimed issue names its holder and releases the claim from the header", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
   const release = spyOn(api, "releaseIssueClaim").mockResolvedValue({ ...base, claim: null });
   const view = header({ ...base, claim });
   try {
     expect(await screen.findByTitle(/Claimed by Implementer/)).toBeDefined();
     // The chip is the only place a reader is told what a claim is.
     expect(await screen.findByTitle(/two agents never take the same work/)).toBeDefined();
-    // The holder is drawn by `AgentName`: its name links to its live conversation, and the
-    // registry lists it, so it reads as running and the chip adds nothing.
     const chip = screen.getByTestId("issue-claim");
     expect(within(chip).getByRole("link", { name: "Implementer" })).toHaveAttribute(
       "href",
@@ -132,9 +116,9 @@ test("a claimed issue names its holder and releases the claim from the header", 
 // Unclaimed filter counts it as free: the chip has to say so, or a reader sees held work.
 test("a holder the registry no longer lists reads as not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-two", title: "Someone else" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
+  );
   const view = header({ ...base, claim });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
@@ -155,9 +139,9 @@ test("a holder the registry no longer lists reads as not running", async () => {
 // silently returns to "Release" tells a human their click did nothing.
 test("a release that fails says so and offers a retry", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(new Error("network error"));
   const view = header({ ...base, claim });
   try {
@@ -178,9 +162,9 @@ test("a release that fails says so and offers a retry", async () => {
 
 test("the claim shows the holder's live title, not the one stamped on the claim", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Live registry title" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Live registry title" })])
+  );
   const view = header({ ...base, claim });
   try {
     expect(await screen.findByText("Live registry title")).toBeDefined();
@@ -197,9 +181,9 @@ test("the claim shows the holder's live title, not the one stamped on the claim"
 // are not hidden behind the bare name.
 test("over the holder's name the claim chip's own tooltip shows, not the name alone", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
   const view = header({ ...base, claim });
   try {
     const chip = await screen.findByTestId("issue-claim");
@@ -218,7 +202,7 @@ test("over the holder's name the claim chip's own tooltip shows, not the name al
 
 test("an unclaimed issue shows no holder and nothing to release", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = header(base);
   try {
     expect(await screen.findByRole("heading", { level: 1 })).toBeDefined();
@@ -231,22 +215,21 @@ test("an unclaimed issue shows no holder and nothing to release", async () => {
   }
 });
 
-// A holder that has missed its heartbeats has not ended: it is still working the issue, and the
-// chip that called it "not running" sent the next agent to take work that was being done
-// (dispatch://INFRA-392). The chip has to tell the two apart, say since when it has been quiet
-// (R5), and say how long the wait is.
+// Missed heartbeats do not end a session; calling its claim lapsed could assign the same work twice.
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   // Six minutes of silence: inside the claim's grace, so the server would still refuse a take.
   const lastSeen = Date.now() - 6 * 60_000;
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({
-      session_id: "session-one",
-      title: "Implementer",
-      last_seen: lastSeen,
-      state: "unresponsive",
-    }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({
+        session_id: "session-one",
+        title: "Implementer",
+        last_seen: lastSeen,
+        state: "unresponsive",
+      }),
+    ])
+  );
   const view = header({ ...base, claim });
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
@@ -294,14 +277,16 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({
-      session_id: "session-one",
-      title: "Implementer",
-      last_seen: lastSeen,
-      state: "unresponsive",
-    }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({
+        session_id: "session-one",
+        title: "Implementer",
+        last_seen: lastSeen,
+        state: "unresponsive",
+      }),
+    ])
+  );
   const view = header({ ...base, claim });
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
@@ -327,7 +312,7 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
 // page would call a stalled holder gone the moment the list dropped it.
 test("the issue read's own holder_state outranks an agent list that does not name the holder", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const lastSeen = new Date(Date.now() - 6 * 60_000).toISOString();
   const takeableAt = new Date(Date.now() + 14 * 60_000).toISOString();
   const liveness: ClaimHolderLiveness = {
@@ -447,9 +432,9 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
 // than that it failed.
 test("a release the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(dropped());
   const view = header({ ...base, claim });
   try {
@@ -476,7 +461,7 @@ test("a release the reader stopped says Retry sends it again, not that it failed
 
 test("a pin the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const view = header(base);
@@ -507,7 +492,7 @@ test("a pin the reader stopped says Retry sends it again, not that it failed", a
 // the header's line that Dispatch has not confirmed it goes.
 test("a stopped pin's line goes once the shell's Retry of it lands", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const view = header(base);
@@ -543,7 +528,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([planner]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(dropped());
   const view = header(base);
   try {
@@ -571,7 +556,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
 test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
   let listed: Subscriber[] = [planner];
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     listed = [];
     throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });

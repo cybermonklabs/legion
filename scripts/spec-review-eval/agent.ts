@@ -18,8 +18,7 @@
  */
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CannotRunError, recordOf } from "../approval-eval/corpus-io";
-import { answerOf, PROFILE } from "../approval-eval/fresh-agent";
+import { answerOf, CannotRunError, PROFILE, recordOf } from "./common";
 
 /** The agent's own directory inside its sandbox: its home, its work, its state and the skill. */
 const OWN = "/review";

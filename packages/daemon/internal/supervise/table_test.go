@@ -6,6 +6,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,9 +132,11 @@ func samples(t *testing.T) map[string][]Event {
 		"PromptRefused":        {PromptRefused{}},
 		"PodUpdateOpen":        {PodUpdateOpen{}},
 		"PodUpdateEnded":       {PodUpdateEnded{}},
+		"RoundHoldReleased":    {RoundHoldReleased{}},
 		"StalePlugin":          {StalePlugin{}},
 		"RecordedDeath":        {RecordedDeath{}},
 		"StallBackstop":        {StallBackstop{}},
+		"ReviewHeadMoved":      {ReviewHeadMoved{}},
 		"TurnPastBound":        {TurnPastBound{}},
 		"PodUpdateSignalled":   {PodUpdateSignalled{}},
 		"RequestSpawn":         {RequestSpawn{}},
@@ -144,6 +147,7 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestRuleResume":    {RequestRuleResume{}},
 		"RequestStop":          {RequestStop{}},
 		"RequestTreeClose":     {RequestTreeClose{}},
+		"RequestSpawnRetire":   {RequestSpawnRetire{}},
 		"RequestIssueClose":    {RequestIssueClose{}},
 		"RequestOperatorClose": {RequestOperatorClose{}},
 		"RequestRetry":         {RequestRetry{}},
@@ -156,6 +160,8 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"SignOffMarked":        {SignOffMarked{}},
+		"PodSessionTaken":      {PodSessionTaken{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -168,7 +174,58 @@ func samples(t *testing.T) map[string][]Event {
 	return byType
 }
 
+// A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
+// with a locator or one that has left the queue.
+func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		state       ClaimState
+		withLocator bool
+	}{
+		{name: "queued without a locator", state: StateQueued},
+		{name: "queued with a locator", state: StateQueued, withLocator: true},
+		{name: "launching", state: StateLaunching},
+		{name: "ready", state: StateReady},
+		{name: "idle", state: StateIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			if tc.withLocator {
+				c.Locator = &runtime.Locator{Claim: c.Token, Runtime: "fake", Incarnation: "existing-process"}
+			}
+			h := newHarnessOf(t, c)
+			h.reach(tc.state)
+			before, stored := h.claim(), h.store.load(c.Token)
+			err := h.handle(RequestSpawnRetire{Claim: c.Token})
+			if tc.state == StateQueued && !tc.withLocator {
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.wantState(StateRetired)
+				wantReleasedWithNoLocator(t, h, c.Token)
+				if got := h.store.load(c.Token).State; got != StateRetired {
+					t.Fatalf("stored state = %s, want retired", got)
+				}
+				return
+			}
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.State != tc.state {
+				t.Fatalf("the spawn retire returned %v, want RefusedError in %s", err, tc.state)
+			}
+			h.wantCalls("Release", 0)
+			if after := h.claim(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the refused retire changed the claim from %+v to %+v", before, after)
+			}
+			if after := h.store.load(c.Token); !reflect.DeepEqual(after, stored) {
+				t.Fatalf("the refused retire changed the stored claim from %+v to %+v", stored, after)
+			}
+		})
+	}
+}
+
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
+	t.Parallel()
 	_, states, _ := sealed(t)
 	covered := map[key]bool{}
 	for name, events := range samples(t) {
@@ -206,6 +263,7 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 // later close can be aliased onto onStop in kindOf. A Timer is the one type that spreads over
 // several kinds, by its TimerKind, and each of those is one kind of one type.
 func TestNoTwoEventTypesShareAKind(t *testing.T) {
+	t.Parallel()
 	byKind := map[eventKind]string{}
 	for name, events := range samples(t) {
 		for _, ev := range events {
@@ -228,6 +286,7 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 // (sealed): a state added to the const block and left out of the list fails here, rather than
 // passing every walk of the list. Each state is in the list once.
 func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
+	t.Parallel()
 	_, declared, _ := sealed(t)
 	listed := States()
 	if got, want := slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
@@ -243,6 +302,7 @@ func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
 // of the list fails here, rather than passing every walk of the list. Each source is in the list
 // once.
 func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
+	t.Parallel()
 	declared := sealedSource(t).sources
 	if len(declared) == 0 {
 		t.Fatal("read no SuspendSource constant from the source")
@@ -330,6 +390,8 @@ func fenced(ev Event, c Claim) Event {
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
 	case StallBackstop:
 		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
+	case ReviewHeadMoved:
+		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
 	case TurnPastBound:
 		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:
@@ -338,8 +400,12 @@ func fenced(ev Event, c Claim) Event {
 		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:
 		return PodUpdateEnded{Claim: c.Token}
+	case RoundHoldReleased:
+		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
+	case RequestSpawnRetire:
+		return RequestSpawnRetire{Claim: c.Token}
 	case RequestRegister:
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
@@ -378,6 +444,7 @@ func fenced(ev Event, c Claim) Event {
 // or the agent, nothing is written — and a request the state does not allow is refused, naming
 // the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
+	t.Parallel()
 	_, states, _ := sealed(t)
 	for _, events := range samples(t) {
 		for _, sample := range events {
@@ -449,8 +516,10 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 }
 
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
-// leave it anywhere else.
+// leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
+// which a reader tells that fault from the decision's own answer.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
+	// Not parallel: it changes table, a variable of the whole test binary.
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
 	saved := table[k]
@@ -461,12 +530,13 @@ func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	}}
 
 	err := h.handle(RequestSpawn{Claim: testToken})
-	if err == nil || !strings.Contains(err.Error(), "a rogue row") {
-		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v", err)
+	if !errors.Is(err, errOutsideRow) || !strings.Contains(err.Error(), "a rogue row") {
+		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v, want errOutsideRow naming the row", err)
 	}
 }
 
 func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	other := claim.Token("legion-LEGION-209-tester")
 	for _, ev := range []Event{
@@ -488,6 +558,7 @@ func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
+		RequestSpawnRetire,
 		RequestTurnOutcome, PodUpdateSignalled:
 		return true
 	}

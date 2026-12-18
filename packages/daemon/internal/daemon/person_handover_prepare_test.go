@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +15,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -25,8 +28,9 @@ import (
 )
 
 // eventLogDispatch is chainDispatch with each issue's Dispatch event log, as EventsAfter serves it,
-// in logs; a key it holds no log of is served an empty log. A read of a key logErrs holds fails
-// with that key's error. logReads counts each key's EventsAfter calls.
+// in logs, and each event of it by its id, as IssueEvent reads it back; a key it holds no log of is
+// served an empty log. A read of a key logErrs holds fails with that key's error. logReads counts
+// each key's EventsAfter calls.
 type eventLogDispatch struct {
 	chainDispatch
 	logs     map[string][]json.RawMessage
@@ -43,6 +47,13 @@ func (d *eventLogDispatch) EventsAfter(_ context.Context, key string, _ int64) (
 		return nil, err
 	}
 	return d.logs[key], nil
+}
+
+func (d *eventLogDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if err := d.logErrs[key]; err != nil {
+		return nil, false, err
+	}
+	return storedEvent(d.logs[key], key, id)
 }
 
 // issueLogEvent is one issue.created or issue.updated event of key's Dispatch event log, as
@@ -145,9 +156,13 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
 // of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from the issue's detail: a session's approval, a
-// carried approval, a changes request and a version event read nothing and carry no view, and a
-// read that fails fails the preparation, so the event is delivered again. The view is the issue's
+// (dispatch.Client.ParkedLabelled), and never from a read of the issue alone: an approval that
+// Dispatch does not record as a person's (a session's, an App's, one naming nobody, a `user` with no
+// id, a `plan_review`), a carry (`carries_version` set, whatever its reason), a changes request and
+// a version event read nothing and carry no view, while a person's approval whose reason holds the
+// words Dispatch's carry once wrote, with `carries_version` null, is the person's own and reads
+// the listing; and a read that fails fails the preparation, so the event is delivered again. The
+// view is the issue's
 // own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
 // in todo, or one that carries no label. The listing always holds another parked labelled root,
 // listed first, so a view taken from any row but the issue's own fails each case. The issue's
@@ -190,10 +205,34 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			a.Actor = dispatch.Actor{Kind: "session", ID: "architect-1"}
 			return a
 		}},
-		{name: "a carried approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
-			a.Reason = intake.CarriedApprovalReasonPrefix + " 2: the answer to the open ask was the whole change"
+		{name: "an App's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{Kind: "github_app", ID: "legion-implement"}
 			return a
 		}},
+		{name: "an approval naming nobody", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{}
+			return a
+		}},
+		{name: "a user with no id", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.Actor = dispatch.Actor{Kind: "user"}
+			return a
+		}},
+		{name: "a plan review by the person", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.ReviewKind = new("plan_review")
+			return a
+		}},
+		{name: "a person's approval of kind person", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.ReviewKind = new("person")
+			return a
+		}, listings: 1, listed: true, logReads: 1},
+		{name: "a carried approval, whatever its reason", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.CarriesVersion, a.CarryKnown, a.Reason = new(8), true, "Kept from version 8"
+			return a
+		}},
+		{name: "a person's approval in the carry's old words, carries_version null", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
+			a.CarryKnown, a.Reason = true, "Carried forward from the approval of version 2: the answer to the open ask was the whole change"
+			return a
+		}, listings: 1, listed: true, logReads: 1},
 		{name: "a person's changes request", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.Kind, a.Reason = intake.DispatchArtifactChangesRequested, "Name the limit."
 			return a
@@ -236,7 +275,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 				t.Fatalf("prepareArtifact: %v", err)
 			}
 			if client.reads[key] != 0 {
-				t.Fatalf("the detail of %s was read %d times, want none: the listing holds what the decision reads", key, client.reads[key])
+				t.Fatalf("%s was read alone %d times, want none: the listing holds what the decision reads", key, client.reads[key])
 			}
 			if client.parkedReads[project] != tc.listings {
 				t.Fatalf("the parked labelled issues of %s were read %d times, want %d", project, client.parkedReads[project], tc.listings)
@@ -286,6 +325,8 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 	log := quietLogger()
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the boot reconcile's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the boot reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -321,7 +362,7 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 		t.Fatalf("the boot read the event logs %v, want one read of %s alone", client.logReads, unrecorded)
 	}
 	if len(client.reads) != 0 {
-		t.Fatalf("the boot read %v from Dispatch, want no issue detail: its listing shows every row it prepares", client.reads)
+		t.Fatalf("the boot read %v from Dispatch, want no read of an issue alone: its listing shows every row it prepares", client.reads)
 	}
 
 	client.logErrs = map[string]error{unrecorded: errors.New("Dispatch is restarting")}
@@ -339,6 +380,9 @@ const labelledRoot, leftOutRoot, listedTodo = "CAPTURE-755", "CAPTURE-760", "CAP
 
 // leftOutLine is the ERROR line of a listing that leaves an issue out of admission's decision.
 const leftOutLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read"
+
+// notRecovered is the warning of a repository recovery pass that failed over Dispatch's listing.
+const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 
 // leftOutBoard is a daemon over that board. Its Dispatch serves leftOutRoot's event log as
 // leftOutLog, or fails the read with readErr where readErr is set, and the daemon logs JSON to the
@@ -552,7 +596,6 @@ func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
 // repository to recover, so a later pass reads the listing again.
 func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *testing.T) {
 	t.Parallel()
-	const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 	// pass runs one recovery pass over the board, with leftOutRoot's log served as log or its read
 	// failed with readErr. It returns the daemon, its logs and the pass's warnings that the issues
 	// were not recovered.
@@ -586,6 +629,197 @@ func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *t
 				t.Fatalf("acme/widgets is no longer to recover after a pass whose listing failed, want it kept for the next pass")
 			}
 			appliedNothing(t, w, logs)
+		})
+	}
+}
+
+// heldTodo is a labelled todo root of the listing board that holds heldWrite, a controller's
+// status write whose outcome its writer never learned, at a reading below the listing's sequence
+// of the issue, 9. Each test serves its Dispatch event log its own way.
+const heldTodo = "CAPTURE-762"
+
+// heldWrite is heldTodo's status write a caller asked for, as its writer recorded it before the
+// write (record.Store.RecordOwnWriteAsker).
+var heldWrite = record.OwnWriteAsker{Issue: heldTodo, ReadingSeq: 7, Status: "todo", Requester: claim.RoleController,
+	Operation: "legion:set_status:" + heldTodo + ":unsettled"}
+
+// heldBoard is leftOutBoard with leftOutRoot's event log readable, and heldTodo listed too, holding
+// heldWrite's row. Its Dispatch serves heldTodo's event log as heldLog, or fails the read with
+// readErr where readErr is set.
+func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+	t.Helper()
+	w, logs := leftOutBoard(t, labelledBy(leftOutRoot, "user"), nil)
+	client := w.dispatch.(*eventLogDispatch)
+	client.listed = append(client.listed, dispatch.IssueSummary{Key: heldTodo, ResolvedRepo: "acme/widgets", Title: heldTodo, Status: "todo",
+		Rank: "D", HandedOver: true, LastSeq: 9})
+	client.logs[heldTodo] = heldLog
+	client.logErrs[heldTodo] = readErr
+	recordOwnWriteIn(t, w.pool, heldWrite)
+	return w, logs
+}
+
+// heldEvent is the event at seq of heldTodo's Dispatch event log, a person's, of type typ, whose
+// payload is the JSON text payload.
+func heldEvent(seq int, typ, payload string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":%q,"actor":{"kind":"user","id":"user-1"},"notify":true,"payload":%s}`,
+		seq, heldTodo, seq, typ, payload))
+}
+
+// heldComment is a person's comment on heldTodo, on no ask, at sequence 8, past heldWrite's
+// reading.
+var heldComment = heldEvent(8, "comment.created", `{"id":"comment-1","body":"Read the export again."}`)
+
+// heldOutcome is what a listing does with heldTodo, for one way the read of its event log goes.
+type heldOutcome int
+
+const (
+	// heldLeftOut leaves heldTodo out of admission's decision, with one ERROR line, and keeps
+	// heldWrite's row.
+	heldLeftOut heldOutcome = iota
+	// heldDecided settles heldWrite's row away and decides heldTodo with the rest of the listing.
+	heldDecided
+	// heldFailed fails the whole listing.
+	heldFailed
+)
+
+// heldLog is one way the read of heldTodo's Dispatch event log goes for its catch-up
+// (catchUpListedOwnWrites): the log Dispatch serves, or the error the read fails with (readErr),
+// and what the listing does (outcome). The line that leaves heldTodo out names the event's place in
+// the log (event) and its Dispatch sequence (seq), and no event where event is 0, and an error that
+// says cause.
+type heldLog struct {
+	name    string
+	log     []json.RawMessage
+	readErr error
+	outcome heldOutcome
+	event   int
+	seq     int64
+	cause   string
+}
+
+// heldLogs are the reads of heldTodo's event log. The first four fail for heldTodo alone: the
+// daemon reads the log and cannot decode its second and last event, past the person's comment, an
+// issue event at Dispatch sequence 9 whose payload is `null`, or an event that is a JSON array and
+// not a Dispatch event; the Dispatch client cannot read a page of the log, because its second event
+// repeats sequence 9 (a *dispatch.EventLogError); and Dispatch answers the read 500. In the fifth
+// the log holds one comment whose payload the Dispatch consumer cannot decode (an ask_id that is no
+// string). The catch-up reads that event for its sequence alone, which shows the issue past
+// heldWrite's reading with no issue event, so the write never landed and its row goes. The last two
+// are refusals of the read that say nothing of one issue, which fail the listing.
+var heldLogs = []heldLog{
+	{name: "an issue event that does not decode", log: []json.RawMessage{heldComment, heldEvent(9, "issue.updated", "null")},
+		event: 2, seq: 9, cause: "decode the issue.updated event 2 of 2 of " + heldTodo},
+	{name: "an event that does not decode as a Dispatch event", log: []json.RawMessage{heldComment, json.RawMessage(`[9]`)},
+		event: 2, seq: 0, cause: "read event 2 of 2 of " + heldTodo + ": json: cannot unmarshal array"},
+	{name: "a page whose seq does not ascend", readErr: &dispatch.EventLogError{Event: 2, Seq: 9,
+		Err: errors.New("page issue events for " + heldTodo + ": non-ascending sequence 9 after 9")},
+		event: 2, seq: 9, cause: "non-ascending sequence 9 after 9"},
+	{name: "500 INTERNAL", readErr: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL",
+		Message: "the stored payload of an ask event cannot be read"}, cause: "the stored payload of an ask event cannot be read"},
+	{name: "a comment whose payload does not decode", log: []json.RawMessage{heldEvent(8, "comment.created", `{"ask_id":7}`)},
+		outcome: heldDecided},
+	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
+		Message: "no route for GET /api/v1/issues/" + heldTodo + "/events"}, outcome: heldFailed},
+	{name: "no answer", readErr: &dispatch.TransientError{Err: errors.New("dial tcp 10.0.0.7:443: connect: connection refused")},
+		outcome: heldFailed},
+}
+
+// heldApplied checks what a listing over heldBoard did for tc. A listing that went on decided
+// listedTodo, and one that failed recorded nothing. One that left heldTodo out recorded nothing of
+// it, kept heldWrite's row and logged one ERROR line that names heldTodo, the event and its
+// sequence as tc does, and an error that says tc's cause. One that decided heldTodo recorded it and
+// kept no row of it. Only a listing that left heldTodo out logged that line.
+func heldApplied(t *testing.T, w *workflowRuntime, logs *syncBuffer, tc heldLog) {
+	t.Helper()
+	held := []string{ownWriteRowText(heldWrite.ReadingSeq, heldWrite.Status, heldWrite.Requester, "")}
+	rows := ownWriteRowsIn(t, w.pool, heldTodo)
+	lines := loggedMessages(t, logs.String(), unreadableOwnWriteLog)
+	if decided := readIssue(t, w.pool, listedTodo) != nil; decided == (tc.outcome == heldFailed) {
+		t.Fatalf("%s is recorded %t after the listing, want %t: the listing decides it unless it failed", listedTodo, decided, !decided)
+	}
+	if recorded := readIssue(t, w.pool, heldTodo) != nil; recorded != (tc.outcome == heldDecided) {
+		t.Fatalf("%s is recorded %t after the listing, want %t", heldTodo, recorded, !recorded)
+	}
+	if tc.outcome == heldDecided {
+		if len(rows) != 0 || len(lines) != 0 {
+			t.Fatalf("the rows of %s = %q and the lines %v after the listing, want none: its log settled its write as never landed", heldTodo, rows, lines)
+		}
+		return
+	}
+	if !slices.Equal(rows, held) {
+		t.Fatalf("the rows of %s after the listing = %q, want %q kept", heldTodo, rows, held)
+	}
+	if tc.outcome == heldFailed {
+		if len(lines) != 0 {
+			t.Fatalf("the failed listing logged %v, want no issue left out", lines)
+		}
+		return
+	}
+	if len(lines) != 1 {
+		t.Fatalf("the listing logged %d lines %q, want one:\n%s", len(lines), unreadableOwnWriteLog, logs.String())
+	}
+	line := lines[0]
+	event, hasEvent := line["event"]
+	seq, hasSeq := line["seq"]
+	named := hasEvent && hasSeq && event == float64(tc.event) && seq == float64(tc.seq)
+	if tc.event == 0 {
+		named = !hasEvent && !hasSeq
+	}
+	if line["level"] != "ERROR" || line["issue"] != heldTodo || !named || !strings.Contains(fmt.Sprint(line["error"]), tc.cause) {
+		t.Fatalf("the line leaving %s out = %v, want ERROR naming it, event %d and seq %d (none for event 0), and the error %q", heldTodo, line, tc.event, tc.seq, tc.cause)
+	}
+}
+
+// The boot's listing over an issue that holds a status write a caller asked for (heldTodo) reads
+// that issue's Dispatch event log to apply the write's event first (catchUpListedOwnWrites). For a
+// log or a read that fails for that issue alone (heldLogs), the boot goes on: it leaves the issue
+// out of admission's decision with one ERROR line, keeps the write's row, and decides the rest of
+// the listing. A comment whose payload the Dispatch consumer cannot decode is read for its
+// sequence alone, which settles the write as never landed, so the boot decides the issue too. A
+// refusal of the read that says nothing of one issue fails the listing, naming the issue.
+func TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range heldLogs {
+		t.Run(tc.name, func(t *testing.T) {
+			w, logs := heldBoard(t, tc.log, tc.readErr)
+			err := w.reconcile(context.Background())
+			switch {
+			case tc.outcome == heldFailed && (err == nil || !strings.Contains(err.Error(), heldTodo)):
+				t.Fatalf("the boot's listing = %v; want it to fail, naming %s", err, heldTodo)
+			case tc.outcome != heldFailed && err != nil:
+				t.Fatalf("the boot's listing = %v; want it to go on past %s's event log", err, heldTodo)
+			}
+			heldApplied(t, w, logs, tc)
+		})
+	}
+}
+
+// A repository recovery's listing (recoverRepositories) reads heldTodo's Dispatch event log as the
+// boot's does. For a log or a read that fails for that issue alone (heldLogs), the pass leaves the
+// issue out with the one ERROR line, applies the rest of its listing and recovers the repository,
+// with no warning that its issues were not recovered; a comment whose payload does not decode is
+// read for its sequence alone, and the pass decides the issue too. For a refusal of the read that
+// says nothing of one issue, the pass logs that warning naming the issue, records nothing and keeps
+// the repository to recover.
+func TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range heldLogs {
+		t.Run(tc.name, func(t *testing.T) {
+			w, logs := heldBoard(t, tc.log, tc.readErr)
+			// GitHub answered for acme/widgets again (readAnswered), so the pass lists the issues on it.
+			w.recovering = map[string]bool{"acme/widgets": true}
+			w.recoverRepositories(context.Background())
+			warnings := loggedMessages(t, logs.String(), notRecovered)
+			kept := w.recovering["acme/widgets"]
+			switch {
+			case tc.outcome == heldFailed && (len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]["error"]), heldTodo) || !kept):
+				t.Fatalf("the pass logged %v and kept acme/widgets to recover %t; want one warning naming %s, and the repository kept for the next pass",
+					warnings, kept, heldTodo)
+			case tc.outcome != heldFailed && (len(warnings) != 0 || kept):
+				t.Fatalf("the pass logged %v and kept acme/widgets to recover %t; want no warning past %s's event log, and the repository recovered",
+					warnings, kept, heldTodo)
+			}
+			heldApplied(t, w, logs, tc)
 		})
 	}
 }

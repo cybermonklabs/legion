@@ -201,32 +201,35 @@ These use the priority an issue works at, its own or the inherited one:
 - the Inbox's grouping and its priority tag
 - the `dispatch` command, which prints an inherited priority as `P0 (from ACME-1)`
 
-Setting an issue's own priority to P0 needs the `p0` scope. A browser sign-in holds it. A personal
-token holds it only when its maker gave it. A write that needs `p0` and comes without it gets
-`403 OAUTH_SCOPE_REQUIRED`, and Dispatch writes nothing of it.
+Dispatch requires the `p0` scope for a write that makes an issue P0 unless a role exception applies.
+A browser sign-in holds `p0`.
+A personal token holds it only when its maker gave it.
 
-Each of these writes needs `p0` too when the issue, or an issue under it that takes its priority
-from it, would then work at P0:
+These writes can make work P0:
 
-- a move of an issue under another parent
-- a clear of an issue's own priority
-- a new child with no priority of its own under a P0 issue, unless the writer's session is the
-  parent's own architect
+- Set an issue's own priority to 0.
+- Move an issue under a P0 parent so it inherits P0.
+- Clear an issue's own priority so it inherits P0.
+- Create a child with no priority of its own under a P0 parent.
+
+The controller can make all four writes in its own project with a broker credential that proves its registered session.
+Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
+A shared token does not prove the session.
+The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
+If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
 
 A move or a clear that makes no issue P0 needs no scope. A move to no parent never needs `p0`.
 
 ### Assignee
 
-The assignee is the person every ask on the issue waits on until somebody hands that ask to
-another person, and whose Inbox lists those asks. An issue nobody holds leaves its asks on the
-project's default assignee, so every ask reaches somebody.
-Change it from the issue header. The choices are **Unassigned** and every login allowed to sign in.
-An agent that creates an issue without naming one gets the person its token acts for, else the
-parent's assignee when the parent is in the same project, else the project's default assignee: the
-person you name in the projects table in **Settings → Projects**, who takes every issue the chain
-leaves without an owner. Every project names one, so every new issue has an assignee. A person
-moves a project's default on that page, and an agent names the first one in the call that creates
-the project.
+An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
+assignee, or on the project's default assignee while nobody holds the issue. Every project names a
+default, so every ask reaches somebody.
+Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
+to sign in. An issue created without an assignee takes the person its token acts for, else its
+parent's assignee in the same project, else its project's default. An API create with
+`unassigned: true` leaves the issue unassigned. A person moves a project's default in
+**Settings → Projects**.
 
 ### Labels
 
@@ -306,6 +309,9 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Referenced by** lists every issue, document, ask, comment, and message that links here.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
+- **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
+  change saves when you leave the box or press Enter; Escape puts back the day the issue holds.
+  A closed issue's due date can't be changed until the issue is reopened.
 - **Components** shows which parts of the project's architecture the issue belongs to. When the
   project has an architecture source you can change them, picking from the components of every
   source of the project.
@@ -350,11 +356,13 @@ sign-out fails you stay signed in with every change, told **The sign-out did not
 If that tab closes before it can say how the sign-out ended, the others ask Dispatch who is
 signed in: signed out, your changes go there too, as the sign-out said they would; still signed
 in, they go out again within seconds.
-One interrupted more
-than five minutes ago is not sent on its own: the corner lists it as **Not saved: …** with
-**Retry** and **Discard**. A Retry of a stopped or interrupted change asks again under its first
-name, so it is saved at most once if you retry within 24 hours of the first try; after that
-Dispatch no longer knows the name, and the change may be made twice. The corner says so.
+One interrupted more than five minutes ago is not sent on its own. If its request went out, the
+corner lists it as it lists a change you stopped, **Not confirmed: … — it may have been saved.**
+(or posted, delivered or made, by what the change does); if nothing of it went out, as **Not saved:
+… — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
+Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
+once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
+and the change may be made twice. The corner says so.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
@@ -370,10 +378,12 @@ agents using it stop working at once.
 
 ### The tabs
 
-- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Under
-  the document the spec's requirements are listed, each flagged with what it lacks: a requirement
-  no check serves reads `has no check`, and one no plan task serves reads `has no plan task` once
-  the issue has a plan document.
+- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
+  requirement block of the spec shows what it lacks: a requirement no check serves reads
+  `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
+  document. Under its words, each requirement block has a **Referenced by** toggle. It lists what
+  points at the requirement, such as the checks and plan tasks that serve it. A spec that marks no
+  requirements says so under the document. A past version of the spec shows none of these marks.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
@@ -408,7 +418,13 @@ agents using it stop working at once.
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity.
+  done, and its latest activity. Above the list, a map draws the issue's children and
+  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
+  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
+  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
+  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
+  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
+  place.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
   new version.
@@ -416,9 +432,11 @@ agents using it stop working at once.
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
   older** at the bottom, a divider for each day, and a mark where your last read ends.
-- **Decisions** is a view of the issue's `decisions.md`, in order: the open questions its spec
-  asks, the agent decisions waiting for your review, each with **Keep** and **Change**, your own
-  decisions, and the ones since replaced. Each decision links the spec blocks it shaped.
+- **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
+  its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
+  your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
+  document of the issue, and yours is a question you answered. Each decision links the spec
+  blocks it shaped.
 - **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
   newest session first and a superseded session naming the one that replaced it; then every other
   agent session, the most recently active first; then the people, with why each is a collaborator
@@ -438,10 +456,11 @@ An issue with no Verification document, or no plan document, shows on that tab t
 
 The box at the foot of the Conversation posts a comment on the issue, on a closed issue too: its
 composers, **Reply** on a message and a delivery's **Retry** all work there, and you can still
-comment on a quote of its documents: select the text and choose **Comment**, the one action the
-selection bar offers on a closed issue's document, and the comment opens in the margin. Type `@`
-to mention an agent role or a live agent session; the comment is then delivered to it. The picker
-also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
+comment on a quote of its documents: select the text and choose **Comment**, which with
+**Define** is all the selection bar offers on a closed issue's document, and the comment opens in
+the margin.
+Type `@` to mention an agent role or a live agent session; the comment is then delivered to it.
+The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
 mention picked there is addressed to the role, and the comment is posted on the issue, but its
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
@@ -449,7 +468,30 @@ time; that Retry is offered for three days, after which a fresh comment is the w
 role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
+Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
+The words go into the box that answers them as a quote, with the cursor on the line under it.
+For a message, the box at the foot of the tab then replies to that message.
+
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
+
+To change a comment you wrote, choose **Edit** on it.
+The editor reads the comment as it opens, and **Save** shows **Reading the comment…** until that read is in.
+If the read fails, the editor says so with **Retry**, and your text stays in the field.
+**Save** then reads the comment again rather than saving.
+Dispatch saves your edit only over the version of the comment that the editor read.
+If the comment changed after that read, Dispatch refuses the save and writes nothing.
+The editor then says **This comment changed since you wrote your edit.**
+It shows the current comment in the field, read only, with your exact edit beside it.
+**Use my edit** puts your edit back in the field, and **Save** then sends it as a new save over the version now shown.
+**Discard my edit** closes the editor without saving your edit.
+If the editor cannot read the current comment, it says so with **Retry**, and offers **Use my edit** only once that read is in.
+
+An edit that an earlier version of this page kept is never sent again.
+The page reads the comment instead.
+If the comment already holds the edit, nothing is sent.
+If it does not, the editor shows the current comment with the edit beside it.
+Choose **Use my edit** and then **Save** to save it, or **Discard my edit**.
+If that read fails, or you stop it, the editor offers **Check again**, which only reads the comment again.
 
 ## Pins
 

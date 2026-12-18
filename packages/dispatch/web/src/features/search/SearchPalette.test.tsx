@@ -1,36 +1,56 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
-} from "@legion/contracts";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+} from "@legion/contracts/dispatch-api-constants";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
   onlineManager,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a key that is part of an IME composition, which user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
+import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { snippetTree } from "../../__tests__/display-trees";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
+import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type {
+  DisplayTree,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -265,6 +285,28 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+test("says a count that stopped at its cap is the cap and more", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1000+ matches")).toBeDefined();
+    expect(screen.queryByText("Showing the best 3 of 1000 matches")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A comment or a message hit prints the post, so one its author edited says so beside its kind,
 // as its byline does; one nobody edited carries no mark.
 test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {
@@ -330,6 +372,59 @@ test("a deleted post's hit draws the deleted line where its snippet would be", a
     expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
   } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The server spells a snippet to be read whole: one that starts at its source's start keeps the
+// U+FEFF the source opens with, its byte order mark, and one cut from later that opens with the
+// character has a line feed in front of it (`pieceSpelled` in `pmdoc`). It reads the snippet's
+// tree as a whole text (`DisplaySnippetJSON`), past the mark. So the key right after the mark of
+// a snippet from its source's start starts the text and is cited.
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  // The snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
+  // this row's held clock can spend its budget in fake time before the engine has loaded.
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    // The server's reading of the snippet, read whole, starts past the mark.
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  // The palette reads the projects for its filters, and a key whose prefix is no project the
+  // page holds names nothing (`keyMayNameIssue`), so CORE is one of them.
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -705,6 +800,25 @@ test("arrow keys move aria-activedescendant and Enter navigates to the active hr
   }
 });
 
+// The list of hits scrolls once they run past 60% of the screen, its options are out of the tab
+// order, and Firefox makes a box that scrolls a Tab stop of its own: the list is a listbox with a
+// name, and the one the search box says it controls.
+test("the list of hits is a listbox named for what it lists, the one the search box controls", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    expect(input).toHaveAttribute("aria-controls", list.id);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A key that is part of an input method's composition is the composition's, and its default
 // stays the browser's: the arrows move no highlight, Enter opens no row, and Backspace on the
 // empty box widens no chip. The bar is opened over an issue page, where the plain Backspace on
@@ -731,11 +845,10 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
 
   try {
     // Backspace widens the chip on an empty box alone, so it is pressed before the words are
-    // typed. `fireEvent` answers false for a key whose default was cancelled, which the bar does
-    // to each key it spends. user-event has no form for this: it cannot mark a key as an IME
-    // composition.
+    // typed. A key's `keyDown` answers false where its default was cancelled, which the bar does
+    // to each key it spends.
     expect(chip()).toContain("Acting on LEGION-2");
-    expect(fireEvent.keyDown(box, { isComposing: true, key: "Backspace" })).toBe(true);
+    expect(pressInputMethodKey(box, "Backspace", COMPOSING)).toBe(true);
     expect(chip()).toContain("Acting on LEGION-2");
 
     await searchFor(user, "astrolabe");
@@ -745,8 +858,7 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
       throw new Error("the palette listed fewer than two options");
     expect(box).toHaveAttribute("aria-activedescendant", first.id);
     for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      expect(fireEvent.keyDown(box, { isComposing: true, key }), `${key} composing`).toBe(true);
+      expect(pressInputMethodKey(box, key, COMPOSING), `${key} composing`).toBe(true);
       expect(box, `${key} composing`).toHaveAttribute("aria-activedescendant", first.id);
     }
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-2/spec");
@@ -794,11 +906,10 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
     // the bar takes the focus on itself as it opens and hands it to the box a frame later, and
     // until then a Tab is the dialog's own, to its first control (`useDialog`).
     await user.click(box);
-    // `fireEvent` answers false for a key whose default was cancelled, which the bar does to
-    // each key it spends. user-event has no form for this: it cannot mark a key as an IME
-    // composition.
+    // A key's `keyDown` answers false where its default was cancelled, which the bar does to each
+    // key it spends.
     expect(chip()).toContain("Acting on LEGION-2");
-    expect(fireEvent.keyDown(box, { isComposing: true, key: "Tab" })).toBe(true);
+    expect(pressInputMethodKey(box, "Tab", COMPOSING)).toBe(true);
     expect(chip()).toContain("Acting on LEGION-2");
 
     // The plain Tab is the bar's: it narrows the chip to the block the composing one left alone.
@@ -815,9 +926,10 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
 // Safari sends the key that ends an input method's composition after the composition's end,
 // unmarked - `isComposing` false - with keyCode 229 (WebKit bug 165004): that key is the
 // composition's as well. In the bar's box an arrow moves no highlight and Enter opens no row, and
-// in the filter panel's Author box Enter takes no author. The plain Enter after it takes the
-// author.
-test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author", async () => {
+// in the filter panel's Author box Enter takes no author, nor does the Enter that Chromium and
+// Firefox mark `isComposing` there. The plain arrow after them moves the highlight, and the plain
+// Enter in the Author box takes the author.
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -830,30 +942,36 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
       throw new Error("the palette listed fewer than two options");
     expect(box).toHaveAttribute("aria-activedescendant", first.id);
     for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
-      // `fireEvent` answers false for a key whose default was cancelled, which the bar does to
-      // each key it spends. user-event has no form for this: it cannot mark a key as an IME
-      // composition.
-      const kept = fireEvent.keyDown(box, { isComposing: false, key, keyCode: 229 });
+      // A key's `keyDown` answers false where its default was cancelled, which the bar does to
+      // each key it spends.
+      const kept = pressInputMethodKey(box, key, KEY_CODE_229);
       expect(kept, `${key} at keyCode 229`).toBe(true);
       expect(box, `${key} at keyCode 229`).toHaveAttribute("aria-activedescendant", first.id);
     }
     expect(screen.getByTestId("current-route").textContent).toBe("/");
+    await user.keyboard("{ArrowDown}");
+    expect(box).toHaveAttribute("aria-activedescendant", second.id);
 
     await openFilters(user);
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("alice");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(author, { isComposing: false, key: "Enter", keyCode: 229 });
+    // A chip stands in the bar and at the top of the Filter panel; these reads count both.
+    pressInputMethodKey(author, "Enter", COMPOSING);
     expect(
-      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
+      "an Enter marked composing took the author"
+    ).toEqual([]);
+    pressInputMethodKey(author, "Enter", KEY_CODE_229);
+    expect(
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
       "an Enter at keyCode 229 took the author"
-    ).toBeNull();
+    ).toEqual([]);
 
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
+      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
+    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -1038,7 +1156,13 @@ const CLOSE_ROW = "search-option-action-global-close";
 // `Close issue` stands for any row whose label holds a search word somewhere past its start.
 function registerClose(ran: string[]): () => void {
   return appKeymap.register("global", [
-    { id: "close", keys: [], label: "Close issue", run: () => ran.push("close") },
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
   ]);
 }
 
@@ -1215,9 +1339,27 @@ test("while the search is out the arrows walk only the actions the query starts,
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = appKeymap.register("global", [
-    { id: "close", keys: [], label: "Close issue", run: () => ran.push("close") },
-    { id: "report", keys: [], label: "Issue the report", run: () => ran.push("report") },
-    { id: "triage", keys: [], label: "Issue triage", run: () => ran.push("triage") },
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
+    {
+      effect: "moves nothing",
+      id: "triage",
+      keys: [],
+      label: "Issue triage",
+      run: () => ran.push("triage"),
+    },
   ]);
   const hit = issueHit("LEGION-3");
   const answer = Promise.withResolvers<SearchResponse>();
@@ -1289,8 +1431,20 @@ test("a background refetch keeps the actions the query starts and the hits walka
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = appKeymap.register("global", [
-    { id: "close", keys: [], label: "Close issue", run: () => ran.push("close") },
-    { id: "report", keys: [], label: "Issue the report", run: () => ran.push("report") },
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
   ]);
   const hit = issueHit("LEGION-3");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
@@ -1394,7 +1548,7 @@ test("Escape calls onClose", async () => {
   }
 });
 
-test("Escape closes the palette even when pressed before focus has moved into it", async () => {
+test("Escape closes the palette with the focus outside it", async () => {
   const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
@@ -1404,10 +1558,10 @@ test("Escape closes the palette even when pressed before focus has moved into it
   });
 
   try {
-    // The dialog moves focus inside itself one animation frame after opening; a key pressed
-    // in that frame lands on whatever was focused before (the document editor, the body).
-    // user-event sends its key to whatever holds focus, so the focus the dialog took is given
-    // up here: the press has to reach the dialog from outside it, as a press in that frame does.
+    // The palette takes the focus in the commit that opens it, and a press on its own text gives
+    // the focus to the page; a key pressed then lands outside the palette. user-event sends its
+    // key to whatever holds focus, so the focus the palette took is given up here: the press has
+    // to reach the dialog from outside it, as a press after one on the palette's text does.
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
@@ -1536,23 +1690,6 @@ test("shows a retryable failure when the search request fails", async () => {
   }
 });
 
-/** A `QueryClient` built as the app's is (`main.tsx`): a failed read is asked again twice unless
- *  `isRetryableQueryError` exempts it, each time after `queryRetryDelay`'s wait, and a read is
- *  stale 30 s after it answered and fetched again on the tab's focus once stale. The rows below
- *  count what the bar sends under it. */
-function appQueryClient(): QueryClient {
-  return new DispatchQueryClient({
-    defaultOptions: {
-      queries: {
-        refetchOnWindowFocus: true,
-        retry: queryRetry,
-        retryDelay: queryRetryDelay,
-        staleTime: 30_000,
-      },
-    },
-  });
-}
-
 /** The bar's two searches of one query, each answered by a script of its own, and how many
  *  requests each has sent: `words` answers the keystroke's search, which asks for the keyword leg
  *  alone, and `fused` the search the pause makes. Each script is given how many requests its
@@ -1585,7 +1722,7 @@ function searchTimedOut(): Promise<SearchResponse> {
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
       error:
-        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     })
   );
 }
@@ -1955,11 +2092,14 @@ test("the operator forms are offered, and the answer says which the query uses",
   }
 });
 
-test("says meaning search is not running, and still shows the hits", async () => {
+test.each([
+  [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
+])("shows hits with a notice after %s", async (degraded, message) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
     ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    degraded,
   });
   const view = renderPalette();
 
@@ -1968,7 +2108,7 @@ test("says meaning search is not running, and still shows the hits", async () =>
     const line = await screen.findByTestId("search-degraded");
 
     expect(line.textContent).toBe(
-      "Searching words only: meaning search is not running, so a hit that uses other words may be missing."
+      `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
@@ -1978,14 +2118,45 @@ test("says meaning search is not running, and still shows the hits", async () =>
   }
 });
 
-/** Opens the one panel of the bar's control row, which all four narrowings are added from. A
- *  narrowing already on is a chip in the row instead, so its control is not in the panel. */
+// A search of the present that ran while a search index was still being built after a deploy
+// answers from the indexes that are built, and its meaning half ran: the notice says the keyword
+// half may miss or misrank a hit, not that the search ran on words alone.
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** Opens the one panel of the bar's control bar, which all four narrowings are added from. A
+ *  narrowing already on is a chip in the bar instead, so its control is not in the panel. */
 async function openFilters(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Filter" }));
+  await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
 }
 
-// The dialog's own strip of controls is the control row itself, so the bar's box, the panel the
-// narrowings are added from and the chips of what is on are one row and not two.
+/** The bar's control bar itself: a chip is drawn there and, while the Filter panel is open, again
+ *  at the panel's top, which is portalled outside the bar. */
+function bar(): HTMLElement {
+  return controlBar("the search bar");
+}
+
+// The dialog's strip holds one control row and one search box, which is inside that row.
 test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -2033,9 +2204,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Status In progress filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
     expect(chip.textContent).toContain("Status In progress");
     expect(chip.textContent).not.toContain("status:in_progress");
+    // Filter counts what is on, as every control bar's trigger does (R8).
+    expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
     // The chip is the shared one, in the shared row: what the bar narrows by is said where
     // every other page says it.
     expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
@@ -2071,7 +2244,7 @@ test("a date typed in Updated since narrows the search only once its year is who
     // The same box once the year's last digit is typed.
     fireEvent.change(box, { target: { value: "2026-11-22" } });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
+      expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
     expect(screen.queryByLabelText("Updated since")).toBeNull();
   } finally {
@@ -2109,7 +2282,9 @@ test("a project picked in the panel narrows the search and reads back as its chi
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Project INFRA filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
+    ).not.toBeNull();
   } finally {
     listProjects.mockRestore();
     search.mockRestore();
@@ -2278,7 +2453,7 @@ test("an author typed in the panel is taken on Enter, narrows the search, and co
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Author alice filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
     expect(chip.textContent).toContain("Author alice");
 
     await user.click(chip);
@@ -2313,7 +2488,9 @@ test("an author left in the box is taken when the panel shuts", async () => {
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2357,7 +2534,54 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
+// end, as Safari sends it (WebKit bug 165004). In the Author box it drops nothing the reader
+// typed, and the panel stays open. A plain Escape after it shuts the panel and drops the author.
+test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("ali");
+
+    pressAsInputMethod(author, "Escape", {
+      beforePlain: () => {
+        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
+        expect(
+          screen.queryByRole("dialog", { name: "Filter" }),
+          "an input method's Escape shut the panel"
+        ).not.toBeNull();
+      },
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Filter" }),
+      "a plain Escape left the panel open"
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Remove Author ali filter" }),
+      "a plain Escape took the author"
+    ).toBeNull();
+    await openFilters(user);
+    expect(
+      screen.getByRole("searchbox", { name: "Author" }),
+      "a plain Escape left the typed author in the box"
+    ).toHaveValue("");
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2400,6 +2624,379 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
   } finally {
     search.mockRestore();
     getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** The list's own box, and the row the arrows reach below its fold: happy-dom lays nothing
+ *  out, computes no overflow and scrolls nothing, so what `whatScrolls` reads to find the box
+ *  and the rectangles the placement measures are stated here
+ *  (`features/doc/readers-place.ts`). */
+const LIST_TOP = 100;
+const LIST_HEIGHT = 300;
+const ROW_BELOW = 400;
+
+test("the palette keeping its highlighted row in view is the page's own move", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox");
+    let scrolled = 0;
+    list.style.overflowY = "auto";
+    Object.defineProperty(list, "clientHeight", { configurable: true, get: () => LIST_HEIGHT });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 2_000 });
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrolled,
+      set: (next: number) => {
+        scrolled = next;
+      },
+    });
+    list.getBoundingClientRect = () =>
+      ({ bottom: LIST_TOP + LIST_HEIGHT, height: LIST_HEIGHT, top: LIST_TOP }) as DOMRect;
+    const [, second] = screen.getAllByRole("option");
+    if (second === undefined) throw new Error("the palette listed fewer than two options");
+    second.getBoundingClientRect = () =>
+      ({
+        bottom: LIST_TOP + ROW_BELOW + 40 - scrolled,
+        height: 40,
+        top: LIST_TOP + ROW_BELOW - scrolled,
+      }) as DOMRect;
+
+    // The arrows move the highlight while the focus stays in the input, so the list scrolls the
+    // highlighted row into its own view. That is the page moving what it draws, written through
+    // the one call that records it (`placeInView`, `features/doc/readers-place.ts`), which
+    // measures what the browser's own `scrollIntoView({ block: "nearest" })` would do: the row
+    // is below the fold, so its bottom edge comes to the list's bottom edge and no further.
+    await user.keyboard("{ArrowDown}");
+
+    expect(list.scrollTop).toBe(ROW_BELOW + 40 - LIST_HEIGHT);
+    expect(thePageLeftItThere(list)).toBe(true);
+
+    // A scrollbar drag of the reader's own leaves the list standing where the page did not.
+    list.scrollTop = 20;
+    expect(thePageLeftItThere(list)).toBe(false);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The bar reports each hit a person opens from it, so the record of the search names the hit the
+// person went on to read: the record id of the answer the list shows, the hit, and its rank in
+// that answer - its 1-based place in the answer's results plus the answer's offset, never its
+// place on screen, which the groups by owner reorder.
+// Each answer below is read at offset 3, so a hit's rank is its place in the answer plus 3.
+
+/** The three hits of `results` as the answer lists them: the document, the issue and then the
+ *  comment, which its owner's group lists second on screen, under that issue's document. */
+const [specHit, researchHit, discussionHit] = results;
+
+/** The bar's two searches of one query, as `bothTiers` answers them, each answer read at offset 3
+ *  and carrying a record id of its own: `keystroke-search` for the keystroke's, `full-search` for
+ *  the pause's. */
+function recordedTiers(
+  words: SearchResult[],
+  fused: SearchResult[]
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+  return (_query, options = {}) => {
+    const keystroke = options.keywords_only === true;
+    return Promise.resolve({
+      ...searchAnswer(keystroke ? words : fused),
+      offset: 3,
+      search_id: keystroke ? "keystroke-search" : "full-search",
+    });
+  };
+}
+
+/** Dispatch's answer to an opened hit it stored: the hit, under the record id it was sent for. */
+function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<SearchOpenedHit> {
+  return Promise.resolve({ ...input, opened_at: "2026-11-30T12:00:00Z", search_id: searchId });
+}
+
+/** A client signed in as alice, as the shell's whoami read leaves it, so the bar's report carries
+ *  her login (`Dispatch-Login`) as every write of the page does. That read is held fresh, so the
+ *  palette's own read of it sends nothing. */
+function signedInClient(): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  return queryClient;
+}
+
+/** The option the bar lists under `id`, which a row clicks to open it. */
+function listedOption(id: string): HTMLElement {
+  const option = document.getElementById(id);
+  if (option === null) throw new Error(`the bar lists no option ${id}`);
+  return option;
+}
+
+test("opening a hit of the keystroke answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    // Only the keystroke's tier has answered: the pause is left standing.
+    await searchFor(user, "astrolabe");
+    expect(search.mock.calls).toHaveLength(1);
+    expect(optionIds()).toEqual([
+      optionId(specHit),
+      optionId(discussionHit),
+      optionId(researchHit),
+    ]);
+
+    // The comment is second on screen and third in the answer.
+    await user.click(listedOption(optionId(discussionHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "keystroke-search",
+        { id: "comment-2", kind: "comment", rank: 6 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("opening a hit of the full answer reports its record id and the hit's place in it", async () => {
+  const user = userOnFakeClock();
+  const later = issueHit("LEGION-4");
+  const search = spyOn(api, "search").mockImplementation(
+    recordedTiers(results, [researchHit, discussionHit, later, specHit])
+  );
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPalette({ queryClient: signedInClient() });
+
+  try {
+    await searchFor(user, "astrolabe");
+    // The pause searches by meaning too, and its answer replaces the list. The wait's 3 s is of
+    // the held clock, as in the pause's rows above.
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(
+      () =>
+        expect(optionIds()).toEqual([
+          optionId(researchHit),
+          optionId(discussionHit),
+          optionId(specHit),
+          optionId(later),
+        ]),
+      { timeout: 3000 }
+    );
+
+    // The document is third on screen, under the comment of its own issue, and fourth in the
+    // answer.
+    await user.click(listedOption(optionId(specHit)));
+
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(opened.mock.calls).toEqual([
+      [
+        "full-search",
+        { id: "document-2", kind: "document", rank: 7 },
+        expect.objectContaining({ key: expect.any(String), login: "alice" }),
+      ],
+    ]);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("closing the bar with no hit opened reports nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await tick(MEANING_PAUSE_MS);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    // Past the retry's wait, in case a report had gone out and been refused.
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an opened hit refused as an unknown search is sent once more a second later, after the bar has closed", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockImplementation(recordedTiers(results, results));
+  // The first report's answer is held until the press is out, and given inside `act` (the act
+  // rule's held clock): the refusal of a search whose record is not stored yet. Every report
+  // after it is refused the same way.
+  const unknownSearch = new ApiError(404, {
+    code: "SEARCH_RECORD_NOT_FOUND",
+    error: "no search record has this id",
+  });
+  const refused = Promise.withResolvers<SearchOpenedHit>();
+  const opened = spyOn(api, "reportOpenedHit")
+    .mockImplementationOnce(() => refused.promise)
+    .mockImplementation(() => Promise.reject(unknownSearch));
+  const view = renderPaletteHost();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(specHit));
+    await user.keyboard("{Enter}");
+
+    // Opening the hit closed the bar, and the report went as it did.
+    expect(screen.getByTestId("current-route").textContent).toBe(specHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      refused.reject(unknownSearch);
+      await settle();
+    });
+
+    // A second after the refusal, and not before, the same report goes once more under a key of
+    // its own.
+    act(() => {
+      jest.advanceTimersByTime(999);
+    });
+    expect(opened).toHaveBeenCalledTimes(1);
+    await jump(1);
+    expect(opened).toHaveBeenCalledTimes(2);
+    const [first, second] = opened.mock.calls;
+    expect(first?.slice(0, 2)).toEqual([
+      "keystroke-search",
+      { id: "document-2", kind: "document", rank: 4 },
+    ]);
+    expect(second?.slice(0, 2)).toEqual(first?.slice(0, 2));
+    expect(second?.[2].key).toEqual(expect.any(String));
+    expect(second?.[2].key).not.toBe(first?.[2].key);
+
+    // Refused again, it is dropped: no third report follows.
+    await tick(10_000);
+    expect(opened).toHaveBeenCalledTimes(2);
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer with no search id reports no opened hit", async () => {
+  const user = userOnFakeClock();
+  // An answer of a build before the record, which names no record id.
+  const search = spyOn(api, "search").mockResolvedValue({ ...searchAnswer(results), offset: 3 });
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const view = renderPaletteHost();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await user.click(listedOption(optionId(discussionHit)));
+    expect(screen.getByTestId("current-route").textContent).toBe(discussionHit.href);
+    expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeInTheDocument();
+
+    await tick(5000);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** A document hit on issue `LEGION-<issue>` whose snippet tree is `tree`, naming `eligible` as
+ *  its task form's comments where the test gives them. */
+function taskFormHit(issue: number, tree: DisplayTree, eligible?: number[]): SearchResult {
+  return {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: `/issues/LEGION-${issue}/spec?q=charlie`,
+    id: `document-${issue}`,
+    kind: "document",
+    owner: {
+      key: `LEGION-${issue}`,
+      kind: "issue",
+      status: "todo",
+      title: "Navigation instruments",
+    },
+    rank: 1 - issue / 100,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+    ...(eligible === undefined ? {} : { snippet_tree_task_comments: eligible }),
+  };
+}
+
+/** A cut holding two `<!-- -->` nodes: a paragraph holding one alone, with no task around it,
+ *  then the task form's task, whose comment is the second. */
+function plainCommentThenForm(): DisplayTree {
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  const form = formTree("task-form-checked-heading");
+  return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+}
+
+// A hit's snippet tree is a cut of its text, which can drop the task around a `<!-- -->` or the
+// words after it, so the palette draws it with a cut's scope: it hides exactly the comments the
+// server judged on the whole text to be the task form's (`snippet_tree_task_comments`), each
+// drawing as the same tree with only those comments taken out, and a hit that names none draws
+// every comment as written, from a tree it leaves as it was.
+test("a hit's snippet hides only the comments the server names as the task form's", async () => {
+  const user = userOnFakeClock();
+  const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);
+  const namedReference = taskFormHit(3, withoutFormComments(formTree("task-form-checked-heading")));
+  const unnamed = taskFormHit(4, formTree("task-form-checked-heading"));
+  const onlyTheForm = taskFormHit(5, plainCommentThenForm(), [1]);
+  const onlyTheFormReference = taskFormHit(6, withoutFormComments(plainCommentThenForm()));
+  const hits = [named, namedReference, unnamed, onlyTheForm, onlyTheFormReference];
+  const before = hits.map((hit) => structuredClone(hit.snippet_tree));
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const previews = await waitFor(() =>
+      hits.map((hit) => {
+        const found = document
+          .getElementById(optionId(hit))
+          ?.querySelector<HTMLElement>("[data-markdown-preview]");
+        expect(found?.textContent).toContain("Heading CHARLIE");
+        return found as HTMLElement;
+      })
+    );
+    const [drawnNamed, drawnNamedReference, drawnUnnamed, drawnOnly, drawnOnlyReference] = previews;
+    const commentsIn = (preview: HTMLElement) =>
+      (preview.textContent ?? "").split(COMMENT).length - 1;
+    expect(drawnNamed.innerHTML).toBe(drawnNamedReference.innerHTML);
+    expect(commentsIn(drawnNamed), "the comment the server names").toBe(0);
+    expect(commentsIn(drawnUnnamed), "a hit that names none").toBe(1);
+    expect(drawnOnly.innerHTML).toBe(drawnOnlyReference.innerHTML);
+    expect(commentsIn(drawnOnly), "the comment the server does not name").toBe(1);
+    expect(
+      hits.map((hit) => hit.snippet_tree),
+      "each hit's tree reads as it did before"
+    ).toEqual(before);
+  } finally {
+    search.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

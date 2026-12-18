@@ -38,19 +38,38 @@ func (r *Runtime) join(loc runtime.Locator) {
 	}
 }
 
-// adopt joins loc only when the watch holds nothing for its claim. The daemon's sweep reads its
-// claims unordered against the machines, so a located Known may be older than the incarnation a
-// relaunch already recorded here; the watch's entry is the newer one and stays.
-func (r *Runtime) adopt(loc runtime.Locator) {
+// launcherReported queues token for evaluation under a running Observe once its launcher's state
+// frame has been read (launchers.reported), as a change of its Sandbox or pod queues it: the frame
+// that reports the recorded generation's exit is what says the claim's process is gone, and left
+// to the probe that report would wait out probeInterval before the supervisor heard of it.
+func (r *Runtime) launcherReported(token claim.Token) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.watch[loc.Claim]; ok {
-		return
-	}
-	r.watch[loc.Claim] = loc
 	if r.observer != nil {
-		r.observer.mark(loc.Claim)
+		r.observer.mark(token)
 	}
+}
+
+// adopt joins each of locs whose claim the watch holds nothing for, then writes the line of each
+// pod end read while no claim of its pod was watched (tellEndReadings), all in one hold of r.mu.
+// The daemon's sweep reads its claims unordered against the machines, so a located Known may be
+// older than the incarnation a relaunch already recorded here; the watch's entry is the newer one
+// and stays. A pod's event reads its end under r.mu too (captureEndReading), so at a boot an event
+// before this hold sees no claim of the pod and leaves the line to tellEndReadings, and an event
+// after it sees every claim of the pod locs names: either way the line names every one of them.
+func (r *Runtime) adopt(locs []runtime.Locator) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, loc := range locs {
+		if _, ok := r.watch[loc.Claim]; ok {
+			continue
+		}
+		r.watch[loc.Claim] = loc
+		if r.observer != nil {
+			r.observer.mark(loc.Claim)
+		}
+	}
+	r.tellEndReadings()
 }
 
 // forget drops the claim from the watch, whatever incarnation it held, and the session and the
@@ -221,8 +240,9 @@ func (r *Runtime) logLiveDispatchTokens(live int, moved bool) {
 }
 
 // Observe reports on every watched claim: each one at once, again whenever its Sandbox or pod
-// changes, and every claim again each probe interval. Every observation carries the recorded
-// locator, whatever pod it saw, so the supervisor's incarnation fence holds (B3). Gone and
+// changes or its launcher reports its state (launcherReported), and every claim again each probe
+// interval. Every observation carries the recorded locator, whatever pod it saw, so the
+// supervisor's incarnation fence holds (B3). Gone and
 // NotRecordedProcess are final for an incarnation, so once one is delivered the claim leaves the
 // watch; Alive and Uncertain stay. The recorded incarnation is read again after each evaluation,
 // and a verdict whose locator stopped being the claim's recorded one meanwhile — Suspend, Release,

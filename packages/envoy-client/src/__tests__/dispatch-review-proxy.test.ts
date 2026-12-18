@@ -1,10 +1,11 @@
 // packages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts
 //
-// A review sent through Cipher's proxy: where the credential is a person's sign-in on this
-// machine, it has an approve route (`RequestCredential.approveRoute`), and `reviewArtifact` sends
-// the review there - to the Dispatch URL's own host, through the proxy the route names, with the
-// placeholder as the proxy's password and as `Authorization: DPoP <placeholder>`, trusting the
-// route's authority, and with no proof of any key of this process. A credential with no approve
+// A review sent through Cipher's proxy: when a box sign-in's token lacks approve and the broker
+// serves the approve capability, the credential has an approve route
+// (`RequestCredential.approveRoute`). `reviewArtifact` sends the review there - to the Dispatch
+// URL's own host, through the proxy the route names, with the placeholder as the proxy's password
+// and as `Authorization: DPoP <placeholder>`, trusting the route's authority, and with no proof
+// of any key of this process. A credential with no approve
 // route sends the review as before, and a Dispatch URL the route does not reach sends nothing.
 // Either way the review is a keyed write: each stand-in of Dispatch answers through its keyed
 // layer (`keyedLayer`), which names the write's key back on each 2xx, and the 2xx is the route's
@@ -80,7 +81,8 @@ function recordingFetch(status: number, body: unknown): typeof fetch & { readonl
 test("a person's review goes through Cipher's proxy with the placeholder and no proof", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
-  const review = await client.reviewArtifact("artifact-1", 3, { state: "approved" });
+  const actor = { kind: "session" as const, id: "the-existing-session" };
+  const review = await client.reviewArtifact("artifact-1", 3, { state: "approved", actor });
   expect(review as unknown).toEqual(REVIEW);
   expect(fetchImpl.sent).toHaveLength(1);
   const [sent] = fetchImpl.sent;
@@ -93,7 +95,7 @@ test("a person's review goes through Cipher's proxy with the placeholder and no 
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
-  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved" });
+  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
 });
 
 test("a credential with no approve route sends the review as before, with its own headers", async () => {
@@ -380,23 +382,23 @@ test("after an answer that may have reached Dispatch, the proxy's refusal on the
 });
 
 /** A fetch that takes each step in turn (the last one from then on): a step that answers is the
- *  answer, one that names no answer rejects as a fetch that reached no server does. */
+ *  answer (a 2xx behind Dispatch's keyed layer, `keyedLayer`), one that names no answer rejects as
+ *  a fetch that reached no server does. */
 function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof fetch & {
   readonly sent: Sent[];
 } {
   const sent: Sent[] = [];
-  const impl = async (
-    input: Parameters<typeof fetch>[0],
-    init?: RequestInit
-  ): Promise<Response> => {
-    sent.push({ url: String(input), init: (init ?? {}) as Sent["init"] });
-    const step = steps[Math.min(sent.length, steps.length) - 1];
-    if (step === undefined) throw new Error("stepFetch was given no step");
-    if (step === "unreachable") {
-      throw new TypeError("Unable to connect. Is the computer able to access the url?");
+  const impl = keyedLayer(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      sent.push({ url: String(input), init: (init ?? {}) as Sent["init"] });
+      const step = steps[Math.min(sent.length, steps.length) - 1];
+      if (step === undefined) throw new Error("stepFetch was given no step");
+      if (step === "unreachable") {
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      }
+      return step();
     }
-    return step();
-  };
+  );
   return Object.assign(impl, { sent, preconnect: () => {} }) as typeof fetch & {
     readonly sent: Sent[];
   };

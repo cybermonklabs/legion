@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -122,6 +123,14 @@ func issuesTourSteps() []tourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"exclude": {"artifacts"}}, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with every include", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
@@ -155,6 +164,14 @@ func issuesTourSteps() []tourStep {
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
 			Setup: onIssue(nil, func(_ *testing.T, _ *routeTour, issue tourIssue) any {
 				return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			// The answer to a write of needs_add carries needs_change beside the issue.
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
+			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, _ tourIssue) any {
+				return map[string]any{"needs_add": []string{tour.issue(t).Key}}
 			}),
 			Missing: issueMissing,
 		},
@@ -342,11 +359,12 @@ func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 	}
 }
 
-// decision writes issue a decisions.md holding one decision, answering its heading block and its
-// text_sha256 as GET /api/v1/issues/{key}/decisions reads them.
+// decision writes issue a document holding one `decision` block, answering its block and its
+// text_sha256 as GET /api/v1/issues/{key}/decisions reads them. A decision is a node of a document
+// of the issue, and no decisions document is written (409 DECISIONS_ARE_NODES).
 func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum string) {
 	t.Helper()
-	tour.issueDocument(t, issue.Key, "decisions.md", "## Keep the tour short\n\nThe tour reads one decision and keeps it.\n")
+	tour.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
 	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
@@ -384,6 +402,7 @@ func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 // /api/v2/projects/{key}/issues and GET /api/v2/issues?project={key} answer the same rows for the
 // same filters, the project's own and none of another's.
 func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	first := tour.issue(t)
 	project := tour.projectOf(t, first)
@@ -438,6 +457,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 // ISSUE_CHANGED saying the issue changed since the sequence the caller read, and naming no
 // hand-over, which the write never was, under /api/v1 and /api/v2 alike.
 func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v2/issues/" + issue.Key} {
@@ -460,6 +480,7 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 // answers "the link text" and no URL in the checks read, and a requirement holding the same link
 // answers it so in the coverage report, under both versions; a bare URL is still left out.
 func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.project(t), "title": "Links in the words",
@@ -494,7 +515,63 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
+			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
+		}
+	}
+}
+
+// TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
+// keep each dispatch:// address their words write, as written, bare or as an autolink's words,
+// where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
+// URL with a host is still left out, including one written straight after an address in the same
+// word. `dispatch results` prints a check's text as the read answers it, and
+// the Spec tab a requirement's, so a sentence that names an issue still names it there. The
+// pull-request line still leaves the address out (lineWords, ciVerdictLine).
+func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	named := tour.issue(t).Key
+	words := "reads [the link text](https://example.com) and [the spec](dispatch://" + named + "/spec) until dispatch://" +
+		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, dispatch://" + named +
+		",https://example.net/x and https://example.org/bare left out. The scheme dispatch:// also appears as `dispatch://` in code."
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": tour.project(t), "title": "Addresses in the words",
+		"spec": ":::requirement{#r1}\nThe report " + words + "\n:::\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[tourIssue](t, created)
+	awaitSettled(t, tour.database, issue.Document)
+	tour.issueDocument(t, issue.Key, "verification.md",
+		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
+	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
+		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
+	check, requirement := "The check "+kept, "The report "+kept
+	get := func(target string) []byte {
+		t.Helper()
+		response := dispatchRequest(t, tour.handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), "example.") {
+			t.Errorf("GET %s answers a link's target: %s", target, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	type text struct {
+		Text string `json:"text"`
+	}
+	if checks := decodeAnswer[page[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
+		t.Errorf("the /api/v2 checks read answers %+v, want the one check reading %q", checks, check)
+	}
+	if checks := decodeAnswer[issueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
+		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -506,13 +583,14 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 // the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
 // out the issue's own key, a key of a project this Dispatch holds, under both versions.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {
@@ -543,6 +621,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 // decision.kept; bob's retraction of the result alice retracted, and alice's own with another
 // reason, are each 409 RESULT_RETRACTED with nothing written.
 func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice, bob := tourPerson("alice"), tourPerson("bob")
 
@@ -599,6 +678,7 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
 // record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
+	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
 	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)

@@ -30,9 +30,9 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	seedLiveRoot(t, pool, "LEGION-300", 1)
 	// The re-parented root: its own tree, finished and set back to todo, carrying the mark of the
 	// run it stood in (record.Issue.TakenBack), which is what makes it a root no tree adopts.
-	seedIssue(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "todo",
-		DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4})
+		DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4}, phase.Done)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	reparent := func(id, parent string, seq int64) {
@@ -115,7 +115,7 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 		", so the tree of LEGION-208 cannot take it in and no architect of that tree can release it."
 	today := stays + " It runs under its own architect, and its work reaches the tree of LEGION-208 only through that tree's own issues."
 	path := stays + " It runs under its own architect. LEGION-208 carries the legion label and marks requirement blocks in its primary document. " +
-		"A person approved version 7 of that document, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
+		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
 		"Then that architect can register the design gate of LEGION-500 on that approval, with no approval of its own, " +
 		"with register_gate's basis."
 	for _, tc := range []struct {
@@ -132,12 +132,12 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 			pool := migratedPool(t)
 			seedLiveRoot(t, pool, "LEGION-208", 0)
 			if tc.accepted {
-				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "LEGION-208", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"})
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-208", Project: "LEGION", Title: "LEGION-208", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"}, phase.Merging)
 			}
-			seedIssue(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "todo",
-				DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4, ToldParent: "LEGION-208"})
+				DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4, ToldParent: "LEGION-208"}, phase.Done)
 
 			applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "read", intake.ReparentRead{Issue: "LEGION-500", Parent: "LEGION-208",
 				Tree: "LEGION-208", Ran: ran, BasisVersion: tc.version})
@@ -177,11 +177,12 @@ func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 	}
 }
 
-// seedLiveRoot records a root of a live tree: admitted in its slot, its gate open, planning.
+// seedLiveRoot records a root of a live tree: admitted in its slot, its gate open, planning
+// (seedAt).
 func seedLiveRoot(t *testing.T, pool *pgxpool.Pool, key string, slot int) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: key, Project: "LEGION", Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: key, Project: "LEGION", Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "artifact-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: key, Index: slot, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }

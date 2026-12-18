@@ -9,17 +9,17 @@ import { pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { compareTimestamps } from "../../lib/timestamps";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  dangerText,
   dismissButtonText,
   inputClasses,
   secondaryButtonCompact,
+  secondaryButtonCompactDanger,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -129,8 +129,9 @@ const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
  *  Sessions (its members as chips, each with its ✕: the first ten, then "+N" for the rest) and
  *  Actions (Add selected, Delete group), then the line that says why an update is not drawn,
  *  while there is one. A chip shrinks to the list's width and its name wraps inside it
- *  (`AgentName`'s own `[overflow-wrap:anywhere]`): below the wide layout a link is `inline-flex`
- *  (the 44 px touch rule in styles.css), and a cut line there would end in no ellipsis. */
+ *  (`AgentName`'s own `[overflow-wrap:anywhere]`). Below 1280 px, where a pointer of the device
+ *  is coarse, the 44 px touch rule in `styles.css` makes the link `inline-flex`, and a cut line
+ *  there would end in no ellipsis. */
 function GroupCard({
   group,
   storedTitle,
@@ -150,7 +151,6 @@ function GroupCard({
   ) => void;
 }): ReactNode {
   const id = useId();
-  const text = useAgentText();
   const queryClient = useQueryClient();
   // The reader's rename draft, kept as they typed it while the group changes under it (a member
   // added, a rename from another tab): null while the reader has typed nothing, so the field
@@ -167,6 +167,7 @@ function GroupCard({
   const [rename, setRename] = useState<RenameDraft>(NO_RENAME);
   const [landed, setLanded] = useState<DeliverySessionGroup | undefined>(undefined);
   const current = laterGroup(group, landed);
+  const text = useAgentText(current.sessions);
   // The version this render draws, which a landing with no answer reads as the one in effect then.
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -307,7 +308,7 @@ function GroupCard({
           Add selected
         </button>
         <button
-          className={`${secondaryButtonCompact} ${dangerText}`}
+          className={secondaryButtonCompactDanger}
           {...heldPress(held, () =>
             send({
               group,
@@ -400,13 +401,14 @@ export function SessionGroupsEditor({
     ? save.variables
     : undefined;
 
-  const text = useAgentText();
+  const sessions = Object.keys(counts);
+  const text = useAgentText(JSON.stringify(sessions));
   const storedTitle = (session: string): string | undefined => storedSessionTitle(titles, session);
   const groupOf = new Map<string, string>();
   for (const group of groups) {
     for (const session of group.sessions ?? []) groupOf.set(session, group.name);
   }
-  const sessions = Object.keys(counts).sort(
+  sessions.sort(
     (a, b) =>
       (counts[b] ?? 0) - (counts[a] ?? 0) ||
       text.sessionText(a, storedTitle(a)).localeCompare(text.sessionText(b, storedTitle(b)))
@@ -472,7 +474,6 @@ export function SessionGroupsEditor({
               .join(" · ");
             return (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                {/* The checkbox's label keeps the name; the agent's live link sits beside it. */}
                 <AgentName
                   className="flex min-w-0 flex-1 basis-40 items-center"
                   control={(agentName) => (

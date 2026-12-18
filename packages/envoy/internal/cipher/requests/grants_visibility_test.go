@@ -1,13 +1,11 @@
-// grants_visibility_test.go pins who sees a grant on the Live grants page: a grant a pod took
-// without asking is on every signed-in person's list, because it is on nobody's otherwise, while
-// every grant that already belongs to a person stays that person's alone.
+// grants_visibility_test.go pins who sees automatic grants on the Live grants page: a grant is
+// on the list of the person its session acts for now, and on no list where it acts for nobody.
 package requests
 
 import (
 	"context"
+	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 // handLaunchedAccount is the ServiceAccount of a pod an operator launches by hand: it holds a
@@ -15,13 +13,11 @@ import (
 // the shared agent-tier secrets and no service's.
 const handLaunchedAccount = "system:serviceaccount:legion:k8s-session"
 
-// TestAPodsAutomaticGrantIsOnEveryPersonsGrantList: a pod takes a shared agent-tier secret without
-// asking, so its grant has no approver, and a service's pod acts for no person, so its enrollment
-// has no operator. Such a grant matched neither half of the Live-grants filter and was on nobody's
-// page at all: nobody could see what a pod had taken. It is now on every signed-in person's, the
-// people who already list and revoke the service login behind it. The operator's own automatic
-// grant is unmoved: theirs, and nobody else's.
-func TestAPodsAutomaticGrantIsOnEveryPersonsGrantList(t *testing.T) {
+// TestAServicePodsAutomaticGrantIsOnNoPersonsGrantList: a service pod's automatic grant has no
+// approver and its session acts for no person, so it is on nobody's grant list. The holding pod
+// still releases it. The operator's own automatic grant stays on the operator's list alone.
+func TestAServicePodsAutomaticGrantIsOnNoPersonsGrantList(t *testing.T) {
+	t.Parallel()
 	m, session, sessionKey, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
@@ -38,41 +34,24 @@ func TestAPodsAutomaticGrantIsOnEveryPersonsGrantList(t *testing.T) {
 	}
 
 	for _, viewer := range []string{operator, otherPerson, carol} {
-		listed, err := m.GrantsForApprover(ctx, viewer)
-		if err != nil {
-			t.Fatalf("GrantsForApprover(%s): %v", viewer, err)
-		}
-		var podGrants, ownGrants int
-		for _, g := range listed {
-			switch g.GrantID {
-			case *auto.GrantID:
-				podGrants++
-				if g.Granted != policy.Automatic || g.Approver != "" || g.RecordID != nil ||
-					g.Enrollment.Kind != "pod" || g.Enrollment.RuntimeID != podUID || g.Enrollment.Operator != "" {
-					t.Fatalf("the pod's grant as %s reads %+v, want an automatic grant of pod %s with no approver and no operator", viewer, g, podUID)
-				}
-			case *own.GrantID:
-				ownGrants++
-			default:
-				t.Fatalf("GrantsForApprover(%s) listed an unexpected grant %+v", viewer, g)
-			}
-		}
-		wantOwn := 0
+		var want []string
 		if viewer == operator {
-			wantOwn = 1
+			want = []string{*own.GrantID}
 		}
-		if podGrants != 1 || ownGrants != wantOwn {
-			t.Fatalf("GrantsForApprover(%s) = %+v; want the pod's grant once and %d of the operator's own", viewer, listed, wantOwn)
+		if listed := approverGrants(t, m, viewer); !slices.Equal(listed, want) {
+			t.Fatalf("GrantsForApprover(%s) = %v; want %v, without the service pod's automatic grant %s", viewer, listed, want, *auto.GrantID)
 		}
+	}
+	if release, err := m.Values(ctx, *auto.GrantID, pod, ReleaseCall{}); err != nil || release.Values[sharedToken] == "" {
+		t.Fatalf("Values(the unlisted service pod grant %s) = %+v, %v; want its shared token still released", *auto.GrantID, release, err)
 	}
 }
 
-// TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList: the new rows are a service login's
-// alone, so the disjunct is pinned on both of the other two columns. A pod no service's launcher
-// enrolled holds a grant with no approver and no operator under a credential naming no service:
-// it is on nobody's list, as before, and this is the case that fails if `c.service is not null`
-// is dropped. A grant on a person's own session stays that person's alone.
+// TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList: a pod no service's launcher enrolled
+// holds an automatic grant with no approver and no operator. It is on nobody's list, just as a
+// service pod's is. A grant on a person's own session stays that person's alone.
 func TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList(t *testing.T) {
+	t.Parallel()
 	m, _, _, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
@@ -97,7 +76,7 @@ func TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList(t *testing.T) {
 	}
 	for _, viewer := range []string{otherPerson, carol} {
 		if listed, err := m.GrantsForApprover(ctx, viewer); err != nil || len(listed) != 0 {
-			t.Fatalf("GrantsForApprover(%s) = %+v, %v; want nothing: neither grant is held by a service's login", viewer, listed, err)
+			t.Fatalf("GrantsForApprover(%s) = %+v, %v; want nothing: neither grant names them as approver or current operator", viewer, listed, err)
 		}
 	}
 }

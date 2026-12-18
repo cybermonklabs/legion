@@ -522,10 +522,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 // "no suitable peers for placement, peer offline". A stop marks the member offline and keeps its
 // statistics (server/events.go:1728-1734), and a follower's stop leaves the leader leading, the
 // two members left being a quorum, so the leader that counted the follower still places a copy on
-// it. A stopped leader would leave the placement to the member elected next, which holds the
-// stopped member's statistics only if one of its STATSZ has arrived since the route between the
-// two registered, which records none (server/route.go:2375-2388); in a cluster that has just
-// formed, none may have.
+// it.
 func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	cluster.AwaitReady(t)
@@ -665,6 +662,22 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	}
 }
 
+// A create at more copies than the cluster has servers fails the start, and the error names the
+// replica setting, as a refused raise to the same count does (TestARefusedRaiseNamesTheReplicaSetting).
+func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	if err == nil {
+		client.Close()
+		t.Fatal("a start created the stream at five copies on three servers")
+	}
+	var apiErr *nats.APIError
+	if !strings.HasPrefix(err.Error(), ReplicasEnvVar+"=5: ") || !errors.As(err, &apiErr) {
+		t.Fatalf("start error = %q, want the server's refusal naming %s=5", err, ReplicasEnvVar)
+	}
+}
+
 // A server's refusal of the stream names each setting the refused create or update carried, with
 // its value, and wraps the server's error (single server). A single nats-server v2.15.1 refuses a
 // create at more than one copy but takes an update to more, recording the count while it holds one
@@ -792,7 +805,7 @@ func TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne(t
 		version  string
 		want     int
 	}{
-		{"a stream with no cap, which the server answers as -1, on the hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
+		{"a stream with no cap, which the server answers as -1, on 2.15.1", -1, "2.15.1", streamMaxConsumers},
 		{"the same stream on 2.10.29, which caps no stream that sets none", -1, "2.10.29", -1},
 		{"a stream whose cap is 0, which the server reads as none too, on 2.15.1", 0, "2.15.1", streamMaxConsumers},
 		{"a stream whose cap is 0 on 2.10.29", 0, "2.10.29", 0},

@@ -32,6 +32,7 @@ func indexTourSteps() []tourStep {
 // list, and the page a request names - the same routes, in the same order - where it names a limit
 // and an offset; a limit of 0 and a negative offset are refused, naming the bound (R1.4).
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	read := func(target string) routeIndexV2 {
 		t.Helper()
@@ -42,9 +43,12 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 		return decodeBody[routeIndexV2](t, response)
 	}
 	whole := read("/api/v2")
-	if whole.Total < 3 || len(whole.Items) != whole.Total || whole.Limit != whole.Total || whole.Offset != 0 || whole.Docs == "" {
+	if whole.Total < 3 || len(whole.Items) != whole.Total || whole.Limit != whole.Total || whole.Offset != 0 {
 		t.Fatalf("the whole index answered total %d, %d items, limit %d, offset %d: want every route, limit the whole list",
 			whole.Total, len(whole.Items), whole.Limit, whole.Offset)
+	}
+	if whole.Docs != "skill://using-dispatch" {
+		t.Errorf("GET /api/v2 docs = %q, want skill://using-dispatch", whole.Docs)
 	}
 	paged := read("/api/v2?limit=2&offset=1")
 	if paged.Total != whole.Total || paged.Limit != 2 || paged.Offset != 1 ||
@@ -74,6 +78,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 // route whose query takes a limit carries its bounds in its index entry and in its operation's
 // x-list, the two alike, and GET /api/v2/asks, which names none, carries 50 and 200.
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
+	t.Parallel()
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	entries := map[string]routeIndexV2Entry{}

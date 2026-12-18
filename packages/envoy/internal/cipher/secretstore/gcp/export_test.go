@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // HeldForForTest is gcpHeldFor, how long Read trusts a metadata verdict, for the tests outside the
@@ -42,9 +43,9 @@ func GcloudLoginsForTest(ctx context.Context, path string, run secretstore.RunCh
 }
 
 // GcloudSettingsForTest is readGcloudSettings (`gcloud config list`) of the gcloud at path, run
-// through run.
+// through run, its bound deadline on the wall clock.
 func GcloudSettingsForTest(ctx context.Context, path string, run secretstore.RunChild, deadline time.Duration) error {
-	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run, settingsDeadline: deadline})
+	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run, settingsDeadline: deadline, clock: clock.Real()})
 	return err
 }
 
@@ -64,4 +65,9 @@ func GcloudTokenForTest(ctx context.Context, path string, run secretstore.RunChi
 // (storeInterceptor), for a writer that signed in with no credential.
 func InterceptForTest(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	return (&writer{}).storeInterceptor(ctx, method, req, reply, cc, invoker, opts...)
+}
+
+// NewBrokerWriterForTest is newBrokerWriter, the broker's own writer over store under prefix.
+func NewBrokerWriterForTest(store Store, prefix string) secretstore.BrokerWriter {
+	return newBrokerWriter(store, prefix)
 }

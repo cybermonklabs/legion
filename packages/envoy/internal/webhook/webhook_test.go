@@ -85,7 +85,7 @@ func countedAsAFailedPublish(line string) bool {
 // and both are answered 503 as before. The publisher answers each route's publish with the error
 // the bus returns for each case.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -100,7 +100,7 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 		request func() *http.Request
 	}{
 		{"github", func(p Publisher) http.Handler {
-			return GitHubHandler(secret, "@legion", "", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 			req.Header.Set("X-GitHub-Delivery", "d-in-process")

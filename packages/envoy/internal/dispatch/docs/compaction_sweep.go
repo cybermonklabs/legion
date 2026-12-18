@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
@@ -45,7 +45,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
@@ -124,7 +124,6 @@ func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 	return rooms, nil
 }
 
-// warnCompactionForget is the message a failed forgetCompactionCandidate logs.
 const warnCompactionForget = "dispatch: take a document with nothing to fold off the compaction sweep's list"
 
 // forgetCompactionCandidate takes room off the sweep's list when it holds no row after its first,

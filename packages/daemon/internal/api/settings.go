@@ -22,11 +22,13 @@ import (
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
 // 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route is unauthenticated, so the audience is every pod of
-// the deployment and anything else that reaches the daemon's API port; the block therefore leaves
-// out every credential, every source of one (a secretsd or Secret key, a key command) and every
-// path of a file holding one, and carries only what every pod may already know. Of the strings it
-// carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
+// answers 3), keyed as the file is. The route answers only a credential of the daemon (contract
+// entry 20261130025255), but every registered role's own secret is one, beside the operator's
+// bearer and the read-only bearer Dispatch presents and keeps what it reads with, so the audience
+// is every pod of the project and Dispatch; the block therefore leaves out every credential, every
+// source of one (a secretsd or Secret key, a key command) and every path of a file holding one,
+// and carries only what every pod may already know. Of the strings it carries, the four address
+// keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
 // endpointOf, which shows one with userinfo by its scheme and `[a URL with credentials]`; a
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
@@ -62,6 +64,8 @@ type Settings struct {
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
+	// PlanGuidance is the path of the owners' plan guidance, absent while the file sets none.
+	PlanGuidance string `json:"plan_guidance,omitempty"`
 	// PrivateNameRulesFile is the deployment's private-name rule file's path, from
 	// `private_name_rules_file` or else LEGION_PRIVATE_NAME_RULES_FILE in the daemon's environment,
 	// absent while neither names one. It is the path alone, as `instructions` is, and never the
@@ -121,11 +125,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`, a decimal number of hours: how long
-	// the background work a phase worker's own session reports may stand before the daemon names
-	// that worker to its architect, which it does once and with nothing sent. It is in hours,
-	// where the bound above is in minutes, because this bound is hours and the file takes it
-	// that way (config's readHours).
+	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity report or
+	// a turn/send hold on working-copy adoption before the daemon notifies the architect.
+	// The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -151,6 +153,15 @@ type Settings struct {
 	// RoleConfigFiles is `role_config_files`, the Oh My Pi overlays one role names and no other
 	// does, by role, `{}` while the file names none.
 	RoleConfigFiles map[string][]string `json:"role_config_files"`
+	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
+	// It is absent while the file names none.
+	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
+	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
+	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
+	// the list the owner is told and register_plan judges a plan by, each shown as
+	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
+	// `github_apps` is absent while the file configures no App.
+	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
 	// 0 being the backstop off for that role. It is absent while the file names no role's
@@ -166,6 +177,10 @@ type Settings struct {
 	// one default hook for a file that names no key. It carries no hook's words: see
 	// HookSettings.
 	Hooks []HookSettings `json:"hooks"`
+	// Roles is `roles`, the roles the deployment defines of its own, in the file's order, each
+	// with its name; absent while the file defines none, as RoleTypes is.
+	Roles     []RoleSettings `json:"roles,omitempty"`
+	RoleTypes []string       `json:"role_types,omitempty"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -233,8 +248,13 @@ type KubernetesSettings struct {
 	Setup []string `json:"setup"`
 	// TestPostgres is whether every issue pod serves its own PostgreSQL for tests, which every
 	// role of such a pod is told as LEGION_TEST_PG_DSN, so every pod may read it.
-	TestPostgres    bool                    `json:"test_postgres"`
-	RepositoryCache RepositoryCacheSettings `json:"repository_cache"`
+	TestPostgres bool `json:"test_postgres"`
+	// TestPostgresDisk is the size of the test database's own disk, absent while the file sets
+	// none and the cluster stays on the pod's emptyDir. It is no credential, and a role reads it to
+	// know whether a test database it fills counts against its pod's disk limit, so every pod may
+	// read it.
+	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
+	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
 	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
@@ -269,16 +289,19 @@ type SandboxSettings struct {
 }
 
 // MicroVMSettings is `runtime.kubernetes.sandbox.microvm`: the ComputeClass of the microVM pods'
-// nodes, absent in a block no issue pod uses that names none; the microVM issue pods' workspace
-// volume's class, `runtime.kubernetes.storage_class` when the block names none, which the
-// controller's disk is on in either sandbox; whether a microVM issue pod keeps that volume, false
-// when the block names none; and the metadata endpoint's two members, absent while the block names
-// none.
+// nodes, absent in a block no issue pod uses that names none; the RuntimeClass every microVM pod
+// runs under, `microvm` when the block names none; the guest memory in MiB every microVM pod asks
+// Kata for, 256 when the block names none; the microVM issue pods' workspace volume's class,
+// `runtime.kubernetes.storage_class` when the block names none, which the controller's disk is on
+// in either sandbox; whether a microVM issue pod keeps that volume, false when the block names
+// none; and the metadata endpoint's two members, absent while the block names none.
 type MicroVMSettings struct {
-	ComputeClass string            `json:"compute_class,omitempty"`
-	StorageClass string            `json:"storage_class"`
-	KeepVolume   bool              `json:"keep_volume"`
-	Metadata     *MetadataSettings `json:"metadata,omitempty"`
+	ComputeClass  string            `json:"compute_class,omitempty"`
+	RuntimeClass  string            `json:"runtime_class"`
+	DefaultMemory int               `json:"default_memory"`
+	StorageClass  string            `json:"storage_class"`
+	KeepVolume    bool              `json:"keep_volume"`
+	Metadata      *MetadataSettings `json:"metadata,omitempty"`
 }
 
 // MetadataSettings is `runtime.kubernetes.sandbox.microvm.metadata`.
@@ -338,7 +361,8 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs all six workflow roles, and the controller's pod's.
+// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
+// and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
 	Controller ReservationSettings `json:"controller"`
@@ -398,12 +422,12 @@ type ProjectSettings struct {
 	// for the project that opens none (config.Project.ProductionCheckWord), never the empty string
 	// the role takes for off.
 	ProductionCheck string `json:"production_check"`
-	// DefaultSteps is `default_steps` as the file writes it, each step one word (`planner`, or
-	// `acceptance:owner`): the steps a task runs when its plan block names neither steps nor a
-	// sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose
-	// experiment's group takes none. It is what the project runs by default
-	// (config.Project.RunsByDefault), so a project that names none shows today's line up to the
-	// owner's acceptance rather than no step.
+	// DefaultSteps is `default_steps` as the file writes it (plan.Written): the steps a task runs
+	// when its plan block names neither steps nor a sub-owner, and the steps of the one task of an
+	// issue whose owner gives no plan or whose experiment's group takes none. It is what the project
+	// runs by default (config.Project.RunsByDefault), so a project that names none shows today's
+	// serial line up to the owner's acceptance, rather than no step. plan.Written can render a
+	// stored join with `+`, but this release's configuration loader refuses public joined defaults.
 	DefaultSteps []string `json:"default_steps"`
 	// Deploys is `projects.<KEY>.deploys`, reported while the loader still accepts the key and
 	// reads nothing from it (config's readProject, which warns a project that sets it): no
@@ -543,8 +567,8 @@ type CapabilitiesSettings struct {
 // HookSettings is one `hooks` entry as the state shows it: the hook's name, the event it stands
 // on, the moves back it selects, how many of them fire it, the roles its words are put in front
 // of, and the path those words are read from. The words themselves are never shown — neither the
-// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because this route
-// authenticates nobody and serves the path of `instructions` rather than its text.
+// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because every registered
+// session reads this route, which serves the path of `instructions` rather than its text.
 type HookSettings struct {
 	Name string `json:"name"`
 	On   string `json:"on"`
@@ -558,9 +582,23 @@ type HookSettings struct {
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
-// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
-// unauthenticated route may read, and no credential, credential source or credential file path
-// (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
+// RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
+// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
+// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
+// modelArgument refuses), the GitHub App it names and
+// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
+// (HookSettings).
+type RoleSettings struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Model      string `json:"model,omitempty"`
+	GitHubApp  string `json:"github_app"`
+	PromptFile string `json:"prompt_file"`
+}
+
+// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
+// state route may read (Settings), and no credential, credential source or credential file path.
+// Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
 // URL form rides PluginSourceOf, so no userinfo reaches the wire; `agent_secrets.url` is the one
 // URL that rides as written, which the loader has made safe by refusing userinfo, a path, a query
 // and a fragment on it (internal/config/kubernetes.go, readAgentSecrets). Every slice and map it
@@ -581,6 +619,7 @@ func SettingsOf(cfg config.Config) Settings {
 		OmpLaunchPrefix:                         stringsOf(omplaunch.PrefixShown(cfg.OmpLaunchPrefix)),
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
+		PlanGuidance:                            cfg.PlanGuidancePath,
 		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),
@@ -616,6 +655,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
+		Models:                                  cfg.ModelsShown(),
 		RepositoryRenames:                       repositoryRenamesOf(cfg.RepositoryRenames),
 		Hooks:                                   hooksSettingsOf(cfg.Hooks),
 	}
@@ -638,7 +678,7 @@ func SettingsOf(cfg config.Config) Settings {
 			},
 			Experiments:     experimentsOf(project.Experiments),
 			ProductionCheck: project.ProductionCheckWord(),
-			DefaultSteps:    plan.Words(project.RunsByDefault()),
+			DefaultSteps:    plan.Written(project.RunsByDefault()),
 			Deploys:         []DeploySettings{},
 		}
 		settings.Projects[key] = entry
@@ -655,11 +695,25 @@ func SettingsOf(cfg config.Config) Settings {
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
 	}
+	if len(cfg.RolePromptFiles) > 0 {
+		settings.RolePromptFiles = make(map[string]string, len(cfg.RolePromptFiles))
+		for role, file := range cfg.RolePromptFiles {
+			settings.RolePromptFiles[string(role)] = file.PathShown(role)
+		}
+	}
 	for role, bound := range cfg.WorkerStallBackstops {
 		if settings.WorkerStallBackstopHours == nil {
 			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
 		}
 		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
+	}
+	for _, role := range cfg.Roles {
+		settings.Roles = append(settings.Roles, RoleSettings{
+			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
+		})
+	}
+	for _, roleType := range cfg.RoleTypes {
+		settings.RoleTypes = append(settings.RoleTypes, string(roleType))
 	}
 	return settings
 }
@@ -731,9 +785,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore: string(block.SessionStore.Kind),
-		Setup:        stringsOf(block.Setup),
-		TestPostgres: block.TestPostgres,
+		SessionStore:     string(block.SessionStore.Kind),
+		Setup:            stringsOf(block.Setup),
+		TestPostgres:     block.TestPostgres,
+		TestPostgresDisk: block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
@@ -771,7 +826,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
 	}
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
-		settings.Sandbox.MicroVM = &MicroVMSettings{ComputeClass: microVM.ComputeClass, StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume}
+		settings.Sandbox.MicroVM = &MicroVMSettings{
+			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
+			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume,
+		}
 		if metadata := microVM.Metadata; metadata != nil {
 			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}
 		}

@@ -1,10 +1,5 @@
-import {
-  type ClaimHolderLiveness,
-  type ClaimHolding,
-  claimHolds,
-  claimTakeableAt,
-  claimTakeableNow,
-} from "@legion/contracts";
+import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
+import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
@@ -12,7 +7,7 @@ import type { IssueClaim } from "../../api/types";
 import { pillClassName, usePillWrapped } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { pageInkText } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
@@ -167,10 +162,12 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
-  const text = useAgentText();
+  const text = useAgentText(claim?.actor, inRow, author);
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
   // line from wrapping, in a row of Details and in the pill alike, and the holder's name wraps:

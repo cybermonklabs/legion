@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MODEL } from "../../approval-eval/fresh-agent";
 import {
   environmentOf,
   modelProblem,
@@ -12,6 +11,7 @@ import {
   sandboxArgs,
   writeAgent,
 } from "../agent";
+import { MODEL } from "../common";
 
 const STACK = { url: "http://127.0.0.1:40000", token: "dispatch-stack-token" };
 
@@ -115,15 +115,18 @@ describe("modelProblem", () => {
   });
 });
 
-// The sandbox itself, where bubblewrap can start one on this machine. Under GITHUB_ACTIONS these
-// rows run on every machine: the test job installs bubblewrap (ci-job-test.yaml), so there a
-// sandbox that cannot start fails them rather than skipping them.
+// The sandbox itself, which needs bwrap and a user namespace it may make (AppArmor lets a user make
+// one on some hosts and not on others). Read once, so one warning says why the rows skipped.
 const bwrap = Bun.which("bwrap");
 const bwrapRuns =
   bwrap !== null &&
   Bun.spawnSync({ cmd: [bwrap, "--ro-bind", "/", "/", "true"], stderr: "ignore" }).exitCode === 0;
+if (!bwrapRuns)
+  console.warn(
+    "Skipped the proveSandbox rows of agent.test.ts: bwrap is missing or cannot make its namespaces on this host."
+  );
 
-describe.skipIf(!bwrapRuns && process.env.GITHUB_ACTIONS !== "true")("proveSandbox", () => {
+describe.skipIf(!bwrapRuns)("proveSandbox", () => {
   const CALLER = { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_API_KEY: "a-key" };
   const EXPECTED = resolve(import.meta.dir, "..", "expected.json");
   let scratch = "";

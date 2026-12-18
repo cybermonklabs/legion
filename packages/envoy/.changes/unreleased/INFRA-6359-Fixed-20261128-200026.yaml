@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `legacy-subjects-gate.sh` reads a GitHub compare answer that holds no JSON document, or more
+  than one, as one with no status: the build is UNKNOWN by name and the reading writes its record.
+  Such an answer used to stop the gate with jq's own error and exit 2, before it wrote a record.
+time: 2026-11-28T20:00:26Z
+custom:
+    Issue: INFRA-6359

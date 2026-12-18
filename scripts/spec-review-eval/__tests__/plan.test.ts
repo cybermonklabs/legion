@@ -10,10 +10,10 @@ function fixture(id: string): Fixture {
 }
 
 describe("the fixtures", () => {
-  // INFRA-3977 asks for change requests that plant a principle, an undefined noun, a term with
-  // another meaning and a new term with a defined meaning, and one that plants the three faults
-  // of a check's shape together.
-  test("plant each kind that INFRA-3977 asks for, the three of a check's shape in one request", () => {
+  // The change requests of the evaluation plant a principle, an undefined noun, a term with another
+  // meaning and a new term with a defined meaning, and one of them plants the three faults of a
+  // check's shape together.
+  test("plant each kind of finding, the three of a check's shape in one request", () => {
     const planted = new Set(plan.fixtures.flatMap((one) => one.planted.map((item) => item.kind)));
     for (const kind of [
       "principle",

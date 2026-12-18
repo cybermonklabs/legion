@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -44,7 +45,26 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 	if row.stands == phase.AwaitingPerson {
 		stands.Awaiting = &record.Awaiting{Ask: "ask-" + row.key, Since: record.EventMark{Seq: 5}}
 	}
-	putIssue(t, pool, stands)
+	if row.stands == phase.Held && row.from == "" {
+		// The upgrade preserves a legacy hold with no known origin on the task at no act.
+		stands.Phase = phase.Admitted
+		putIssue(t, pool, stands)
+		seedDefaultPlan(t, pool, row.key, 1)
+		stands = issue(t, pool, row.key)
+		stands.Phase, stands.Hold = phase.Held, &record.Hold{}
+		inTx(t, pool, func(tx pgx.Tx) {
+			ctx := t.Context()
+			if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_origin_unknown = true
+				where issue = $1 and generation = 1 and task = 'default'`, row.key); err != nil {
+				t.Fatalf("seed the migrated hold of %s: %v", row.key, err)
+			}
+			if err := writesAsSeeded(ctx, tx, record.NewStore(), stands); err != nil {
+				t.Fatalf("reconcile the migrated hold of %s: %v", row.key, err)
+			}
+		})
+	} else {
+		putIssue(t, pool, stands)
+	}
 	seedMirror(t, pool, row.key, row.status)
 	seedLifecycle(t, pool, row.key)
 	if row.seeded {
@@ -70,6 +90,7 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 // the issues whose work came back, which is ahead of an issue whose first phase has yet to
 // start, and each takes a row again as the rows free.
 func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	rows := []rowRuleCase{
 		{key: "LEGION-410", stands: phase.Admitted, status: "in_progress", seeded: true, holds: true,

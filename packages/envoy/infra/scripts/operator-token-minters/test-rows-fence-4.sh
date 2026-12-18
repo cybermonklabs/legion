@@ -34,10 +34,6 @@
 # a contract with one rule or one prefix taken out. The check as at b14c08df3df is the other control
 # of (fp) and (fq), which each fails.
 
-# --- (fp) and (fq): the fence's verdict on a right travels as a policy and a flag, never as the
-# residual's text, which credit and residual_allowance read from the credited fence alone. ---
-# The fence as fence_refuses reads it, with the contract's residual beside it, as the check before
-# this round passed it.
 fence_with_residual="$(jq -c '{namespace, account, direct: true, residual}' "$fence_contract")"
 readonly fence_with_residual
 fence_right() {
@@ -75,7 +71,6 @@ if row fq; then
   passed "(fq) code-rbac.jq gives a declared credited grant, which the code step holds for fence_settle, the policy and the flag residual"
 fi
 
-# --- (fe) Becoming envoy-broker by entering a pod of dispatch, which the fence refuses. ---
 if row fe; then
   fence_world
   subject_grant operator-cluster "$(sa_subject dispatch envoy-broker)" create "" pods "" dispatch ""
@@ -95,7 +90,6 @@ if row fe; then
   passed "(fe) who can enter a pod of dispatch is credited for becoming envoy-broker, and found once it can become dispatch/dispatch too"
 fi
 
-# --- (ff) A Google IAM minter of the broker's account is no pod route: the fence excuses it not. ---
 if row ff; then
   fence_world
   iam "$broker_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$comment_delivery"
@@ -107,8 +101,6 @@ if row ff; then
   passed "(ff) a holder of roles/iam.serviceAccountTokenCreator on the broker's account stays a finding beside the fence's credits"
 fi
 
-# --- (fg) The check's own contract holds the reviewed workload policies by digest, which the
-# example ones do not hash to. ---
 if row fg; then
   fence_world
   run --broker-workload dispatch/envoy-broker --db-secret dispatch/envoy-broker-db
@@ -148,8 +140,6 @@ if row fr; then
     "get	portforward	broker-pod-connect	true	true" | sort)"
   [ "$(sort <<<"$cover")" = "$want" ] ||
     fail "fence_refuses credits other rights than the reviewed rules refuse on the broker's pods: $cover"
-  # The controls: the same reading of a contract whose connect policy lacks port forward, and of
-  # one whose connect policy's rule no longer names the prefix, each fails its column.
   jq '(.objects[] | select(.kind == "ValidatingAdmissionPolicy" and .name == "broker-pod-connect") | .spec.matchConstraints.resourceRules)
     |= map(select(.resources != ["pods/portforward"]))' "$fence_contract" >"$temporary_dir/fence-contract-no-portforward.json"
   grep -qxF "create	portforward	broker-pod-connect	false	true" <<<"$(fence_rule_cover "$temporary_dir/fence-contract-no-portforward.json")" ||

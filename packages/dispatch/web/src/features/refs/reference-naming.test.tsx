@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -17,10 +17,13 @@ import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
-import { partyLink } from "./ref-picker";
+import { WordedLinksMarked } from "./RefLink";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { shortForm } from "./routes";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -62,39 +65,190 @@ function words(element: HTMLElement): string {
   return (element.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-// R8's first case: an address standing on its own reads as the target's current name.
-test("an address standing on its own reads as the target's current name", async () => {
-  const view = draw(<MarkdownBody markdown="Tied to dispatch://CORE-1 here." />);
+/** The accessible name of a bare reference to CORE-1 once its summary is read: its key, its
+ *  status's words and its title, which the line itself never draws. */
+const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
+
+/** Expects `element` to draw CORE-1 as its status mark then its key, on one line, and never its
+ *  title: the mark names the status, and the key is the only text drawn. */
+function expectMarkAndKey(element: Element | null): void {
+  const mark = element?.querySelector("svg[data-status-glyph]");
+  expect(mark).toHaveAttribute("aria-label", "In progress");
+  expect(mark).toHaveAttribute("data-status-glyph", "◐");
+  expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+  expect(element?.textContent?.trim()).toBe("CORE-1");
+}
+
+// R8's first case, for an issue: an address standing on its own reads as the issue's status mark
+// and its key, and the element it renders into names it by its key, its status and its title.
+test("an address standing on its own reads as the issue's status mark and its key", async () => {
+  const view = draw(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
+  );
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+    const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expectMarkAndKey(link);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A body far from the screen holds its references (`ReferenceReadsHeld`): it mounts no portal
+// for them, and each reads as the words its author wrote rather than as an empty link. Once the
+// hold ends each reference is drawn by its portal, as on any other body, with none of its words
+// drawn twice.
+test("a body under a hold reads its references as their words, and draws each by its portal once the hold ends", async () => {
+  const client = clientWithIssue();
+  const body = (held: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceReadsHeld.Provider value={held}>
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
+        </ReferenceReadsHeld.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(body(true));
+  try {
+    const link = await within(view.container).findByRole("link", { name: "dispatch://CORE-1" });
+    expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expect(link.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("Tied to dispatch://CORE-1 here.");
+
+    view.rerender(body(false));
+    expectMarkAndKey(await within(view.container).findByRole("link", { name: CORE_1_NAME }));
+    expect(words(view.container)).toBe("Tied to CORE-1 here.");
   } finally {
     view.unmount();
   }
 });
 
 // R8's second case: a link whose words are its own address - the form a document stores a
-// Markdown autolink in - reads as the title too, as the bare address does.
-test("a link whose words are its own address reads as the target's current name", async () => {
-  const view = draw(<MarkdownBody markdown="See [dispatch://CORE-1](dispatch://CORE-1)." />);
+// Markdown autolink in - reads as the bare address does.
+test("a link whose words are its own address reads as the issue's status mark and its key", async () => {
+  const view = draw(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="See [dispatch://CORE-1](dispatch://CORE-1)."
+    />
+  );
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+    const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expectMarkAndKey(link);
   } finally {
     view.unmount();
   }
 });
 
-// R8's third case, the only one that changes: a link whose words differ from its address keeps
-// those words. The link still works and still carries the reference, so its hover card is the
-// same card; only the words are the author's.
+// R8's third case, the only one that keeps its words: a link whose words differ from its address
+// keeps those words. The link still works and still carries the reference, so its hover card is
+// the same card; the issue's status mark goes before the words, and its name is the mark's words
+// and the author's.
 test("a link whose words its author wrote keeps those words", async () => {
-  const view = draw(<MarkdownBody markdown="See [the rollout plan](dispatch://CORE-1) first." />);
+  const view = draw(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="See [the rollout plan](dispatch://CORE-1) first."
+    />
+  );
   try {
-    const link = await within(view.container).findByRole("link", { name: "the rollout plan" });
+    const link = await within(view.container).findByRole("link", {
+      name: "In progress the rollout plan",
+    });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
     expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(link).not.toHaveAttribute("aria-label");
     await waitFor(() => expect(words(view.container)).toBe("See the rollout plan first."));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A worded link to an issue draws the issue's status mark before the words its author wrote, once
+// the issue's summary is read; until then the words stand alone, with no mark.
+test("a worded link to an issue draws the status mark before its author's words once the issue is read", async () => {
+  const read = Promise.withResolvers<IssueReferenceSummary>();
+  spies.push(spyOn(api, "getIssueSummary").mockReturnValue(read.promise));
+  const view = draw(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="See [the rollout plan](dispatch://CORE-1) first."
+    />,
+    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const link = await within(view.container).findByRole("link", { name: "the rollout plan" });
+    expect(link.querySelector("svg[data-status-glyph]")).toBeNull();
+    read.resolve(summary);
+    const drawn = await within(view.container).findByRole("link", {
+      name: "In progress the rollout plan",
+    });
+    const mark = drawn.firstElementChild;
+    expect(mark?.matches("svg[data-status-glyph]")).toBeTrue();
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(words(drawn)).toBe("the rollout plan");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A surface that keeps a worded link exactly as its author wrote it - the new issue page's rows -
+// says so once (`WordedLinksMarked`): there a worded link to an issue draws its words with no
+// status mark, even once the issue is read, while a bare address beside it still draws the mark
+// and the key.
+test("where worded links are not marked, a worded link to an issue keeps its words with no mark, and a bare address still draws one", async () => {
+  const view = draw(
+    <WordedLinksMarked.Provider value={false}>
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="See [the rollout plan](dispatch://CORE-1) and dispatch://CORE-1 first."
+      />
+    </WordedLinksMarked.Provider>
+  );
+  try {
+    const bare = await within(view.container).findByRole("link", { name: CORE_1_NAME });
+    expectMarkAndKey(bare);
+    const worded = within(view.container).getByRole("link", { name: "the rollout plan" });
+    expect(worded).toHaveAttribute("href", "/issues/CORE-1");
+    expect(worded).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(worded).not.toHaveAttribute("aria-label");
+    expect(worded.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("See the rollout plan and CORE-1 first.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The address of an issue's tab reads as the issue, its status mark and its key, by its
+// `dispatch://` address and by its dashboard address alike. The Spec tab names a document of the
+// issue, so it keeps its name and draws no mark.
+test("a tab address reads as the issue's status mark and its key, and the Spec tab keeps its name", async () => {
+  const view = draw(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={`See dispatch://CORE-1/plan, ${window.location.origin}/issues/CORE-1/conversation and dispatch://CORE-1/spec here.`}
+    />
+  );
+  try {
+    await waitFor(() =>
+      expect(within(view.container).getAllByRole("link", { name: CORE_1_NAME })).toHaveLength(2)
+    );
+    const tabs = within(view.container).getAllByRole("link", { name: CORE_1_NAME });
+    // A tab's `dispatch://` address is read as the issue's own, so it opens the issue.
+    expect(tabs.map((tab) => tab.getAttribute("href"))).toEqual([
+      "/issues/CORE-1",
+      "/issues/CORE-1/conversation",
+    ]);
+    for (const tab of tabs) {
+      expectMarkAndKey(tab);
+    }
+    const spec = within(view.container).getByRole("link", { name: "Fix the thing" });
+    expect(spec).toHaveAttribute("href", "/issues/CORE-1/spec");
+    expect(spec).not.toHaveAttribute("aria-label");
+    expect(spec.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("See CORE-1, CORE-1 and Fix the thing here.");
   } finally {
     view.unmount();
   }
@@ -105,7 +259,10 @@ test("a link whose words its author wrote keeps those words", async () => {
 // no page in any browser, so the worded case is dropped as the bare one already is.
 test("a worded link whose address cites nothing reads as its words, with no link", async () => {
   const view = draw(
-    <MarkdownBody markdown="Ask [Dana](dispatch://person/Dana) about it." />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="Ask [Dana](dispatch://person/Dana) about it."
+    />,
     new QueryClient({ defaultOptions: { queries: { retry: false } } })
   );
   try {
@@ -117,18 +274,17 @@ test("a worded link whose address cites nothing reads as its words, with no link
   }
 });
 
-// The plain-text projection reads the same reference the painted line reads, and names it the
-// same way: a label and the line beside it never say two different things.
+// The plain-text projection reads the same reference the painted line reads, and names an issue
+// by its key alone, with no status and no title: a label and the line beside it never say two
+// different things.
 test("the plain-text projection names a reference by its resolved name", async () => {
   const view = draw(
-    <PlainText markdown="Tied to **dispatch://CORE-1** here.">
+    <PlainText taskComments={WHOLE_TEXT} markdown="Tied to **dispatch://CORE-1** here.">
       {(text) => <span data-testid="line">{text ?? ""}</span>}
     </PlainText>
   );
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 Fix the thing here.")
-    );
+    await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 here."));
   } finally {
     view.unmount();
   }
@@ -173,12 +329,9 @@ const stalled: Agent = {
   title: "Watcher",
 };
 
-/** A query client holding the registry's answer - the renamed session, the session that holds
- *  the reviewer role and the unresponsive one that holds the watcher role - and the people
- *  Dispatch knows, of whom dana is one and nobody is not. */
 function clientWithParties(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [renamed, reviewing, stalled]);
+  listening([renamed, reviewing, stalled]);
   client.setQueryData(["users"], [{ login: "dana@example.test" }]);
   return client;
 }
@@ -193,6 +346,7 @@ test("a party's mention reads as its current name, its other links keep their wo
   const page = `${window.location.origin}/agents/${SESSION}/live`;
   const view = draw(
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={`Ask [@Old name](dispatch://agent/${SESSION}), [@Old](${page}), [the planner](dispatch://agent/${SESSION}) and @Planner today.`}
     />,
     clientWithParties()
@@ -220,7 +374,10 @@ test("a party's mention reads as its current name, its other links keep their wo
 // login. A bare role a session in the registry holds reads as its token, linked to its page.
 test("a known person reads as their login with no link, an unknown one as written, and a held role as its token, linked", async () => {
   const view = draw(
-    <MarkdownBody markdown="Ask dispatch://person/dana@example.test, [@Dana](dispatch://person/dana@example.test), dispatch://person/nobody@example.test and dispatch://role/reviewer." />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="Ask dispatch://person/dana@example.test, [@Dana](dispatch://person/dana@example.test), dispatch://person/nobody@example.test and dispatch://role/reviewer."
+    />,
     clientWithParties()
   );
   try {
@@ -253,7 +410,10 @@ test("a known person whose login holds a dot or a hyphen reads as their login wi
     [{ login: "john.doe@example.com" }, { login: "person-2@example.com" }]
   );
   const view = draw(
-    <MarkdownBody markdown="Ask dispatch://person/john.doe@example.com and dispatch://person/person-2@example.com now." />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="Ask dispatch://person/john.doe@example.com and dispatch://person/person-2@example.com now."
+    />,
     client
   );
   try {
@@ -274,7 +434,10 @@ test("a known person whose login holds a dot or a hyphen reads as their login wi
 // the words its writer wrote, with no link - bare or as a mention - as an unknown person does.
 test("a role no session holds reads as the words written, and one an unresponsive session holds is linked", async () => {
   const view = draw(
-    <MarkdownBody markdown="Ask dispatch://role/release-captain, [@captain](dispatch://role/release-captain), dispatch://role/reviewer and dispatch://role/watcher." />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="Ask dispatch://role/release-captain, [@captain](dispatch://role/release-captain), dispatch://role/reviewer and dispatch://role/watcher."
+    />,
     clientWithParties()
   );
   try {
@@ -303,6 +466,7 @@ test("the plain-text projection names a mention, a role and a person as the pain
   const page = `${window.location.origin}/agents/${SESSION}/live`;
   const view = draw(
     <PlainText
+      taskComments={WHOLE_TEXT}
       markdown={`Ask [@Old name](dispatch://agent/${SESSION}), [@Old](${page}), [the planner](dispatch://agent/${SESSION}), dispatch://role/reviewer and dispatch://person/dana@example.test.`}
     >
       {(text) => <span data-testid="line">{text ?? ""}</span>}
@@ -326,9 +490,12 @@ test("the plain-text projection names a mention, a role and a person as the pain
 // the other.
 test("a party's link whose words are code keeps them, painted and projected alike", async () => {
   const markdown = `Ask [\`@x\`](dispatch://agent/${SESSION}) now.`;
-  const painted = draw(<MarkdownBody markdown={markdown} />, clientWithParties());
+  const painted = draw(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />,
+    clientWithParties()
+  );
   const projected = draw(
-    <PlainText markdown={markdown}>
+    <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
       {(text) => <span data-testid="code-line">{text ?? ""}</span>}
     </PlainText>,
     clientWithParties()
@@ -355,7 +522,10 @@ function FirstLine({
   children: (text: string | undefined) => ReactNode;
   markdown: string;
 }): ReactNode {
-  const { reads, text } = usePlainHeadline(undefined, markdown, { firstLine: true });
+  const { reads, text } = usePlainHeadline(undefined, markdown, {
+    firstLine: true,
+    taskComments: WHOLE_TEXT,
+  });
   return (
     <>
       {reads}
@@ -376,7 +546,7 @@ test("the plain-text projection reads the first line alone where it is asked to"
       <FirstLine markdown={markdown}>
         {(text) => <span data-testid="first">{text ?? ""}</span>}
       </FirstLine>
-      <PlainText markdown={markdown}>
+      <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
         {(text) => <span data-testid="whole">{text ?? ""}</span>}
       </PlainText>
       <FirstLine markdown={"## The plan\n\nIts first step."}>
@@ -411,9 +581,7 @@ test("the plain-text projection reads the first line alone where it is asked to"
     </>
   );
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("first").textContent).toBe("Tied to CORE-1 Fix the thing")
-    );
+    await waitFor(() => expect(view.getByTestId("first").textContent).toBe("Tied to CORE-1"));
     await waitFor(() => expect(view.getByTestId("heading").textContent).toBe("The plan"));
     await waitFor(() => expect(view.getByTestId("list").textContent).toBe("First item"));
     // A line that holds no words - an image alone, a hard break - is passed over, a table's
@@ -435,9 +603,7 @@ test("the plain-text projection reads the first line alone where it is asked to"
     await waitFor(() => expect(view.getByTestId("html-details").textContent).toBe("<details>"));
     await waitFor(() => expect(view.getByTestId("html-break").textContent).toBe("<br>"));
     await waitFor(() =>
-      expect(view.getByTestId("whole").textContent).toBe(
-        "Tied to CORE-1 Fix the thing here. A list after it"
-      )
+      expect(view.getByTestId("whole").textContent).toBe("Tied to CORE-1 here. A list after it")
     );
   } finally {
     view.unmount();
@@ -449,14 +615,16 @@ test("the plain-text projection reads the first line alone where it is asked to"
 test("a reference inside a link or a button is drawn inert", async () => {
   const view = draw(
     <ReferenceHostIs host="control">
-      <MarkdownBody markdown="Tied to dispatch://CORE-1 here." />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
     </ReferenceHostIs>
   );
   try {
-    await waitFor(() => expect(words(view.container)).toBe("Tied to CORE-1 Fix the thing here."));
+    await waitFor(() => expect(words(view.container)).toBe("Tied to CORE-1 here."));
     expect(view.container.querySelector("a")).toBeNull();
     const inert = view.container.querySelector("[data-markdown-link]");
     expect(inert).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(inert).toHaveAttribute("aria-label", CORE_1_NAME);
+    expectMarkAndKey(inert);
   } finally {
     view.unmount();
   }
@@ -467,7 +635,11 @@ test("a reference inside a link or a button is drawn inert", async () => {
 test("a reference in a diff is drawn as its characters", async () => {
   const view = draw(
     <ReferenceHostIs host="diff">
-      <MarkdownBody markdown="Tied to **dispatch://CORE-1** here." variant="inline" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="Tied to **dispatch://CORE-1** here."
+        variant="inline"
+      />
     </ReferenceHostIs>
   );
   try {
@@ -512,7 +684,19 @@ afterEach(() => {
   for (const spy of spies.splice(0)) {
     spy.mockRestore();
   }
+  listener?.mockRestore();
+  listener = undefined;
 });
+
+const listed: Agent[] = [];
+let listener: { mockRestore(): void } | undefined;
+
+function listening(agents: readonly Agent[]): void {
+  listed.splice(0, listed.length, ...agents);
+  listener ??= spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    statesOf(listed)(sessions, roles)
+  );
+}
 
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
@@ -581,7 +765,7 @@ function Line({
   source?: TextSource;
 }): ReactNode {
   return (
-    <PlainText markdown={markdown} source={source}>
+    <PlainText taskComments={WHOLE_TEXT} markdown={markdown} source={source}>
       {(text) => <span data-testid={id}>{text ?? ""}</span>}
     </PlainText>
   );
@@ -591,7 +775,11 @@ function Line({
  *  record's text is not this reader: it says it reads none (`ReferenceNaming.readsNone`), and
  *  its `dispatch://` references read as their short forms (`markdown-surfaces.test.tsx`). */
 function Headline({ markdown }: { markdown: string }): ReactNode {
-  return <span data-testid="headline">{useMarkdownHeadline(undefined, 200, markdown)?.text}</span>;
+  return (
+    <span data-testid="headline">
+      {useMarkdownHeadline(undefined, 200, WHOLE_TEXT, markdown)?.text}
+    </span>
+  );
 }
 
 /** CORE-1's implementer role, which no session the registry lists holds. */
@@ -643,7 +831,7 @@ test("a stopped role the record's issue's collaborators record reads as its toke
   const markdown = `Ask dispatch://role/${STOPPED_ROLE} and [@implementer](dispatch://role/${STOPPED_ROLE}).`;
   const view = draw(
     <>
-      <MarkdownBody markdown={markdown} source={COMMENT} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={COMMENT} />
       <Line markdown={markdown} source={COMMENT} />
     </>,
     clientWithParties()
@@ -670,17 +858,18 @@ test("a stopped role the record's issue's collaborators record reads as its toke
 test("a role whose recorded session runs on without it reads as its token, linked", async () => {
   answerCollaborators();
   const client = clientWithParties();
-  client.setQueryData(
-    ["agents"],
-    [
-      renamed,
-      reviewing,
-      stalled,
-      { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
-    ]
-  );
+  listening([
+    renamed,
+    reviewing,
+    stalled,
+    { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
+  ]);
   const view = draw(
-    <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
+      source={COMMENT}
+    />,
     client
   );
   try {
@@ -700,16 +889,22 @@ test("a role neither the registry nor the record's issue's collaborators record 
   const view = draw(
     <>
       <div data-testid="unrecorded">
-        <MarkdownBody markdown="Ask dispatch://role/release-captain." source={COMMENT} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="Ask dispatch://role/release-captain."
+          source={COMMENT}
+        />
       </div>
       <div data-testid="other-issue">
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
           source={{ id: "comment-2", issue: "CORE-2", kind: "comment" }}
         />
       </div>
       <div data-testid="no-issue">
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
           source={{ id: "message-2", issue: undefined, kind: "message" }}
         />
@@ -736,7 +931,11 @@ test("a role neither the registry nor the record's issue's collaborators record 
 test("a held role is linked with no read of the record's issue's collaborators", async () => {
   const read = answerCollaborators();
   const view = draw(
-    <MarkdownBody markdown="Ask dispatch://role/reviewer." source={COMMENT} />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown="Ask dispatch://role/reviewer."
+      source={COMMENT}
+    />,
     clientWithParties()
   );
   try {
@@ -763,7 +962,11 @@ test("a role keeps its link in its words while Legion's record of the issue cann
   // Answered before the body mounts, so its first commit already reads it.
   client.setQueryData(["issue", "CORE-1", "collaborators"], unavailable("CORE-1"));
   const view = draw(
-    <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
+      source={COMMENT}
+    />,
     client
   );
   try {
@@ -793,7 +996,7 @@ test("an address whose target does not exist projects as the words written", asy
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>,
@@ -811,22 +1014,27 @@ test("an address whose target does not exist projects as the words written", asy
 });
 
 // The projection reads every form the painted line reads, and names each as it does: an issue
-// key and a dashboard address as the issue's key and title, and an id written short as the
-// record it names.
+// key and a dashboard address as the issue's key, which the painted line draws after the issue's
+// status mark, and an id written short as the record it names, an ask by its citation.
 test("a bare key, a dashboard address and a short id project as the painted line draws them", async () => {
   answerTheAsk();
   const markdown = `See CORE-1, ${window.location.origin}/issues/CORE-1 and dispatch://CORE-1/ask/2a7f1c90 here.`;
-  const drawn = "See CORE-1 Fix the thing, CORE-1 Fix the thing and Ship it? here.";
+  const drawn = "See CORE-1, CORE-1 and CORE-1 · question by session:planner… here.";
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>
   );
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
+    const issues = within(view.getByTestId("painted")).getAllByRole("link", { name: CORE_1_NAME });
+    expect(issues).toHaveLength(2);
+    for (const issue of issues) {
+      expectMarkAndKey(issue);
+    }
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
     view.unmount();
@@ -857,12 +1065,12 @@ test("a reader with no facts for a form projects it as written", async () => {
 // is the words its writer wrote, linked in the painted line and written out in the projection.
 test("a known session with no title, written as its bare address, projects as written", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask dispatch://agent/${SESSION} now.`;
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>,
@@ -880,21 +1088,28 @@ test("a known session with no title, written as its bare address, projects as wr
 });
 
 // The painted line links no reference a link's words hold (`RefLink.tsx`'s `linkPassReads`), so
-// the projection names none there: the words are the author's, and the same key after the link
-// is named.
+// the projection names none there: the words are the author's, and the same address after the
+// link is named, as the issue's key.
 test("a reference inside a link's own words is not named", async () => {
-  const markdown = "[see dispatch://CORE-1 and CORE-1](https://example.test/x) for CORE-1.";
-  const drawn = "see dispatch://CORE-1 and CORE-1 for CORE-1 Fix the thing.";
+  const markdown =
+    "[see dispatch://CORE-1 and CORE-1](https://example.test/x) for dispatch://CORE-1.";
+  const drawn = "see dispatch://CORE-1 and CORE-1 for CORE-1.";
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>
   );
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
+    expect(
+      within(view.getByTestId("painted")).getByRole("link", {
+        name: "see dispatch://CORE-1 and CORE-1",
+      })
+    ).toHaveAttribute("href", "https://example.test/x");
+    expectMarkAndKey(within(view.getByTestId("painted")).getByRole("link", { name: CORE_1_NAME }));
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
     view.unmount();
@@ -934,7 +1149,7 @@ test("an escaped #id stays its words, painted and projected alike", async () => 
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={escaped} source={COMMENT} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={escaped} source={COMMENT} />
       </div>
       <Line markdown={escaped} source={COMMENT} />
       <Line id="plain" markdown="Decide #q2 now." source={COMMENT} />
@@ -958,7 +1173,7 @@ test("a mention whose sign is written escaped reads as the party's current name"
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>,
@@ -979,13 +1194,13 @@ test("a mention whose sign is written escaped reads as the party's current name"
 // the link to the session, and in the projection alike.
 test("a mention of a known session with no title reads as @ and its short form", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask [@Alice](dispatch://agent/${SESSION}) now.`;
   const short = shortForm({ kind: "agent-session", session: SESSION });
   const view = draw(
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>,
@@ -1008,7 +1223,7 @@ function PaintedAndProjected({ markdown }: { markdown: string }): ReactNode {
   return (
     <>
       <div data-testid="painted">
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </div>
       <Line markdown={markdown} />
     </>

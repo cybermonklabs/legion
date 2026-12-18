@@ -22,19 +22,21 @@ import {
   type TableTone,
 } from "../../components/TableShell";
 import {
-  borderDefault,
-  dangerText,
-  linkText,
   successText,
-  surfaceBg,
-  surfaceMutedBg,
   textMutedOnCanvas,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
 } from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+import {
+  borderDefault,
+  dangerText,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { formatMinutes, pct } from "./lib/format";
 import { Sparkbars } from "./Sparkbars";
 import { TargetBadge } from "./TargetBadge";
@@ -108,7 +110,7 @@ function DefinitionCard(props: { title: string; value: string; children: ReactNo
   );
 }
 
-/** The delivery measures for the page's window and facets: Sami's six KPI targets, then one
+/** The delivery measures for the page's window and facets: the six KPI targets, then one
  *  compact strip of the DORA headline numbers; every alternative definition and breakdown lives
  *  behind the "Definitions & alternatives" fold, so the timeline keeps the bulk of the page.
  *  `data` is undefined while the read is pending, when the cards show their frame. */

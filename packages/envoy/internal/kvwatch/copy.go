@@ -43,8 +43,11 @@ type Rows[V any] struct {
 	Stored func(key string, value V)
 	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
 	// record or an Evict that passed the fence, and by a completed read that found no evidence of
-	// it. Remove, the cache's own removal, does not call it.
+	// it when Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
 	Removed func(key string, value V)
+	// Swept, when not nil, is handed in place of Removed each entry a completed read removes for
+	// lack of evidence.
+	Swept func(key string, value V)
 }
 
 // Outcome is what became of a KV call's result handed to a copy (Put, Apply, Evict).
@@ -92,13 +95,15 @@ func (c *Copy[V]) Remove(key string) {
 	delete(c.entries, key)
 }
 
-// Forget takes key out of the copy and out of its fence, for a key the bucket writes once and then
-// deletes, and never writes again: internal/kvchunk's chunks, each under a generation no other
-// write names. Nothing can reach the copy for such a key after its delete that the fence would
-// have to drop - no write follows the delete, and a watcher delivers the delete after the put - so
-// the fence entry a delete leaves (evict) guards nothing, and keeping it would hold one entry for
-// every chunk a rewrite ever replaced, until a completed read of the bucket swept them. Like
-// Remove, it does not call Rows.Removed.
+// Forget takes key out of the copy and out of its fence, for a key nothing can reach the copy for
+// again that the fence would have to drop. Two kinds: a key the bucket writes once and then
+// deletes, and never writes again - internal/kvchunk's chunks, each under a generation no other
+// write names: no write follows the delete, and a watcher delivers the delete after the put - and
+// a key whose record the bucket's MaxAge expired, for which the cache drops the entry it holds: the
+// server removed that record and every earlier revision of the key with it, so no older result is
+// still on its way. The fence entry guards nothing for either, and keeping it would hold one entry
+// for every such key until a completed read of the bucket swept them. Like Remove, it does not
+// call Rows.Removed.
 func (c *Copy[V]) Forget(key string) {
 	delete(c.entries, key)
 	delete(c.revisions, key)
@@ -157,10 +162,14 @@ func (c *Copy[V]) Delivered(entry Entry) error {
 }
 
 // CompleteRead removes every entry and fence entry the read found no evidence of, handing each
-// removed entry to Rows.Removed, and ends the read's marks (Cache.CompleteRead): the bucket no
-// longer holds those keys.
+// removed entry to Rows.Swept when set, or Rows.Removed otherwise, and ends the read's marks
+// (Cache.CompleteRead): the bucket no longer holds those keys.
 func (c *Copy[V]) CompleteRead() {
-	sweep(&c.marks, c.entries, c.rows.Removed)
+	removed := c.rows.Swept
+	if removed == nil {
+		removed = c.rows.Removed
+	}
+	sweep(&c.marks, c.entries, removed)
 	sweep(&c.marks, c.revisions, nil)
 	c.marks.end()
 }

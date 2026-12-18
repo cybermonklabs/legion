@@ -1,19 +1,22 @@
-import { isIdPrefix, referenceSpans } from "@legion/contracts";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { referenceSpans } from "@legion/contracts/reference-spans";
+import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
-import { codeRanges, isInCode } from "./code-ranges";
+import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import { countReferenceRead } from "./reference-reads";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   referenceRouteFromHref,
 } from "./routes";
+import { storeAddressReference } from "./store-address";
 import { type ReferenceTargetKind, referenceTargetKind, routeInBound } from "./target-id";
 
 /**
- * The dashboard's one reader of what a text cites, the twin of the server's `text.Mentions`
- * (`packages/envoy/internal/dispatch/text/mentions.go`), tested row for row against the table
+ * The dashboard's one reader of what a text cites, the twin of the server's `mentions.Mentions`
+ * (`packages/envoy/internal/dispatch/text/mentions/mentions.go`), tested row for row against the table
  * both share (`DISPATCH_TEXT_REFERENCES` in `@legion/contracts`, whose header states the whole
  * grammar). Everything on the web that turns words into references reads through it: the link
  * pass over a rendered body (`RefLink.tsx`), the unfurl cards, and the document editors' host
@@ -91,6 +94,12 @@ export interface TextSource {
    *  issue's collaborators record the role (`role-holders.ts`), so every record names it, and
    *  none leaves it out by accident. */
   readonly issue: string | undefined;
+  /** The document the record's text belongs to, where the page already holds it: an ask
+   *  block's ask names the document its block stands on (`block_artifact`), which is the first
+   *  document the server's scope reads for an ask (`refs.ScopeOf`), so a `#id` in its text reads
+   *  that document's map with no read of the ask's own (`useQuestionMap`). Undefined where the
+   *  page does not hold it, and for a document's own text, which is its own source. */
+  readonly document?: string;
 }
 
 /** The reference-source kind a string names, or none where it names no source. The route table
@@ -120,6 +129,22 @@ export function textSourceOf(
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
     : { id, issue: issue ?? undefined, kind };
+}
+
+/** The source of an ask's own text - its question, its options, its answers: the ask, on its
+ *  issue, with the document its block is on where it is a decision block's, which is the scope's
+ *  first answer (`refs.ScopeOf`), so a `#id` in it reads that document's map with no read of the
+ *  ask's own (`TextSource.document`). */
+export function askTextSource(ask: {
+  readonly block_artifact?: { readonly id: string } | null;
+  readonly id: string;
+  readonly issue_key: string | null;
+}): TextSource | undefined {
+  const source = textSourceOf("ask", ask.id, ask.issue_key);
+  const document = ask.block_artifact?.id;
+  return source === undefined || document === undefined || document === ""
+    ? source
+    : { ...source, document };
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a
@@ -165,7 +190,7 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 /** The characters of a question block's id, as an `:::ask{#id}` line declares it (the server's
- *  `text.IsBlockIDByte`). */
+ *  `mentions.IsBlockIDByte`). */
 const blockIdCharacter = /[A-Za-z0-9_-]/;
 
 /** The whitespace that ends a reference, spelled out rather than written `\s`: JavaScript's
@@ -179,17 +204,7 @@ const mentionOpeners = "([\"'*_>`~|";
 /** The character ending at `at`, read whole where a surrogate pair writes it; `""` at the start
  *  of the text. */
 function characterBefore(text: string, at: number): string {
-  if (at <= 0) {
-    return "";
-  }
-  const low = text.charCodeAt(at - 1);
-  if (at >= 2 && low >= 0xdc00 && low <= 0xdfff) {
-    const high = text.charCodeAt(at - 2);
-    if (high >= 0xd800 && high <= 0xdbff) {
-      return text.slice(at - 2, at);
-    }
-  }
-  return text.charAt(at - 1);
+  return text.slice(stepCharacters(text, at, -1), at);
 }
 
 /** The character starting at `at`, read whole where a surrogate pair writes it; `""` at the end
@@ -232,10 +247,16 @@ function endsWithWhitespaceReference(prefix: string): boolean {
   return value <= 0x10ffff && referenceSpace.test(String.fromCodePoint(value));
 }
 
-/** Whether a bare key or `#id` may start at `at`: the start of the text, whitespace, a numeric
- *  character reference to whitespace, or one of the marks a mention may open against. */
-function isMentionStart(text: string, at: number): boolean {
-  if (at === 0) {
+/** Whether a bare key or `#id` may start at `at`: `start`, where the text is read from,
+ *  whitespace, a numeric character reference to whitespace, or one of the marks a mention may
+ *  open against. A whole text (`TextExtent.wholeText`) that starts with a byte order mark is read
+ *  from past it, as a reader of the whole text drops the mark and as the server's `mentionStart`
+ *  reads it, so a candidate right after the mark stands at the start; a second mark is text, and
+ *  no candidate starts after it. A piece is read from 0, and a U+FEFF it starts with is its first
+ *  character, after which no candidate starts either. Positions are still offsets into `text` as
+ *  given. */
+function isMentionStart(text: string, at: number, start: number): boolean {
+  if (at === 0 || at === start) {
     return true;
   }
   const before = characterBefore(text, at);
@@ -301,14 +322,21 @@ interface BareCandidate {
   readonly id?: string;
 }
 
-/** The keys and `#id`s written bare between `from` and `to`, in order. A candidate starts in the
- *  gap and is read to its own end, which the server reads the same way: a run that reaches into
- *  the span after the gap is read whole and then names nothing. */
-function bareCandidates(text: string, from: number, to: number, found: BareCandidate[]): void {
+/** The keys and `#id`s written bare between `from` and `to`, in order, in a text read from
+ *  `start` (`isMentionStart`). A candidate starts in the gap and is read to its own end, which the
+ *  server reads the same way: a run that reaches into the span after the gap is read whole and
+ *  then names nothing. */
+function bareCandidates(
+  text: string,
+  start: number,
+  from: number,
+  to: number,
+  found: BareCandidate[]
+): void {
   for (let at = from; at < to; at += 1) {
     const character = text.charAt(at);
     const isKeyStart = character >= "A" && character <= "Z";
-    if ((character !== "#" && !isKeyStart) || !isMentionStart(text, at)) {
+    if ((character !== "#" && !isKeyStart) || !isMentionStart(text, at, start)) {
       continue;
     }
     if (character === "#") {
@@ -507,10 +535,11 @@ export function routeWithWholeIds(
 
 /** One address as read: the reference the reader stores for it, the route behind that
  *  reference, and `written`, the reference its short ids are asked about under (undefined where
- *  the address writes every id whole). */
+ *  the address writes every id whole). A node addressed by its store id alone
+ *  (`storeAddressReference`) has no route: the dashboard has no page for it. */
 interface AddressReading {
   readonly reference: string;
-  readonly route: DispatchReferenceRoute;
+  readonly route: DispatchReferenceRoute | undefined;
   readonly unresolved: boolean;
   readonly written: string | undefined;
 }
@@ -520,7 +549,8 @@ interface AddressReading {
  *  from the result. The reader runs it twice over a span - as the author wrote it and without
  *  the trailing `_` or `-` - and compares the two references, which is only an answer while
  *  both come from the same chain. `items` is called only where the address writes a short id,
- *  since naming the kind of every resolved item costs a pass over them.
+ *  since naming the kind of every resolved item costs a pass over them. An address of a node the
+ *  store addresses by its own id is read whole, with no route and no id to resolve.
  *  Undefined where the value is no address. */
 function readAddress(
   value: string,
@@ -530,7 +560,10 @@ function readAddress(
   countReferenceRead("readAddress", value.length);
   const route = referenceRouteFromHref(value, origins);
   if (route === undefined) {
-    return undefined;
+    const stored = storeAddressReference(value);
+    return stored === undefined
+      ? undefined
+      : { reference: stored, route: undefined, unresolved: false, written: undefined };
   }
   const written = prefixReference(route);
   const resolved =
@@ -552,8 +585,17 @@ function readAddress(
  * The text's code contexts are read once here, by that same pass (`codeRanges`), and every
  * reference - an address and a bare candidate alike, as the server marks both - carries whether
  * one holds it. No consumer reads them a second time.
+ *
+ * `extent` says whether `text` is a whole stored text (`TextExtent.wholeText`): one is read past
+ * the one byte order mark it may start with, as the server reads it, so a bare candidate right
+ * after the mark stands at the start and a line behind it opens the code it opens at the start.
+ * A piece, the default, keeps a U+FEFF it starts with as its first character.
  */
-export function readTextReferences(text: string, facts: TextReferenceFacts = {}): TextReading {
+export function readTextReferences(
+  text: string,
+  facts: TextReferenceFacts = {},
+  { wholeText = false }: TextExtent = {}
+): TextReading {
   const origins = facts.origins ?? dispatchOrigins();
   const issues = facts.issues === undefined ? undefined : new Set(facts.issues);
   const references: TextReference[] = [];
@@ -569,12 +611,14 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
   const items = () => (kinds ??= itemKinds(facts.items ?? {}, origins));
   // Where this text writes code, read once for the whole of it: a reference is marked by where
   // its first character stands, which is how the server marks one.
-  const code = codeRanges(text);
+  const code = codeRanges(text, { wholeText });
+  // Where the text is read from: past the byte order mark a whole text starts with.
+  const start = wholeText ? leadingMarkLength(text) : 0;
 
   const spans = referenceSpans(text);
   let from = 0;
   for (const span of spans) {
-    bareCandidates(text, from, span.start, bare);
+    bareCandidates(text, start, from, span.start, bare);
     from = span.end;
     const address = readAddress(span.value, origins, items);
     if (address === undefined) {
@@ -606,7 +650,7 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
       unresolved: address.unresolved,
     });
   }
-  bareCandidates(text, from, text.length, bare);
+  bareCandidates(text, start, from, text.length, bare);
 
   for (const candidate of bare) {
     const written = text.slice(candidate.start, candidate.end);
@@ -662,7 +706,8 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
  * A document editor reports the distinct words its own reader found rather than one text, and
  * each is resolved here under exactly the rules a body's text is: a candidate neither starts
  * nor ends against what another one holds, so no joining character has to stand for the
- * boundary. Each reference's `start` and `end` are its own candidate's.
+ * boundary. Each reference's `start` and `end` are its own candidate's. A candidate is a piece of
+ * a block, so a U+FEFF it starts with is its first character (`TextExtent`).
  */
 export function readTextCandidates(
   candidates: readonly string[],

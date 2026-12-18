@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -80,6 +79,7 @@ func commentAnchorEvents(t *testing.T, database *store.Store, id string, afterID
 // event leaves the flag out and names it absent, and still does once the comment's delete, which
 // carries the flag however it came to be set, is written after the cut.
 func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.T) {
+	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
 	world := &asOfThreadWorld{handler: handler, served: served}
 	takeCut := func() asof.Cut {
@@ -103,7 +103,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 		writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 			Kind:  docs.MarkSuggestion,
 			ID:    "m-accept",
-			Attrs: pmdoc.Attrs{"id": "m-accept", "by": "user:alice", "kind": "insert"},
+			Attrs: browserSuggestionAttrs("m-accept", "user:alice", "insert"),
 		}, words+" ")
 		suggestion := createThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",
@@ -260,6 +260,7 @@ func elementWhere(list any, value string, key ...string) int {
 // records the wording it replaced, keeps that wording at the cut and names none of the four
 // absent.
 func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
+	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
 	world := &asOfThreadWorld{handler: handler, served: served}
 	takeCut := func() asof.Cut {
@@ -302,7 +303,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
-		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}))
+		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 	if restored, _, err := documentService.RestoreDecidedWordings(context.Background()); err != nil || restored != 1 {
 		t.Fatalf("the restoration restored %d asks (%v), want the one ask", restored, err)
 	}
@@ -441,6 +442,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 // whose own event names the block gives it, and a cut whose next event names none gives the null
 // it read then, though the backfill wrote the row after that event.
 func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
+	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
 	world := &asOfThreadWorld{handler: handler, served: served}
 	takeCut := func() asof.Cut {

@@ -9,6 +9,7 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow, IssuePriority } from "../web/src/api/types";
+import { newestTimeFirst } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -22,6 +23,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
+import { chooseDisplay } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -33,7 +35,7 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { expandedState } from "./settled";
+import { setExpanded } from "./settled";
 
 /** The list this file reads: every row, whoever holds it, so the fields have something to say. */
 export const INBOX = "/?assignee=everyone";
@@ -189,7 +191,7 @@ export async function seedEveryField(): Promise<{
     issueKey: commentIssue.key,
     priority: "P3",
     project: "CORE",
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
 
@@ -205,7 +207,7 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "reply",
+    type: "message",
     urgency: "none",
   });
 
@@ -237,7 +239,7 @@ export async function seedEveryField(): Promise<{
     issueKey: readIssue.key,
     priority: "none",
     project: "CORE",
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
 
@@ -265,7 +267,7 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
@@ -274,21 +276,23 @@ const VALUE_LABELS: Record<string, string> = {
   agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
+  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
+  message: "Message",
   question: "Question",
-  reply: "Reply",
 };
 
 /** The plural each Type band is headed by. */
 const TYPE_BANDS: Record<string, string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Replies",
 };
 
 export function valueLabel(field: string, value: string): string {
@@ -324,7 +328,8 @@ export function countsOf(rows: readonly ViewRow[], field: keyof ViewRow): Map<st
 }
 
 /** The row ids in the order `sort` puts them under **Group by None**: the field's own order,
- *  `none` last, ties newest first and the row id breaking a tie that reaches it. */
+ *  `none` last, ties newest first by the instant each time names (`newestTimeFirst`, never as
+ *  text), a row with no time last, and the row id breaking a tie that reaches it. */
 export function sortedIds(
   rows: readonly ViewRow[],
   field: keyof ViewRow | "newest",
@@ -337,24 +342,25 @@ export function sortedIds(
         const byField = order.indexOf(String(left[field])) - order.indexOf(String(right[field]));
         if (byField !== 0) return byField;
       }
-      const leftAt = at.get(left.id) ?? "";
-      const rightAt = at.get(right.id) ?? "";
-      if (leftAt !== rightAt) return leftAt < rightAt ? 1 : -1;
+      const byTime = newestTimeFirst(at.get(left.id) ?? "", at.get(right.id) ?? "");
+      if (byTime !== 0) return byTime;
       return left.id.localeCompare(right.id);
     })
     .map((row) => row.id);
 }
 
-/** The ids the list is drawing, top to bottom. */
-export async function drawnIds(page: Page): Promise<string[]> {
-  return page
+/** The ids the list inside `within` is drawing, top to bottom: the page's, or a drawer's own,
+ *  never the page's under it. */
+export async function drawnIds(within: Page | Locator): Promise<string[]> {
+  return within
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
 }
 
-/** Every band heading the list is drawing, top to bottom, with its count. */
-export async function bandHeadings(page: Page): Promise<string[]> {
-  return inboxList(page)
+/** Every band heading the list inside `within` - the page, or a drawer - is drawing, top to
+ *  bottom, with its count. */
+export async function bandHeadings(within: Page | Locator): Promise<string[]> {
+  return inboxList(within)
     .locator("h2 button")
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
@@ -363,30 +369,16 @@ export async function bandHeadings(page: Page): Promise<string[]> {
 export async function openField(page: Page, field: string): Promise<Locator> {
   const fields = await openFilterFields(page);
   const trigger = fields.getByRole("button", { name: `Filter by ${field}` });
-  if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${field} filter`, trigger, "open");
   const label = field === "assignee" ? "Assignee" : field[0]?.toUpperCase() + field.slice(1);
   const options = page.getByRole("listbox", { name: `${label} options` });
   await expect(options).toHaveCount(1);
   return options;
 }
 
-/** The **View** menu, opened. Its trigger says whether it is open already. On a phone it is
- *  under the bar's Options, which this opens first. */
-export async function openView(page: Page): Promise<Locator> {
-  const menu = page.getByRole("menu", { name: "View" });
-  await showPhoneOptions(page);
-  const trigger = page.locator("[data-inbox-view]");
-  if ((await expandedState("the View menu", trigger)) === "shut") await trigger.click();
-  await expect(menu).toHaveCount(1);
-  return menu;
-}
-
-/** Picks one choice of one **View** section; the sections share value words, so each is read
- *  through its own fieldset. */
+/** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the
+ *  bar's Inbox options, which this opens first. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  const menu = await openView(page);
-  await menu
-    .getByRole("group", { name: section })
-    .locator(`[data-inbox-view-choice="${value}"]`)
-    .click();
+  await showPhoneOptions(page);
+  await chooseDisplay(page, section, value);
 }

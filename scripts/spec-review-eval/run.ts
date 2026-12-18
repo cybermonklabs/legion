@@ -21,8 +21,6 @@ import {
   type DispatchStack,
   startDispatchStack,
 } from "../../packages/envoy-client/test/dispatch-stack";
-import { CannotRunError } from "../approval-eval/corpus-io";
-import { MODEL } from "../approval-eval/fresh-agent";
 import {
   compileDispatch,
   environmentOf,
@@ -34,6 +32,7 @@ import {
   writeAgent,
 } from "./agent";
 import { compareFindings, evaluationNamed, parseFindings, specFormAnswered } from "./answer";
+import { CannotRunError, MODEL } from "./common";
 import {
   type Fixture,
   type FormRead,

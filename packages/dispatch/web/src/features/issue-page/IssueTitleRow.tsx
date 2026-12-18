@@ -1,15 +1,10 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { inputMethodKey } from "../../lib/input-method-key";
-import {
-  bgTransparent,
-  borderStrongHover,
-  borderTransparent,
-  focusBorder,
-  focusVisibleRing,
-  pageInkText,
-} from "../../theme/classes";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
+import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
@@ -18,6 +13,12 @@ import { CONTROL_LABELS } from "./page-words";
 /** Edit title, the button laid over the title's heading (`IssueTitleRow`), as the header finds
  *  it: the control its keeper falls back on and the one its `e` key clicks. */
 export const EDIT_TITLE_BUTTON = `button[aria-label="${CONTROL_LABELS.edit_title}"]`;
+
+/** The editor's text as the title takes it: a title is one line of words, so a line break typed
+ *  or pasted is a space. */
+function titleLine(text: string): string {
+  return text.replace(/\s*\n\s*/gu, " ");
+}
 
 /**
  * Row two of the header: the issue's title, which is the issue as a person names it, and the
@@ -119,6 +120,18 @@ export function IssueTitleRow({
     setWritten(drafts.title);
     setEditing(true);
   };
+  const writeTitle = (text: string) => {
+    const next = titleLine(text);
+    sent.current = null;
+    setWritten(next);
+    drafts.writeTitle(next);
+  };
+  const attachHistory = useTextareaHistory({
+    hostRef: editor,
+    normalize: titleLine,
+    value: shown,
+    write: writeTitle,
+  });
   useEffect(() => {
     if (editing || !returning.current) return;
     editButton.current?.focus({ preventScroll: true });
@@ -274,18 +287,9 @@ export function IssueTitleRow({
             }
             endEdit();
           }}
-          // A title is one line of words: a line break typed or pasted is a space.
-          onChange={(event) => {
-            const next = event.target.value.replace(/\s*\n\s*/gu, " ");
-            sent.current = null;
-            setWritten(next);
-            drafts.writeTitle(next);
-          }}
+          onChange={(event) => writeTitle(event.target.value)}
           onKeyDown={(event) => {
-            // The Escape that cancels an IME composition and the Enter that confirms one are the
-            // input method's keys, not the reader ending the edit. Safari sends them after its
-            // compositionend, with `isComposing` false and keyCode 229 (WebKit bug 165004).
-            if (inputMethodKey(event.nativeEvent)) return;
+            if (inputMethodKey(event)) return;
             if (event.key === "Escape") {
               // Puts back the issue's title, or while a write is out the title it carries, which
               // the issue is about to hold (decision 316).
@@ -300,7 +304,7 @@ export function IssueTitleRow({
               event.currentTarget.blur();
             }
           }}
-          ref={editor}
+          ref={attachHistory}
           rows={1}
           value={shown}
         />

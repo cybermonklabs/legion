@@ -15,8 +15,6 @@ import {
 // proves that the field the command fills is the field the server records an attempt for, which
 // is what the row below posts a real comment to find out.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH } = process.env;
 
 /** The CLI entry the row runs, as an agent's shell reaches it: this checkout's own `dispatch`. */
@@ -31,8 +29,8 @@ const PROJECT = "MENTION";
 /** The role the comment mentions. */
 const TARGET = "role:legion-infra-infra-1-architect";
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the state directory
-// once the `describe` below has ended, and hands the stack's to a removal it does not wait for.
+// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
+// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(

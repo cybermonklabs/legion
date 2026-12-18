@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -72,7 +71,7 @@ func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	slog.Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
+	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -131,7 +130,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -161,12 +160,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	// is not exactly the name of a branch the repository has (a commit SHA, a relative ref such as
 	// main~1, HEAD, a refs/ path) is refused like a missing branch, and a failed re-PUT leaves the
 	// stored source untouched.
-	installationID, err := s.checkArchitectureSource(r.Context(), owner, name, input.Branch)
+	installationID, err := s.checkSourceAccess(r.Context(), owner, name, input.Branch)
 	if err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-			writeError(w, r, apicode.SourceAccess, err.Error())
-			return
-		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -215,25 +210,38 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, source)
 }
 
-// checkArchitectureSource proves the GitHub App can read owner/name and that branch is the name of
-// a branch it has, and answers the installation that reads it. The sync refuses a missing branch
-// the same way, so a save that skipped the branch would store a source no sync can import. It
-// reads the branch's exact ref (githubapp.Client.Branch), not the commit the sync's Ref resolves:
-// GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be stored as
-// the source's branch.
-func (s *server) checkArchitectureSource(ctx context.Context, owner, name, branch string) (int64, error) {
+// checkSourceAccess proves the GitHub App can read owner/name and that branch is the name of a
+// branch it has, and answers the installation that reads it. Both kinds of source run it before
+// a save writes anything: an architecture source (putArchitectureSourceFrom), whose sync refuses a
+// missing branch the same way, so a save that skipped the branch would store a source no sync can
+// import, and a spec source (putSpecSource), whose branch The Spec of the repository is read
+// from. It reads the branch's exact ref (githubapp.Client.Branch), not the commit the sync's Ref
+// resolves: GitHub's commits read takes any commit-ish, so a SHA or main~1 would pass it and be
+// stored as the source's branch. A failure the caller must act on - no App key, no installation,
+// no Contents: read, no such branch - is 409 SOURCE_ACCESS naming it; any other is returned as it
+// is.
+func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, err
+		return 0, sourceAccessError(err)
 	}
 	return check.InstallationID, nil
+}
+
+// sourceAccessError is err as checkSourceAccess answers it: 409 SOURCE_ACCESS for a failure the
+// caller must act on, and any other error as it is.
+func sourceAccessError(err error) error {
+	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
+		return errorf(apicode.SourceAccess, "%s", err.Error())
+	}
+	return err
 }
 
 // deleteArchitectureSource removes the source and, in the same transaction, the model it
@@ -257,7 +265,7 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 // does not have.
 func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -310,7 +318,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -362,7 +370,7 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	slog.Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
+	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -407,26 +415,9 @@ func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo strin
 	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
 }
 
-// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository,
-// and names the repository by its new name where a rename pair renames it away
-// (renamedOwnerName). So a save stores no old name, its access check reads the repository by
-// the name GitHub answers for, and a removal or a sync under the old name reaches the source the
-// boot's pass moved to the new name.
-func (s *server) sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	owner, name, err = parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-	if err != nil {
-		return "", "", err
-	}
-	owner, name = s.renamedOwnerName(owner, name)
-	return owner, name, nil
-}
-
-// renamedOwnerName is owner/name under its new name where a rename pair renames it away
-// (refs.Renames.Canonical), split again into owner and name. Every name of a pair is an
-// `owner/name`, so the new name splits as the old one does.
-func (s *server) renamedOwnerName(owner, name string) (string, string) {
-	renamedOwner, renamedName, _ := strings.Cut(s.deps.Renames.Canonical(owner+"/"+name), "/")
-	return renamedOwner, renamedName
+// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository.
+func sourcePathRepo(r *http.Request) (owner, name string, err error) {
+	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
 
 // parseSourceRepo reads raw, trimmed of the space around it, as a repository GitHub could hold, in

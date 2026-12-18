@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
 // A batch's read: the rows of pending events it plans from, each with its owner's routing and
@@ -20,8 +21,6 @@ import (
 // the same pool, so the rows are drained first and the work done after.
 type pendingEvent struct {
 	event model.Event
-	// owner is the issue key, document id or project key whose events this one is ordered among,
-	// and empty for an event with none.
 	owner string
 	// due is whether the event may be sent now: it was never tried, or its back-off has passed.
 	// An event that is not due is read only as a blocker of its owner's later events
@@ -148,7 +147,7 @@ const readBatchSQL = `
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, ''),
+	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size
 	from ranked r
@@ -255,7 +254,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		pending = append(pending, item)
 	}
 	// Closed before anything else reads the pool: a cursor still open holds one of its
-	// connections, and a caller asking for a second is refused (store.ErrNestedAcquire). Close is
+	// connections, and a caller asking for a second is refused (poolguard.ErrNestedAcquire). Close is
 	// idempotent, so the deferred one above still stands.
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {

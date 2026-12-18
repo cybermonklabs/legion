@@ -39,6 +39,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestACredentialThatRepeatsAKeyIsRefused: an X.509 credential that repeats a key, exactly or in
@@ -46,6 +48,7 @@ import (
 // and the refusal names the file that repeats it. Control: the same credential with no key
 // repeated mints.
 func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	const credentialRepeats = "the credentials file " + credentialsFileVar + " names repeats a key"
 	const configRepeats = "the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct {
@@ -89,7 +92,7 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			identity := &ExternalAccountIdentity{CredentialsJSON: []byte(row.edit(t, string(data), files)),
-				ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient(), IAMCredentialsURL: iam}
+				ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
 			token, _, err := identity.Token(context.Background())
 			switch {
 			case row.want == "" && (err != nil || token != "robot-identity-token"):
@@ -107,6 +110,7 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 // certificate configuration and asks for the default one too is one Google's library refuses, so
 // this client refuses it before reading either, with a reason of its own.
 func TestACredentialSourceThatNamesBothConfigurationsIsRefused(t *testing.T) {
+	t.Parallel()
 	files := writeX509Credential(t, t.TempDir(), "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	original, err := os.ReadFile(files.credential)
 	if err != nil {
@@ -136,6 +140,7 @@ func TestACredentialSourceThatNamesBothConfigurationsIsRefused(t *testing.T) {
 //     configuration, which GOOGLE_API_CERTIFICATE_CONFIG names as the proxy's: the null left the
 //     check's struct as it was, and set the library's pointer to nil before the last.
 func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
+	// Not parallel: t.Setenv of certificateConfigVar
 	for _, row := range []struct {
 		name string
 		// sources is the credential_source keys and values, in order, given the proxy's
@@ -204,6 +209,7 @@ func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 // credentials file that repeats a key, and stops there, as for a file that is not JSON: the
 // error names the variable and not the path, and the metadata server is not asked.
 func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
+	// Not parallel: t.Setenv through externalAccountFile and startDetectMetadata
 	externalAccountFile(t, "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	path := os.Getenv(credentialsFileVar)
 	data, err := os.ReadFile(path)
@@ -228,6 +234,7 @@ func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
 // and what is under them, one field at two depths, and a number outside float64's range, which
 // the decoder skips.
 func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
+	t.Parallel()
 	file, config := credentialFieldsType, certificateConfigType
 	for _, row := range []struct {
 		name    string
@@ -285,6 +292,7 @@ func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
 // sent both headers, and the account's access token, which the impersonation URL mints, is spent on
 // generateIdToken. Each Google host the file names is routed to a local stand-in.
 func TestAGcloudFileWithHeadersThatDifferInCaseMints(t *testing.T) {
+	// Not parallel: t.Setenv of credentialsFileVar
 	path, err := filepath.Abs(filepath.Join("testdata", "gcloud-credential-case-distinct-headers.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -332,6 +340,7 @@ func TestAGcloudFileWithHeadersThatDifferInCaseMints(t *testing.T) {
 // certificate proxy's is refused, and its signer does not run. Control: Google's library alone,
 // given that file, starts the signer.
 func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
+	t.Parallel()
 	const extension = `"unknown_extension":1e400,`
 	t.Run("a credential that mints", func(t *testing.T) {
 		for _, where := range []string{"credentials file", "certificate configuration"} {
@@ -352,7 +361,7 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 				rewrite(t, files.config, strings.Replace(string(config), `{`, `{`+extension, 1))
 			}
 			identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com",
-				Audience: testAudience, HTTP: HTTPClient(), IAMCredentialsURL: iam}
+				Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
 			if token, _, err := identity.Token(context.Background()); err != nil || token != "robot-identity-token" {
 				t.Errorf("%s with %s: Token = %q, %v; want the identity token", where, extension, token, err)
 			}
@@ -387,19 +396,15 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 // TestTheMirroredTypesAreGooglesLibrarys: credentialFields and certificateConfig, from which
 // repeatsKey reads which objects are structs and which are maps, have the shape of the types
 // Google's library decodes a credentials file and a certificate configuration into, read from the
-// library's own source in the module this package builds with: each field's JSON name, and a
-// struct, a pointer, a map or a leaf of one kind (string, bool, int, interface and the rest) where
-// the library has one. A type of the library's that the check cannot name fails it. Controls: the
-// library's types with credential_source a struct and not a pointer, headers a string and not a
-// map, type an any and not a string, headers a map of any and not of string, or type a named type
-// the check does not know, each fail it.
+// library's own source in the module this package builds with (googleAuthSource): each field's
+// JSON name, and a struct, a pointer, a map or a leaf of one kind (string, bool, int, interface and
+// the rest) where the library has one. A type of the library's that the check cannot name fails
+// it. Controls: the library's types with credential_source a struct and not a pointer, headers a
+// string and not a map, type an any and not a string, headers a map of any and not of string, or
+// type a named type the check does not know, each fail it.
 func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
-	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
-	}
-	dir := strings.TrimSpace(string(out))
+	t.Parallel()
+	source := googleAuthSource(t)
 	for _, row := range []struct {
 		file, root string
 		mirror     reflect.Type
@@ -407,7 +412,7 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 		{"internal/credsfile/filetype.go", "ExternalAccountFile", credentialFieldsType},
 		{"internal/transport/cert/workload_cert.go", "certificateConfig", certificateConfigType},
 	} {
-		types := structTypes(t, filepath.Join(dir, row.file))
+		types := structTypes(t, source(row.file))
 		if reason := mirrorFailure(astShape(types[row.root], types), reflectShape(row.mirror)); reason != "" {
 			t.Errorf("%s in %s %s", row.root, row.file, reason)
 		}
@@ -436,12 +441,55 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 			fieldTagged(t, types["ExternalAccountFile"], "type").Type = ast.NewIdent("credentialKind")
 		}, "names a type this check does not know: credentialKind"},
 	} {
-		types := structTypes(t, filepath.Join(dir, "internal/credsfile/filetype.go"))
+		types := structTypes(t, source("internal/credsfile/filetype.go"))
 		control.edit(types)
 		if got := mirrorFailure(astShape(types["ExternalAccountFile"], types), reflectShape(credentialFieldsType)); !strings.Contains(got, control.want) {
 			t.Errorf("control: with %s, the check says %q; want it to say %q", control.name, got, control.want)
 		}
 	}
+}
+
+// googleAuthSourcesVar names, in a Bazel run, the sources of the packages of Google's auth library
+// that TestTheMirroredTypesAreGooglesLibrarys reads, as the library of this package builds with
+// them (BUILD.bazel, google_auth_srcs): their rlocation paths, each the library's repository and
+// the file's path in the module.
+const googleAuthSourcesVar = "LEGION_GOOGLE_AUTH_SOURCES"
+
+// googleAuthSource answers the path of a file of Google's auth library in the module this package
+// builds with, from the file's path in the module. Under Bazel it is the runfile the target
+// declares (googleAuthSourcesVar), and a file the target does not declare fails the test without
+// looking in the host's module cache. Native go test reads the module's directory as go list -m
+// names it, which is empty while the module cache holds only the module's go.mod (a fresh cache
+// that go list has filled): that fails here, and no relative path is read.
+func googleAuthSource(t *testing.T) func(file string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
+		if !filepath.IsAbs(srcdir) {
+			t.Fatalf("Bazel's TEST_SRCDIR must be absolute, got %q", srcdir)
+		}
+		paths := strings.Fields(os.Getenv(googleAuthSourcesVar))
+		return func(file string) string {
+			t.Helper()
+			for _, path := range paths {
+				if filepath.IsLocal(path) && strings.HasSuffix(path, "/"+file) {
+					return filepath.Join(srcdir, path)
+				}
+			}
+			t.Fatalf("%s names no declared runfile of Google's auth library at %s: %q", googleAuthSourcesVar, file, paths)
+			return ""
+		}
+	}
+	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
+	}
+	dir := strings.TrimSpace(string(out))
+	if dir == "" {
+		t.Fatal("go list -m names no directory of cloud.google.com/go/auth: is it in the module cache?")
+	}
+	return func(file string) string { return filepath.Join(dir, file) }
 }
 
 // unknownType is how astShape writes a type it cannot name.
@@ -603,6 +651,7 @@ func routedClient(t *testing.T, routes map[string]string) *http.Client {
 // as the pointer Google's library decodes it into, so a null drops what came before it, as the
 // library's does, and certificateConfig its workload the same way.
 func TestACredentialSourceReadsAsGooglesLibraryReadsIt(t *testing.T) {
+	t.Parallel()
 	fields, err := readCredentialFields([]byte(`{"credential_source":{"certificate":{"certificate_config_location":"/workload.json"}},` +
 		`"credential_source":null,"credential_source":{"certificate":{"use_default_certificate_config":true}}}`))
 	if err != nil {
@@ -627,6 +676,7 @@ func TestACredentialSourceReadsAsGooglesLibraryReadsIt(t *testing.T) {
 // file and the copy of it without the impersonation URL, starts the signer for some, so the probe
 // sees a signer that runs.
 func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
+	// Not parallel: t.Setenv of certificateConfigVar
 	surface, err := repeatprobe.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -680,13 +730,13 @@ func stripped(data []byte) []byte {
 }
 
 // proxyConfiguration writes in dir an enterprise certificate proxy's certificate configuration,
-// whose signer only creates the file ran, and answers the configuration's path and ran's.
+// whose signer only creates the file ran, and answers the configuration's path and ran's. The
+// signer, a file Google's library runs, is written under the fork lock (testexec.WriteFile).
 func proxyConfiguration(t *testing.T, dir string) (config, ran string) {
 	t.Helper()
 	ran = filepath.Join(dir, "ran")
 	signer := filepath.Join(dir, "signer")
-	rewrite(t, signer, "#!/bin/sh\ntouch '"+ran+"'\n")
-	if err := os.Chmod(signer, 0o700); err != nil {
+	if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	config = filepath.Join(dir, "proxy_config.json")

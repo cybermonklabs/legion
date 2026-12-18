@@ -17,7 +17,6 @@
 #        or a GKE fleet member with Google Groups for RBAC on, a GKE fleet member whose describe is
 #        refused, and the operator's cluster with Google Groups for RBAC on and no Group bound.
 
-# --- (aw) A User that is no email is reviewed, not taken for a person. ---
 principal_user="principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ci/subject/runner"
 user_row() {
   local want
@@ -115,7 +114,6 @@ if row ax; then
   passed "(ax) system:authenticated, system:serviceaccounts, system:serviceaccounts:apps, a non-bootstrap live binding of system:masters, and a render's system:masters binding each exit 1"
 fi
 
-# --- (ay) Any other Group, judged by where the cluster takes its groups from. ---
 readonly security_group=gke-security-groups@example.com
 other_group_row() {
   local want

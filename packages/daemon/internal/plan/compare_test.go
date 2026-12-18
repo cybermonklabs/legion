@@ -18,9 +18,9 @@ func planOf(t *testing.T, version int, blocks ...Block) Plan {
 
 // A later version changes a task when its block says anything else: its steps, its text, or an
 // attribute Legion reads, such as `needs`, which it compares as the tasks they name. A version
-// that changes only the prose outside the task blocks changes no task. A task the held plan has
-// and the version does not is gone, and one the version adds is new; both are changed, in the
-// order of their ids.
+// that changes only the prose outside the task and role blocks changes no task. A task the held
+// plan has and the version does not is gone, and one the version adds is new; both are changed, in
+// the order of their ids.
 func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 	intro := Block{ID: "intro", Type: "paragraph", Text: "Why the plan is so."}
 	task := func(attributes map[string]string, text string) Block {
@@ -57,13 +57,46 @@ func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 	}
 }
 
-// A running task takes a later version that changes its text alone, or `serves`, which says what
-// the task is for and nothing Legion carries out. Every other change of its block, and its removal,
-// is refused, with a reason that names the task and says that it runs. So is a change of the block
-// its `parent` names, from one requirement to another, and a parent added or removed. A pin of the
-// same parent (`@v<N>`) names a version of the same block and no other block, so it changes nothing.
-// A `needs` word added is refused wherever FromBlocks files it: as a task of the version (Needs),
-// as an element of it (ElementNeeds), or as a word that names neither (Unresolved).
+// A later version that changes a role the plan defines changes each task with a step that names
+// it: its prompt, its model, its type, or the role block taken away. A role added that no step
+// names changes no task. So a version that would give a running agent another prompt or another
+// model changes its task, and the workflow refuses it while the task runs.
+func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
+	a := Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer prober"}, Text: "Do the change and probe it."}
+	b := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Do another change."}
+	prober := func(attributes map[string]string, prompt string) Block {
+		return Block{ID: "prober", Type: RoleBlockType, Attributes: attributes, Text: prompt}
+	}
+	held := planOf(t, 1, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe."))
+
+	for _, tc := range []struct {
+		name string
+		next Plan
+		want []string
+	}{
+		{name: "the prompt", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe again.")), want: []string{"a"}},
+		{name: "the model", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "n"}, "Probe.")), want: []string{"a"}},
+		{name: "the type", next: planOf(t, 2, a, b, prober(map[string]string{"type": "review", "model": "m"}, "Probe.")), want: []string{"a"}},
+		{name: "a role no step names added", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe."),
+			Block{ID: "critic", Type: RoleBlockType, Attributes: map[string]string{"type": "review"}, Text: "Criticise."}), want: []string{}},
+		{name: "the role block taken away", next: planOf(t, 2, a, b), want: []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ChangedTasks(held, tc.next); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ChangedTasks = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A running task takes a later version that changes its text alone, `serves`, which says what the
+// task is for, or `size`, the task's estimate: Legion carries out neither. Every other change of
+// its block, and its removal, is refused, with a reason that names the task and says that it runs.
+// So is a change of the block its `parent` names, from one requirement to another, and a parent
+// added or removed. A pin of the same parent (`@v<N>`) names a version of the same block and no
+// other block, so it changes nothing. A `needs` word added is refused wherever FromBlocks files it:
+// as a task of the version (Needs), as an element of it (ElementNeeds), or as a word that names
+// neither (Unresolved).
 func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	attributes := func(changes ...string) map[string]string {
 		held := map[string]string{"steps": "implementer reviewer", "serves": "dispatch://ACME-1/spec#b-r1"}
@@ -88,6 +121,7 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	}{
 		{name: "the text alone", next: planOf(t, 2, task(attributes(), "Text two."))},
 		{name: "serves alone", next: planOf(t, 2, task(attributes("serves", "dispatch://ACME-1/spec#b-r2"), "Text one."))},
+		{name: "size alone", next: planOf(t, 2, task(attributes("size", "2h"), "Text one."))},
 		{name: "the steps", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one.")), refused: true},
 		{name: "a need of a task of the version", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-b"), "Text one."),
 			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."}), refused: true},

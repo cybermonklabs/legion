@@ -43,7 +43,9 @@ func TestPromptRefusalOutcomeReadsTheCodeAlone(t *testing.T) {
 // decoded: the refusal of a send (RefusedError), the refusal after an acknowledgement and its
 // replay on a later connection (LateRefusal), and a result that ran no turn (PromptResult). The
 // words beside the code change nothing. A refused adoption is runtime.OutcomeAdoptionRefused
-// whatever the shim says, and a refusal of any other command mints nothing.
+// whatever the shim says, a refused start at the branch is runtime.OutcomeStartAtRefused the same
+// way (TestStartAtBranchAsksTheShimAndReadsItsAnswer), and a refusal of any other command mints
+// nothing.
 func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 	t.Run("a refused send", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -85,7 +87,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence,
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeAgentBusy,
-			ConnSequence: conn.Sequence()}
+			ConnSequence: conn.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -102,7 +104,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		conn := h.conn()
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeUnrecognised,
-			ConnSequence: conn.Sequence()}
+			ConnSequence: conn.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -125,7 +127,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy",
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "busy",
-			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence()}
+			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -146,11 +148,11 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false})
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 		for _, want := range []Event{
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Generation: testGeneration},
 		} {
 			if got := h.next(); got != want {
 				t.Fatalf("event = %#v, want %#v", got, want)
@@ -163,7 +165,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p := h.connect(testToken)
 		conn := h.conn()
 		identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
-		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second) })
+		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
 		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: ompBusySentence})
 		var refused *RefusedError

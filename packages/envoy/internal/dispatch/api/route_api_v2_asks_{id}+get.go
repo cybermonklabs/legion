@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/asks/{id}"),
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + askRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +

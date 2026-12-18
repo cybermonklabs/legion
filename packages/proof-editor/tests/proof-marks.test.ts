@@ -119,7 +119,6 @@ test("an editor built with proofMarks off offers no mark action and writes no ma
           popover: false,
         });
         expect(view.dom.ownerDocument.querySelector(".dispatch-action-bar")).toBeNull();
-        // What was typed is the reader's text and nothing else: no span carries who typed it.
         expect(handle.getMarkdown()).toBe(`${SENTENCE} ok\n`);
         expect(actions).toEqual([]);
       },
@@ -144,7 +143,6 @@ test("an editor built without the setting still offers every mark action and rec
           marks: ["proofComment"],
           popover: true,
         });
-        // The shortcut took the ">" and the "-" before it.
         expect(view.state.doc.textContent).toBe("The quick brown fox  ok");
         expect(actions).toMatchObject([{ kind: "comment", quote: "quick brown" }]);
       },

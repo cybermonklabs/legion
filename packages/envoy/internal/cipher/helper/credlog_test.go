@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,7 +38,7 @@ func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	f := newFakeBroker(t)
 	operator := operatorFile(t, "ada@example.com")
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operator, MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 
@@ -53,8 +54,9 @@ func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	f.mu.Lock()
 	f.loginOutcome = "issued"
 	f.mu.Unlock()
-	// pollLogin's next poll comes a second after the pending one, the interval the fake names, on
-	// its own wait (loginWait), which this row asserts nothing of.
+	// The login's one token poll waits the interval the fake names on the Broker's fake
+	// (loginWait), and the row fires it only now, once it has set issued: that one poll issues.
+	fireFirstPoll(t, b)
 	testwait.Until(t, "the login to issue", func() (loginState, bool) {
 		ls := b.LoginStatus()
 		return ls, ls.State == "issued"

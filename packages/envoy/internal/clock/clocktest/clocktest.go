@@ -21,7 +21,19 @@
 // which names the timer's deadline and the move's target. A move whose timer's function waits for
 // the test to act is made off the test goroutine through StartMove, whose join, on the test
 // goroutine, is that move's one bound and names the function it waits for. A channel timer (After,
-// NewTimer, Sleep) is fired by a non-blocking send on its channel, whose buffer holds one.
+// NewTimer, NewTimerAt, Sleep) is fired by a non-blocking send on its channel, whose buffer holds
+// one.
+//
+// The fake stands at a channel timer's deadline when the move sends on its channel, and the move
+// goes on to its target only after it lets the fake's lock go, so the code the send wakes may read
+// the fake at that deadline, at a later deadline the move reaches, or at its target, whichever the
+// scheduler gives it: a move past a Sleep's moment does not make the code after the Sleep read the
+// target. A test whose woken code must read a later moment, as code reads its clock some time
+// after a timer on the real clock fell due, gives that code a clock which reads ahead of the fake
+// by an offset it sets (WithNow), and moves the fake to the timer's deadline. It sets the offset
+// after the code under test has read the clock for its wait's start and armed its timer, and
+// before the move: an offset set before that reading shifts the start as much as the wake, so the
+// code reads no late wake at all.
 //
 // A timer armed for a moment the fake has already reached, a wait of zero or less, fires as it is
 // armed, as the real clock's does, and is never pending: an AfterFunc's function starts on a
@@ -36,13 +48,13 @@
 //
 // Armed is the deadlines pending on the fake, in order: every timer armed and neither fired nor
 // stopped, a Sleep in progress and a deadline context not yet ended among them. AwaitArmed waits for
-// a count of them, AwaitArmedAt for one deadline among them and AwaitArmedCountAt for a count of
-// timers at one deadline, as clockwork's BlockUntilContext does, so a test moves the fake past a
-// deadline only once the code has armed it. The fake signals each change of what is armed (an arm,
-// a Stop or Reset, a firing, a move), and a wait reads the pending deadlines again at that signal
-// (testwait.UntilChanged), not at a pace, so it returns at the arm itself. It gives up where the
-// wait the tests share does, and a failure names what the test expected, the deadlines it saw and
-// the fake's moment.
+// a count of them, AwaitArmedAt for one deadline among them, AwaitArmedCountAt for a count of
+// timers at one deadline and AwaitArmedWhere for any other condition on them, as clockwork's
+// BlockUntilContext does, so a test moves the fake past a deadline only once the code has armed it.
+// The fake signals each change of what is armed (an arm, a Stop or Reset, a firing, a move), and a
+// wait reads the pending deadlines again at that signal (testwait.UntilChanged), not at a pace, so
+// it returns at the arm itself. It gives up where the wait the tests share does, and a failure
+// names what the test expected, the deadlines it saw and the fake's moment.
 //
 // SetWhen reads the fake's present and its pending deadlines, asks a question of them and makes
 // the move the answer names, under one hold of the fake's lock. A test that reads Armed and then
@@ -50,22 +62,32 @@
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
 //
+// MoveAtEachArm moves the fake, on a goroutine of its own until the test's cleanup, to each
+// deadline as it is armed, so every wait on it ends at its arm with the fake standing at the
+// deadline the wait named. It is for a fake that holds only waits whose spans another test holds,
+// such as the waits between a read's tries, where a test that drives the read wants each try at
+// once rather than after its wait, and has no moment of its own to move to.
+//
 // # Deadline contexts
 //
 // WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
 // deadline with context.DeadlineExceeded as its error, and as its cause or the one WithTimeoutCause
 // names, as a context derived from it does too; a cancel that runs first ends it with
-// context.Canceled as its error and cause, as the context package's own do. Its
+// context.Canceled as its error and cause, as the context package's own do. A deadline WithDeadline
+// takes is a moment as Now reads it, so on a fake whose wall was stepped it ends when the fake has
+// moved as far as the real clock's would, as a ResetAt does. Its
 // Deadline reports the parent's and never the fake's own: a fake deadline that reached pgx, nats.go
 // or a net.Dialer would be compared there with the wall clock, and end the call at a moment the test
 // never chose. Code that reads ctx.Deadline() for its own logic takes the deadline from its clock
 // instead.
 //
-// # Another source's moments
+// # Adapting a clock
 //
 // WithNow is a clock whose waits run on one clock and whose Now reads another source, for code
 // whose stamps must stand on the moments a test sets while its own pauses run on a clock the test
-// does not move.
+// does not move. TimeoutsAtGiveUp keeps a clock's timestamps, timers, sleeps and backoffs while
+// arming its WithTimeout contexts at the test's absolute wall-clock give-up (testwait.BoundArm),
+// so a product's own IO timeout does not end a wait on a test's slow local peer.
 package clocktest
 
 import (
@@ -116,7 +138,9 @@ func Held() *Fake { return &Fake{held: true, wall: time.Now} }
 // moments it stamps or judges are another source's, such as a writer whose backoff after a lost
 // compare-and-swap is a pause of its own, on a clock nothing has to move, while the moments it
 // stamps stand on a fake the test moves: on that fake, the pause would end only when the test
-// moved it.
+// moved it. An instant handed to the clock's NewTimerAt, or to a timer's ResetAt, is a moment of
+// c, not of now: where the two read apart, code that arms for an instant it took from Now arms
+// that far off its mark.
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
 }
@@ -204,6 +228,56 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 	}
 	c.moveLocked(target, true, sharedWait)
 	return armed, true
+}
+
+// MoveAtEachArm moves the fake to each deadline as it is armed, earliest first, on a goroutine of
+// its own, until t's cleanup: under one hold of the fake's lock it reads what is armed and the
+// channel the next change closes (armedReading's), and moves to the earliest deadline pending, so
+// no arm or move of another goroutine lands between its reading and its move; with nothing armed it
+// waits for that change. Each wait on the fake therefore ends at its arm, with the fake at the
+// moment the wait named. It waits for a timer's function until the function returns or t's cleanup
+// begins, never past it, and it reads the cleanup before each move: a function that never returns,
+// or one that arms its timer again each time it runs, holds no cleanup of t's, in whatever order the
+// cleanups were registered, and fails nothing from the goroutine. The cleanup stops the goroutine
+// and returns once it has.
+func (c *Fake) MoveAtEachArm(t testing.TB) {
+	t.Helper()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	wait := func(_ string, done <-chan struct{}) {
+		select {
+		case <-done:
+		case <-stop:
+		}
+	}
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c.mu.Lock()
+			if c.changed == nil {
+				c.changed = make(chan struct{})
+			}
+			changed, armed := c.changed, c.armedLocked()
+			if len(armed) > 0 {
+				c.moveLocked(armed[0], true, wait)
+				continue
+			}
+			c.mu.Unlock()
+			select {
+			case <-changed:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
 }
 
 func (c *Fake) moveTo(target time.Time) {
@@ -353,6 +427,16 @@ func (c *Fake) dueLocked(target time.Time) *timer {
 	return next
 }
 
+// Arms returns how many times a deadline has been armed since the fake was made. It counts each
+// NewTimer, NewTimerAt, After, AfterFunc, Sleep, Reset and ResetAt, and each deadline context whose
+// parent has not already ended. A wait of zero or less, or a NewTimerAt or ResetAt of an instant the
+// fake has passed, also counts: it fires as it is armed and never appears in Armed.
+func (c *Fake) Arms() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int(c.arms)
+}
+
 // Armed is the deadline of every pending timer, earliest first.
 func (c *Fake) Armed() []time.Time {
 	c.mu.Lock()
@@ -416,10 +500,21 @@ func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int)
 	})
 }
 
-// awaitArmed is the wait of AwaitArmed, AwaitArmedAt and AwaitArmedCountAt: it waits until holds
-// reports true of the deadline of every pending timer, earliest first, and returns the reading
-// that held. It reads them again at each change of what is armed (testwait.UntilChanged), and a
-// failure prints what with what the last reading saw (armedReading).
+// AwaitArmedWhere waits until holds reports true of the deadline of every pending timer, earliest
+// first, and returns the reading that held. It is for a row whose condition no count or deadline
+// names alone. It reads again at each change of what is armed and at each move of the fake, as
+// AwaitArmed does, so it returns at the change that makes holds true. holds runs outside the
+// fake's lock, so it may read the fake (Now, Armed). what names what the test waits for; a failure
+// prints it with what the last reading saw (armedReading).
+func (c *Fake) AwaitArmedWhere(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
+	t.Helper()
+	return c.awaitArmed(t, what, holds)
+}
+
+// awaitArmed is the wait of AwaitArmed, AwaitArmedAt, AwaitArmedCountAt and AwaitArmedWhere: it
+// waits until holds reports true of the deadline of every pending timer, earliest first, and
+// returns the reading that held. It reads them again at each change of what is armed
+// (testwait.UntilChanged), and a failure prints what with what the last reading saw (armedReading).
 func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
 	t.Helper()
 	var held []time.Time
@@ -472,6 +567,17 @@ func (c *Fake) NewTimer(d time.Duration) clock.Timer {
 	return t
 }
 
+// NewTimerAt arms a channel timer for the instant at under one hold of the fake's lock, so no move
+// comes between the fake's reading and the arm, as ResetAt arms one again. at is a moment as Now
+// reads it, every step of StepWall in it, so the timer is placed at at less those steps on the
+// fake's own moment, where the timers run; an at the fake has already reached fires it at once,
+// sending the fake's present plus the steps, as a NewTimer of zero or less does.
+func (c *Fake) NewTimerAt(at time.Time) clock.Timer {
+	t := &timer{fake: c, c: make(chan time.Time, 1)}
+	c.arm(t, func(time.Time) time.Time { return at.Add(-c.stepped) })
+	return t
+}
+
 func (c *Fake) AfterFunc(d time.Duration, f func()) clock.Timer {
 	t := &timer{fake: c, f: f, own: true}
 	c.arm(t, func(now time.Time) time.Time { return now.Add(d) })
@@ -502,7 +608,8 @@ func (c *Fake) WithTimeoutCause(ctx context.Context, d time.Duration, cause erro
 }
 
 func (c *Fake) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	return c.withDeadline(ctx, func(time.Time) time.Time { return at }, context.DeadlineExceeded)
+	// at is as Now reads it; arm calls due holding c.mu, so the steps taken off it are read there.
+	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, context.DeadlineExceeded)
 }
 
 // arm places t at the deadline due gives for the fake's present, read under the same hold of the
@@ -580,12 +687,33 @@ func (t *timer) Stop() bool {
 func (t *timer) Reset(d time.Duration) bool {
 	c := t.fake
 	c.mu.Lock()
+	return t.resetLocked(c.nowLocked().Add(d))
+}
+
+// ResetAt arms t again for the instant at, as Reset(at.Sub(c.Now())) would, but under one hold of
+// the fake's lock. That Reset reads the fake under one hold and arms under another: a move between
+// the two leaves the timer armed past at by the move's span, and the Reset takes back a firing the
+// move made. Here no move comes between the reading and the arm: an at that a move reached before
+// ResetAt runs fires the timer at once (placeLocked). at is a moment as Now reads it, every step of
+// StepWall in it, so the timer is placed at at less those steps on the fake's own moment, where the
+// timers run, as that Reset places it.
+func (t *timer) ResetAt(at time.Time) bool {
+	c := t.fake
+	c.mu.Lock()
+	return t.resetLocked(at.Add(-c.stepped))
+}
+
+// resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
+// go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
+// at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
+// placing answers. It reports whether t was armed.
+func (t *timer) resetLocked(at time.Time) bool {
+	c := t.fake
 	was := t.armed
 	if was {
 		c.disarmLocked(t)
 	}
 	t.drainLocked()
-	at := c.nowLocked().Add(d)
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()

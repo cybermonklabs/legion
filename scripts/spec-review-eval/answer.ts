@@ -2,7 +2,7 @@
  * The reviewer's answer in the line form of skills/spec-statement-review/SKILL.md, what its
  * transcript holds, and its comparison with the expectation of a fixture.
  */
-import { recordOf, stringOf } from "../approval-eval/corpus-io";
+import { recordOf, stringOf } from "./common";
 
 /** The kinds of the skill's output form, in the order the skill prints them. */
 export const KINDS = [

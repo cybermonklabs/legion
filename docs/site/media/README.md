@@ -1,9 +1,9 @@
 # Docs media
 
 The scripts here make the site's screenshots and narrated videos from code, so each one can be
-taken again when the product changes. Screenshots are not committed: CI
-(the `docs` job of `.github/workflows/ci.yaml`) takes them before every site build. Videos are committed with
-everything needed to record them again.
+taken again when the product changes. Screenshots are not committed: CI (`//docs/site:build`,
+in a test-x86_64 leg of `.github/workflows/ci.yaml`) takes them before every site build. Videos
+are committed with everything needed to record them again.
 
 | File | What it is |
 | --- | --- |
@@ -28,8 +28,10 @@ bun install
 ```
 
 The first command installs the workspace, the second builds the dashboard the harness serves and
-the browser it is captured in. You also need Go, Python 3, `psql`, and a Postgres database the run may
-truncate, named by `DATABASE_URL`.
+the browser it is captured in. You also need Go, Python 3, `psql`, and a Postgres server named by
+`LEGION_TEST_PG_DSN`, on which the run's login may create and drop databases.
+Each run makes a database of its own there, boots Dispatch on it, and drops it, with the database
+the harness's fake broker made beside it, when the run ends; it reads no `DATABASE_URL`.
 The harness starts the e2e suite's harness through `packages/dispatch/e2e/harness-start.ts`, on
 ports the OS chooses, so it never collides with an e2e run or another docs run; `DISPATCH_E2E_PORT`,
 `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT` and `PLAIN_HTTP_PORT` pin one, and an
@@ -41,7 +43,7 @@ broker.
 ## Screenshots
 
 ```bash
-DATABASE_URL=postgres://<user>:<password>@<host>:<port>/<database> bun run docs:media
+LEGION_TEST_PG_DSN=postgres://<user>:<password>@<host>:<port>/<database> bun run docs:media
 ```
 
 `bun run docs:media` runs `shots.ts`, which takes every shot. `--only inbox,board` takes the named
@@ -70,7 +72,7 @@ Add an entry to a set's `shots`:
   a wait for that state.
 - `element` (optional): capture one element instead of the viewport.
 - `prepare` (optional): API writes that move the seeded data on before the page opens. Shots run
-  in the order declared, so the Legion set follows one issue from handover to the merge that closes it.
+  in the order declared, so the Legion set follows one issue from handover to its close.
 - `allowEmpty` (optional): the `aria-label`s of empty states this shot may show.
 
 Before every capture the runner waits for loading skeletons, images and fonts, then refuses a
@@ -98,7 +100,7 @@ A walkthrough is a file in `walkthroughs/` listing sections. Each section is rec
 so a weak one is re-recorded without touching the rest. Rebuild a video with:
 
 ```bash
-DATABASE_URL=<database> ELEVENLABS_API_KEY=<key> bun docs/site/media/walkthrough.ts answer-an-ask
+LEGION_TEST_PG_DSN=<server> ELEVENLABS_API_KEY=<key> bun docs/site/media/walkthrough.ts answer-an-ask
 ```
 
 The walkthroughs so far are `answer-an-ask`, `broadcast-and-replies`, `legion-issue-journey`, and
@@ -200,7 +202,7 @@ the video's frame and narrates it like any other section. An erroring command on
 re-recording, not a trim. A walkthrough made only of casts needs no harness and no `seed`.
 
 The Legion casts run against a live daemon: `walkthroughs/legion-operator/record-casts.sh` builds
-one on example data, in the shape `scripts/e2e/controller-start-tmux.sh` builds, and records both
+one on example data, with scratch PostgreSQL, NATS, and Envoy, and records both
 from it into that directory, `state.cast` first and then `controller.cast`, whose controller
 registers with the daemon the first one read. `legion-state` and `legion-controller` render them.
 It needs Go, Docker, `jq`, curl, tmux, Bun, mise, jj, python3 and asciinema, and checks for each

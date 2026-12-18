@@ -13,6 +13,7 @@ import (
 // prints none of the host, and errors.Is still reads it beneath. The control is a server's named
 // refusal, which prints as the server wrote it.
 func TestAnUnconfirmedPublishNamesTheLastErrorByItsClass(t *testing.T) {
+	t.Parallel()
 	const host = "madeUpConfirmHost0123456789.example.test"
 	subject := "notifications.role.reviewer"
 	before := connState{connected: true, reconnects: 2}

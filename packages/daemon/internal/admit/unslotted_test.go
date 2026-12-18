@@ -34,6 +34,7 @@ import (
 // a todo with the label admits it again. With a slot free it then waits while the operator's tree
 // is open (treelifecycle.ErrAuthorityHeld), and no architect starts.
 func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, actor, status string
 		phase               phase.Phase
@@ -153,6 +154,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 // every one of those alone. A running root, one taken out of the line by its label (a pause the
 // label ends), and another project's root in the same store are left as they are.
 func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"in_progress", "testing", "needs_review", "retro"} {
 		t.Run(status, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -200,11 +202,12 @@ func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 // unslotted repair acts on that snapshot. Release applies it first, then repairs the root without
 // ever starting it.
 func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	seedWaiting(t, pool, "LEGION-HELD", "A")
-	waiting := issue(t, pool, "LEGION-HELD")
+	seedWaiting(t, pool, "LEGION-754", "A")
+	waiting := issue(t, pool, "LEGION-754")
 	waiting.LastDispatchSeq = 1
 	putIssue(t, pool, waiting)
 
@@ -219,7 +222,7 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 		t.Fatalf("controller notices before release = %#v, want none", notices)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "held-position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "held-position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engine, admission); err != nil {
 		t.Fatalf("release held position: %v", err)
 	}
 	got := issue(t, pool, waiting.Key)
@@ -238,13 +241,14 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 // would land over the status someone else set and put the root back in the line beside their work.
 // Releasing the root drops it, as every move out of the workflow drops the daemon's queued writes.
 func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	seedSlotted(t, pool, "LEGION-RUN", "A")
-	seedWaiting(t, pool, "LEGION-CLEANUP", "B")
+	seedWaiting(t, pool, "LEGION-753", "B")
 	inTx(t, pool, func(tx pgx.Tx) {
-		row, err := record.NewOutboxRow("LEGION-CLEANUP", record.OrdinaryStatusWrite("todo", "backlog", ""), fixedNow)
+		row, err := record.NewOutboxRow("LEGION-753", record.OrdinaryStatusWrite("todo", "backlog", ""), fixedNow)
 		if err != nil {
 			t.Fatalf("build the queued status write: %v", err)
 		}
@@ -253,13 +257,13 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 		}
 	})
 
-	apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-CLEANUP", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-CLEANUP", Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-753", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-753", Rank: "B", HandedOver: true}, engine)
 
-	if got := issue(t, pool, "LEGION-CLEANUP"); got.Phase != phase.Done || got.Status != "in_progress" {
-		t.Fatalf("LEGION-CLEANUP after the in_progress = %#v, want it out of the workflow", got)
+	if got := issue(t, pool, "LEGION-753"); got.Phase != phase.Done || got.Status != "in_progress" {
+		t.Fatalf("LEGION-753 after the in_progress = %#v, want it out of the workflow", got)
 	}
 	for _, effect := range effects(t, pool) {
-		if _, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-CLEANUP" {
+		if _, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-753" {
 			t.Fatalf("status write %#v still queued for the released root, want it dropped", effect.payload)
 		}
 	}
@@ -269,6 +273,7 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 // a slotless root has definitely left its queue. An unknown Dispatch status must remain recorded
 // for its own handler rather than being silently taken out of Legion's workflow.
 func TestAnUnknownStatusDoesNotReleaseAnUnslottedRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)

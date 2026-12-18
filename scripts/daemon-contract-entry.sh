@@ -42,7 +42,6 @@ slug=$1
 id=$(date -u +%Y%m%d%H%M%S)
 path="${api}/contract_${id}_${slug}.go"
 
-# held <glob> <what>: refuses an entry the glob matches, naming it and what it shares.
 held() {
   local file base
   for file in "$root/$api"/$1; do

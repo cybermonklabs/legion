@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // preStoreDocument is one document as a build before the node and tuple store left it: its id,
@@ -73,12 +74,27 @@ type backfillAnswer struct {
 	err    error
 }
 
+// backfillRun is a run a test starts on a connection of its own (startRun): the whole Backfill
+// (wholeBackfill), or one pass of it.
+type backfillRun func(ctx context.Context, database *store.Store) (BackfillReport, error)
+
+// wholeBackfill is Backfill as a run, writing its report nowhere.
+func wholeBackfill(ctx context.Context, database *store.Store) (BackfillReport, error) {
+	return Backfill(ctx, database, io.Discard)
+}
+
 // startBackfill runs Backfill on a pool of one connection, off the test's goroutine, and answers
 // that connection's backend process id and the channel the run's answer arrives on. One
 // connection is what lets the test watch the run's own backend: every statement of the run
 // goes through it, and a session queued on the same lock with anything else is never taken for
 // it.
 func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfillAnswer) {
+	t.Helper()
+	return startRun(t, database, wholeBackfill)
+}
+
+// startRun is startBackfill of run.
+func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
 	backfiller := storetest.SingleConnection(t, database)
 	var pid uint32
@@ -87,7 +103,7 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 	}
 	answered := make(chan backfillAnswer, 1)
 	go func() {
-		report, err := Backfill(context.Background(), backfiller, io.Discard)
+		report, err := run(context.Background(), backfiller)
 		answered <- backfillAnswer{report, err}
 	}()
 	return pid, answered
@@ -97,16 +113,11 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 // test if the run failed or did not finish.
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
 	t.Helper()
-	select {
-	case answer := <-answered:
-		if answer.err != nil {
-			t.Fatalf("the backfill failed: %v", answer.err)
-		}
-		return answer.report
-	case <-time.After(time.Minute):
-		t.Fatal("the backfill did not finish within a minute of the lock's release")
+	answer := testwait.Receive(t, "the backfill to finish once the lock it waited on was released", answered)
+	if answer.err != nil {
+		t.Fatalf("the backfill failed: %v", answer.err)
 	}
-	return BackfillReport{}
+	return answer.report
 }
 
 // blockKind is the block kind's line of a backfill report.

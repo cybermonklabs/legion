@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // enrolCall is one launcher call the broker received: the body it carried, and the launcher
@@ -155,6 +156,14 @@ func (b *enrolBroker) calls() (enrols, revokes []enrolCall) {
 // machine's credential carries no person and nothing may read one for it.
 func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.PrivateKey, string) {
 	t.Helper()
+	return machineIdentityBrokerOn(t, f, nil)
+}
+
+// machineIdentityBrokerOn is machineIdentityBroker whose Broker runs its timers on c (nil is the
+// wall clock). c is set in the Broker's literal, before its install starts the credential's
+// expiry watch, which reads it: setting Clock after the install would race that read.
+func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Broker, *ecdsa.PrivateKey, string) {
+	t.Helper()
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +177,7 @@ func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.Privat
 	}
 	b := &Broker{
 		URL: cipheraddr.New(f.srv.URL), Identity: identity, HTTP: f.srv.Client(),
+		Clock: c,
 		// The file a machine login would read its approver from, which this machine has not
 		// got: a test that sees it read is a test that caught the bug.
 		OperatorFile: filepath.Join(t.TempDir(), "no-operator-here"),

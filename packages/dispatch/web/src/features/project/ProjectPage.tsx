@@ -3,25 +3,31 @@ import type { ReactNode } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  projectArchitectureSourcesQuery,
+  projectAsksWaitingCountQuery,
+  projectsQuery,
+} from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
+import {
+  surfaceMutedStrongBg,
+  textMutedOnCanvas,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   surfaceMutedBg,
-  surfaceMutedStrongBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textSecondaryHoverToPrimary,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
-import { BlockedOnYou } from "../inbox/BlockedOnYou";
-import { buildProjectPath, parseProjectPath } from "../refs/routes";
+import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
+import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -69,14 +75,11 @@ export function ProjectPage(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
-  const inbox = useQuery({
-    queryKey: ["inbox", projectKey],
-    queryFn: () => api.getInbox(projectKey),
-    enabled: projectKey !== undefined,
-  });
-  // Whose questions the pill counts, read as every other surface that counts work waiting on
-  // the reader reads it.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const human = useIsHuman();
+  const blockedOnYou = useQuery({
+    ...projectAsksWaitingCountQuery(projectKey ?? ""),
+    enabled: human && projectKey !== undefined,
+  }).data;
   const projects = useQuery(projectsQuery());
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   // Whether the project has an architecture source decides where the bare project path opens
@@ -89,6 +92,8 @@ export function ProjectPage(): ReactNode {
   useKeymapScope("project");
   useKeymap("project", [
     {
+      // Swaps the view under the reader for the other one, as a tab switch does.
+      effect: "moves the reader",
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
@@ -183,12 +188,7 @@ export function ProjectPage(): ReactNode {
         {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou
-          asks={inbox.data ?? []}
-          className="shrink-0 md:order-last"
-          variant="pill"
-          viewer={viewer}
-        />
+        <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <Tabs

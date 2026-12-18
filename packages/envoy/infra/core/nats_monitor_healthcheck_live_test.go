@@ -3,20 +3,20 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // healthCheckArgs are the server arguments the README gives aws:NatsService, the store left out: the
@@ -59,32 +59,43 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 // only 127.0.0.1 from one that reads either loopback.
 func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	ctr, _ := testnats.StartImageReady(t, testnats.HubImage, config, healthCheckArgs)
 
-	run := func(cmd string) (int, string) {
+	run := func(cmd string) (int, string, error) {
 		code, r, err := ctr.Exec(ctx, []string{"/bin/sh", "-c", cmd})
-		require.NoError(t, err)
+		if err != nil {
+			return 0, "", fmt.Errorf("exec %q in container: %w", cmd, err)
+		}
 		out, err := io.ReadAll(r)
-		require.NoError(t, err)
-		return code, strings.TrimSpace(string(out))
+		if err != nil {
+			return 0, "", fmt.Errorf("read output of %q in container: %w", cmd, err)
+		}
+		return code, strings.TrimSpace(string(out)), nil
 	}
-	code, v6 := run("cat /proc/sys/net/ipv6/conf/lo/disable_ipv6")
+	code, v6, err := run("cat /proc/sys/net/ipv6/conf/lo/disable_ipv6")
+	require.NoError(t, err)
 	require.Equal(t, 0, code, "read the container's loopback IPv6 setting: %s", v6)
 	require.True(t, strings.HasSuffix(v6, "0"), "UNKNOWN: this container's loopback has no IPv6 (disable_ipv6 %q), so localhost names 127.0.0.1 alone and the run cannot see the defect", v6)
-	require.Eventually(t, func() bool {
-		code, _ := run("wget -qO- http://127.0.0.1:8222/healthz")
-		return code == 0
-	}, 30*time.Second, 200*time.Millisecond, "monitoring never answered on 127.0.0.1:8222")
-	return run(command)
+	// How long the container takes to answer on 8222 is not what this run measures: the wait ends at
+	// monitoring's first answer, or at the test's deadline.
+	testwait.Until(t, "monitoring to answer on 127.0.0.1:8222 in the container", func() (string, bool) {
+		code, out, err := run("wget -qO- http://127.0.0.1:8222/healthz")
+		require.NoError(t, err)
+		return fmt.Sprintf("wget exit %d: %s", code, out), code == 0
+	})
+	code, out, err := run(command)
+	require.NoError(t, err)
+	return code, out
 }
 
-// TestThePrivateTasksHealthCheckPasses (found by the tester of #4118 at ca09cdf594): beside
-// privateProjects the start script binds monitoring to 127.0.0.1, and aws:NatsService's container
-// health check, `wget -qO- http://localhost:8222/healthz`, must still pass in the task. On the hub's
-// image (nats:2.15.1-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the
-// Linux default, and finds nothing listening there, so ECS would take the container for unhealthy.
+// TestThePrivateTasksHealthCheckPasses: beside privateProjects the start script binds monitoring to
+// 127.0.0.1, and aws:NatsService's container health check,
+// `wget -qO- http://localhost:8222/healthz`, must still pass in the task. On the hub's image
+// (nats:2.15.4-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the Linux
+// default, and finds nothing listening there, so ECS would take the container for unhealthy.
 func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
+	t.Parallel()
 	a := privateOnly()
 	command, config := taskHealthCheck(t, a)
 	require.Contains(t, config, "\nhttp: \"127.0.0.1:0\"\n", "the private start script binds monitoring to loopback")
@@ -95,6 +106,7 @@ func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
 // TestThePublicTasksHealthCheckPasses is the control, which shows the run above can pass: the same
 // task without privateProjects, whose monitoring is on every address, passes the same health check.
 func TestThePublicTasksHealthCheckPasses(t *testing.T) {
+	t.Parallel()
 	a := privateOnly()
 	a.PrivateProjects = false
 	command, config := taskHealthCheck(t, a)

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,11 +32,10 @@ func TestADeployRecordNamesItsWriter(t *testing.T) {
 }
 
 func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
-	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "A named program", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")
 	unnamed := rig.issue(t, "An unnamed program", ":::check{#live when=\"after_merge\" subject=\"production\"}\nThe program answers.\n:::\n")
-	restore()
 	for index, key := range []string{issue, unnamed} {
 		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 200+index, headCommit, key, "main", afterMergeM)
 	}
@@ -71,10 +72,9 @@ func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
 }
 
 func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
-	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "One program", ":::check{#live when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
-	restore()
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 300, headCommit, issue, "main", afterMergeM)
 	rig.github.carry("main", afterMergeM, afterMergeC1)
 	rig.github.hold(afterMergeM, afterMergeC1)
@@ -84,8 +84,8 @@ func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
 }
 
 func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
-	restore := useTheNextReleasesManifest(t)
 	var issues []string
 	for index, attributes := range []string{
 		`subject="production"`, `subject="code"`, `subject="graph" program="renderer"`,
@@ -93,7 +93,6 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 	} {
 		issues = append(issues, rig.issue(t, fmt.Sprintf("Event recipient %d", index+1), ":::check{#live when=\"after_merge\" "+attributes+"}\nThe system answers.\n:::\n"))
 	}
-	restore()
 	for index, issue := range issues {
 		if index != 4 {
 			rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
@@ -103,6 +102,10 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
+	// The route's commit wakes the fan-out worker, which this rig does not run: its pass is run here.
+	if _, err := delivery.FanOutDeploys(context.Background(), rig.database.Pool, events.NewBroker()); err != nil {
+		t.Fatalf("fan the deploy out: %v", err)
+	}
 	rows, err := rig.database.Pool.Query(context.Background(), `select issue_key from events where type = 'deploy.recorded' order by issue_key`)
 	if err != nil {
 		t.Fatal(err)
@@ -157,10 +160,9 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 }
 
 func TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
-	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "The deployed commit predates the merge", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")
-	restore()
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 400, headCommit, issue, "main", afterMergeM)
 	rig.github.carry("main", afterMergeM, afterMergeC0, afterMergeC1)
 	rig.github.hold(afterMergeM, afterMergeC1)

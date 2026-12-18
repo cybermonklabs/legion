@@ -6,6 +6,7 @@ package daemon
 // (`k1: …`), failing when a count it reads is 0.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,7 +43,7 @@ import (
 // clock thirty minutes.
 //
 // The negative control is the pause's check taken out of the admission pass
-// (admit.Admission.promoteHolds): Z is then admitted while P is paused, and the test fails at that
+// (admit.operation.promoteHolds): Z is then admitted while P is paused, and the test fails at that
 // admission.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()
@@ -67,6 +69,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// F's pod was released earlier, with its backstop due twenty minutes after the pause.
 	r.seed(r.root(U, phase.Implementing), r.released(U, claim.RoleImplementer))
 	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: r.project, Issue: U, Role: claim.RoleImplementer,
+		Claim:   r.token(U, claim.RoleImplementer),
 		ArmedAt: now, DueAt: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatalf("arm F's backstop: %v", err)
 	}
@@ -86,8 +89,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	// D takes its task in a turn; E's boot launch is let straight out by the burst, its process
-	// dies, and its relaunch waits in the pacing for the interval after it.
+	// dies, and its relaunch waits in the pacing for the interval after it. D's task adopts its
+	// issue's working copy, so the daemon first asks D's agent whether it is in a turn; it is not.
 	dShim := r.dialShim(pauseRigBootToken(D))
+	r.answerIdle(dShim)
 	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
@@ -143,8 +148,16 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work.
+	// A's turn ends, and its process stops although its session reported background work. The boot
+	// found A's planning task confirmed with no result recorded, so its confirmation is in doubt, and
+	// the pause's stop waits for the task's own result rather than stopping A at its turn's end, as
+	// D's stop waits for its prompt's result below.
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
+	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
+		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
+			a.State, a.Pending, planning.ID)
+	}
+	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
 	if a := r.awaitState(A, supervise.StateSuspended, "A stops when its turn ends"); !a.Released() {
 		t.Fatalf("A after its turn is suspended by %s, want released", a.SuspendedBy)
 	}
@@ -359,13 +372,15 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-	// No role is named stranded before ten minutes after the pacing let its launch out: read from
-	// every state the test takes, at each launch's turn and each half minute after the last.
+	// No role is named stranded before ten minutes after the pacing let its launch out: read at the
+	// resume and at each launch's turn from the daemon's own judgement of what nothing will wake
+	// (strandedClaims, which the state names), and each half minute after the last from the state,
+	// which is held to that judgement there (sameStrandedAsTheState).
 	reads := 0
-	notStranded := func(state api.State) {
+	notStranded := func(stranded []api.StrandedClaim) {
 		t.Helper()
 		now := r.clock.Now()
-		for _, c := range state.StrandedClaims {
+		for _, c := range stranded {
 			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
 			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
 				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
@@ -374,6 +389,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 		reads++
 	}
+	notStranded(r.strandedClaims())
 	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
 	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
@@ -383,7 +399,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 				r.envoy.hold(launch.claim)
 			}
 		}
-	}, notStranded)
+		notStranded(r.strandedClaims())
+	}, nil)
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -462,11 +479,17 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, reading the state each half minute.
-	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
-		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
-		notStranded(r.state())
+	// On to twenty minutes after the resume, reading the state each half minute. The state the last
+	// turn left is read first, so the state is held to the judgement read at each turn at least
+	// once, even where the last launch leaves at the twenty minutes.
+	for first := true; first || r.clock.Now().Before(resumedAt.Add(20*time.Minute)); first = false {
+		if !first {
+			r.clock.advance(30 * time.Second)
+			time.Sleep(3 * pauseRigTick)
+		}
+		state := r.state()
+		notStranded(state.StrandedClaims)
+		r.sameStrandedAsTheState(state)
 	}
 	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
 	// names the stuck clock it read and how long after it the warning came. Both are written to the
@@ -531,12 +554,20 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 // runPacing moves the test clock to the turn of each launch the wake pacing holds, earliest first,
 // until want launches have been made since launch number since, and hands each launch to made as
-// it is read and each state it reads to read. Each turn runs one launch, at its own moment: the
-// clock moves to the wake's due time and no further until that launch has reached the runtime.
+// it is read. Each turn runs one launch, at its own moment: the clock moves to the wake's due time
+// and no further until that launch has reached the runtime.
+//
+// A caller that checks the state at each turn passes read, which is handed each state the turn is
+// read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
+// the daemon's machines hold (pacedLaunches), the list the state route names its launches from,
+// without a read of the whole state through the API, a snapshot of every claim and issue.
+// The first turn of such a run is still read from the state too, and the two must name the same
+// wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)
 	handled := 0
+	compared := read != nil
 	for {
 		launched := r.rt.launches()[since:]
 		for ; handled < len(launched); handled++ {
@@ -548,9 +579,18 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if time.Now().After(deadline) {
 			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
 		}
-		state := r.d.state()
-		read(state)
-		waiting := state.WakesWaiting
+		var waiting []api.WakeWaiting
+		if read != nil {
+			state := r.d.state()
+			read(state)
+			waiting = state.WakesWaiting
+		} else {
+			waiting = r.pacedLaunches()
+			if !compared {
+				r.sameWakesAsTheState(waiting)
+				compared = true
+			}
+		}
 		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		if len(waiting) == 0 {
 			time.Sleep(100 * time.Millisecond)
@@ -561,6 +601,46 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
 			return len(r.rt.launches()) > before
 		})
+	}
+}
+
+// pacedLaunches is every launch the wake pacing holds, each at the moment the pacer names for it,
+// as the daemon's machines last published them: what the state route names in `wakesWaiting` of
+// the machines (the daemon's waitingWakes, through api.WakesWaitingOf and api.PacedWakes), read
+// from memory alone. It leaves out the paced catch-ups the state reads from the outbox's rows,
+// which wait in no machine.
+func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
+	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
+}
+
+// sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes
+// of waiting (pacedLaunches) and each at the same moment: a test that takes its turns from the
+// machines' wakes reads what the state would have named.
+func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
+	r.t.Helper()
+	state := r.d.state().WakesWaiting
+	byClaim := func(a, b api.WakeWaiting) int { return strings.Compare(string(a.Claim), string(b.Claim)) }
+	mine, theirs := slices.SortedStableFunc(slices.Values(waiting), byClaim), slices.SortedStableFunc(slices.Values(state), byClaim)
+	if !slices.EqualFunc(mine, theirs, func(a, b api.WakeWaiting) bool {
+		return a.Claim == b.Claim && a.Kind == b.Kind && a.DueAt.Equal(b.DueAt)
+	}) {
+		r.t.Fatalf("the machines hold the wakes %+v, the state names %+v: want the same wakes at the same moments", mine, theirs)
+	}
+}
+
+// sameStrandedAsTheState fails the test unless state names in `strandedClaims` the claims the
+// daemon's own judgement (strandedClaims), read now, names: a test that reads that judgement at
+// each turn reads what the state would have named. The caller reads state with the test clock
+// standing, so both readings judge the same moment.
+func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
+	r.t.Helper()
+	judged := r.strandedClaims()
+	byClaim := func(a, b api.StrandedClaim) int {
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), strings.Compare(string(a.Role), string(b.Role)))
+	}
+	mine, theirs := slices.SortedStableFunc(slices.Values(judged), byClaim), slices.SortedStableFunc(slices.Values(state.StrandedClaims), byClaim)
+	if !slices.Equal(mine, theirs) {
+		r.t.Fatalf("the daemon judges %+v stranded, the state names %+v: want the same claims", mine, theirs)
 	}
 }
 
@@ -634,8 +714,15 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		t.Fatalf("H's start is not among the rows the pause holds after the restart: %+v", state.Paused.Held)
 	}
 
-	// G, in its turn across the restart, stops when that turn ends.
+	// G, in its turn across the restart, stops when that turn ends. The restarted daemon found G's
+	// task confirmed with no result recorded, so its confirmation is in doubt, and the pause's stop
+	// waits for the task's own result rather than stopping G at its turn's end.
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
+	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
+		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
+			c.State, c.Pending)
+	}
+	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 	if c := r.awaitState(G, supervise.StateSuspended, "G stops when its turn ends after the restart"); !c.Released() {
 		t.Fatalf("G after its turn is suspended by %s, want released", c.SuspendedBy)
 	}
@@ -679,11 +766,9 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 // pod 6, beyond the check's five (plan task t10), holds an idle worker of an open phase, an
 // architect still in a turn and an open update round, so that the replacement's wait for the
 // pause's hold (decision 12) is the only thing that keeps it past the round's bound. The test
-// pauses, advances the clock past the idle period and past the rounds' bound, resumes, advances
-// past the idle period again, and then sends a wake to pod 1's worker.
-//
-// The negative control is the pause's hold taken out of workflow.UnownedPodRelease: pod 4 is
-// deleted after the idle period once the project resumes, and the test fails there.
+// pauses, advances the clock past the idle period and past the rounds' bound, resumes,
+// and releases the unused clean pods while keeping unpushed work and open rounds.
+// A later wake still uses the kept disk and session of pod 1.
 func TestPauseKeepsThePods(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -702,6 +787,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 	r.seed(r.root(pods[4], phase.Implementing), r.running(pods[4], claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(pods[5], phase.Implementing), inPodRound(r.running(pods[5], claim.RoleImplementer, supervise.StateIdle), opened),
 		inPodRound(r.running(pods[5], claim.RoleArchitect, supervise.StateWorking), opened))
+	r.rt.ScriptWorkspaceWork(pods[0], runtime.WorkspaceWork{Changed: true})
 	r.boot()
 
 	pause := r.pauseProject()
@@ -788,22 +874,31 @@ func TestPauseKeepsThePods(t *testing.T) {
 		}
 	}
 
-	// The resume, and the idle period again: no pod none of whose roles ran again is deleted, pod
-	// 4's included.
+	// The resume does not start idle roles. The unowned pass can now read their
+	// disks: clean pods 3 and 4 go, while pod 1's unpushed work and pod 2's round stay.
 	resumed := r.resumeProject()
 	if resumed.Pause.ID != pause.ID {
 		t.Fatalf("the resume ended pause %d, want %d", resumed.Pause.ID, pause.ID)
 	}
 	r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
 	r.advance(time.Minute)
-	deleted, read = r.rt.podReads()
-	if !slices.Equal(deleted, []string{pods[4]}) || len(read) != 0 {
-		t.Fatalf("after the resume the runtime deleted the pods of %v and read the workspaces of %v, want pod 5's deletion alone: pod 4, which holds only an architect, stands too",
-			deleted, read)
+	wantDeleted := []string{pods[2], pods[3], pods[4]}
+	testwait.Eventually(t, "the post-pause pass to release both unused clean pods", func() bool {
+		deleted, read = r.rt.podReads()
+		return slices.Contains(deleted, pods[2]) && slices.Contains(deleted, pods[3]) && slices.Contains(read, pods[0])
+	})
+	slices.Sort(deleted)
+	slices.Sort(wantDeleted)
+	wantRead := []string{pods[0], pods[2], pods[3]}
+	slices.Sort(read)
+	slices.Sort(wantRead)
+	if !slices.Equal(deleted, wantDeleted) || !slices.Equal(read, wantRead) {
+		t.Fatalf("after resume deleted %v and read %v, want deleted %v and launcher reads %v", deleted, read, wantDeleted, wantRead)
 	}
-	for _, issue := range []string{pods[0], pods[1], pods[2], pods[3]} {
+	readsBeforeWake := len(read)
+	for _, issue := range []string{pods[0], pods[1]} {
 		if !r.openPodHold(issue) {
-			t.Fatalf("no pause holds %s's pod after the resume, want the hold to stand until a role of it runs again", issue)
+			t.Fatalf("no pause holds %s's pod after the resume, want its unpushed work or open round kept", issue)
 		}
 	}
 	held := r.count(`select count(*) from project_pause_pod_holds where issue = any($1) and ended_at is null`, pods[:4])
@@ -825,7 +920,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 		t.Fatal("pod 1's Sandbox is gone at the wake, want the worker launched in the pod that holds its work")
 	}
 	deleted, read = r.rt.podReads()
-	if slices.Contains(deleted, pods[0]) || len(read) != 0 {
+	if slices.Contains(deleted, pods[0]) || len(read) != readsBeforeWake {
 		t.Fatalf("pod 1 deleted (%v) or a workspace read (%v) at the wake, want the disk kept", deleted, read)
 	}
 	r.ready(worker(1))
@@ -842,12 +937,16 @@ func TestPauseKeepsThePods(t *testing.T) {
 	}
 }
 
-// replacedPods is how many times the runtime was asked to replace issue's pod for an update round,
-// through a claim of the issue.
+// replacedPods counts replacements through a claim or directly by issue.
 func (r *pauseDaemonRig) replacedPods(issue string) int {
 	count := 0
 	for _, call := range r.rt.CallsOf("ReplacePod") {
 		if strings.Contains(string(call.Pod.Claim), "-"+strings.ToLower(issue)+"-") {
+			count++
+		}
+	}
+	for _, call := range r.rt.CallsOf("ReplaceIssuePod") {
+		if call.Issue == issue {
 			count++
 		}
 	}
@@ -858,7 +957,7 @@ func (r *pauseDaemonRig) replacedPods(issue string) int {
 // the wake pacing gave its launch where the pacing holds it.
 func (r *pauseDaemonRig) awaitLaunch(token claim.Token, want int) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("launch %d of %s", want, token), func() bool {
+	r.eventually(fmt.Sprintf("launch %d of %s", want, token), func() bool {
 		if len(r.rt.launchesOf(token)) >= want {
 			return true
 		}
@@ -884,7 +983,8 @@ func (r *pauseDaemonRig) ready(token claim.Token) {
 }
 
 // turnStartedLine is the line a machine writes when its claim's turn starts (supervise's
-// turnStarted), which k1 counts after the pause.
+// turnStarted), which k1 counts after the pause and a turn of a step claimant's own waits for
+// (stepClaimant.turnAlone).
 func turnStartedLine() string { return "supervise: a turn started" }
 
 // pullRequest records issue's open pull request number, its head at head.
@@ -896,6 +996,28 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", issue, err)
 	}
+}
+
+// answerIdle is sh's agent answering the daemon's next get_state as Oh My Pi answers it out of a
+// turn, not streaming, and each negotiation before it as prompt answers one. The daemon asks it
+// before it sends a phase task that adopts the issue's working copy (supervise's adoptionHeld),
+// so the pane given such a task reads the question before the prompt.
+func (r *pauseDaemonRig) answerIdle(sh *shim) {
+	r.t.Helper()
+	frame := sh.next()
+	for {
+		negotiate, ok := frame.(shimwire.NegotiateProtocol)
+		if !ok {
+			break
+		}
+		sh.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		frame = sh.next()
+	}
+	asked, ok := frame.(shimwire.GetState)
+	if !ok {
+		r.t.Fatalf("the daemon sent %#v, want get_state before the phase task that adopts the working copy", frame)
+	}
+	sh.answerState(asked.ID, false)
 }
 
 // noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon

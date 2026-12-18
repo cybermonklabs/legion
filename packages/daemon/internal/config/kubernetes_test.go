@@ -1,7 +1,5 @@
 package config
 
-//ci:reads deploy/kubernetes/operator-route/pod.yml `packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod` reads it under ../../../.. for the tests of the operator route's placeholders
-
 import (
 	"fmt"
 	"net/url"
@@ -80,6 +78,8 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
       canary_issues: [LEGSMOKE-7]
       microvm:
         compute_class: example-microvm
+        runtime_class: legion-microvm-roomy
+        default_memory: 512
         metadata:
           workload_pool: `+testWorkloadPool+`
           identity_provider: `+testIdentityProvider+`
@@ -192,9 +192,10 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 		},
 		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
 		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
-		// class, so its pods' is runtime.kubernetes.storage_class.
+		// class, so its pods' is runtime.kubernetes.storage_class, and names its own runtime class
+		// and guest memory.
 		Sandbox: SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}, MicroVM: &MicroVMConfig{
-			ComputeClass: "example-microvm", StorageClass: "gp2",
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2",
 			Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 		}},
 		// The file sets no memory_guard block, so the guard settles on at the wire's defaults.
@@ -957,7 +958,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "the removed gateway block",
 			body: kubernetesFile + "    gateway:\n      url: https://middleman.internal.example\n      audience: operator-audience\n      service_account: legion-worker\n      token_expiry_seconds: 600\n",
-			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes.md, Operator configuration)",
+			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)",
 		},
 		{
 			name: "a member named twice",
@@ -1248,14 +1249,14 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "skills_repository naming a repository",
 			body: kubernetesFile + "    skills_repository: acme/agent-skills\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
 		},
 		{
 			// describedMembers leaves a null member out, so the key written with no value is
 			// refused too, rather than read as unset.
 			name: "skills_repository with no value",
 			body: kubernetesFile + "    skills_repository:\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
 		},
 		{
 			name: "session_store omitted",
@@ -1561,7 +1562,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "envoy_token_file absent",
 			body: kubernetesWith("envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", ""),
-			want: "envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer",
+			want: "envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer unless runtime.kubernetes.agent_secrets.exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own",
 		},
 		{
 			name: "operator_token_file absent",
@@ -2007,8 +2008,8 @@ func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T)
 // A pod's own IP changes on every restart, so a `runtime: kubernetes` daemon's bind is allowed to
 // become a listen-only address (0.0.0.0 included) once advertise_host names the stable, pod-facing
 // address instead — a Kubernetes Service's DNS name included, since openSupervision's shimAddress
-// (internal/daemon/daemon.go) builds every pod's `--connect` from it and the listener's port, and
-// sandbox.configure needs only a dialable host:port, never an IP.
+// (internal/daemon/daemon_supervision.go) builds every pod's `--connect` from it and the listener's
+// port, and sandbox.configure needs only a dialable host:port, never an IP.
 func TestLoadForValidationAcceptsBindUnspecifiedWithAdvertiseHost(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesWith(
 		"bind: 10.0.0.5",
@@ -2081,14 +2082,13 @@ func TestLoadForValidationRefusesTheOperatorRouteWithItsAccountUnfilled(t *testi
 	}
 }
 
-// The Stage 4b proof's configuration (the LEGION-208 Stage 4b plan, decisions 1, 2, 4, 5, 6, 7),
-// with placeholder hosts for Dispatch, the Envoy listener, and NATS: the daemon on the devbox's
-// private address driving namespace legion through the restricted role's kubeconfig and context,
-// with the gate off, a linger of 0.3 hours, and pods routed to middleman by the harnesses'
-// operator pod, the fixture itself. Its sessions are in the session database every
-// `runtime: kubernetes` deployment names (session_store, session_dsn_secret). No node selector and
-// no requests: the pool's floor sizes the node.
-func TestLoadForValidationAcceptsTheStage4bProofConfig(t *testing.T) {
+// A daemon outside the cluster, with placeholder hosts for Dispatch, the Envoy listener, and NATS,
+// drives namespace legion from a private address through the restricted role's kubeconfig and
+// context, with the gate off, a linger of 0.3 hours, and pods routed to middleman by the operator
+// pod fixture. Its sessions are in the session database every `runtime: kubernetes` deployment
+// names (session_store, session_dsn_secret). No node selector and no requests: the pool's floor
+// sizes the node.
+func TestLoadForValidationAcceptsAnOutOfClusterDaemonConfig(t *testing.T) {
 	path := writeConfigFile(t, `project: LEGSMOKE
 port: 13372
 worker_stream_port: 13373
@@ -2244,12 +2244,13 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 }
 
 // runtime.kubernetes.agent_secrets.exchange_audience is the audience of a second projected token
-// every enrolled pod carries, the one the secrets broker's exchange trades for a broker token
-// (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets block, so a file that sets it
-// and names no broker is refused for the broker it names none of; it may not be empty, and it may
-// not be the enrollment's own audience, since the broker verifies the two at different routes and
-// the cluster admits one projected volume per audience. Unset, the block settles as it did before
-// the key existed.
+// each enrolled pod carries (the daemon-launched controller's pod alone under
+// controller_only_exchange without dispatch_token_broker), the one the secrets broker's exchange
+// trades for a broker token (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets
+// block, so a file that sets it and names no broker is refused for the broker it names none of; it
+// may not be empty, and it may not be the enrollment's own audience, since the broker verifies the
+// two at different routes and the cluster admits one projected volume per audience. Unset, the
+// block settles as it did before the key existed.
 func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 	const tf = agentSecretsTokenFile
 	for name, tc := range map[string]struct{ block, want string }{
@@ -2296,6 +2297,57 @@ func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 				t.Fatalf("agent_secrets.exchange_audience settled as %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestEnvoyTokenFileIsOptionalWithAgentSecrets: under runtime: kubernetes envoy_token_file may be
+// left out only where runtime.kubernetes.agent_secrets sets exchange_audience, which gives every
+// enrolled pod an identity its sessions trade for broker tokens of their own; the daemon then
+// presents its own broker token to the listener, and no pod is handed the Envoy bearer. Without the
+// block, or with a block that sets no exchange_audience, the file is required, since a pod would
+// have no credential for the listener at all. A file that sets both keeps the bearer.
+func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
+	const (
+		bearer   = "envoy_token_file: /var/run/legion/ENVOY_TOKEN\n"
+		exchange = "      exchange_audience: legion-broker-exchange\n"
+		required = "envoy_token_file is required when runtime is kubernetes: every pod receives the Envoy bearer unless runtime.kubernetes.agent_secrets.exchange_audience is set"
+	)
+	block := "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
+	for name, body := range map[string]string{
+		"no agent_secrets block":              kubernetesWith(bearer, ""),
+		"agent_secrets, no exchange_audience": kubernetesWith(bearer, "") + block,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if err == nil || !strings.Contains(err.Error(), required) {
+				t.Fatalf("err %v, want %q", err, required)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		body, want string
+		broker     bool
+	}{
+		"exchange_audience and no envoy_token_file": {kubernetesWith(bearer, "") + block + exchange, "", true},
+		"exchange_audience and envoy_token_file":    {kubernetesFile + block + exchange, "/var/run/legion/ENVOY_TOKEN", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.EnvoyTokenFile != tc.want {
+				t.Fatalf("envoy_token_file settled as %q, want %q", cfg.EnvoyTokenFile, tc.want)
+			}
+			if got := cfg.ListenerPresentsBrokerToken(); got != tc.broker {
+				t.Fatalf("ListenerPresentsBrokerToken() = %v, want %v: the daemon presents its broker token to the listener exactly where it holds no Envoy bearer", got, tc.broker)
+			}
+		})
+	}
+	// A tmux daemon with no envoy_token_file has no pod identity to trade, and sends the listener
+	// no credential.
+	if (Config{Runtime: Runtime{Name: "tmux"}}).ListenerPresentsBrokerToken() {
+		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token to the listener; want none: it has no pod identity to trade")
 	}
 }
 

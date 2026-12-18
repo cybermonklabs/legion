@@ -43,8 +43,6 @@ import (
 // repository cache's Ready.
 const issuePodStartLiveWait = 30 * time.Minute
 
-// issuePodStartLiveTipWait bounds the driver's wait for the script's read of GitHub's tip before
-// the second launch (LEGION_E2E_TIP_BEFORE).
 const issuePodStartLiveTipWait = 10 * time.Minute
 
 // issuePodStartLiveBound is the driver's whole run: the first launch, the cache, the tip and the
@@ -144,7 +142,7 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 	if err := os.WriteFile(env["LEGION_E2E_FIRST_ENDED"], []byte(first.Namespace+"/"+first.Name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tip := awaitLiveFile(ctx, t, env["LEGION_E2E_TIP_BEFORE"], issuePodStartLiveTipWait)
+	tip := awaitLiveFile(ctx, t, env["LEGION_E2E_TIP_BEFORE"], issuePodStartLiveTipWait, "GitHub tip read before the second launch")
 	fmt.Printf("   GitHub's tip of %s before the second launch: %s\n", branch, tip)
 
 	second := awaitRolesRunning(roots, launched(secondIssue), 2*time.Minute)
@@ -298,16 +296,14 @@ func outOfMemory(ctx context.Context, roots *liveRoots) ([]string, error) {
 	return killed, nil
 }
 
-// outOfMemoryText is the failure that names the containers outOfMemory found: the issue pod's
-// memory limit is then too small for the start, and both arms' limit is raised alike
-// (issuePodStartLiveResources).
 func outOfMemoryText(killed []string) string {
 	return fmt.Sprintf("OOMKilled: the kernel killed %s for memory; raise both arms' memory limit alike (issuePodStartLiveResources)", strings.Join(killed, ", "))
 }
 
 // awaitLiveFile answers the trimmed content of the file at path once it holds any, within limit.
-// The script writes the file whole and renames it into place, so a read never sees part of it.
-func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Duration) string {
+// The script writes the file whole and renames it into place, so a read never sees part of it;
+// what names what the file is to hold.
+func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Duration, what string) string {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
@@ -319,11 +315,11 @@ func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Du
 			t.Fatalf("read %s: %v", path, err)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s holds nothing after %s: the script read no GitHub tip before the second launch", path, limit)
+			t.Fatalf("%s holds nothing after %s: the script wrote no %s", path, limit, what)
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for %s: %v", path, ctx.Err())
+			t.Fatalf("waiting for %s, %s: %v", path, what, ctx.Err())
 		case <-time.After(time.Second):
 		}
 	}
