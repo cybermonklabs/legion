@@ -2,7 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { markdownClassName } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";

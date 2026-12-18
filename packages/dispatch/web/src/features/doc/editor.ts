@@ -11,6 +11,7 @@ import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
+import { loadTablePart } from "../refs/markdown-engine";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
@@ -92,6 +93,8 @@ export const createEditor: CreateEditor = async (root, options) => {
         import("@legion/proof-editor"),
         import("./ask-block"),
         import("@legion/proof-editor/style.css"),
+        // The editor draws each table's resting line as it builds, from the table part.
+        loadTablePart(),
       ])
     );
   // `createProofEditor`'s two phases, run here so the caller holds the construction between

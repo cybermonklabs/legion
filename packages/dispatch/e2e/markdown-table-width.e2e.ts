@@ -904,76 +904,76 @@ async function readPlaceTable(
       async (element, { capEm, place }) => {
         if (!element.isConnected) return null;
         await document.fonts.ready;
-      const scrollBox = element.closest("[data-markdown-table-scroll]");
-      if (!(scrollBox instanceof HTMLElement)) {
-        throw new Error(`${place}: table has no [data-markdown-table-scroll]`);
-      }
-      const cells = [
-        ["header cell", "th:first-child", "[data-markdown-table-header-text] > p"],
-        ["body cell", "td:nth-child(2)", ":scope > p"],
-        ["right-aligned cell", "td:nth-child(3)", ":scope > p"],
-      ] as const;
-      const look: Record<string, string> = {};
-      for (const [label, selector, words] of cells) {
-        const cell = element.querySelector(selector);
-        const paragraph = cell?.querySelector(words);
-        if (cell == null || paragraph == null) {
-          throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+        const scrollBox = element.closest("[data-markdown-table-scroll]");
+        if (!(scrollBox instanceof HTMLElement)) {
+          throw new Error(`${place}: table has no [data-markdown-table-scroll]`);
         }
-        const style = getComputedStyle(cell);
-        const paragraphStyle = getComputedStyle(paragraph);
-        for (const side of ["top", "right", "bottom", "left"]) {
-          look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
-          look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
-          look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
-          const margin = `margin-${side}`;
-          look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+        const cells = [
+          ["header cell", "th:first-child", "[data-markdown-table-header-text] > p"],
+          ["body cell", "td:nth-child(2)", ":scope > p"],
+          ["right-aligned cell", "td:nth-child(3)", ":scope > p"],
+        ] as const;
+        const look: Record<string, string> = {};
+        for (const [label, selector, words] of cells) {
+          const cell = element.querySelector(selector);
+          const paragraph = cell?.querySelector(words);
+          if (cell == null || paragraph == null) {
+            throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+          }
+          const style = getComputedStyle(cell);
+          const paragraphStyle = getComputedStyle(paragraph);
+          for (const side of ["top", "right", "bottom", "left"]) {
+            look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
+            look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
+            look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
+            const margin = `margin-${side}`;
+            look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+          }
+          if (label === "header cell") {
+            look[`${label} font-weight`] = style.fontWeight;
+            look[`${label} background-color`] = style.backgroundColor;
+          }
+          if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
         }
-        if (label === "header cell") {
-          look[`${label} font-weight`] = style.fontWeight;
-          look[`${label} background-color`] = style.backgroundColor;
+        // Count only body rows: the editor puts the header in the same tbody.
+        const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
+        const short = shortCell?.querySelector(":scope > p");
+        if (shortCell == null || short == null) {
+          throw new Error(`${place}: no paragraph in the short right-aligned cell`);
         }
-        if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
-      }
-      // Count only body rows: the editor puts the header in the same tbody.
-      const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
-      const short = shortCell?.querySelector(":scope > p");
-      if (shortCell == null || short == null) {
-        throw new Error(`${place}: no paragraph in the short right-aligned cell`);
-      }
-      const range = document.createRange();
-      range.selectNodeContents(short);
-      const text = range.getBoundingClientRect();
-      const bounds = shortCell.getBoundingClientRect();
-      const shortStyle = getComputedStyle(shortCell);
-      const header = element.querySelector("th:nth-child(2)");
-      const long = element.querySelector("td:nth-child(2) > p");
-      if (header === null || long === null) throw new Error(`${place}: no long column`);
-      const style = getComputedStyle(header);
-      const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
-      return {
-        alignment: {
-          leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
-          rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
-        },
-        columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
-        look,
-        words: long.textContent?.trim().split(/\s+/u).length,
-        width: {
-          actual: header.getBoundingClientRect().width,
-          client: scrollBox.clientWidth,
-          expected:
-            cap +
-            Number.parseFloat(style.paddingLeft) +
-            Number.parseFloat(style.paddingRight) +
-            Number.parseFloat(style.borderLeftWidth) +
-            Number.parseFloat(style.borderRightWidth),
-          overflow: getComputedStyle(scrollBox).overflowX,
-          scroll: scrollBox.scrollWidth,
-        },
-      };
-    },
-    { capEm: CAP_EM, place }
+        const range = document.createRange();
+        range.selectNodeContents(short);
+        const text = range.getBoundingClientRect();
+        const bounds = shortCell.getBoundingClientRect();
+        const shortStyle = getComputedStyle(shortCell);
+        const header = element.querySelector("th:nth-child(2)");
+        const long = element.querySelector("td:nth-child(2) > p");
+        if (header === null || long === null) throw new Error(`${place}: no long column`);
+        const style = getComputedStyle(header);
+        const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
+        return {
+          alignment: {
+            leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
+            rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
+          },
+          columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
+          look,
+          words: long.textContent?.trim().split(/\s+/u).length,
+          width: {
+            actual: header.getBoundingClientRect().width,
+            client: scrollBox.clientWidth,
+            expected:
+              cap +
+              Number.parseFloat(style.paddingLeft) +
+              Number.parseFloat(style.paddingRight) +
+              Number.parseFloat(style.borderLeftWidth) +
+              Number.parseFloat(style.borderRightWidth),
+            overflow: getComputedStyle(scrollBox).overflowX,
+            scroll: scrollBox.scrollWidth,
+          },
+        };
+      },
+      { capEm: CAP_EM, place }
     )
   );
   const { alignment, columns, look, width, words } = measured;

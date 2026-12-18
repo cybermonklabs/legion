@@ -7,8 +7,10 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
+  lazy,
   type ReactNode,
   type RefObject,
+  Suspense,
   useContext,
   useLayoutEffect,
   useRef,
@@ -19,15 +21,7 @@ import { createPortal } from "react-dom";
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { focusLost } from "../../components/focus-place";
-import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
-import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
-import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
-import {
-  domTableFrameHost,
-  frameControlParts,
-  keepFrameControls,
-  tableNodesOf,
-} from "../../components/markdown-table-dom-host";
+import type { FramedTableCopy } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
 import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { keepTheReadersPlace } from "../doc/readers-place";
@@ -37,6 +31,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
@@ -46,6 +41,7 @@ import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   loadedEngine,
+  loadedTablePart,
   type MarkdownEngine,
   type MarkdownRendering,
   type RawHtml,
@@ -166,6 +162,13 @@ function collectTables(
     previous.length === 0
       ? undefined
       : new Map(previous.map((prior) => [prior.stateKey, prior] as const));
+  const {
+    domTableFrameHost,
+    keepFrameControls,
+    readMarkdownTable,
+    readTableColumns,
+    tableNodesOf,
+  } = loadedTablePart();
   const nodes = tableNodesOf(parsed);
   const ownsScrollStop = element.closest(OUTLINE_ROW) === null;
   const hosts: MarkdownTableFrameHost[] = [];
@@ -225,7 +228,7 @@ function copyShownTables(event: ClipboardEvent): void {
   }
   const tables = [...framedTables.values()].flatMap((read) => read());
   if (tables.length > 0) {
-    copyFramedTables(event, tables, engine);
+    loadedTablePart().copyFramedTables(event, tables, engine);
   }
 }
 
@@ -1175,7 +1178,9 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         // A table frame's controls are React's, drawn into the frame's own parts: a frame this
         // paint keeps keeps them, and its rows are compared and patched as any other node.
-        for (const part of frameControlParts(draft)) outlets.set(part, { opaque: true });
+        for (const part of loadedTablePart().frameControlParts(draft)) {
+          outlets.set(part, { opaque: true });
+        }
         yield;
         focusedControl = focusedFrameControl(drawnTables.current.hosts);
         reconciling = true;
@@ -1317,11 +1322,29 @@ export function useRenderedMarkdown(
         : askHosts.map((host) => (
             <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
           ))),
-      ...(tables.hosts.length === 0
-        ? []
-        : [<MarkdownTableFrames hosts={tables.hosts} key="tables" />]),
+      ...(tables.hosts.length === 0 ? [] : [tableFrames(tables.hosts)]),
     ],
   };
+}
+
+/** The controls React draws into the frames of tables (`MarkdownTableFrame.tsx`): a chunk of
+ *  their own, apart from the page's first load, loaded under the app's policy for a chunk that
+ *  fails (`importWhenOnline`) once a page first draws a table. */
+const LazyTableFrames = lazy(() =>
+  importWhenOnline(() => import("../../components/MarkdownTableFrame")).then((part) => ({
+    default: part.MarkdownTableFrames,
+  }))
+);
+
+/** The controls of `hosts`' frames: a complete paint's, or an editor's
+ *  (`editor-table-frames.tsx`). Until their chunk is in, each frame shows the line and the header
+ *  slots its paint drew, and nothing in it mounts; the controls then mount into them. */
+export function tableFrames(hosts: readonly MarkdownTableFrameHost[]): ReactNode {
+  return (
+    <Suspense fallback={null} key="tables">
+      <LazyTableFrames hosts={hosts} />
+    </Suspense>
+  );
 }
 
 /** A `RefLink` portal into each reference anchor, and a `DispatchPicture` portal in the shape

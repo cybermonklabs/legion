@@ -1,6 +1,6 @@
 import type { ReferenceReading } from "@legion/contracts";
 
-import { markdownClassName } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
 

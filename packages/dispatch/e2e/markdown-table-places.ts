@@ -52,14 +52,7 @@ import {
 } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
-import {
-  answerEntries,
-  askCard,
-  inboxPane,
-  inboxRow,
-  openAnswered,
-  selectRow,
-} from "./inbox-pane";
+import { answerEntries, askCard, inboxPane, inboxRow, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";

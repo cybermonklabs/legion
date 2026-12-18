@@ -10,17 +10,15 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
-import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
-import { type FramedTableCopy, withoutBlockIds } from "../../components/markdown-table-copy";
+import type { FramedTableCopy } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
-import { drawRestingLine, restingLineIn } from "../../components/markdown-table-resting-line";
 import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { registerBodyReferences } from "../refs/copy-references";
 import { collectPictureAnchors, type PictureAnchor } from "../refs/DispatchPicture";
 import {
   citedReferences,
   loadedEngine,
+  loadedTablePart,
   type MarkdownEngine,
   warmMarkdownRenderer,
 } from "../refs/markdown-engine";
@@ -30,7 +28,7 @@ import {
   type ReferenceAnchor,
   WordedLinksMarked,
 } from "../refs/RefLink";
-import { anchorPortals, registerFramedTables } from "../refs/useRenderedMarkdown";
+import { anchorPortals, registerFramedTables, tableFrames } from "../refs/useRenderedMarkdown";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import type { EditorOptions } from "./editor";
 
@@ -104,7 +102,7 @@ function projectRows(
     if (row === null) continue;
     const drawn = engine.serializer.serializeNode(withShownMarks(row), { document });
     if (!(drawn instanceof HTMLElement)) continue;
-    withoutBlockIds(drawn);
+    loadedTablePart().withoutBlockIds(drawn);
     drawn.setAttribute(TABLE_FRAME_MARKS.row, String(index));
     rows.push(drawn);
     words += `${row.textBetween(0, row.content.size, "\n", " ")}\n`;
@@ -259,6 +257,7 @@ function EditorFrames({
           before.host.headers.every((slot, index) => slot === headers[index]);
         let one = before;
         if (!same || one === undefined) {
+          const { readMarkdownTable, readTableColumns, restingLineIn } = loadedTablePart();
           one = {
             editorFrame,
             host: {
@@ -311,7 +310,7 @@ function EditorFrames({
 
   return (
     <>
-      <MarkdownTableFrames hosts={hosts} />
+      {hosts.length === 0 ? null : tableFrames(hosts)}
       {/* The editor's own rows draw a worded link to an issue as its words alone, so the rows a
           sort or a filter shows draw it so too: a column such a link sets keeps its width. */}
       <WordedLinksMarked.Provider value={false}>
@@ -431,7 +430,8 @@ export function useEditorTableFrames({
     // The line above each table at rest is drawn as the editor builds the table, so a page of
     // many tables draws none of its frames until a person reaches one (`MarkdownTableFrame`).
     const tableFrame: TableFrameOptions = {
-      drawBar: (bar, node) => drawRestingLine(bar, Math.max(node.childCount - 1, 0)),
+      drawBar: (bar, node) =>
+        loadedTablePart().drawRestingLine(bar, Math.max(node.childCount - 1, 0)),
       onTablesChange,
     };
     return { tableFrame };

@@ -4,12 +4,9 @@ import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useCallback, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import {
-  frameTableElement,
-  serializerMarkingTables,
-} from "../../components/markdown-table-dom-host";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
+import { loadedTablePart, type MarkdownEngine, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -40,7 +37,7 @@ function frameTables(element: HTMLElement): void {
       continue;
     }
     if (table.hasAttribute(TABLE_FRAME_MARKS.node)) {
-      frameTableElement(table);
+      loadedTablePart().frameTableElement(table);
     } else {
       console.error("Framing a painted table, it is no table node of the document painted", table);
     }
@@ -74,7 +71,9 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
  *  the places are `parsed`'s. */
 const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
   const drawn = drawnTree(parsed, taskComments);
-  const fragment = serializerMarkingTables(serializer, drawn).serializeFragment(drawn.content);
+  const fragment = loadedTablePart()
+    .serializerMarkingTables(serializer, drawn)
+    .serializeFragment(drawn.content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
@@ -141,7 +140,10 @@ function* buildBlockInSlices(
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
-  const marking = { ...engine, serializer: serializerMarkingTables(engine.serializer, drawn) };
+  const marking = {
+    ...engine,
+    serializer: loadedTablePart().serializerMarkingTables(engine.serializer, drawn),
+  };
   for (let block = 0; block < drawn.childCount; block += 1) {
     yield* appendNode(element, drawn.child(block), marking);
   }

@@ -15,7 +15,7 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../../api/types";
-import { markdownClassName } from "../../refs/markdown-engine";
+import { markdownClassName } from "../../refs/markdown-class-name";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";

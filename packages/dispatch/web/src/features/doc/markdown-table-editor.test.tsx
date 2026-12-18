@@ -23,6 +23,7 @@ import { type NodeEditing, type OnEditing, useNodeEditing } from "../issue-page/
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { createEditor, type EditorHandle } from "./editor";
 import { type EditorRowTables, useEditorTableFrames } from "./editor-table-frames";
@@ -488,6 +489,7 @@ test("a copy across a sorted post table and a frozen editor table writes the row
       <MarkdownBody
         markdown={"| Name |\n| --- |\n| fig |\n| plum |\n| kiwi |\n"}
         tableKey={tableKey}
+        taskComments={WHOLE_TEXT}
       />
     </div>
   );

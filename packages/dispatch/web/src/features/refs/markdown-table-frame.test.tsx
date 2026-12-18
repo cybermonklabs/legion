@@ -19,6 +19,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, setParseWorkerFactory, warmMarkdownRenderer } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { WHOLE_TEXT } from "./task-comments";
 import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
 /**
@@ -135,7 +136,9 @@ test("frames each table from a stored display tree", async () => {
       ["two-tables-with-marks-and-references", [2, 2], ["Issue", "Note", "Command", "Done"]],
     ] as const) {
       const text = stored(name);
-      const view = render(<MarkdownBody markdown={text.markdown} tree={text.latest} />);
+      const view = render(
+        <MarkdownBody markdown={text.markdown} taskComments={WHOLE_TEXT} tree={text.latest} />
+      );
       try {
         await waitFor(() => expectFramed(view.container, rows));
         expect(
@@ -165,7 +168,7 @@ test("frames each table from a page parse", async () => {
   setParseWorkerFactory(() => {
     throw new Error("a short text was sent to the parse worker");
   });
-  const view = render(<MarkdownBody markdown={markdown} />);
+  const view = render(<MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} />);
   try {
     await waitFor(() => expectFramed(view.container, [3, 2]));
     expect(view.container.textContent).toContain("The second table follows.");
@@ -180,7 +183,7 @@ test("frames each table after a worker reply", async () => {
     stored("two-tables").markdown
   }`;
   expect(markdown.length).toBeGreaterThan(markdownWorkerThreshold);
-  const view = render(<MarkdownBody markdown={markdown} />);
+  const view = render(<MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} />);
   try {
     // The reader has the text while the worker parses it, and no table yet.
     await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
@@ -210,7 +213,9 @@ async function untilLanded(landed: () => boolean): Promise<void> {
 
 test("frames each table after a sliced attach", async () => {
   const text = stored("two-tables-past-a-batch");
-  const view = render(<MarkdownBody markdown={text.markdown} tree={text.latest} />);
+  const view = render(
+    <MarkdownBody markdown={text.markdown} taskComments={WHOLE_TEXT} tree={text.latest} />
+  );
   try {
     // The paint builds the body off the page, then puts it in a batch a task: once the first batch
     // is in, the long table stands framed with part of its rows, and no frame has its controls
@@ -240,11 +245,25 @@ test("does not frame inline and one-line paints", () => {
   for (const [what, view] of [
     [
       "the inline body",
-      render(<MarkdownBody markdown={text.markdown} tree={text.latest} variant="inline" />),
+      render(
+        <MarkdownBody
+          markdown={text.markdown}
+          taskComments={WHOLE_TEXT}
+          tree={text.latest}
+          variant="inline"
+        />
+      ),
     ],
     [
       "the one-line preview",
-      render(<MarkdownPreview lines={2} markdown={text.markdown} tree={text.latest} />),
+      render(
+        <MarkdownPreview
+          lines={2}
+          markdown={text.markdown}
+          taskComments={WHOLE_TEXT}
+          tree={text.latest}
+        />
+      ),
     ],
   ] as const) {
     try {
@@ -265,7 +284,7 @@ test("an interrupted paint keeps the last complete frames", async () => {
   const long = stored("two-tables-past-a-batch");
   const tableKey = `interrupted-${crypto.randomUUID()}`;
   const body = (markdown: string, tree?: DisplayTree) => (
-    <MarkdownBody markdown={markdown} tableKey={tableKey} tree={tree} />
+    <MarkdownBody markdown={markdown} tableKey={tableKey} taskComments={WHOLE_TEXT} tree={tree} />
   );
   const frames = (container: HTMLElement) => [
     ...container.querySelectorAll<HTMLElement>("[data-markdown-table-frame]"),
@@ -359,7 +378,7 @@ test("a repaint keeps the focus and the caret in the search box, and an open col
     "| banana | berry |",
   ].join("\n");
   const body = (lead: string) => (
-    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} taskComments={WHOLE_TEXT} />
   );
   const view = render(body("A first lead."));
   const searchBox = () =>
@@ -425,7 +444,7 @@ test("a repaint keeps an open list filter's search, active option and focus, foc
     "| banana | berry |",
   ].join("\n");
   const body = (lead: string) => (
-    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} taskComments={WHOLE_TEXT} />
   );
   const view = render(body("First paint."));
   const kindFilter = () =>
@@ -488,7 +507,7 @@ test("a column drag interrupted by a repaint ends, and a hover with buttons 0 ch
     "| apple | pome |",
   ].join("\n");
   const body = (lead: string) => (
-    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} taskComments={WHOLE_TEXT} />
   );
   const view = render(body("First paint."));
   const firstEdge = (): HTMLSpanElement => {
@@ -542,6 +561,7 @@ test("a paint that keeps its nodes keeps each table's frame once, with its contr
       markdown={`${lead}\n\n${["| Fruit | Kind |", "| --- | --- |", ...rows, ...extra].join("\n")}\n\nThe table ends here.`}
       preservePaintedNodes
       tableKey={tableKey}
+      taskComments={WHOLE_TEXT}
     />
   );
   const frames = (container: HTMLElement) => [
@@ -609,7 +629,9 @@ test("a painted table the document does not hold is reported and left unframed",
     type: "doc",
   } as unknown as DisplayTree;
   const tableKey = `unheld-${crypto.randomUUID()}`;
-  const view = render(<MarkdownBody markdown="| Fruit |" tableKey={tableKey} tree={tree} />);
+  const view = render(
+    <MarkdownBody markdown="| Fruit |" tableKey={tableKey} taskComments={WHOLE_TEXT} tree={tree} />
+  );
   try {
     await waitFor(() =>
       expect(framing(view.container)).toEqual([
@@ -636,7 +658,12 @@ test("a copy that starts outside the body writes the rows its sorted table shows
   const view = render(
     <div>
       <p data-head="">A comment's head.</p>
-      <MarkdownBody markdown={text.markdown} tableKey={tableKey} tree={text.latest} />
+      <MarkdownBody
+        markdown={text.markdown}
+        tableKey={tableKey}
+        taskComments={WHOLE_TEXT}
+        tree={text.latest}
+      />
     </div>
   );
   try {
@@ -707,6 +734,7 @@ test("a header that is a worded Dispatch link sorts and filters its column", asy
         "| banana | berry |",
       ].join("\n")}
       tableKey={tableKey}
+      taskComments={WHOLE_TEXT}
     />
   );
   try {
@@ -761,6 +789,7 @@ test("a copy over a reference and a sorted table keeps the reference's address a
         "| banana |",
       ].join("\n")}
       tableKey={tableKey}
+      taskComments={WHOLE_TEXT}
     />
   );
   try {
