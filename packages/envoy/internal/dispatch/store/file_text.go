@@ -110,8 +110,8 @@ type fileTextClaim struct {
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
 // file store, bounded by fileReadTimeout, holds none. A row whose bytes it cannot read - no bytes
 // in the row and no file store (objects nil) or no hash, an object missing from the store or of
-// the wrong size, a failed read - stays owed, and its claim keeps every batch from reading it
-// again for 2^failures minutes, at most a day (fileTextFailedQuery): its first failure is logged
+// the wrong size, a failed read - stays owed, and after its nth failed read its claim keeps every
+// batch from reading it again for 2^(n-1) minutes, at most a day (fileTextFailedQuery): its first failure is logged
 // as an error, and each later one as a warning. A failure of the claim or of a write is the
 // batch's, answered as its error.
 func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) (int, error) {

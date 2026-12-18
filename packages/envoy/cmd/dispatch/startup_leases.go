@@ -85,7 +85,7 @@ func (startup *startupState) openLeasePool() {
 	//     items fill's batches take too, so two processes' workers and the fill write search_items
 	//     one batch at a time; each of the extractor's batches claims its rows of file_text for a
 	//     minute in one statement, `for update skip locked`, and reads their files holding no
-	//     connection, so two processes read no file twice. The task progress reconciliation
+	//     connection, so two processes read no file twice within a minute. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
 	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.

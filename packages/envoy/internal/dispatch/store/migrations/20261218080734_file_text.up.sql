@@ -22,9 +22,9 @@
 --                time ahead of now, so that no batch claims the row again before its backoff
 --                ends (store.ExtractFileTexts).
 --   failures     how many reads of the version's bytes have failed in a row since the row last
---                became owed: the extractor waits 2^failures minutes, at most a day, before it
---                reads it again, so a file whose bytes it can never read costs a read a day, not
---                a read a minute.
+--                became owed: after the nth failed read the extractor waits 2^(n-1) minutes (1, 2,
+--                4 and so on), at most a day, before it reads the row again, so a file whose bytes
+--                it can never read costs a read a day, not a read a minute.
 --
 -- Three writers keep it. 20261218080735's trigger owes the row each new version of the file that
 -- either build of a roll inserts, and owes the latest version of each file stored before it. An

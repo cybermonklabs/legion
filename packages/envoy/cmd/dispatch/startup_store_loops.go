@@ -104,7 +104,7 @@ func (startup *startupState) startStoreLoops() {
 	// release before this one inserts during a roll - every second, in every process with no lease:
 	// each of its batches claims its rows for a minute in one short statement and reads the files,
 	// from their rows or from the file store, holding no connection, so two processes read no file
-	// twice and no pool's connection waits on the bucket (api.RunFileTextExtractor).
+	// twice within a minute and no pool's connection waits on the bucket (api.RunFileTextExtractor).
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
