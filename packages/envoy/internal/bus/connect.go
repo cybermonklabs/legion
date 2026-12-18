@@ -592,7 +592,15 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if owner := clientOwning(nc); owner != nil {
+				if subject == sessionConsumerListSubject {
+					// The grant probe's list (SessionConsumers.ProbeConsumerCalls), or the sweep's,
+					// on a user that holds no session consumer calls: Dispatch's and every host's
+					// listener draws this refusal on purpose, and each caller reads it from its own
+					// answer (ErrConsumerNotGranted) and logs its episode once (cmd/listener's
+					// grantRefusal). This report restates it, so it is a DEBUG. Every other refused
+					// publish stays an ERROR, but for a tracked bucket's (below).
+					level = slog.LevelDebug
+				} else if owner := clientOwning(nc); owner != nil {
 					if key, tracked := owner.bucketSubjectKey(subject); tracked {
 						level = slog.LevelWarn
 						logError = owner.logBucketRefusal(key)

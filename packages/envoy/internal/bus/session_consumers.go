@@ -1249,11 +1249,15 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 // a fresh selection record with no current consumer leaves the record unchanged.
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
+// sessionConsumerListSubject is the notification stream's consumer list ($JS.API.CONSUMER.LIST),
+// which the grant probe (ProbeConsumerCalls) and the list's reads (ListSessionConsumers) ask on.
+const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream
+
 // listConsumerPage asks for the page at offset of the stream's consumer list
 // (consumerListPage) on the session consumers' client (consumerRequest).
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
 	var page consumerListPage
-	if err := s.client.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+	if err := s.client.consumerRequest(ctx, sessionConsumerListSubject, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
 		return consumerListPage{}, err
