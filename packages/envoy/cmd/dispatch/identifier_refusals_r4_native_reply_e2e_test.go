@@ -319,8 +319,10 @@ const r4NativeRoleReadAnswer = "role_read"
 const r4NativeReplyCaptureTries = 33
 
 // idRefCaptureMeasureEnv is the count of measuring reads (r4NativeRoleRig.measure) each side that
-// captures makes for each holder form before its capture. The wrapper sets it from
-// IDENTIFIER_REFUSALS_CAPTURE_MEASURE, which it takes only beside a development selector.
+// captures makes for each holder form before its capture, and of measuring tries each moved-role
+// probe makes for each side and holder form before its budgeted tries (r4NativeMovedRoleMeasure).
+// The wrapper sets it from IDENTIFIER_REFUSALS_CAPTURE_MEASURE, which it takes only beside a
+// development selector.
 const idRefCaptureMeasureEnv = "IDENTIFIER_REFUSALS_E2E_CAPTURE_MEASURE"
 
 // r4NativeCaptureMeasureOf is the count raw, idRefCaptureMeasureEnv's value, asks of a run whose
