@@ -5045,7 +5045,7 @@ On the table census of 2026-11-28, `refs` held 991,424 rows and `block_refs` 1,3
 Each build reads its table twice and sorts only the rows whose `to_kind` is a block kind.
 To keep that work off the boot, an operator builds the five indexes before the deploy, running each migration's `create index concurrently if not exists` statement by hand outside a transaction against the production database; each migration's `if not exists` then finds a valid index of its name on its table, builds nothing, and records its version.
 
-Migration `20261217112819_server_process_rank_lock_order` creates `server_process_rank_lock_order`, keyed by the process's `instance`, with `rank_lock_order integer not null`, which this build registers as 1 ("Two builds at once", above).
+Migration `20261217112819_server_process_rank_lock_order` creates `server_process_rank_lock_order`, keyed by the process's `instance`, with `rank_lock_order bigint not null`, which this build registers as 1 ("Two builds at once", above).
 Admission writes it in the same statement as `server_processes`; deregistration and prune delete both in one statement.
 The table has no foreign key, default or backfill, so the migration reads and locks no existing table.
 
