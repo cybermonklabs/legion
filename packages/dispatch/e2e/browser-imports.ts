@@ -41,8 +41,9 @@ const resolvers = new WeakMap<
 
 /** The file `specifier` names from the module `from`, as TypeScript resolves it under `options`,
  *  with what Bun's loader also takes: JavaScript and JSON modules, and a `.ts` extension written
- *  in the specifier. Undefined where TypeScript resolves it to nothing or to a library it finds
- *  through node_modules (a workspace package, which its own label declares). */
+ *  in the specifier, and never a declaration file beside a JavaScript module (noDtsResolution):
+ *  Bun loads the module. Undefined where TypeScript resolves it to nothing or to a library it
+ *  finds through node_modules (a workspace package, which its own label declares). */
 export function resolveModule(
   specifier: string,
   from: string,
@@ -61,6 +62,7 @@ export function resolveModule(
       allowJs: true,
       allowImportingTsExtensions: true,
       resolveJsonModule: true,
+      noDtsResolution: true,
     };
     resolver = {
       options: taken,
@@ -102,6 +104,18 @@ export function programOptions(e2e: string, read: Read): OptionsOf {
   const parse = (config: string) => {
     const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, host);
     if (!parsed) throw new Error(`${config} does not parse`);
+    // An `extends` target the walk cannot read is no unrecoverable error: without this the program
+    // would lose the options it extends. TS18003 (no file matched) is a program's own business.
+    const errors = parsed.errors.filter((diagnostic) => diagnostic.code !== 18003);
+    if (errors.length)
+      throw new Error(
+        errors
+          .map(
+            (diagnostic) =>
+              `${config}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`
+          )
+          .join("\n")
+      );
     return parsed;
   };
   const harness = parse(join(e2e, "tsconfig.json"));
