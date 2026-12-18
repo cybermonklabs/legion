@@ -33297,7 +33297,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         valid: graphs[0]?.valid === true,
         staged_rows: stagedRows[0]?.rows ?? null,
         built_by:
-          "the fixture's staged copy of the project's partition, its graph built once with the fixture (short-transactions.sh stage-meaning-graph) and taken in under the attach key, since the server builds a partition's graph only once the fill is done and unpaused, and a build takes 45 to 50 minutes on 8 CPUs",
+          "the fixture's staged copy of the project's partition, its graph built once with the fixture (short-transactions.sh stage-meaning-graph) and taken in under the attach key, since the server builds a partition's graph only once the fill is done and unpaused, and SEED1's build takes more than 30 minutes at the server's 64 MB maintenance_work_mem",
       };
       const issue = await embeddedIssue(stage, project);
       const cold = await makeCold(stage, tools, [`public."${part}"`, "public.embeddings"], []);

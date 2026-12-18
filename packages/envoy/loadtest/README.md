@@ -5722,9 +5722,11 @@ stage-meaning-graph` builds once in the restored fixture before `checkpoint` pac
 meaning_vectors' columns, every vector of the project with its owner, the key and the two btree
 indexes the attach takes as the partition's, a check on the project, so the attach scans none of
 its rows, and the project's HNSW graph (m 48, ef_construction 400). The server builds a
-partition's graph only once the fill is done and unpaused, and a build of SEED1's 569,046 vectors
-takes 45 to 50 minutes on 8 CPUs, past the case's bounds, with more memory than PostgreSQL's
-container leaves it; the fixture's fingerprint comment stands, so the staged fixture is the fixture
+partition's graph only once the fill is done and unpaused, and SEED1's build takes more than 30
+minutes at the server's 64 MB `maintenance_work_mem`, past the case's bounds (the stage builds it in
+22 minutes on 8 CPUs with 2,560 MB and 7 workers, more memory than PostgreSQL's container leaves the
+server). The stage prints the rows it staged (568,252 for SEED1 in the sealed fixture) and those of
+the project it left out. The fixture's fingerprint comment stands, so the staged fixture is the fixture
 its `fixture.json` describes. A fixture without the copy leaves B2 unrun, named. B2 is unproven
 where that graph is not valid, makes the cache cold and
 PATCHes one issue's title, so the server's queue embeds it; it judges the server's commits that
