@@ -106,7 +106,7 @@ func poolConstructorNames(t *testing.T) []string {
 						return true
 					}
 					switch function.Name.Name {
-					case "Open":
+					case "open":
 						names = append(names, SharedPoolName)
 					case "openSeparateLocked":
 					default:
