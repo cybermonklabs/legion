@@ -188,9 +188,11 @@ func send(t *testing.T, fake *modelfake.Fake, api modelfake.API, key, path strin
 
 // TestEachTurnHasTheShapeOfTheGatewaysAnswer holds the stand-in to the model gateway's answers:
 // for each capture, the stand-in answers the capture's own request with its turn of the same kind,
-// and the two answers have the same status and Content-Type, the same order of events (a run of
-// one kind of event counted once), the same key paths with the same JSON types in each run, and
-// the same stop reason. No other value is compared.
+// and the two answers have the same status and Content-Type; the same order of events, with their
+// `event:` lines, a run of deltas of one kind counted once (runsOf); the same key paths in each
+// event, with the same JSON types, the same values of the members a decoder branches on and the
+// same order of typed array elements (pathsOf); and the same stop reason. No other value, no id,
+// text or time, is compared.
 func TestEachTurnHasTheShapeOfTheGatewaysAnswer(t *testing.T) {
 	captures := readCaptures(t)
 	if len(captures) != len(captureRows) {
@@ -583,7 +585,9 @@ type run struct {
 	values []any
 }
 
-// runsOf reads a stream's events as runs of one kind (kindOf), each event's data decoded.
+// runsOf reads a stream's events as runs (kindOf), each event's data decoded: consecutive deltas
+// of one kind are one run, since how many deltas write a block is the model's choice and not the
+// API's (joins); every other event is a run of its own, so an event sent twice is two runs.
 func runsOf(api modelfake.API, body []byte) ([]run, error) {
 	var runs []run
 	for i, e := range readEvents(body) {
@@ -597,7 +601,7 @@ func runsOf(api modelfake.API, body []byte) ([]run, error) {
 			}
 			kind = kindOf(api, e.name, value)
 		}
-		if n := len(runs); n > 0 && runs[n-1].kind == kind {
+		if n := len(runs); n > 0 && runs[n-1].kind == kind && joins(api, kind) {
 			runs[n-1].values = append(runs[n-1].values, value)
 			continue
 		}
@@ -606,20 +610,40 @@ func runsOf(api modelfake.API, body []byte) ([]run, error) {
 	return runs, nil
 }
 
-// kindOf is an event's kind: on Anthropic and Responses its name and its data's type (the one when
-// both agree); on Chat, which names no event, the chunk's usage, its finish, or the members of its
-// delta.
+// joins is whether consecutive events of kind are one run: an Anthropic content block's deltas,
+// a Responses event that ends in .delta, or a Chat chunk that carries a delta.
+func joins(api modelfake.API, kind string) bool {
+	if api == modelfake.Chat {
+		return kind != "chunk:usage" && kind != "chunk:finish" && kind != "chunk:no-choice"
+	}
+	return strings.Contains(kind, "content_block_delta/") || strings.HasSuffix(kind, ".delta")
+}
+
+// kindOf is an event's kind. On Anthropic and Responses it is its data's type (or its name, where
+// the data has none), and the type of its delta where the delta has one, as Anthropic's do; it
+// starts with `event:` where an `event:` line names the event, with that name where it differs
+// from the type. On Chat, which names no event, it is the chunk's usage, its finish, or the
+// members of its delta.
 func kindOf(api modelfake.API, name string, value any) string {
 	object, _ := value.(map[string]any)
 	typ, _ := object["type"].(string)
 	if api != modelfake.Chat {
+		kind := typ
+		if kind == "" {
+			kind = name
+		}
+		if delta, ok := object["delta"].(map[string]any); ok {
+			if deltaType, ok := delta["type"].(string); ok {
+				kind += "/" + deltaType
+			}
+		}
 		switch {
-		case name == "" || name == typ:
-			return typ
-		case typ == "":
-			return name
+		case name == "":
+			return kind
+		case name == typ || typ == "":
+			return "event:" + kind
 		default:
-			return name + "|" + typ
+			return "event:" + name + "|" + kind
 		}
 	}
 	if usage, ok := object["usage"]; ok && usage != nil {
@@ -748,37 +772,67 @@ func documentDiffs(want, got []byte) []string {
 	return diffs
 }
 
-// pathsOf is each key path of values, with the JSON types it holds there: an object's member as
-// `<object>.<key>`, an array's elements as `<array>[]`.
+// discriminators are the members whose value a provider's SDK branches on: what a block, an item,
+// an event or an object is, what state an item is in, who speaks, and why a turn stopped. pathsOf
+// keeps their string values; it keeps no other value, so ids, text and times are not compared.
+var discriminators = map[string]bool{"type": true, "object": true, "role": true, "status": true, "stop_reason": true, "finish_reason": true}
+
+// pathsOf is each key path of values, with what it holds there: an object's member as
+// `<object>.<key>`, an array's elements as `<array>[]`. What a path holds is its JSON type; a
+// discriminator's string value, quoted, in place of `string`; and for an array whose elements
+// carry a type, `array of` the order of those types, a run of one type counted once, as the deltas
+// of a stream are.
 func pathsOf(values ...any) map[string]map[string]bool {
 	paths := map[string]map[string]bool{}
-	var walk func(path string, value any)
-	walk = func(path string, value any) {
+	var walk func(path, key string, value any)
+	walk = func(path, key string, value any) {
 		if path != "" {
 			if paths[path] == nil {
 				paths[path] = map[string]bool{}
 			}
-			paths[path][jsonType(value)] = true
+			paths[path][holds(key, value)] = true
 		}
 		switch v := value.(type) {
 		case map[string]any:
 			for key, member := range v {
 				if path == "" {
-					walk(key, member)
+					walk(key, key, member)
 				} else {
-					walk(path+"."+key, member)
+					walk(path+"."+key, key, member)
 				}
 			}
 		case []any:
 			for _, element := range v {
-				walk(path+"[]", element)
+				walk(path+"[]", "", element)
 			}
 		}
 	}
 	for _, value := range values {
-		walk("", value)
+		walk("", "", value)
 	}
 	return paths
+}
+
+// holds is what pathsOf keeps of value, the member key holds.
+func holds(key string, value any) string {
+	switch v := value.(type) {
+	case string:
+		if discriminators[key] {
+			return strconv.Quote(v)
+		}
+	case []any:
+		var order []string
+		for _, element := range v {
+			object, _ := element.(map[string]any)
+			if typ, ok := object["type"].(string); ok && (len(order) == 0 || order[len(order)-1] != typ) {
+				order = append(order, typ)
+			}
+		}
+		if len(order) > 0 {
+			return "array of " + strings.Join(order, ", ")
+		}
+	}
+	return jsonType(value)
 }
 
 func jsonType(value any) string {

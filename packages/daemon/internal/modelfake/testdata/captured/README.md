@@ -3,9 +3,9 @@
 These files hold answers of the model gateway as it gave them.
 `TestEachTurnHasTheShapeOfTheGatewaysAnswer` in `../../modelfake_test.go` has one row for each file.
 A row sends the capture's own request to the stand-in (`modelfake.Fake`), which answers it with its turn of the same kind, and compares the two answers.
-It compares the HTTP status and the `Content-Type`; the order of the events of a stream, a run of events of one kind counted once (on Chat Completions, which names no event, a chunk's kind is its usage, its finish or the members of its delta); the key paths of each run's events, or of a whole answer, with the JSON type each holds; and the stop reason.
-It compares no other value.
-`TestAChangedShapeFailsItsRow` changes two captures, `content_block_stop` renamed in `anthropic-thinking.sse` and `encrypted_content` taken out of `responses-reasoning-text.sse`, and shows that the comparison fails each, naming the event or the key.
+It compares the HTTP status and the `Content-Type`; the order of the events of a stream, with their `event:` lines and the type of an Anthropic delta, consecutive deltas of one kind counted once and every other event one by one (on Chat Completions, which names no event, a chunk's kind is its usage, its finish or the members of its delta); the key paths of each event, or of a whole answer, with the JSON type each holds, the value of each `type`, `object`, `role`, `status`, `stop_reason` and `finish_reason`, and the order of the types of an array's elements, a run of one type counted once; and the stop reason.
+It compares no other value: no id, text or time.
+`TestAChangedShapeFailsItsRow` changes the captures twelve ways, each one event, one key, one of those values, the event lines, the order of events or blocks, or an event sent twice, and shows that the comparison fails each, naming what changed.
 
 The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file; `responses-cut-function-call.sse` at 08:44:45Z, and `anthropic-tool-use-forced.json` and `responses-incomplete.sse` at 09:03:19Z and 09:03:20Z, with the same command, which `capture.sh` now also runs.
 It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
