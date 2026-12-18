@@ -1,11 +1,15 @@
 package pmdoc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/yuin/goldmark/ast"
@@ -19,9 +23,65 @@ import (
 // BlockPrimitivesForTest is a method of *Layout of type
 // func() any, called on a zero Layout, and the value it answers has these methods, each taking and
 // answering only types both trees have; a method of another type fails the test that reads it
-// (primitive, headPrimitive).
+// (primitive, headPrimitive). Where a method takes a *crdt.Doc and a *crdt.YXmlFragment, the
+// fragment is that document's. The probe opens a transaction so the test needs no transaction
+// type, while the production primitive runs in the edit's existing transaction.
 // Every *Node a method answers is the caller's own.
 //
+//   - The streamed token.
+//     StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error):
+//     "sha256:" and the lowercase hex SHA-256 of exactly the bytes ValidDocument.TokenJSON(nil)
+//     writes for the document fragment holds with its top-level block touched[i] replaced by
+//     blocks[i] (touched ascending, one node for each), each touched block encoded from its node
+//     and every other block straight from its Yjs element, with no Node read and nothing allocated
+//     in proportion to the document. The error is TokenJSON's for that document, or the read's.
+//     StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error):
+//     a block precondition's token, "sha256:" and the hex SHA-256 of the token span of the last
+//     node in pre-order whose BlockIDAttr is id (docs' spanTokens), encoded from that node alone;
+//     false where no node carries id.
+//   - Block reads. ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error):
+//     the top-level element at index read into an owned *Node by ReadUnshared's rules (a string
+//     embed reads as text), and whether ReadInTransaction would refuse that block: its text holds
+//     content other than a string or a format (an embed, binary, Any, JSON, a type). The error is
+//     the refusal ReadUnshared gives reading that block.
+//   - Locators that allocate nothing in proportion to document text. Each answers what the whole tree answers,
+//     range, position and error alike.
+//     BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool):
+//     the top-level index of the block holding a node whose BlockIDAttr is id, nested ones
+//     included: the first holder in document order (an operation's), or with last the last
+//     holder in pre-order (a precondition's); false where none holds it.
+//     RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error):
+//     ValidDocument.BlockIndexes over the document read whole: the top-level blocks a located
+//     range spans, which an edit reads, and ErrTargetNotFound where an end lies in no block.
+//     BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) ([]Range, error):
+//     dst with the ProseMirror range of every top-level block appended, in document order, as
+//     the document read whole positions them.
+//     FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error):
+//     QuoteFinder.Find over the document read whole.
+//     FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error):
+//     QuoteFinder.FindListItem over the document read whole (the edit route's lookup after a miss).
+//     FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error):
+//     FindHeading over the document read whole (a `heading:Title` anchor).
+//     AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound:
+//     FindMarks over the document read whole: each key found with its range, quote and attributes,
+//     a key not found (an orphan) absent.
+//   - Locators over the document a change makes: later operations see the batch's blocks as
+//     earlier operations left them, with every other block streamed from the live document.
+//     Each takes the change as runs []BlockRun over
+//     the live document's top-level blocks and blocks []*Node, the new block of every changed and
+//     inserted run in order, and answers what the locator of the same name answers over that
+//     document read whole, position, index, occurrence and refusal alike:
+//     SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool);
+//     SubstitutedRangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, target Range) (first, last int, err error);
+//     SubstitutedBlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, dst []Range) ([]Range, error);
+//     SubstitutedQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence, near *int) (Range, error);
+//     SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence *int) (Range, error);
+//     SubstitutedHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error).
+//   - The tree a mark write leaves, which an anchored write reads in place of reading its document
+//     again (docs' MarkQuote). MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error):
+//     doc with mark written over the text r covers, which is the tree the document doc was read
+//     from reads back as after MarkRange writes that mark over r, block ids included, with
+//     MarkRange's own refusals for the same inputs.
 //   - The touched-block parse. ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error):
 //     the bytes of each top-level block at the ascending indexes touched of markdown, the
 //     rendering layout was recorded with, parsed at its position (the first block as the
@@ -102,6 +162,9 @@ import (
 //     SpliceSum(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string):
 //     sha256.Sum256 of the markdown AgentSplice answers for that change, with AgentSplice's ok
 //     and cause.
+//     FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error):
+//     the quote locator for a caller that tries another locator after a miss - FindQuote's
+//     range, and a miss that names no nearest block and reads no whole document.
 //     Sparse-document methods, required directly by their tests.
 //     SparseStandIn(index, size int) *Node: the block a sparse
 //     document stands in for the live document's top-level block index, size ProseMirror positions
@@ -111,7 +174,21 @@ import (
 //     for, whether it stands for one, and whether it is still unfilled.
 //     SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node): the change from the live
 //     document of liveBlocks blocks to that sparse document, as every per-block primitive takes a
-//     change.
+//     change. BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error):
+//     how many blocks of the live document carry each stored block id (blockIDCounts of the whole
+//     tree) and the top-level index of every block EnsureBlockIDsCount would stamp anything in,
+//     ascending, read in one streamed pass.
+//     BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFragment) (ids, blocks, repairs int, error):
+//     that same census with nothing copied out of it, which an allocation measure of the pass
+//     itself calls: how many block ids it holds, how many top-level blocks, and how many of them a
+//     stamp would write into. SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error):
+//     EnsureBlockIDsCount of that sparse document against the census, giving the ids the whole
+//     document's stamp gives and the count it gives.
+//     SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error:
+//     RepeatedBlockID(live, next, named) over the sparse document before and after one operation.
+//     StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) ([]string, []MarkAttrs, error):
+//     the type and attributes of every mark the token pass reads beside its token, in document order,
+//     which is the sequence Walk over the whole tree's nodes' Marks gives.
 type blockPrimitives struct {
 	// probe is the value BlockPrimitivesForTest answered, invalid where the tree has none.
 	probe reflect.Value
@@ -177,7 +254,284 @@ func failAsExpectedAtBase(t testing.TB, check, row, format string, args ...any) 
 	t.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
 }
 
+// documentToken is "sha256:" and the lowercase hex SHA-256 of encoded, as docs' tokenHash writes it.
+func documentToken(encoded []byte) string {
+	sum := sha256.Sum256(encoded)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // The whole computations that stand in for each primitive where the tree holds none.
+
+func wholeStreamedToken(_ *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return "", err
+	}
+	if len(touched) != len(blocks) {
+		return "", fmt.Errorf("%d touched indexes, %d blocks", len(touched), len(blocks))
+	}
+	if len(touched) > 0 {
+		tree := whole.Node()
+		next := &Node{Type: tree.Type, Attrs: tree.Attrs, Children: slices.Clone(tree.Children)}
+		for at, index := range touched {
+			if index < 0 || index >= len(next.Children) {
+				return "", fmt.Errorf("touched index %d of %d blocks", index, len(next.Children))
+			}
+			next.Children[index] = blocks[at]
+		}
+		if whole, err = ValidateDocument(next, "StreamedToken"); err != nil {
+			return "", err
+		}
+	}
+	encoded, err := whole.TokenJSON(nil)
+	if err != nil {
+		return "", err
+	}
+	return documentToken(encoded), nil
+}
+
+func wholeStreamedBlockToken(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return "", false, err
+	}
+	var spans []TokenSpan
+	encoded, err := whole.TokenJSON(&spans)
+	if err != nil {
+		return "", false, err
+	}
+	for index := len(spans) - 1; index >= 0; index-- {
+		if spans[index].ID == id {
+			return documentToken(encoded[spans[index].Start:spans[index].End]), true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func wholeReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error) {
+	children := fragment.Children()
+	if index < 0 || index >= len(children) {
+		return nil, false, fmt.Errorf("block %d of %d", index, len(children))
+	}
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return nil, false, err
+	}
+	element, ok := children[index].(*crdt.YXmlElement)
+	if !ok {
+		return nil, false, fmt.Errorf("top-level child %d is %T", index, children[index])
+	}
+	var refused error
+	doc.Transact(func(*crdt.Transaction) {
+		_, refused = readElement(element, readTextInTransaction, 1, true)
+	})
+	return whole.Node().Children[index], refused != nil, nil
+}
+
+func wholeBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return 0, false
+	}
+	found := -1
+	for index, block := range whole.Node().Children {
+		Walk(block, func(node *Node) bool {
+			if holder := node.ID(); holder == id && (last || found < 0) {
+				found = index
+			}
+			return true
+		})
+		if found >= 0 && !last {
+			break
+		}
+	}
+	return found, found >= 0
+}
+
+func wholeRangeBlocks(_ *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return 0, 0, err
+	}
+	return whole.BlockIndexes(target)
+}
+
+func wholeBlockBounds(_ *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) ([]Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return dst, err
+	}
+	position := 0
+	for _, block := range whole.Node().Children {
+		end := position + nodeSize(block)
+		dst = append(dst, Range{From: position, To: end})
+		position = end
+	}
+	return dst, nil
+}
+
+func wholeFindQuote(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.QuoteFinder().Find(quote, occurrence, near)
+}
+
+func wholeFindListItem(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	found, _, err := whole.QuoteFinder().FindListItem(quote, occurrence)
+	return found, err
+}
+
+func wholeFindHeading(_ *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.FindHeading(title, occurrence)
+}
+
+func wholeAnchorQuotes(_ *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return nil
+	}
+	return FindMarks(whole.Node(), keys)
+}
+
+// wholeSubstitutedDocument is the document a change makes of the one fragment holds, read whole:
+// the live document's top-level blocks with each run of the change applied in order - a kept run's
+// blocks as they stand, a changed and an inserted run's taken from blocks, a deleted run's left
+// out - validated as a read of a document is. It is the whole document each substituted locator
+// below answers over.
+func wholeSubstitutedDocument(fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node) (ValidDocument, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	tree := whole.Node()
+	next := &Node{Type: tree.Type, Attrs: tree.Attrs}
+	old, taken := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept, BlockChanged, BlockDeleted:
+			if old+run.Blocks > len(tree.Children) {
+				return ValidDocument{}, fmt.Errorf("a run of %d blocks at block %d of %d", run.Blocks, old, len(tree.Children))
+			}
+		}
+		switch run.Edit {
+		case BlockKept:
+			next.Children = append(next.Children, tree.Children[old:old+run.Blocks]...)
+			old += run.Blocks
+		case BlockChanged, BlockInserted:
+			if taken+run.Blocks > len(blocks) {
+				return ValidDocument{}, fmt.Errorf("a run of %d new blocks at block %d of %d", run.Blocks, taken, len(blocks))
+			}
+			next.Children = append(next.Children, blocks[taken:taken+run.Blocks]...)
+			taken += run.Blocks
+			if run.Edit == BlockChanged {
+				old += run.Blocks
+			}
+		case BlockDeleted:
+			old += run.Blocks
+		default:
+			return ValidDocument{}, fmt.Errorf("a run of edit %d", run.Edit)
+		}
+	}
+	if old != len(tree.Children) || taken != len(blocks) {
+		return ValidDocument{}, fmt.Errorf("the change's runs take %d of the document's %d blocks and %d of its %d new ones", old, len(tree.Children), taken, len(blocks))
+	}
+	return ValidateDocument(next, "a substituted document")
+}
+
+func wholeSubstitutedBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return 0, false
+	}
+	found := -1
+	for index, block := range whole.Node().Children {
+		Walk(block, func(node *Node) bool {
+			if holder := node.ID(); holder == id && (last || found < 0) {
+				found = index
+			}
+			return true
+		})
+		if found >= 0 && !last {
+			break
+		}
+	}
+	return found, found >= 0
+}
+
+func wholeSubstitutedRangeBlocks(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, target Range) (first, last int, err error) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return 0, 0, err
+	}
+	return whole.BlockIndexes(target)
+}
+
+func wholeSubstitutedBlockBounds(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, dst []Range) ([]Range, error) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return dst, err
+	}
+	position := 0
+	for _, block := range whole.Node().Children {
+		end := position + nodeSize(block)
+		dst = append(dst, Range{From: position, To: end})
+		position = end
+	}
+	return dst, nil
+}
+
+func wholeSubstitutedQuote(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence, near *int) (Range, error) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.QuoteFinder().Find(quote, occurrence, near)
+}
+
+func wholeSubstitutedListItem(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence *int) (Range, error) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return Range{}, err
+	}
+	found, _, err := whole.QuoteFinder().FindListItem(quote, occurrence)
+	return found, err
+}
+
+func wholeSubstitutedHeading(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error) {
+	whole, err := wholeSubstitutedDocument(fragment, runs, blocks)
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.FindHeading(title, occurrence)
+}
+
+// wholeMarkTreeRange writes tree into a private Yjs document, marks it with MarkRange and reads
+// it back. This supplies an independent whole-document answer for the tree operation.
+func wholeMarkTreeRange(tree *Node, r Range, mark Mark) (*Node, error) {
+	doc := crdt.New(crdt.WithClientID(1))
+	fragment := doc.GetXmlFragment("prosemirror")
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+		return nil, err
+	}
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return MarkRange(txn, fragment, r, mark) }); err != nil {
+		return nil, err
+	}
+	marked, err := ReadUnshared(fragment)
+	if err != nil {
+		return nil, err
+	}
+	return marked.Node(), nil
+}
 
 func wholeParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
 	groups, err := renderingBlocks(markdown, layout)

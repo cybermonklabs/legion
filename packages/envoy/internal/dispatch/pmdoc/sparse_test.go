@@ -274,6 +274,9 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 			sparseOperationRow{name: fmt.Sprintf("insert table rows beside %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 				return valid.InsertTableRows(text, "| inserted | row |", true, NewWriteBudget())
 			}},
+			sparseOperationRow{name: fmt.Sprintf("mark the text at %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
+				return applied(MarkTreeRange(valid.Node(), text, Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}))
+			}},
 		)
 	}
 	// A move needs the block it moves beside as well: its own target range is a position the move
@@ -324,6 +327,9 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 		}},
 		sparseOperationRow{name: fmt.Sprintf("move the block inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
 			return applied(valid.MoveBlock(id, inside, true))
+		}},
+		sparseOperationRow{name: fmt.Sprintf("mark the text inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
+			return applied(MarkTreeRange(valid.Node(), inside, Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}))
 		}},
 		sparseOperationRow{name: "delete a block no document holds", fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
 			return applied(valid.DeleteBlock("no-such-block"))
@@ -460,7 +466,7 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 					t.Errorf("block %d of the change is not the node the document holds", index)
 				}
 			}
-			built, err := appliedRuns(cloneNode(whole), runs, blocks)
+			built, err := substitutedTree(cloneNode(whole), runs, blocks)
 			if err != nil {
 				t.Fatalf("the runs do not cover the live document: %v", err)
 			}
@@ -484,12 +490,97 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 	}
 	moved := document(sparse.Children[0], sparse.Children[2], sparse.Children[1], sparse.Children[3])
 	runs, blocks := SparseRuns(moved, len(whole.Children))
-	built, err := appliedRuns(cloneNode(whole), runs, blocks)
+	built, err := substitutedTree(cloneNode(whole), runs, blocks)
 	if err != nil {
 		t.Fatalf("the runs of a move do not cover the live document: %v", err)
 	}
 	if !built.Equal(moved) {
 		t.Errorf("a move reads as %v, which makes %q; the document holds %q", runs, renderedOrNil(built), renderedOrNil(moved))
+	}
+}
+
+// TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead checks the sparse updater: a write
+// of the change an operation made reads none of the blocks the edit did not read, and leaves the
+// live document holding what the same operation over the whole tree leaves.
+func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
+	t.Parallel()
+	for _, named := range corpusTrees(t) {
+		t.Run(named.name, func(t *testing.T) {
+			t.Parallel()
+			whole := named.tree
+			index := len(whole.Children) / 2
+			text := textblockRangesIn(whole, blockRangeIn(whole, index), 1)
+			if len(text) == 0 {
+				t.Skip("the block holds no textblock to splice in")
+			}
+			doc, fragment := yjsDocument(t, whole)
+			sparse := sparseOf(whole)
+			if err := sparse.Children[index].Fill(cloneNode(whole.Children[index])); err != nil {
+				t.Fatalf("fill block %d: %v", index, err)
+			}
+			valid, err := ValidateDocument(sparse, "test")
+			if err != nil {
+				t.Fatalf("the sparse document is no document: %v", err)
+			}
+			next, err := valid.Splice(text[0], document(paragraphOf(textOf("spliced"))))
+			if err != nil {
+				t.Fatalf("splice block %d: %v", index, err)
+			}
+			nextValid, err := ValidateDocument(next, "test")
+			if err != nil {
+				t.Fatalf("the spliced sparse document is no document: %v", err)
+			}
+			runs, blocks := SparseRuns(next, len(whole.Children))
+			if _, ok := newBlocks(runs, len(whole.Children)); !ok {
+				t.Fatalf("the change %v does not cover the live document's %d blocks", runs, len(whole.Children))
+			}
+			if err := doc.TransactE(func(txn *crdt.Transaction) error {
+				return UpdateDocumentBlocks(txn, fragment, nextValid, runs)
+			}); err != nil {
+				t.Fatalf("write the change: %v", err)
+			}
+			var stored *Node
+			if err := doc.TransactE(func(txn *crdt.Transaction) error {
+				var err error
+				stored, err = ReadInTransaction(txn, fragment)
+				return err
+			}); err != nil {
+				t.Fatalf("read the document back: %v", err)
+			}
+			wholeValid, err := ValidateDocument(cloneNode(whole), "test")
+			if err != nil {
+				t.Fatalf("the whole tree is no document: %v", err)
+			}
+			want, err := wholeValid.Splice(text[0], document(paragraphOf(textOf("spliced"))))
+			if err != nil {
+				t.Fatalf("splice the whole tree: %v", err)
+			}
+			// The two are compared as the document holds them, so that a read's own rules - a
+			// typed block's written defaults among them - are the same on both sides.
+			wantDoc, wantFragment := yjsDocument(t, want)
+			var wantStored *Node
+			if err := wantDoc.TransactE(func(txn *crdt.Transaction) error {
+				var err error
+				wantStored, err = ReadInTransaction(txn, wantFragment)
+				return err
+			}); err != nil {
+				t.Fatalf("read the whole operation's document back: %v", err)
+			}
+			if !stored.Equal(wantStored) {
+				t.Errorf("the document holds %q after the block write; the whole operation leaves %q", renderedOrNil(stored), renderedOrNil(wantStored))
+			}
+			if len(blocks) != 1 || blocks[0] != next.Children[index] {
+				t.Errorf("the change brings %d blocks; want the one block the splice changed", len(blocks))
+			}
+			// A write of a block no edit read would empty that block, so it is refused rather
+			// than written.
+			unread, unreadBlocks := []BlockRun{{Edit: BlockChanged, Blocks: len(whole.Children)}}, sparseOf(whole).Children
+			if err := doc.TransactE(func(txn *crdt.Transaction) error {
+				return UpdateDocumentBlocks(txn, fragment, ValidDocument{doc: document(unreadBlocks...)}, unread)
+			}); !errors.Is(err, ErrStandIn) {
+				t.Errorf("writing the blocks the edit did not read answers %v; want ErrStandIn", err)
+			}
+		})
 	}
 }
 

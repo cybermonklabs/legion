@@ -73,6 +73,14 @@ func (n *Node) standInSize() int {
 	return int(n.span) - 1
 }
 
+// forgetLiveIndex leaves n standing for no live block, so SparseRuns reads it as a block the edit
+// changed and the write carries its content into the fragment. A stamp that writes a block id into
+// a filled stand-in calls it (EnsureBlockIDsSparse): the live document's block holds the id it
+// held, and a run that kept it would leave the minted id unwritten.
+func (n *Node) forgetLiveIndex() {
+	n.live = 0
+}
+
 // Fill gives an unfilled stand-in the block it stands for, in place: n becomes that block, keeping
 // the live index it stands for, so every tree that shares n's pointer holds the block from then
 // on. block is the caller's no longer - nothing copies it - and nothing writes to it here.
@@ -158,6 +166,20 @@ func standInWithin(doc *Node, r Range) error {
 			return fmt.Errorf("%w: the range %d-%d lies inside block %d, which this edit did not read", ErrStandIn, r.From, r.To, index)
 		}
 		pos = end
+	}
+	return nil
+}
+
+// standInAmong is the refusal of a write of blocks holding an unfilled stand-in: a stand-in holds
+// none of its block's content, so writing it would empty that block. A change that moves a block
+// of a sparse document moves the stand-in itself (SparseRuns reads a moved block as a deletion and
+// an insertion), and only a block the edit read can be written back.
+func standInAmong(blocks []*Node, writer string) error {
+	for _, block := range blocks {
+		if block.Unfilled() {
+			index, _ := block.LiveIndex()
+			return fmt.Errorf("%w: %s writes block %d, which this edit did not read", ErrStandIn, writer, index)
+		}
 	}
 	return nil
 }
