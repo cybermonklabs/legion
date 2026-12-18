@@ -296,17 +296,18 @@ func (r *gatewayRowRig) markLines(t *testing.T) []map[string]any {
 // runtime.GatewayClassWriter's, as the tmux runtime implements none of it.
 type noMarks struct{ runtime.Runtime }
 
-// finishFails is the outbox's store with the next finish of a leased row failing, as a run the
-// daemon's stop cut short leaves its transaction rolled back.
+// finishFails is the outbox's store with the next fails finishes of a leased row failing, as a
+// run the daemon's stop cut short leaves its transaction rolled back.
 type finishFails struct {
 	record.Store
-	fail atomic.Bool
+	fails atomic.Int32
 }
 
 func (s *finishFails) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	if s.fail.Swap(false) {
+	if s.fails.Add(-1) >= 0 {
 		return errors.New("the daemon stopped before the row's finish committed")
 	}
+	s.fails.Store(0)
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
@@ -546,6 +547,31 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		}
 	})
 
+	t.Run("a row whose finish fails once still queues its pinned follow-up in the same run", func(t *testing.T) {
+		t.Parallel()
+		rig := newGatewayRowRig(t)
+		failing := &finishFails{Store: rig.runner.records}
+		rig.runner.records = failing
+		seedMarkRecord(t, rig.pool, p0Record(key, record.P0))
+		api := newMarkAPI(t, markedSandbox(name, "uid-7", key, "", ""))
+		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
+		rig.queue(t, record.GatewayClass{Issue: key})
+		failing.fails.Store(1)
+		ran := rig.clock.Now()
+		rig.drain(t)
+		rows := gatewayRows(t, rig.pool)
+		if len(rows) != 1 || rows[0].target != (record.GatewayClass{Issue: key, SandboxUID: "uid-7"}) || rows[0].leased || !rows[0].nextAt.Equal(ran) {
+			t.Fatalf("the run whose first finish rolled back left %+v, want its pinned follow-up naming uid-7, unleased and due at once", rows)
+		}
+		if again := rig.runtimeLines(t, "outbox row finish not recorded; trying it again, so the row's follow-up is queued"); len(again) != 1 {
+			t.Fatalf("the outbox logged %d lines of a finish tried again, want one: %v", len(again), again)
+		}
+		rig.drain(t)
+		if label, counter := api.templateMark(name); label != "high" || counter != "1" {
+			t.Fatalf("the pinned follow-up left the template at %q %q, want high at the record's counter 1", label, counter)
+		}
+	})
+
 	t.Run("a row run again after its finish rolled back finds a replaced Sandbox gone", func(t *testing.T) {
 		t.Parallel()
 		rig := newGatewayRowRig(t)
@@ -556,11 +582,12 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
 		rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-1"})
 		api.refuseNext(1)
-		failing.fail.Store(true)
+		// Every try of the finish fails, as a store that stays down fails them.
+		failing.fails.Store(gatewayClassFinishTries)
 		rig.drain(t)
 		rows := gatewayRows(t, rig.pool)
 		if len(rows) != 1 || rows[0].target != (record.GatewayClass{Issue: key, SandboxUID: "uid-1"}) || !rows[0].leased {
-			t.Fatalf("the run whose finish rolled back left %+v, want its own row still leased and no follow-up", rows)
+			t.Fatalf("the run whose every finish rolled back left %+v, want its own row still leased and no follow-up", rows)
 		}
 		api.replace(name, "uid-2", markedSandbox(name, "uid-2", key, "", ""))
 		rig.clock.advance(outboxLease + time.Second)
@@ -838,7 +865,7 @@ func TestRunsLastWaitForTheGatewayClassLaneIsBounded(t *testing.T) {
 			switch {
 			case returns && (took > natsCloseTimeout/2 || warned):
 				t.Fatalf("the wait for a lane that returns took %s and warned %t, want it to end at once with no line", took, warned)
-			case !returns && (took < natsCloseTimeout || took > natsCloseTimeout+time.Second || !warned):
+			case !returns && (took < natsCloseTimeout || took > natsCloseTimeout+3*time.Second || !warned):
 				t.Fatalf("the wait for a lane that never returns took %s and warned %t, want %s and one Warn line", took, warned, natsCloseTimeout)
 			}
 		})

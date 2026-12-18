@@ -1949,12 +1949,12 @@ func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 }
 
 // awaitSuspendedReport waits for the controller stand-in's report that the launch's Sandbox is
-// Suspended at its current generation (reportSuspended, sandbox.condition). The stand-in reports
-// once for each generation, at a new resourceVersion, and the launch's template write makes a new
-// generation. A report landing between a write's read and its patch, or between a refused patch
-// and its read again, would move the Sandbox under that write, so a test that holds the launch
-// waits for it before it lets the launch's next fenced write go, and one that holds nothing waits
-// for the report of the seeded Sandbox before the launch starts.
+// Suspended at its current generation (reportSuspended; sandbox.condition reads a condition of the
+// current generation alone). The stand-in writes that report once for each generation, at a new
+// resourceVersion, so each write that changes the spec of a Suspended Sandbox is followed by one.
+// A report landing between a write's read and its patch, or between a refused patch and its read
+// again, would move the Sandbox under that write, so a test waits for it before it lets a launch's
+// next fenced write go, or before the launch starts.
 func (l *markLaunch) awaitSuspendedReport(t *testing.T) {
 	t.Helper()
 	l.g.eventually("the controller stand-in's report that "+l.name+" is Suspended", func() bool {

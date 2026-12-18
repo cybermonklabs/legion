@@ -87,7 +87,13 @@ func closeWorkflowConnections(workflow *workflowRuntime, log *slog.Logger) {
 	select {
 	case <-lane:
 	case <-timer.C:
-		log.Warn("legion daemon stopped waiting for its gateway-class lane to stop", "after", natsCloseTimeout.String())
+		// The NATS close can spend the whole of the time, so the timer and a lane that has stopped
+		// can both be ready here; the lane's end wins.
+		select {
+		case <-lane:
+		default:
+			log.Warn("legion daemon stopped waiting for its gateway-class lane to stop", "after", natsCloseTimeout.String())
+		}
 	}
 }
 

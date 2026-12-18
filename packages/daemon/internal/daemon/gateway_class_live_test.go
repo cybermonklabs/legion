@@ -1768,21 +1768,25 @@ func (r *markLive) installPolicy(t *testing.T, name string) time.Time {
 	return inForce
 }
 
-// removePolicy deletes case 8's policy and binding and answers when the second delete returned; a
-// nil t, the run's cleanup, ignores what it cannot delete.
+// removePolicy deletes case 8's binding and then its policy, and answers the moment before the
+// binding's delete went out: the binding's delete alone can let a patch through, so case 8's clock
+// starts there, and a slow delete of the policy does not stretch it. It prints when each delete
+// returned. A nil t, the run's cleanup, ignores what it cannot delete.
 func (r *markLive) removePolicy(t *testing.T) time.Time {
 	policies := r.kube.AdmissionregistrationV1()
 	ctx := context.Background()
+	removing := time.Now()
 	errBinding := policies.ValidatingAdmissionPolicyBindings().Delete(ctx, gatewayLivePolicy, metav1.DeleteOptions{})
+	bindingGone := time.Now()
 	errPolicy := policies.ValidatingAdmissionPolicies().Delete(ctx, gatewayLivePolicy, metav1.DeleteOptions{})
-	removed := time.Now()
+	policyGone := time.Now()
 	if t != nil {
 		if err := errors.Join(errBinding, errPolicy); err != nil {
 			t.Fatalf("delete the policy %s and its binding: %v", gatewayLivePolicy, err)
 		}
-		r.observe("case=8 policy=%s removed=%s", gatewayLivePolicy, stamp(removed))
+		r.observe("case=8 policy=%s removing=%s binding_deleted=%s policy_deleted=%s", gatewayLivePolicy, stamp(removing), stamp(bindingGone), stamp(policyGone))
 	}
-	return removed
+	return removing
 }
 
 // unlabelledFor holds pod name to no label of the key for d: no event of it from the start of the

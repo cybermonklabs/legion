@@ -1576,24 +1576,57 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 // unfinished row of its payload. The outbox's records (projectRecords) wake following's lane
 // when the transaction commits.
 // The write ran, so the finish uses its own context after the daemon's stop ends ctx
-// (settleContext). A finish that does not commit is logged and leaves the row leased: its lease
-// lapses and the sweep runs it again. A row another runner leases now is that runner's to finish.
+// (settleContext). A finish that must queue following, the pinned row of a target that named no
+// uid or the paced row of a refused write, tries again on a fresh transaction, up to
+// gatewayClassFinishTries times in all, a short pause apart, while finishing lasts: until it
+// commits, no row can write the mark, so a failed finish there would hold the mark behind the
+// row's lease, past the 30 seconds within which it follows its record. A finish that queues
+// nothing (of a write that landed, needed none or found its Sandbox gone) is tried once; where it
+// does not commit, it is logged and leaves the row leased: its lease lapses and the sweep runs it
+// again, reading the record and the Sandbox anew. So does a finish whose every try failed. A row another
+// runner leases now is that runner's to finish, and no try goes on past that answer.
 // It answers nothing: the outbox and log record the result, and settle finishes no gateway_class row.
 func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
 	finishing, cancel := settleContext(ctx)
 	defer cancel()
-	if err := store.Transact(finishing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-			return err
+	tries := 1
+	if following != nil {
+		tries = gatewayClassFinishTries
+	}
+	var err error
+	for try := 1; ; try++ {
+		err = store.Transact(finishing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+				return err
+			}
+			if following == nil {
+				return nil
+			}
+			return r.records.Enqueue(ctx, tx, *following)
+		})
+		if err == nil || errors.Is(err, record.ErrOutboxLeaseLost) || try == tries || finishing.Err() != nil {
+			break
 		}
-		if following == nil {
-			return nil
+		r.log.Warn("outbox row finish not recorded; trying it again, so the row's follow-up is queued",
+			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "try", try, "error", err)
+		select {
+		case <-finishing.Done():
+		case <-time.After(gatewayClassFinishPause):
 		}
-		return r.records.Enqueue(ctx, tx, *following)
-	}); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+	}
+	if err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
 	}
 }
+
+const (
+	// gatewayClassFinishTries is how many times in all a gateway_class row's finish that queues a
+	// follow-up is tried (finishGatewayClass), and gatewayClassFinishPause the pause between two
+	// tries: a store fault that ends one transaction, such as a backend the server ended, does not
+	// end the next, which a fresh connection of the pool runs.
+	gatewayClassFinishTries = 3
+	gatewayClassFinishPause = 200 * time.Millisecond
+)
 
 // gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at, keyed by
 // record.GatewayClassKey under project, the daemon's Dispatch project key: the issue where target

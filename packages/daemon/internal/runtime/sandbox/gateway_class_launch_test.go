@@ -400,6 +400,12 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.g.eventually("the pod of the suspended Sandbox to go", func() bool { return l.g.pod(l.name) == nil })
+		// The controller stand-in reports the Sandbox Suspended once for each generation, at a new
+		// resourceVersion (reportSuspended), and a report landing between the launch's read and its
+		// fenced write-back of the mark would refuse that write-back, ending the try before any pod
+		// starts: the launch starts only once the report of this generation is in, and is let go
+		// to set Running only once the report of the removal's generation is.
+		l.awaitSuspendedReport(t)
 		uid := string(l.g.sandbox(l.name).UID)
 		// The boot's cleanup row reads no record of the key; the launch reads the P0 record.
 		l.store.blindRows()
@@ -425,6 +431,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		if m := markOf(l.g.sandbox(l.name)); m.labelled || m.counted {
 			t.Fatalf("the template after the removal carries %+v, want neither the label nor the counter", m)
 		}
+		l.awaitSuspendedReport(t)
 		l.beforeRunning.letGo()
 		l.finish(t)
 		l.wantPod(t, true)

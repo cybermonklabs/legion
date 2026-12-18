@@ -989,10 +989,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
-	// idempotent. The goroutine may also not yet have reached its own stop of the mark's lane (it
-	// is still in s.start, serve or s.halt), so the lane is stopped here too, beside the close and
-	// within its bound (closeWorkflowConnections), before the store closes; a second stop of the
-	// lane returns at once.
+	// idempotent. The goroutine may not yet have reached its own stop of the mark's lane (it is
+	// still in s.start, serve or s.halt), or be inside it, so the lane is stopped here too, beside
+	// the close and within its bound (closeWorkflowConnections), before the store closes; where the
+	// goroutine's stop is under way, this one waits for it within the same bound (the lane's stop
+	// runs once).
 	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)

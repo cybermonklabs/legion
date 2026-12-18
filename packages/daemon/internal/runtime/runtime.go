@@ -834,8 +834,8 @@ type GatewayClassWriter interface {
 	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
 	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
 	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
-	// that failed otherwise, or a read of the Sandbox that ctx ended, never Kubernetes' answer to
-	// the patch, which the answer carries.
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
 	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
