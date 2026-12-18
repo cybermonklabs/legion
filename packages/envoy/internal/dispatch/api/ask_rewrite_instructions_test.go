@@ -43,7 +43,7 @@ func instructionsBlock(instructions string) string {
 // a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, []string{"steer"})
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
 	id := rig.ask(rewriteQuestion)
 	// Code points of two and four bytes, so a bound counted in bytes or UTF-16 units refuses 2,000.
 	over := " " + strings.Repeat("é", 1_000) + strings.Repeat("😀", 1_001) + "\n"
@@ -119,7 +119,9 @@ func countContaining(requests []modeltest.Request, text string) int {
 func TestARewriteCarriesItsInstructions(t *testing.T) {
 	t.Parallel()
 	const instructions = "Make it shorter, and keep the term node."
-	rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, refineRule(t))
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
+		modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: withKept(t, refineRule(t).Reply.Text)}},
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
 	id := rig.ask(rewriteQuestion)
 	response := rig.rewriteWith(id, map[string]any{"instructions": "\n" + instructions + "  "})
 	if response.Code != http.StatusAccepted {
@@ -183,9 +185,11 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	t.Parallel()
 	const instructions = "Call the first option Ship now."
-	relabelled := modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false,
-		option("Ship now", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))}}
-	rig := newRewriteRig(t, []string{"steer"}, relabelled)
+	relabel := rewriteJSON(t, rewriteBody, false,
+		option("Ship now", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))
+	rig := newRewriteRig(t, []string{"steer"},
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: withKept(t, relabel)}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: relabel}})
 
 	plain := rig.ask(rewriteQuestion)
 	rig.rewrite(plain)
@@ -221,30 +225,39 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	}
 }
 
-// keptAgainst is the stand-in's rewrite of rewriteQuestion that keeps what a rewrite keeps and
-// names kept, the rules an instruction asked it to change and it kept.
-func keptAgainst(t *testing.T, kept ...string) string {
+// withKept is reply, a stand-in's rewrite, with kept, the rules an instruction asked it to change
+// and it kept, as the reply schema of a call with instructions has every reply name them (none is
+// an empty list).
+func withKept(t *testing.T, reply string, kept ...string) string {
 	t.Helper()
-	encoded, err := json.Marshal(map[string]any{
-		"body": rewriteBody, "multiple": false, "kept": kept,
-		"options": []map[string]string{option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes.")},
-	})
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(reply), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["kept"] = append([]string{}, kept...)
+	encoded, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(encoded)
 }
 
+// keptAgainst is the stand-in's rewrite of rewriteQuestion that keeps what a rewrite keeps, for a
+// call with instructions, naming kept.
+func keptAgainst(t *testing.T, kept ...string) string {
+	t.Helper()
+	return withKept(t, keptRewrite(t), kept...)
+}
+
 // A run whose instructions ask for a change a rewrite does not make, and whose rewrite keeps what
 // it keeps and says so, is applied, and its rewrite says which rule it kept: its ask.edited names
 // the rule, and every ask read gives the rule's sentence as the written rewrite's reason, which
-// the card shows after Rewritten. A name of no rule is dropped, and a run with no instructions
-// names no rule whatever its reply says.
+// the card shows after Rewritten. A run with no instructions names no rule and has no reason.
 func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	t.Parallel()
 	const instructions = "Rename the option Ship it to Ship now."
 	rig := newRewriteRig(t, []string{"steer"},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptAgainst(t, "option_labels", "no_such_rule")}})
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t, "option_labels")}})
 
 	instructed := rig.ask(rewriteQuestion)
 	if response := rig.rewriteWith(instructed, map[string]any{"instructions": instructions}); response.Code != http.StatusAccepted {
