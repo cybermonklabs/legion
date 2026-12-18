@@ -1792,7 +1792,8 @@ kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
   -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
-  -e 'held as the task' -e 'held prompt is no longer held' \
+  -e 'held as the task' -e 'acknowledged prompt is still outstanding' \
+  -e 'held prompt is no longer held' \
   -e 'held prompt the daemon released' -e 'stored confirmation rested'
 ```
 
@@ -1835,6 +1836,9 @@ A search that finds no line for a time before the first line does not show that 
   Oh My Pi can still run that prompt: a build that carries upstream's `95575be8240a` parks a prompt that meets a run the agent started, and answers it only when that run ends.
   The daemon keeps the prompt as the task's held prompt: it charges nothing, records no failed send and keeps the task's delivery ID, and no newer task takes the task's place while the hold lasts.
   `compaction` is `true` where a compaction of the session held the send.
+
+- `supervise: the prompt got no answer within its wait; the task's acknowledged prompt is still outstanding, so nothing is held` is such a send while an earlier prompt of the same task, which Oh My Pi acknowledged, still waits for its result.
+  The send is that prompt again, kept by the shim behind it, so nothing is held, nothing is charged and no failed send is recorded; that prompt's result settles the task.
 
 - `supervise: the task's held prompt is no longer held` ends that hold, and `end` says how: `result`, `refusal`, `the agent in no prompt`, `death`, `let-go`, `the end of the claim`, `the task's retirement by the workflow` or `the claim's rebuild`.
   One wait after the agent's own run ends, or at the next sweep, the daemon asks the agent whether it is in a prompt, and ends the hold with `the agent in no prompt` when the agent says that it is not.
