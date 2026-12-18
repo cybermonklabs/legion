@@ -3813,7 +3813,8 @@ A rollback that a migration's comment prints runs the same way, copied into a fi
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
-Each such file is that one `drop index concurrently if exists` statement, and `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
+Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
+Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand, does.
 
 **A recorded version under another file.**
 `schema_migrations` records three facts of each applied migration beside its version.
@@ -5482,7 +5483,7 @@ It loses stored holds, deploys, merge commits, merge times and marks.
 It deletes the migration's version row, so the next boot of this release applies it again.
 It is one statement, so its drops and its delete are one transaction however it is run, and it holds `ACCESS EXCLUSIVE` on `check_results`, `deploys`, `commit_holds`, `pull_request_heads` and `delivery_runs` until it ends, so a process of the earlier release that reads them waits for it.
 It runs only after the rollbacks of the three later migrations that build on `deploys`, each printed in its `.up.sql`, newest first: `20261203080541_pull_request_deploys`, `20261203074732_deploy_generation` and `20261203074731_deploy_fan_out`.
-While `pull_request_deploys.deploy_id` references `deploys`, its `drop table deploys` fails and the file changes nothing.
+While `schema_migrations` records any of them, it refuses with an error that names them and changes nothing: dropping `deploys` under them would drop their columns and indexes too, and leave their versions recorded.
 
 Migration `20261128154633_delivery_pull_requests_trailer_keys` adds `delivery_pull_requests.attribution_body_trailer_keys` and `attribution_commit_trailer_keys`, nullable `text[]`: the keys a pull request's `Dispatch:` trailer lines name in its body and in its commit messages, which the attribution ranks above every key the same text only mentions (`dispatchTrailer` in `delivery/attribution.go`).
 They are read from GitHub with the other four attribution inputs, so `AttributePullRequests` judges a stored row by the same rule as its head row.

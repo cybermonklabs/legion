@@ -147,3 +147,43 @@ func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
 		t.Fatalf("schema_migrations does not record %d after the migration applied again", afterMergeStatesVersion)
 	}
 }
+
+// TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded: with only
+// 20261203080541 rolled back, as its .up.sql prints it, and 20261203074732 and 20261203074731 still
+// recorded, the down migration refuses before it drops anything. Without the refusal it dropped
+// deploys and those two versions' columns with it, and the next migrate, finding both recorded, put
+// back a deploys without them.
+func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261203080541)
+	for _, statement := range []string{
+		`drop index deploys_repository_deployed`,
+		`drop table pull_request_deploys`,
+		`delete from schema_migrations where version = 20261203080541`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("roll back 20261203080541: %s: %v", statement, err)
+		}
+	}
+	err := runAfterMergeStatesDownByStatement(t, store)
+	if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys"; !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("run the down migration with 20261203074732 and 20261203074731 recorded = %v, want the refusal %q", err, refusal)
+	}
+	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+		t.Fatalf("after the refused down migration the database holds %q of the migration's objects, want all: %q", present, want)
+	}
+	if !afterMergeStatesVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations no longer records %d after the refused down migration", afterMergeStatesVersion)
+	}
+	var laterColumns int
+	if err := store.Pool.QueryRow(ctx, `
+		select count(*) from pg_attribute
+		where attrelid = 'deploys'::regclass and not attisdropped
+			and attname in ('fanned_out_at', 'fan_out_cursor', 'generation', 'image_digest', 'config_fingerprint')`).Scan(&laterColumns); err != nil {
+		t.Fatalf("read the columns 20261203074731 and 20261203074732 add to deploys: %v", err)
+	}
+	if laterColumns != 5 {
+		t.Fatalf("after the refused down migration deploys holds %d of the 5 columns 20261203074731 and 20261203074732 add", laterColumns)
+	}
+}

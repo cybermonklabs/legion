@@ -6,8 +6,21 @@
 -- row last, so the next boot of a release that carries it applies it again. It is one statement,
 -- so all drops and the delete are one transaction however it is run: run by psql with autocommit,
 -- a failure of the delete leaves every index, table and column and the version row as they were.
+--
+-- It refuses, changing nothing, while schema_migrations records 20261203074731, 20261203074732 or
+-- 20261203080541. Each builds on deploys, and each .up.sql prints its own rollback, which runs
+-- first, newest first. Dropping deploys under them would drop their columns and indexes with it
+-- and leave their versions recorded, so no boot would put those back.
 do $$
+declare
+	later text;
 begin
+	select string_agg(version::text, ', ' order by version desc) into later
+	from schema_migrations
+	where version in (20261203074731, 20261203074732, 20261203080541);
+	if later is not null then
+		raise exception 'schema_migrations records %, which build on deploys: run the rollback each one''s .up.sql prints first, newest first', later;
+	end if;
 	drop index check_results_live;
 	alter table check_results drop column check_program, drop column check_subject;
 	drop table deploys;
