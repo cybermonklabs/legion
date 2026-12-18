@@ -387,8 +387,10 @@ func (c Core) evidence(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 	return evidence, nil
 }
 
-// toldKinds are the kinds of what the attestation tells once, each a source of processed_events.
-var toldKinds = []string{workflow.ToldInputHead}
+// toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
+// input's head told to the tasks that need it, and a rejection that returns nothing told to the
+// reviewer (workflow's tellRejection).
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

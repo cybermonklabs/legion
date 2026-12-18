@@ -1566,15 +1566,15 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the implementer's completion with no pull request recorded moves nothing",
-			control: "the implementer's completion moves on with no pull request recorded",
+			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
+			// so the refusal is the implementer's next move.
+			name:    "the implementer's completion with no pull request recorded is refused and records nothing",
+			control: "the implementer's completion moves on with no pull request recorded; or it is taken and moves nothing",
 			start:   atImplementing(PullRequest{}),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
-					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
-					s.Rows = append(s.Rows, implementerRow(200))
-					s.MovedAt = 200
-				}), nil},
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) { s.LastEffect = 1 }),
+					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a's branch is recorded, so this completion cannot move the task; "+
+						"nothing was recorded. Open the pull request and complete again.")}},
 			},
 		},
 		{
