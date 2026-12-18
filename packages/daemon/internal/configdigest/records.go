@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // legionYAMLKey is the key that carries the daemon's own configuration. It configures the daemon,
@@ -36,10 +36,10 @@ var (
 	// projected path that is no clean relative path. Such a route is refused rather than read as
 	// consuming nothing.
 	ErrUncoveredRoute = errors.New("a mount reads ConfigMap data by a route the canonical records do not cover")
-	// ErrSecretShadow is a projected volume where a Secret source that lists no items comes after
-	// a ConfigMap file at a path one of its keys could name, one with no "/". The digest reads no
-	// Secret, so it cannot tell whether the pod reads the ConfigMap's file or the Secret's there,
-	// and the volume is refused rather than hashed either way.
+	// ErrSecretShadow is a ConfigMap file a mount shows that a later Secret source listing no items
+	// may have replaced, since its path is a valid Secret key and no later source writes that path
+	// again. The digest reads no Secret, so it cannot tell whether the pod reads the ConfigMap's
+	// file or the Secret's there, and the volume is refused rather than hashed either way.
 	ErrSecretShadow = errors.New("a whole-map Secret may replace a ConfigMap file the digest cannot resolve")
 )
 
@@ -95,6 +95,9 @@ func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMo
 			if !visible {
 				continue
 			}
+			if shown.secret != "" {
+				return nil, fmt.Errorf("%w: Secret %s/%s lists no items, comes after ConfigMap file %s, and no later source writes that path, which the mount at %s shows", ErrSecretShadow, namespace, shown.secret, filePath, mount.MountPath)
+			}
 			records = append(records, Record{Input{namespace, shown.configMap, shown.key, KindFile, destination}, shown.value})
 		}
 	}
@@ -104,10 +107,13 @@ func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMo
 
 // shownFile is the file a volume shows at one path. configMap is empty where that file is no
 // ConfigMap data the records cover: a Secret's, a service-account token, the downward API's, a
-// ClusterTrustBundle's, kube-root-ca.crt's or the legion.yaml key's.
+// ClusterTrustBundle's, kube-root-ca.crt's or the legion.yaml key's. secret names a later Secret
+// that lists no items and may have replaced this ConfigMap file with one of its keys, which the
+// digest does not read; Records refuses such a file where a mount shows it (ErrSecretShadow).
 type shownFile struct {
 	configMap, key string
 	value          []byte
+	secret         string
 }
 
 // volumeFiles is the file volume shows at each path, as the kubelet writes a ConfigMap or projected
@@ -117,9 +123,12 @@ type shownFile struct {
 // digest. A source of another kind replaces a ConfigMap file at each path it names: a Secret's
 // items, a service-account token's path, the downward API's items, a ClusterTrustBundle's path and
 // kube-root-ca.crt's items, or its one key ca.crt where it lists none. A Secret that lists no
-// items writes a file at each of its keys, which the digest does not read: one that comes after a
-// ConfigMap file at a path a key can name is refused (ErrSecretShadow), and one that comes before
-// every such file is replaced by them at any path they share. Each source's selected keys are
+// items writes a file at each of its keys, which the digest does not read: each ConfigMap file
+// before it whose path is a valid Secret key (validation.IsConfigMapKey, the grammar the API server
+// holds a Secret's keys to) is marked as one it may have replaced, unless a later source writes
+// that path again, and Records refuses a marked file a mount shows (ErrSecretShadow). A path no key
+// can name, such as one in a subdirectory or with a space, is never marked, and a Secret before
+// every ConfigMap file is replaced by them at any path they share. Each source's selected keys are
 // checked before the next source writes, as the kubelet checks them: a missing one is refused
 // (ErrMissingKey) whatever a later source writes at its path. A ConfigMap source whose ConfigMap is
 // missing is refused, as is a projected path that is no clean relative path. An optional source
@@ -190,8 +199,11 @@ func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]
 			}
 		case source.Secret != nil:
 			if len(source.Secret.Items) == 0 {
-				if shadowed := keyPaths(files); len(shadowed) > 0 {
-					return nil, fmt.Errorf("%w: Secret %s/%s lists no items and comes after ConfigMap file %s", ErrSecretShadow, namespace, source.Secret.Name, shadowed[0])
+				for p, shown := range files {
+					if shown.configMap != "" && len(validation.IsConfigMapKey(p)) == 0 {
+						shown.secret = source.Secret.Name
+						files[p] = shown
+					}
 				}
 			}
 			for _, item := range source.Secret.Items {
@@ -208,19 +220,6 @@ func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]
 		}
 	}
 	return files, nil
-}
-
-// keyPaths is the sorted paths of files that hold ConfigMap data at a path a Secret's key could
-// name: a key holds no "/", so a file in a subdirectory is not among them.
-func keyPaths(files map[string]shownFile) []string {
-	var paths []string
-	for p, shown := range files {
-		if shown.configMap != "" && !strings.Contains(p, "/") {
-			paths = append(paths, p)
-		}
-	}
-	slices.Sort(paths)
-	return paths
 }
 
 // indexConfigMaps is objects by namespace and name, each checked: a v1 ConfigMap with an explicit

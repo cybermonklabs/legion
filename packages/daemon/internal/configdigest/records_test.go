@@ -375,7 +375,8 @@ func TestRecordsOfOneIdentityReachDigestAsADuplicate(t *testing.T) {
 // key's path replaces that file, which then contributes nothing, and no Secret value is hashed. A
 // whole-map Secret before every ConfigMap file, or after a ConfigMap file in a subdirectory, which
 // no key can name, leaves each ConfigMap file in the records; after one a key could name, it is
-// refused (TestRecordsRefuseWhatTheyCannotResolve).
+// refused (TestRecordsRefuseWhatTheyCannotResolve), save where TestAWholeMapSecretLeavesAFileItCannotReplace
+// says.
 func TestALaterSourceReplacesAFileAtItsPath(t *testing.T) {
 	t.Parallel()
 	objects := []corev1.ConfigMap{
@@ -470,4 +471,65 @@ func TestALaterSourceReplacesAFileAtItsPath(t *testing.T) {
       volume_mounts:
         - {volume: route, mount_path: /etc/route}
 `, []Record{file("route-a", "models.yml", "/etc/route/conf/models.yml", "from a")})
+}
+
+// A whole-map Secret after a ConfigMap file is refused only where it may have replaced a file a
+// mount shows (ErrSecretShadow). Each row here resolves instead: a path no Secret key can name,
+// since it holds a space; a path a later ConfigMap writes again, which wins whatever keys the
+// Secret holds; and a volume whose one mount shows another file, through its sub_path.
+func TestAWholeMapSecretLeavesAFileItCannotReplace(t *testing.T) {
+	t.Parallel()
+	objects := []corev1.ConfigMap{
+		configMap("route-a", map[string]string{"models.yml": "from a", "only-a": "a"}, nil),
+		configMap("route-b", map[string]string{"models.yml": "from b"}, nil),
+	}
+	for _, tc := range []struct {
+		name string
+		pod  string
+		want Record
+	}{
+		{name: "a path with a space, which no Secret key can name",
+			want: file("route-a", "models.yml", "/etc/route/model settings.yml", "from a"),
+			pod: `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a, items: [{key: models.yml, path: "model settings.yml"}]}
+              - secret: {name: operator-keys}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`},
+		{name: "a path a later ConfigMap writes again",
+			want: file("route-b", "models.yml", "/etc/route/models.yml", "from b"),
+			pod: `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a, items: [{key: models.yml, path: models.yml}]}
+              - secret: {name: operator-keys}
+              - config_map: {name: route-b}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`},
+		{name: "a file no mount shows",
+			want: file("route-a", "only-a", "/etc/only-a", "a"),
+			pod: `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a, items: [{key: models.yml, path: models.yml}, {key: only-a, path: conf/only-a}]}
+              - secret: {name: operator-keys}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/only-a, sub_path: conf/only-a}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			block := loadPod(t, tc.pod)
+			got, err := Records(block.Namespace, block.Pod.Volumes, block.Pod.VolumeMounts, objects)
+			if err != nil || !sameRecords(got, []Record{tc.want}) {
+				t.Fatalf("Records = %+v, %v, want [%+v]", got, err, tc.want)
+			}
+		})
+	}
 }

@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/config",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/util/validation",
     ],
 )
 
