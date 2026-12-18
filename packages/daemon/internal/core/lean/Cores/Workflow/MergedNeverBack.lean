@@ -77,10 +77,15 @@ def Refusal (s : State) (r : Report) (out : State × List Effect) : Prop :=
                      lastEffect := s.lastEffect + 1 }) ∧
   ∃ f, out.2 = [f] ∧ f.kind = EffectRefuse
 
-/-- R7's refusal: a current report the copy judges, whose failure names tasks each with its work on main (`onMain`), is
-refused. -/
+/-- R7's refusal: a current report the copy judges, which is not a late review (`Case.late`), whose failure names tasks
+each with its work on main (`onMain`), is refused. A LATE report is outside it, by LEGION's decision of 2026-12-18
+17:14Z: the cutover changes nothing main does, and main takes a late report, which keeps no evidence
+(`workflow/attestation.go:43-45` at main 689380f4) where the refusal reads it (`:510-529`, `:182-188`). The guarantee
+itself is untouched: a late report sends no merged work back either, because `revocable` is false for work on main
+(`NoneSentBack`, the other half of `MergedNeverBack`). -/
 def MergedFailureRefused (s : State) (e : Event) (out : State × List Effect) : Prop :=
-  e.kind = EventReport → Workflow.Judged s e.report → Workflow.Current s e.report → failureNames s e.report ≠ [] →
+  e.kind = EventReport → Workflow.Judged s e.report → Workflow.Current s e.report → Case.late s e.report = false →
+    failureNames s e.report ≠ [] →
     (∀ id ∈ failureNames s e.report, onMain (taskOf s.tasks id).1 = true) → Refusal s e.report out
 
 /-- The guarantee at one step. -/

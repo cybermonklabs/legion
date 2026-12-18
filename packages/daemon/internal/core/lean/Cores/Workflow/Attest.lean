@@ -426,8 +426,14 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
 pull request (`onMain`), an implementing task failed by its own tester or reviewer included. Such a
 failure is main's: no return can take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording
-nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any failure that names only merged work is
-refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). -/
+nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): a current failure that names only merged work is
+refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). A LATE report is
+outside it, by LEGION's decision of 2026-12-18 17:14Z: the cutover changes nothing main does, and main takes a late
+report, because a late attestation report keeps no evidence (`workflow/attestation.go:43-45` at main 689380f4,
+`completionAttestations` returning `nil, nil` for `intake.LateAttestationReport`) and `onMainFailure` reads the
+evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:182-188`). `attestationOf` reads
+`late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
+shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
@@ -441,7 +447,10 @@ def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
 a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names.
 LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
-their work is on main through the merged task's head, so R7's refusal applies as written. -/
+their work is on main through the merged task's head, so R7's refusal applies as written. It holds for a late report
+too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that names merged INPUTS (`onMainFailure`),
+and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
+work off every way back (`MergedNeverBackReport`). -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
   onMain t && returnsTask t row r
 
@@ -492,7 +501,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if onMainFailure s failed then
+  else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")

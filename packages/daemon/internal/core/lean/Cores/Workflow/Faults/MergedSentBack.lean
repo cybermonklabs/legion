@@ -212,10 +212,11 @@ def dropsMainFailure (s : State) (e : Event) : State × List Effect :=
 theorem drops_at : dropsMainFailure mainFailure mainFailureEvent = dropsOut := by
   simp only [dropsMainFailure, and_self, ↓reduceIte]
 
-/-- The plant fires: the report is judged and current, its failure names `a` and `c`, both merged to main, and the
-plant neither refuses it nor sends any task back. -/
+/-- The plant fires: the report is judged and current, it is no late review, its failure names `a` and `c`, both
+merged to main, and the plant neither refuses it nor sends any task back. -/
 theorem drops_fires :
     Workflow.Judged mainFailure tReport ∧ Workflow.Current mainFailure tReport ∧
+    Case.late mainFailure tReport = false ∧
     failureNames mainFailure tReport = ["a", "c"] ∧
     (∀ id ∈ failureNames mainFailure tReport, onMain (taskOf mainFailure.tasks id).1 = true) ∧
     NoneSentBack mainFailure dropsOut ∧ dropsOut.2 = [] := by
@@ -231,8 +232,8 @@ theorem copy_refuses_main :
 
 theorem drops_refuted : ¬ StepMergedNeverBack dropsMainFailure := by
   intro h
-  obtain ⟨hJ, hC, hn, hall, -, hnil⟩ := drops_fires
-  have hR := (h _ mainFailureEvent mainFailure_contract).2 rfl hJ hC
+  obtain ⟨hJ, hC, hl, hn, hall, -, hnil⟩ := drops_fires
+  have hR := (h _ mainFailureEvent mainFailure_contract).2 rfl hJ hC hl
     (by show failureNames mainFailure tReport ≠ []; rw [hn]; decide) hall
   rw [drops_at] at hR
   obtain ⟨-, f, hf, -⟩ := hR
