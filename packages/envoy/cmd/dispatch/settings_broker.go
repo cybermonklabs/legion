@@ -52,7 +52,7 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Conf
 	case 0:
 	default:
 		return brokertokens.Config{}, fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
-			joinNames(unset), pluralIs(len(unset)))
+			strings.Join(unset, " and "), pluralIs(len(unset)))
 	}
 	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", values[0])
 	if err != nil {
@@ -81,14 +81,6 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Conf
 		return brokertokens.Config{}, err
 	}
 	return cfg, nil
-}
-
-// joinNames is names as a sentence lists them: a, b and c.
-func joinNames(names []string) string {
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func pluralIs(n int) string {

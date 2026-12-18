@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1387,9 +1386,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 			return nil, err
 		}
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
-		if parsed, err := url.Parse(g.via.proxy.URL); err == nil && parsed.User != nil {
-			proxyPassword, _ = parsed.User.Password()
-		}
+		proxyPassword = g.via.proxy.password()
 	}
 	cmd.Env = env
 	if stdin != nil {
