@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // sessionAccount is the account the rig's broker maps to accountsessiontest.WriterService.
@@ -146,4 +148,38 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 	require.Equal(t, []string{"PROFILE_HELD"}, requests[1].Profiles)
 	require.Equal(t, requests[0].Enrollment, requests[1].Enrollment)
 	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
+}
+
+// A call waits for the session, which another call holds through a trade, only while its own
+// context lives: once that ends it answers its context's error, holding nothing, long before the
+// holder's trade could give up (tradeTimeout), and the call that holds the session is released
+// once the broker answers its trade.
+func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
+	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+	rig := accountsessiontest.NewRig(t, sessionAccount)
+	session := newAccountSession(t, rig)
+	taken, resume := rig.StallTrades()
+	holder := make(chan error, 1)
+	go func() {
+		_, err := session.AirlockGrant(t.Context(), "PROFILE_A")
+		holder <- err
+	}()
+	testwait.Receive(t, "the broker taking the holder's trade", taken)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	began := time.Now()
+	go func() {
+		_, err := session.AirlockGrant(ctx, "PROFILE_B")
+		waiter <- err
+	}()
+	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
+	require.Less(t, time.Since(began), tradeTimeout/3, "the waiter answered at its own context's end, not once the holder's trade gave up")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, rig.Requests(), "the waiter asked for nothing")
+
+	resume()
+	require.NoError(t, testwait.Receive(t, "the holder's grant once its trade was answered", holder))
+	require.Equal(t, 1, rig.Trades())
 }

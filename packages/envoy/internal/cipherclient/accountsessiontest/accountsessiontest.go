@@ -118,6 +118,8 @@ type Rig struct {
 	tunnels      []Tunnel
 	reads        []Read
 	trades       int
+	stall        chan struct{}
+	stalled      chan struct{}
 }
 
 // credential is a launcher credential a trade minted: the key it is bound to, the service of the
@@ -232,6 +234,27 @@ func (r *Rig) Hold(profile string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holds[profile] = true
+}
+
+// StallTrades makes every later exchange wait, once the broker has taken it, until resume is
+// called: taken receives as each one is taken, so a test knows a call is held inside it. The rig
+// resumes them as the test ends, before it stops its stands.
+func (r *Rig) StallTrades() (taken <-chan struct{}, resume func()) {
+	stall, stalled := make(chan struct{}), make(chan struct{}, 16)
+	r.mu.Lock()
+	r.stall, r.stalled = stall, stalled
+	r.mu.Unlock()
+	var once sync.Once
+	resume = func() {
+		once.Do(func() {
+			r.mu.Lock()
+			r.stall, r.stalled = nil, nil
+			r.mu.Unlock()
+			close(stall)
+		})
+	}
+	testcleanup.Add(r.t, resume)
+	return stalled, resume
 }
 
 // EndSessions ends every session the broker holds, as a lapsed lease ends one.
@@ -376,6 +399,20 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 // Each account holds one credential, which every trade of it binds to the trade's key and makes
 // live for credentialLife again: every trade answers the same credential id.
 func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	stall, stalled := r.stall, r.stalled
+	r.mu.Unlock()
+	if stall != nil {
+		select {
+		case stalled <- struct{}{}:
+		case <-stall:
+		}
+		select {
+		case <-stall:
+		case <-req.Context().Done():
+			return
+		}
+	}
 	thumbprint, err := dpopThumbprint(req.Header.Get("DPoP"), r.BrokerURL+"/v1/oauth/token")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_dpop_proof", "error_description": err.Error()})

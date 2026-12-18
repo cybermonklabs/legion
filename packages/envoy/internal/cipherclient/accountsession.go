@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -54,7 +54,7 @@ type AccountSessionConfig struct {
 // access token this machine's metadata server answers), and the requests and releases of grants
 // on it. It registers on first use, renews once half a lease has passed, and registers again
 // where the broker says the session is not live. Its methods are safe for concurrent use; they
-// run one at a time.
+// run one at a time, and a call waits for another only while its own context lives.
 type AccountSession struct {
 	cfg    AccountSessionConfig
 	http   *http.Client
@@ -63,7 +63,9 @@ type AccountSession struct {
 	now    func() time.Time
 	access oauth2.TokenSource
 
-	mu            sync.Mutex
+	// mu is held across a call's broker calls, a trade of up to its whole bound among them, so a
+	// call waits for it only while its own context lives (LockContext).
+	mu            ctxlock.Mutex
 	current       *accountSession
 	registrations int
 }
@@ -149,7 +151,9 @@ func TrustedBrokerURL(raw string) bool {
 // is cancelled, since the caller waits for nobody. A release that hands the value over itself, or
 // names no placeholder, is refused.
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
-	s.mu.Lock()
+	if err := s.mu.LockContext(ctx); err != nil {
+		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
+	}
 	defer s.mu.Unlock()
 	registrations := s.registrations
 	release, err := s.airlockGrant(ctx, name)

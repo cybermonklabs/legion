@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // everyProfile is each profile the package names, in the order the tests ask for them.
@@ -132,6 +133,42 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 	require.Len(t, requests, 3)
 	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment)
 	require.Equal(t, requests[1].Enrollment, requests[2].Enrollment, "the dropped profile is asked on the new session")
+}
+
+// A Grant waits for the client, which another Grant holds while the broker takes its trade, only
+// while its own context lives: once that ends it answers an error that wraps its context's and
+// names its profile, long before the holder's trade could give up and let the client go (the
+// session gives a trade 30 s), and the Grant that holds the client is released once the broker
+// answers.
+func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	client := newClient(t, rig)
+	taken, resume := rig.StallTrades()
+	holder := make(chan error, 1)
+	go func() {
+		_, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+		holder <- err
+	}()
+	testwait.Receive(t, "the broker taking the holder's trade", taken)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	began := time.Now()
+	go func() {
+		_, err := client.Grant(ctx, brokertokens.GITHUB_MERGE_BOT_LAND)
+		waiter <- err
+	}()
+	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
+	require.Less(t, time.Since(began), 10*time.Second, "the waiter answered at its own context's end, not once the holder's trade gave up")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, brokertokens.GITHUB_MERGE_BOT_LAND)
+
+	resume()
+	require.NoError(t, testwait.Receive(t, "the holder's grant once its trade was answered", holder))
+	requests := rig.Requests()
+	require.Len(t, requests, 1)
+	require.Equal(t, []string{brokertokens.GITHUB_MERGE_BOT_STAGE}, requests[0].Profiles)
 }
 
 // The probe reads the repository through the proxy once with each profile's own token; a profile

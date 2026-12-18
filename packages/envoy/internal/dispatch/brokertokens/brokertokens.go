@@ -19,11 +19,11 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 )
 
 // The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
@@ -87,7 +87,9 @@ type Client struct {
 	roots   *x509.CertPool
 	now     func() time.Time
 
-	mu     sync.Mutex
+	// mu is held across a Grant's request and release at the broker, so a Grant waits for it only
+	// while its own context lives (LockContext).
+	mu     ctxlock.Mutex
 	grants map[string]Grant
 }
 
@@ -151,9 +153,11 @@ func ReadCertificates(path string) ([]byte, *x509.CertPool, error) {
 // request and release. A request the broker denies, or holds for an approver, is an error naming
 // the profile and the broker's reason; one held for an approver is cancelled, since Dispatch
 // waits for nobody. A call that registered a session drops every grant held, since they ended
-// with the session before it.
+// with the session before it. A Grant waits for another only while its own ctx lives.
 func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
-	c.mu.Lock()
+	if err := c.mu.LockContext(ctx); err != nil {
+		return Grant{}, fmt.Errorf("the broker at %s released no grant of %s: wait for another call's grant: %w", c.broker, profile, err)
+	}
 	defer c.mu.Unlock()
 	if held, ok := c.grants[profile]; ok && c.now().Before(held.reuseUntil) {
 		return held, nil
