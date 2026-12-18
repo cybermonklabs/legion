@@ -1,7 +1,9 @@
 /**
  * What the rows of a document's saved edits share: the browser's store of them, read and written
  * raw, the removal of a document in SQL, the page's admission read held across that removal or
- * another change, and the panel and the lines that show the rows a page keeps.
+ * another change, the panel and the lines that show the rows a page keeps, the test hooks that
+ * mark a document deleted and hold or fail its room's store, what Postgres holds of a row's edit,
+ * and what a page's document sockets received.
  *
  * The store is the one `packages/proof-editor/src/pending-edits.ts` keeps: IndexedDB database
  * `dispatch-pending-edits`, object store `edits` at version 1, keyed `[artifactId, clientId, seq]`.
@@ -12,6 +14,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
   type BrowserContext,
   expect,
@@ -21,6 +24,7 @@ import {
   type Route,
 } from "@playwright/test";
 
+import { baseUrl, userHeaders } from "./api";
 import {
   connectedDot,
   documentEditor,
@@ -203,13 +207,36 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
+/** Opens `document` in `page` and settles once the page is admitted writable and connected. A
+ *  route or script the row needs on the page is installed before this, its first navigation. */
+export async function openWritable(page: Page, document: SavedEditDocument): Promise<void> {
+  await page.goto(document.path);
+  await expect(documentEditor(page)).toContainText(document.shows);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+}
+
+/** Types `text` into `page`'s editor as a new paragraph at its end, and answers once the browser's
+ *  store holds a row of document `id` for each character typed, with the rows the store did not
+ *  hold just before the typing. */
+export async function typeRows(page: Page, id: string, text: string): Promise<StoredEditRow[]> {
+  const before = new Set((await storedRows(page, id)).map(rowName));
+  const typed = async () => (await storedRows(page, id)).filter((row) => !before.has(rowName(row)));
+  await typeAtEnd(page, text);
+  await expect
+    .poll(async () => (await typed()).length, {
+      intervals: [50, 50, 100, 200, 500],
+      message: "the store holds a row of the tab's for each character typed",
+    })
+    .toBeGreaterThanOrEqual(text.length);
+  return typed();
+}
+
 /** Opens `document` in a new tab of `context`, admitted writable and connected, runs `online` -
  *  where the row has the tab take something over its socket first - and then cuts its document
- *  socket and holds every reconnect. Answers the tab and a `type` that types `text` into it and
- *  answers once the browser's store holds a row of the tab's own for each character typed, with
- *  the rows the store did not hold just before the typing. A tab's writable admission restores
- *  every other tab's row it finds and sends it, so tabs whose rows must stay unsent each open
- *  before any of them types. */
+ *  socket and holds every reconnect. Answers the tab and a `type` that types `text` into it
+ *  (`typeRows`). A tab's writable admission restores every other tab's row it finds and sends it,
+ *  so tabs whose rows must stay unsent each open before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
   document: SavedEditDocument,
@@ -217,29 +244,11 @@ export async function openedOffline(
 ): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
-  await page.goto(document.path);
-  await expect(documentEditor(page)).toContainText(document.shows);
-  await expect(connectedDot(page)).toHaveText("connected");
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await openWritable(page, document);
   await online(page);
   transport.hold();
   await transport.sever();
-  return {
-    page,
-    async type(text) {
-      const before = new Set((await storedRows(page, document.id)).map(rowName));
-      const typed = async () =>
-        (await storedRows(page, document.id)).filter((row) => !before.has(rowName(row)));
-      await typeAtEnd(page, text);
-      await expect
-        .poll(async () => (await typed()).length, {
-          intervals: [50, 50, 100, 200, 500],
-          message: "the store holds a row of the tab's for each character typed",
-        })
-        .toBeGreaterThanOrEqual(text.length);
-      return typed();
-    },
-  };
+  return { page, type: (text) => typeRows(page, document.id, text) };
 }
 
 /** `openedOffline` and its `type` of `text` in one: the tab, and the rows it saved. */
@@ -378,3 +387,284 @@ export function removedDocument(page: Page): Locator {
  *  the kept rows where its saved edits are. */
 export const REMOVED_TEXT =
   "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+
+/** Sends a test hook's write as alice, with the dashboard's `Origin` a cookie write needs, and
+ *  fails unless it answers 204. A hook acts on the process its call reaches, the one process of a
+ *  one-stack run. */
+async function testHook(method: "POST" | "PUT", path: string, body: object): Promise<void> {
+  const response = await fetch(new URL(path, baseUrl), {
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+    method,
+  });
+  if (response.status !== 204) {
+    throw new Error(`${method} ${path} answered ${response.status}: ${await response.text()}`);
+  }
+}
+
+/** Marks the document `id` deleted as S1's test hook writes a delete (`_test/delete-mark`): its
+ *  count of deletes goes up by one, and the process closes its room of it, a socket of a page of
+ *  this build with 4410. S1 serves no delete of a written document, so a row of it deletes here. */
+export function markDeleted(id: string): Promise<void> {
+  return testHook("POST", `/api/v1/artifacts/${id}/_test/delete-mark`, { action: "mark" });
+}
+
+/** Clears the delete mark of the document `id` and keeps its count, as a restore clears it. */
+export function clearDeleteMark(id: string): Promise<void> {
+  return testHook("POST", `/api/v1/artifacts/${id}/_test/delete-mark`, { action: "clear" });
+}
+
+/** The safe delete's switches a row sets, in the hook's own names (`safedeletehooks.Settings`). */
+export interface SafeDeleteSwitches {
+  /** The one document whose room's next store of its edits fails. */
+  readonly fail_next_append?: string;
+  /** The one document whose sockets receive each document message before its edits are stored,
+   *  while each frame's SyncStatus still waits for the store. */
+  readonly hold_off_artifact?: string;
+}
+
+/** Sets every switch of the safe delete on the process at once (`_test/safe-delete`), so a switch
+ *  `switches` leaves out is back at production's setting: `{}` puts all of them back. The
+ *  switches outlive the database's reset, so a row that sets one puts them back as it ends. */
+export function setSafeDeleteSwitches(switches: SafeDeleteSwitches): Promise<void> {
+  return testHook("PUT", "/api/v1/artifacts/_test/safe-delete", switches);
+}
+
+/** Holds every store of the browser edits the process's rooms of document `id` make for `ms` from
+ *  now (`_test/hold-persistence`): the room applies and relays an edit meanwhile, and Postgres
+ *  holds it only once the hold ends. */
+export function holdPersistence(id: string, ms: number): Promise<void> {
+  return testHook("POST", `/api/v1/artifacts/${id}/_test/hold-persistence`, {
+    duration: `${ms}ms`,
+  });
+}
+
+/** Each clock of an item a Yjs update holds, as `<client>:<clock>`. A typed character is one
+ *  clock of its client, wherever an update that carries it splits or joins its items. */
+function itemClocks(update: Uint8Array): string[] {
+  const clocks: string[] = [];
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (!(struct instanceof Y.Item)) continue;
+    for (let offset = 0; offset < struct.length; offset += 1) {
+      clocks.push(`${struct.id.client}:${struct.id.clock + offset}`);
+    }
+  }
+  return clocks;
+}
+
+/** Every update the document `id`'s `doc_updates` holds, in the order the room stored them. */
+async function storedUpdates(id: string): Promise<Uint8Array[]> {
+  const lines = await sql(
+    `select encode(update, 'hex') from doc_updates where artifact_id = '${id}' order by version`
+  );
+  return lines
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => Uint8Array.from(Buffer.from(line, "hex")));
+}
+
+/** The item clocks each of `rows` holds. A row that holds no item would make an empty answer of
+ *  the readers below say nothing, so it fails here. */
+function rowClocks(rows: readonly Pick<StoredEditRow, "update">[]): string[] {
+  const clocks = rows.map((row) => itemClocks(Uint8Array.from(row.update)));
+  if (clocks.length === 0 || clocks.some((held) => held.length === 0)) {
+    throw new Error("a row to look for holds no item, so no answer could fail");
+  }
+  return clocks.flat();
+}
+
+/** Of the item clocks `rows` hold, the ones no update of the document `id`'s `doc_updates` holds:
+ *  none where Postgres holds every edit of the rows. */
+export async function clocksNotStored(
+  id: string,
+  rows: readonly Pick<StoredEditRow, "update">[]
+): Promise<string[]> {
+  const wanted = rowClocks(rows);
+  const stored = new Set((await storedUpdates(id)).flatMap(itemClocks));
+  return wanted.filter((clock) => !stored.has(clock));
+}
+
+/** Of the item clocks `rows` hold, the ones neither the document `id`'s `doc_updates` nor any row
+ *  the store of `page`'s origin holds of it, of any client, holds: none where each edit of the
+ *  rows is stored or saved. A row a page records again holds the same items under their own
+ *  client, so its copy counts. */
+export async function clocksNotKept(
+  page: Page,
+  id: string,
+  rows: readonly Pick<StoredEditRow, "update">[]
+): Promise<string[]> {
+  const wanted = rowClocks(rows);
+  const kept = new Set([
+    ...(await storedUpdates(id)).flatMap(itemClocks),
+    ...(await storedRows(page, id)).flatMap((row) => itemClocks(Uint8Array.from(row.update))),
+  ]);
+  return wanted.filter((clock) => !kept.has(clock));
+}
+
+/** Holds every by-id text read `page` makes of document `id` from now until `release`, which lets
+ *  the held reads and every later one through. A page that meets a 4410 reads the text again at
+ *  once (`readAfterRefusal`), so a row that changes the document between that close and the read
+ *  holds the read here. */
+export async function holdTextReads(
+  page: Page,
+  id: string
+): Promise<{ held: () => number; release: () => Promise<void> }> {
+  const pattern = new RegExp(`/api/v1/artifacts/${id}/text(\\?|$)`, "u");
+  const held: Route[] = [];
+  let releasing = false;
+  const handler = async (route: Route) => {
+    if (releasing || route.request().method() !== "GET") await route.continue();
+    else held.push(route);
+  };
+  await page.route(pattern, handler);
+  return {
+    held: () => held.length,
+    release: async () => {
+      releasing = true;
+      for (const route of held.splice(0)) await route.continue();
+      await page.unroute(pattern, handler);
+    },
+  };
+}
+
+/** The document's tree as the updates its `doc_updates` holds build it, as Yjs writes the tree
+ *  out: each block's text with its tags, so a typed run of text reads as one string. */
+export async function storedTree(id: string): Promise<string> {
+  const doc = new Y.Doc();
+  for (const update of await storedUpdates(id)) Y.applyUpdate(doc, update);
+  return doc.getXmlFragment("prosemirror").toString();
+}
+
+/** The Markdown of the document `id`'s newest version, "" where it has none. */
+export function newestVersionMarkdown(id: string): Promise<string> {
+  return sql(
+    `select coalesce(markdown, '') from artifact_versions where artifact_id = '${id}'
+     order by number desc limit 1`
+  );
+}
+
+/** The text `rows` insert, each row's in its order, joined: what a person typed into them. */
+export function insertedText(rows: readonly Pick<StoredEditRow, "update">[]): string {
+  return rows
+    .flatMap((row) => Y.decodeUpdate(Uint8Array.from(row.update)).structs)
+    .map((struct) =>
+      struct instanceof Y.Item && struct.content instanceof Y.ContentString
+        ? struct.content.str
+        : ""
+    )
+    .join("");
+}
+
+/** What one of a page's document sockets carried, as `recordDocumentSockets` records it. */
+export interface DocumentSocketRecord {
+  readonly url: string;
+  /** The Yjs update of each Update frame the page sent on the socket, as hex, in order. */
+  readonly sentUpdates: readonly string[];
+  /** Each SyncStatus answer the socket received, in order: 1 applied, 0 not applied. */
+  readonly statuses: readonly number[];
+  /** The code the socket closed with, or null while it is open. */
+  readonly closedWith: number | null;
+}
+
+declare global {
+  interface Window {
+    __documentSocketRecords?: DocumentSocketRecord[];
+    /** Text `recordDocumentSockets` types into the focused editor in the task in which the next
+     *  document socket closes, before any other listener of that close runs. */
+    __typeOnDocumentSocketClose?: string;
+  }
+}
+
+/** y-protocols' `messageYjsUpdate`, the sync message an Update frame carries; the package is the
+ *  editor's, which this package does not resolve. */
+const SYNC_UPDATE = 2;
+
+/** Reads what each document socket of a page carried so far (`recordDocumentSockets`). */
+export type DocumentSocketReader = () => Promise<DocumentSocketRecord[]>;
+
+/**
+ * Records, from before `page` loads, what each document socket it opens carries: the updates the
+ * page sends, the SyncStatus answers it receives and the code it closes with
+ * (`DocumentSocketRecord`), read with the reader this answers. The page's sockets are subclasses
+ * of the `WebSocket` they find when their connection opens (`createDocumentConnection`), so the
+ * subclass installed here sees each frame the page sends, each frame it receives before the
+ * provider does, and its close first. Where `window.__typeOnDocumentSocketClose` holds text, that
+ * close types it into the focused editor (`document.execCommand("insertText")`, the input a key
+ * makes) in the close's own task: a character typed in the same browser task as the close.
+ */
+export async function recordDocumentSockets(page: Page): Promise<DocumentSocketReader> {
+  await page.addInitScript(
+    (types: { sync: number; syncStatus: number; update: number }) => {
+      type Record = {
+        closedWith: number | null;
+        sentUpdates: string[];
+        statuses: number[];
+        url: string;
+      };
+      const records: Record[] = [];
+      window.__documentSocketRecords = records;
+      // A frame is the document's name, a varString, then its message type and its fields.
+      const reader = (bytes: Uint8Array) => {
+        let at = 0;
+        const varUint = (): number => {
+          let value = 0;
+          for (let shift = 0; ; shift += 7) {
+            const byte = bytes[at] ?? 0;
+            at += 1;
+            value += (byte & 0x7f) * 2 ** shift;
+            if (byte < 0x80) return value;
+          }
+        };
+        const field = (): Uint8Array => {
+          const length = varUint();
+          at += length;
+          return bytes.subarray(at - length, at);
+        };
+        return { field, varUint };
+      };
+      const hex = (bytes: Uint8Array) =>
+        Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const Native = window.WebSocket;
+      window.WebSocket = class extends Native {
+        readonly record: Record | undefined;
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          if (!new URL(String(url), location.href).pathname.startsWith("/ws/doc/")) return;
+          const record: Record = {
+            closedWith: null,
+            sentUpdates: [],
+            statuses: [],
+            url: String(url),
+          };
+          this.record = record;
+          records.push(record);
+          this.addEventListener("message", (event: MessageEvent) => {
+            if (!(event.data instanceof ArrayBuffer)) return;
+            const frame = reader(new Uint8Array(event.data));
+            frame.field();
+            if (frame.varUint() === types.syncStatus) record.statuses.push(frame.varUint());
+          });
+          this.addEventListener("close", (event: CloseEvent) => {
+            record.closedWith = event.code;
+            const typed = window.__typeOnDocumentSocketClose;
+            if (typed === undefined) return;
+            window.__typeOnDocumentSocketClose = undefined;
+            document.execCommand("insertText", false, typed);
+          });
+        }
+
+        override send(data: Parameters<WebSocket["send"]>[0]): void {
+          super.send(data);
+          if (this.record === undefined || !(data instanceof Uint8Array)) return;
+          const frame = reader(data);
+          frame.field();
+          if (frame.varUint() === types.sync && frame.varUint() === types.update) {
+            this.record.sentUpdates.push(hex(frame.field()));
+          }
+        }
+      };
+    },
+    { sync: MessageType.Sync, syncStatus: MessageType.SyncStatus, update: SYNC_UPDATE }
+  );
+  return () => page.evaluate(() => window.__documentSocketRecords ?? []);
+}

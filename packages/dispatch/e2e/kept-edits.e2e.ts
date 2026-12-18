@@ -2,38 +2,64 @@
  *  edits made against a history the document was rebuilt from, edits saved before a delete the
  *  document has had since, and edits of a document a database holds marked deleted; each kept
  *  stored, never sent, and listed with its text from the document's page, the Inbox and a fresh
- *  tab; and a row shown to the login that typed it whatever the read of its document answers */
+ *  tab; a row shown to the login that typed it whatever the read of its document answers; the
+ *  safe delete's rows ("safe delete: rows: ..."), each a saved row Postgres does not hold that
+ *  the page keeps until Discard, a receipt for a frame that carried it or a new saved row of the
+ *  same edits, with S1's delete as its test hook's mark; and the fresh copy a page opens after
+ *  4410 ("safe delete: fresh copy after 4410") */
 import { setTimeout as sleep } from "node:timers/promises";
+
+import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
+import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import { Y } from "@legion/proof-editor/sync-wire";
 
 import {
   createIssue,
   createIssueArtifact,
   createProject,
   getArtifactText,
+  patchIssue,
   quiesceDocuments,
 } from "./api";
-import { connectedDot, documentEditor } from "./editor";
+import { connectedDot, documentEditor, documentTransport } from "./editor";
 import {
+  admissionMeets,
+  admissionMeetsRemoval,
+  answerOf,
+  clearDeleteMark,
+  clocksNotKept,
+  clocksNotStored,
+  type DocumentSocketReader,
   deleteRows,
+  holdPersistence,
+  holdTextReads,
+  insertedText,
   keptEditEntry,
   keptEditsPanel,
   keptKey,
+  markDeleted,
   missingCount,
   missingRows,
+  newestVersionMarkdown,
   olderBuildCopies,
   openedOffline,
   openKeptEditsFromInbox,
+  openWritable,
+  recordDocumentSockets,
   removeDocumentRow,
   rowName,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
   seedRows,
+  setSafeDeleteSwitches,
   storedRows,
+  storedTree,
   typedOffline,
+  typeRows,
 } from "./kept-edits";
 import { sql } from "./psql";
-import { expect, type Page, test } from "./test";
+import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** What each document holds before anything is typed into it. */
@@ -85,7 +111,7 @@ async function storedTextStays(id: string, text: string, why: string): Promise<v
 
 // SLOW(>=2s): two tabs type into a document offline, its history is rebuilt, and a third tab's
 // restore parks their rows, which the panel then lists from the page, the Inbox and a fresh tab.
-test("edits saved against a history the document was rebuilt from are kept unsent and listed, Copy text copies one, and its Discard removes only its own", async ({
+test("safe delete: rows: edits saved against a history the document was rebuilt from are kept unsent and listed, Copy text copies one, and its Discard removes only its own", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -181,7 +207,7 @@ test("edits saved against a history the document was rebuilt from are kept unsen
 
 // SLOW(>=2s): a tab types into a document offline, the database records a delete and a restore of
 // it since, and a second tab, admitted writable, keeps the rows and lists them.
-test("edits saved before a delete the document has had since are kept unsent and listed", async ({
+test("safe delete: rows: edits saved before a delete the document has had since are kept unsent and listed", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -543,4 +569,457 @@ test("residual R-2: a writable restore drops a saved row whose text the document
   // Counted, never failed on: the pass reports what this build does. A count of 0 means the
   // pass read nothing - the restore never ran - so it is no result rather than a pass.
   test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
+});
+
+// The safe delete's rows (verification c-rows): a page holds a saved row whose edit Postgres does
+// not hold, and keeps it through each case. S1 serves no delete of a written document, so each
+// row deletes with S1's test hook (`markDeleted`, `clearDeleteMark`), which writes the mark and
+// closes the room as a delete does.
+
+/** A tab of `alice` types `text` into `document` offline and closes: the rows it saved, whose edit
+ *  Postgres does not hold. */
+async function savedOffline(
+  alice: BrowserContext,
+  document: SavedEditDocument,
+  text: string
+): Promise<StoredEditRow[]> {
+  const { page, rows } = await typedOffline(alice, document, text);
+  expect(await storedTree(document.id), "Postgres holds none of the typing").not.toContain(text);
+  await page.close();
+  return rows;
+}
+
+/** Reads what Postgres holds of document `id` for WATCH_MS - its stored updates and its newest
+ *  version - and fails the moment either holds `text`. */
+async function neverStored(id: string, text: string, why: string): Promise<void> {
+  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
+    expect(await storedTree(id), `${why}: doc_updates`).not.toContain(text);
+    expect(await newestVersionMarkdown(id), `${why}: the newest version`).not.toContain(text);
+    // Nothing on the page says a row reached the store, so it is read again and again for
+    // WATCH_MS; a quarter second between reads keeps the server's load light.
+    await sleep(250);
+  }
+}
+
+// SLOW(>=2s): a tab types offline, and a second tab's admission read meets the document's removal.
+test("safe delete: rows: a 404 answer keeps the row", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows 404 notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, "Typed before a 404.");
+    const page = await alice.newPage();
+    const read = await admissionMeetsRemoval(page, document.id, () => page.goto(document.path));
+    expect((await answerOf(read)).code, "the page's read of the text").toBe(
+      "404 ARTIFACT_TEXT_NOT_FOUND"
+    );
+    await rowsStay(page, document.id, rows, "the row stays");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a tab types offline, and a second tab's admission read meets the delete.
+test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows 410 notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, "Typed before a 410.");
+    const page = await alice.newPage();
+    const read = await admissionMeets(
+      page,
+      document.id,
+      () => page.goto(document.path),
+      () => markDeleted(document.id)
+    );
+    expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
+    await rowsStay(page, document.id, rows, "the row stays");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a tab types offline, the document is deleted, and a second tab opens its address.
+test("safe delete: rows: the deleted-document page keeps the row", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows deleted page notes");
+  const typed = "Typed before the delete.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, typed);
+    await markDeleted(document.id);
+    const page = await alice.newPage();
+    await page.goto(document.path);
+    await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
+    await rowsStay(page, document.id, rows, "the row stays");
+    await expect(keptEditEntry(keptEditsPanel(page), typed)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a tab types offline, the document is deleted and restored, and a second tab is
+// admitted writable at the new count and watched for the store's window.
+test("safe delete: rows: a row below the delete count is kept and never sent", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows older count notes");
+  const typed = "Typed at the older count.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, typed);
+    await markDeleted(document.id);
+    await clearDeleteMark(document.id);
+    const page = await alice.newPage();
+    await openWritable(page, document);
+    await rowsStay(page, document.id, rows, "the row stays");
+    await neverStored(document.id, typed, "a row below the delete count is never sent");
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A row another tab saved for alice in this build's form, whose one update types `text` into a
+ *  paragraph an earlier update of its own client made, which no store holds: a page that applies
+ *  it parks it, as a row typed against a history the document no longer holds parks. */
+function rowOnALostHistory(id: string, text: string): StoredEditRow {
+  const doc = new Y.Doc();
+  doc.clientID = 4_000_000_011;
+  const paragraph = new Y.XmlElement("paragraph");
+  doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const line = new Y.XmlText();
+  paragraph.insert(0, [line]);
+  line.insert(0, "A history no store holds. ");
+  const lost = Y.encodeStateVector(doc);
+  line.insert(line.length, text);
+  return {
+    artifactId: keptKey(id),
+    at: Date.now(),
+    clientId: doc.clientID,
+    login: "alice",
+    seq: 1,
+    update: [...Y.encodeStateAsUpdate(doc, lost)],
+  };
+}
+
+// SLOW(>=2s): a tab's writable admission restores a row that parks, and the store is watched.
+test("safe delete: rows: a row that parks is kept and never sent", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows parked notes");
+  const typed = "Typed on a lost history.";
+  const row = rowOnALostHistory(document.id, typed);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/favicon.svg");
+    await seedRows(page, [row]);
+    await openWritable(page, document);
+    await expect
+      .poll(() => unparked(page, document.id, [row]), {
+        message: "the admission parked the row, and it is still stored",
+      })
+      .toEqual({ missing: [], notParked: [] });
+    await rowsStay(page, document.id, [row], "the row stays");
+    await neverStored(document.id, typed, "a row that parks is never sent");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a tab types offline, the issue closes, and a second tab's read-only admission is
+// watched for the store's window.
+test("safe delete: rows: a read-only admission keeps the row and sends none", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows read-only notes");
+  const typed = "Typed before the issue closed.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, typed);
+    // A closed issue's document admits its socket read-only.
+    await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
+    const page = await alice.newPage();
+    await page.goto(document.path);
+    await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
+    await expect(connectedDot(page)).toHaveText("connected");
+    await rowsStay(page, document.id, rows, "the row stays");
+    await neverStored(document.id, typed, "a read-only admission sends no row");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): tab Y types offline, tab X's replay of its rows pauses after one row, the document
+// is deleted, and the replay resumes on a page whose connection the delete closed.
+test("safe delete: rows: an interrupted replay leaves each edit in a saved row or in doc_updates", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows interrupted replay notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, "Typed in tab Y.");
+    const x = await alice.newPage();
+    const records = await recordDocumentSockets(x);
+    await x.addInitScript(() => {
+      window.__dispatchReplayPause = (applied) => {
+        if (applied !== 1) return Promise.resolve();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        Object.assign(window, { __resumeReplay: resolve });
+        return promise;
+      };
+    });
+    await x.goto(document.path);
+    await expect
+      .poll(() => x.evaluate(() => "__resumeReplay" in window), {
+        message: "tab X's replay paused after its first row",
+      })
+      .toBe(true);
+    await markDeleted(document.id);
+    await expect
+      .poll(async () => (await records())[0]?.closedWith, {
+        message: "the delete closed tab X's socket",
+      })
+      .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+    await x.evaluate(() => (Reflect.get(window, "__resumeReplay") as () => void)());
+    for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
+      expect(
+        await clocksNotKept(x, document.id, rows),
+        "each edit of Y is in a saved row or in doc_updates"
+      ).toEqual([]);
+      // The rows and the store change with nothing on the page to say so, so both are read again
+      // and again for WATCH_MS; a tenth of a second between reads catches a loss early.
+      await sleep(100);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+/** How long a row of "Adds nothing" holds the store of the document's browser edits: longer than
+ *  two tabs take to open and type under load, so tab X replays tab Y's rows while Postgres still
+ *  lacks their edit. */
+const ADDS_NOTHING_HOLD_MS = 30_000;
+
+/**
+ * The start both rows of "Adds nothing" share (verification c-rows, R1 apart from R4): the hold of
+ * the document's messages is off while each SyncStatus still waits for the store
+ * (`hold_off_artifact`), and the store is held (`holdPersistence`). Tab Y types `text` online,
+ * tab X opens and receives Y's edit from the room before Postgres holds it, and Y's socket is cut
+ * so that no receipt reaches Y. X's admission then replays Y's rows, which add nothing to X's
+ * copy. Answers X, Y's rows, and the reader of X's document sockets.
+ */
+async function addsNothing(
+  alice: BrowserContext,
+  document: SavedEditDocument,
+  text: string
+): Promise<{
+  rows: StoredEditRow[];
+  sockets: DocumentSocketReader;
+  x: Page;
+}> {
+  await setSafeDeleteSwitches({ hold_off_artifact: document.id });
+  const y = await alice.newPage();
+  const yTransport = await documentTransport(y);
+  await openWritable(y, document);
+  await holdPersistence(document.id, ADDS_NOTHING_HOLD_MS);
+  const rows = await typeRows(y, document.id, text);
+  const x = await alice.newPage();
+  const sockets = await recordDocumentSockets(x);
+  await openWritable(x, document);
+  await expect(documentEditor(x), "tab X received Y's edit").toContainText(text);
+  expect(
+    await clocksNotStored(document.id, rows),
+    "tab X received Y's edit before Postgres holds it"
+  ).not.toEqual([]);
+  yTransport.hold();
+  await yTransport.sever();
+  await expect
+    .poll(
+      async () => {
+        const sent = (await sockets())[0]?.sentUpdates ?? [];
+        return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
+      },
+      { message: "tab X sent the bytes of each of Y's rows" }
+    )
+    .toEqual([]);
+  return { rows, sockets, x };
+}
+
+// SLOW(>=2s): the store is held for ADDS_NOTHING_HOLD_MS by design, and the rows are read until
+// each has gone.
+test("safe delete: rows: adds nothing: a replayed row goes only on its frame's receipt, once doc_updates holds its edit", async ({
+  browser,
+}) => {
+  test.setTimeout(ADDS_NOTHING_HOLD_MS + 150_000);
+  const document = await savedEditDocument("Rows adds nothing notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const { rows, sockets, x } = await addsNothing(alice, document, "Typed in tab Y.");
+    const gone = new Set<string>();
+    for (const deadline = Date.now() + ADDS_NOTHING_HOLD_MS + 30_000; gone.size < rows.length; ) {
+      expect(Date.now(), "every row of Y went once the store held its edit").toBeLessThan(deadline);
+      for (const name of await missingRows(x, document.id, rows)) {
+        if (gone.has(name)) continue;
+        gone.add(name);
+        const row = rows.filter((candidate) => rowName(candidate) === name);
+        expect(
+          await clocksNotStored(document.id, row),
+          "the edit is in doc_updates when the row goes"
+        ).toEqual([]);
+      }
+      // A row goes with nothing on the page to say so, so the store is read again and again; a
+      // twentieth of a second between reads finds a row soon after it went.
+      await sleep(50);
+    }
+    const answers = (await sockets())[0]?.statuses ?? [];
+    expect(
+      answers.filter((answer) => answer === 1).length,
+      "tab X's socket received a receipt for each frame it resent"
+    ).toBeGreaterThanOrEqual(rows.length);
+  } finally {
+    await setSafeDeleteSwitches({});
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the store is held until the replay has sent Y's rows, and its failure is waited for.
+test("safe delete: rows: adds nothing: a failed store closes the socket with 4412 before any receipt, and the row stays", async ({
+  browser,
+}) => {
+  test.setTimeout(ADDS_NOTHING_HOLD_MS + 150_000);
+  const document = await savedEditDocument("Rows adds nothing failed notes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const { rows, sockets, x } = await addsNothing(alice, document, "Typed in tab Y.");
+    // The held store's next append fails once the hold ends, and the room closes its sockets.
+    await setSafeDeleteSwitches({ fail_next_append: document.id, hold_off_artifact: document.id });
+    await expect
+      .poll(async () => (await sockets())[0]?.closedWith, {
+        message: "the failed store closed tab X's socket",
+        timeout: ADDS_NOTHING_HOLD_MS + 30_000,
+      })
+      .toBe(DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE);
+    expect(
+      (await sockets())[0]?.statuses,
+      "tab X's socket received no SyncStatus 1 before its 4412"
+    ).not.toContain(1);
+    await rowsStay(x, document.id, rows, "the row stays");
+  } finally {
+    await setSafeDeleteSwitches({});
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): tab Y types offline, and tab X's replay of its rows meets a store that refuses
+// every new row, watched for the store's window.
+test("safe delete: rows: a refused copy keeps the source row", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Rows refused copy notes");
+  const typed = "Typed in tab Y.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const rows = await savedOffline(alice, document, typed);
+    const x = await alice.newPage();
+    // IndexedDB refuses each new row this tab writes: the transaction that adds it aborts. The tab
+    // types nothing, so each row it adds is a copy its replay records.
+    await x.addInitScript(() => {
+      const add = IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
+        const request = add.call(this, value, key);
+        if (this.name === "edits") {
+          this.transaction.abort();
+          Object.assign(window, {
+            __refusedCopies: Number(Reflect.get(window, "__refusedCopies") ?? 0) + 1,
+          });
+        }
+        return request;
+      };
+    });
+    await openWritable(x, document);
+    await expect(documentEditor(x), "tab X's replay applied Y's rows").toContainText(typed);
+    await expect
+      .poll(() => x.evaluate(() => Number(Reflect.get(window, "__refusedCopies") ?? 0)), {
+        message: "IndexedDB refused the copies tab X's replay wrote",
+      })
+      .toBeGreaterThan(0);
+    await rowsStay(x, document.id, rows, "the source row stays");
+    const clients = new Set(rows.map((row) => row.clientId));
+    expect(
+      (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
+      "no copy of the rows is stored"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The fresh copy a page of this build opens after 4410 (verification c-fresh-copy, S1 variant: the
+// delete and restore are the test hook's mark and clear; s2-browser-tests runs it at S2 with a
+// real delete and restore). The page's own socket sends nothing while
+// `window.__dispatchHoldSocketSends` holds it, so text F is a saved row and not stored.
+// SLOW(>=2s): the page types F, the document is deleted and restored while the page's read of the
+// text is held, and what Postgres holds is watched, then read again from a room it loads.
+test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new count, keeps F as kept work, and Postgres never holds F", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const document = await savedEditDocument("Fresh copy notes");
+  const typed = "Text F, held from the socket.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sockets = await recordDocumentSockets(page);
+    await openWritable(page, document);
+    await page.evaluate(() => {
+      window.__dispatchHoldSocketSends = true;
+    });
+    const rows = await typeRows(page, document.id, typed);
+    expect(insertedText(rows), "F is a saved row").toBe(typed);
+    expect(await storedTree(document.id), "F is not stored").not.toContain(typed);
+
+    const reads = await holdTextReads(page, document.id);
+    await markDeleted(document.id);
+    await expect
+      .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
+      .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+    await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
+    await clearDeleteMark(document.id);
+    await page.evaluate(() => {
+      window.__dispatchHoldSocketSends = undefined;
+    });
+    await reads.release();
+
+    await expect
+      .poll(
+        async () =>
+          (await sockets())
+            .slice(1)
+            .map((socket) => new URL(socket.url).searchParams.get("delete_count")),
+        { message: "the page opens a fresh copy at the new count" }
+      )
+      .toContain("1");
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(documentEditor(page)).not.toContainText(typed);
+    await page.getByTestId("kept-edits-link").click();
+    const panel = keptEditsPanel(page);
+    await expect(
+      panel.getByRole("heading", { name: "Saved before this document's last delete" })
+    ).toBeVisible();
+    await expect(keptEditEntry(panel, typed), "the page shows F as kept work").toBeVisible();
+
+    await neverStored(document.id, typed, "doc_updates never holds text F");
+    await quiesceDocuments();
+    const fresh = await alice.newPage();
+    await openWritable(fresh, document);
+    await expect(documentEditor(fresh), "a room loaded from Postgres").not.toContainText(typed);
+    expect(await storedTree(document.id), "doc_updates never holds text F").not.toContain(typed);
+    expect(await newestVersionMarkdown(document.id), "the newest version").not.toContain(typed);
+  } finally {
+    await alice.close();
+  }
 });
