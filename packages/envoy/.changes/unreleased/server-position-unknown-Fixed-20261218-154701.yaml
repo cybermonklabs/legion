@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A connection line that names the server a NATS connection reached (`envoy nats connected`,
+  `envoy nats reconnected`, and the daemon's `NATS connection restored`) now says the server is
+  `unknown: no longer connected` when the connection had dropped again before the line was
+  written, where it said `one the cluster advertised`, a server the client had not reached.
+time: 2026-12-18T15:47:01Z
+custom:
+    Issue: server-position-unknown

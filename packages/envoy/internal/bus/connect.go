@@ -469,8 +469,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		// discovered inherits the configured URL's (nats.go v1.55.0 ConnectedUrl), so the line names
 		// the server by its position alone (natsconn.ServerPosition). It is read before the event
 		// is reported, since ConnectedUrl is empty once the connection is not connected: the line
-		// names the server this reconnect reached even when the connection drops again before the
-		// line is written.
+		// names the server this reconnect reached when the connection drops again while the event
+		// is reported. nats.go runs this callback after the reconnect, on its callback goroutine,
+		// so a connection that dropped again before then reads empty here, and the line says the
+		// server is unknown.
 		server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 		if callbacks.reconnected != nil {
 			callbacks.reconnected(nc)
