@@ -84,7 +84,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	}}
 	useKV(t, reg, late)
 
-	_, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"})
+	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"})
 	close(abandoned)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
@@ -148,11 +148,11 @@ func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *test
 		}
 		_, first, callbackErr = reg.GetRevision(sessionID)
 		if callbackErr == nil {
-			later, callbackErr = reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "second-machine", Title: "second"})
+			later, _, callbackErr = reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "second-machine", Title: "second"})
 		}
 	})
 	t.Cleanup(stop)
-	written, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "first-machine", Title: "first"})
+	written, _, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "first-machine", Title: "first"})
 	if err != nil || callbackErr != nil || written == 0 || written != first || later <= written {
 		t.Fatalf("first call returned %d (%v), its callback read %d and wrote %d (%v); want its own nonzero revision before the later write", written, err, first, later, callbackErr)
 	}
@@ -166,7 +166,7 @@ func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *test
 	if _, revision, err := reg.GetRevision(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) || revision <= later {
 		t.Fatalf("deleted entry has revision %d, error %v; want its marker after %d, ErrKeyNotFound", revision, err, later)
 	}
-	if revision, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{}); err == nil || revision != 0 {
+	if revision, _, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{}); err == nil || revision != 0 {
 		t.Fatalf("failed write returned revision %d, error %v; want 0 and an error", revision, err)
 	}
 }

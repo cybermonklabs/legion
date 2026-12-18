@@ -65,7 +65,8 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s (status %d, error code %d)", e.Description, e.Code, e.ErrCode)
 }
 
-// The error codes of nats-server v2.15.1's answers that Apply and Check read (server/errors.json).
+// The error codes of nats-server v2.15.1's answers that Apply, Check and CreateOnly read
+// (server/errors.json).
 const (
 	// errCodeStreamNotFound is JSStreamNotFoundErr, the answer for a stream the hub lacks.
 	errCodeStreamNotFound = 10059
@@ -74,6 +75,19 @@ const (
 	// errCodeConsumerDoesNotExist is JSConsumerDoesNotExist, the answer to an update of a consumer
 	// the hub lacks.
 	errCodeConsumerDoesNotExist = 10149
+	// errCodeStreamNameExists is JSStreamNameExistErr, the answer to a create of a stream the hub
+	// holds at other settings.
+	errCodeStreamNameExists = 10058
+	// errCodeConsumerExists is JSConsumerAlreadyExists, the answer to a create of a consumer the
+	// hub holds at other settings.
+	errCodeConsumerExists = 10148
+	// ErrCodeTemporarilyUnavailable is JSClusterNotAvailErr, "JetStream system temporarily
+	// unavailable": the answer a member gives while the store it is asked about has no leader, an
+	// answer that a later request can find changed.
+	ErrCodeTemporarilyUnavailable = 10008
+	// ErrCodeNoSuitablePeers is JSClusterNoPeersErrF, "no suitable peers for placement": the answer
+	// to a create of a store of more copies than the hub has servers up, as while one restarts.
+	ErrCodeNoSuitablePeers = 10005
 )
 
 // isAPIError reports whether err is an answer of the JetStream API with the error code code.
@@ -82,21 +96,26 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
-// requestTimeout bounds each request of the JetStream API that Apply and Check send, as nats.go
-// v1.55.0's jetstream client bounds each of its own (defaultAPITimeout, jetstream/jetstream.go:461):
-// a request whose answer is lost fails after it, though the caller's context, envoy-infra
-// topology's among them, has no deadline.
+// requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
+// nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
+// jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
+// context, envoy-infra topology's among them, has no deadline. A create or an update takes no such
+// bound. nats-server answers such a write on a store of more than one copy from the store's leader
+// once its group has elected one (processStreamLeaderChange and processConsumerLeaderChange,
+// server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election whose first vote is lost
+// waits a random 4 to 9 seconds more (minElectionTimeoutDefault and maxElectionTimeoutDefault,
+// server/raft.go), so the answer can come after requestTimeout from a server that made the change.
 const requestTimeout = 5 * time.Second
 
-// request sends body on subject through conn, bounded by requestTimeout within ctx, and decodes
-// the answer into answer, unless answer is nil. An answer that holds an error object returns it as
-// an *APIError. It is the one sender of Apply's and Check's requests, so a Requester that counts
-// (CountedIn) counts each at this send and its answer, and what it returns as one operation.
+// request sends body on subject through conn within ctx and decodes the answer into answer, unless
+// answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
+// closed connection ends a request that is never answered: envoy-infra topology's create or update
+// ends at the command's interrupt or SIGTERM. It is the one sender of Apply's and Check's
+// requests, so a Requester that counts (CountedIn) counts each at this send and its answer, and
+// what it returns as one operation.
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) (err error) {
 	bank := apiBankOf(conn)
 	defer func() { countOperation(bank, err) }()
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	attempt := bank.RawAttempt(bus.CallerTopology, subject)
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
@@ -144,9 +163,11 @@ func countOperation(bank *bus.JetStreamAPIBank, err error) {
 type rawConfig map[string]json.RawMessage
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
-// and reports false, with no error, where the answer is the error code missing: a stream or a
-// consumer the hub lacks.
+// bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
+// error code missing: a stream or a consumer the hub lacks.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}

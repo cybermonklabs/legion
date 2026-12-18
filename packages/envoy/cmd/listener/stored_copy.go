@@ -140,7 +140,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
+// after a lost connection (bus.StoredAck.Resent) can name the copy this request's first send
 // stored, which carries its own event_id: that copy is this request's, answered with no duplicate
 // as any new copy is.
 //

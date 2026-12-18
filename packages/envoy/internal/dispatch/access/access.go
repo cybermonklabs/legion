@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,9 +64,10 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows.
-func VisibleProjectsSQL() string {
-	return fragment("VisibleProjectsSQL", `
+// present projects. Resolve's other access tables have no shadows. It is a variable, not a
+// function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
+// Resolve sends it.
+var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 		with deployment as (
 			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
@@ -84,7 +86,7 @@ func VisibleProjectsSQL() string {
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or `+store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p")+`)
+				(viewer.person is null or ` + store.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not $3::boolean)
 					or case when viewer.restricted and viewer.listed
 						then p.key = any($4::text[])
@@ -95,8 +97,7 @@ func VisibleProjectsSQL() string {
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
 		from viewer
 		left join public.projects p on true
-		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`)
-}
+		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -336,12 +337,13 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
-// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it:
+// over store.PersonSeesProjectSQLIn, and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
 // TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it, so a change of either rule here ships with a migration that replaces the
-// function. The function runs under its caller's search_path and sets none, which would save and
-// restore the setting on every call, so every table it reads is named by its schema, as
-// session_clause_visible names its tables.
+// function. The function sets no search_path, which would save and restore the setting on every
+// call; its names bind once, when the migration creates it, under the runner's search_path, and
+// every table it reads is named by its schema besides, as session_clause_visible names its tables.
 //
 // The listener record it reads is the projection of route_roster's one row, which serves reads
 // only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).
@@ -546,7 +548,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = actor.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, broker, agent, listed).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
@@ -555,6 +557,17 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+// ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
+// session on both or on neither, and an act for a person on both or on neither.
+func ResolvesAlike(a, b model.Actor) bool {
+	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
+		return false
+	}
+	return a.Credential == nil ||
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one
@@ -587,7 +600,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 		viewer.Session = recorded.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL(), person, false, false, []string(nil)).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}

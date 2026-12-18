@@ -154,3 +154,26 @@ func TestAGiveUpCountsAsAnAcknowledgementAndAsAGiveUp(t *testing.T) {
 		t.Fatalf("%s counts %v given up, %v acked and %v terminal, want the one give-up counted once given up and once acked, and nothing terminal", durable, counted, acked, terminal)
 	}
 }
+
+// The head-row bound of production's tuning is headWriteMaxDeliveries in a build that sets no
+// headWriteMaxDeliveriesBuild, as every deployed build, and the count a test build's -X names
+// otherwise (l-v-acks builds Dispatch with 3). A value that is no positive count stops the start.
+func TestTheHeadWriteBoundTakesItsBuildValue(t *testing.T) {
+	t.Parallel()
+	if got := headWriteMaxDeliveriesOf(""); got != headWriteMaxDeliveries {
+		t.Errorf("the bound of a build that sets none = %d, want headWriteMaxDeliveries (%d)", got, headWriteMaxDeliveries)
+	}
+	if got := headWriteMaxDeliveriesOf("3"); got != 3 {
+		t.Errorf("the bound of a build that sets 3 = %d, want 3", got)
+	}
+	for _, build := range []string{"0", "-1", "three", "3s"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a build that sets the bound to %q started, want it stopped", build)
+				}
+			}()
+			headWriteMaxDeliveriesOf(build)
+		}()
+	}
+}
