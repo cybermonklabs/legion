@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
