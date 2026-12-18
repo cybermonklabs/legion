@@ -91,7 +91,6 @@ func Build(in Input) Group {
 	lowers := lowerLayers(in.Evaluation)
 	trunks := mergewindow.Trunks(in.Snapshot)
 	uppers := upperLayers(trunks, admitted)
-	judged := make(map[int]bool, len(ordered))
 	ready := make(map[int]bool, len(ordered))
 	decided := make(map[int]bool, len(ordered))
 	closed := false
@@ -105,10 +104,10 @@ func Build(in Input) Group {
 	// into a unit. One it may not take has its row, unless it is not the bot's.
 	own := func(admission mergewindow.Admission) bool {
 		number := admission.Number
-		if judged[number] {
-			return ready[number]
+		if r, judged := ready[number]; judged {
+			return r
 		}
-		judged[number] = true
+		ready[number] = false
 		pr, held := prs[number]
 		if !held {
 			left(number, LeftOut{Reason: LeftOutNotJudged})
@@ -153,11 +152,8 @@ func Build(in Input) Group {
 		if len(unit) > 1 {
 			limit = size + size/2
 		}
-		switch held, k := len(group.Members), len(unit); {
-		case size <= 0 || closed:
-		case k > limit && held > 0, k <= limit && held+k > limit:
-			closed = true
-		default:
+		held, k := len(group.Members), len(unit)
+		if size > 0 && !closed && (held == 0 || held+k <= limit) {
 			closed = k > limit
 			for _, number := range unit {
 				decided[number] = true
@@ -165,6 +161,7 @@ func Build(in Input) Group {
 			}
 			return
 		}
+		closed = true
 		for _, number := range unit {
 			left(number, LeftOut{Reason: LeftOutBeyondSize})
 		}
