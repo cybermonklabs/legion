@@ -423,14 +423,8 @@ func (p *PgVersioned) refusalRoomLock(ctx context.Context, room string, fn func(
 		releaseMark()
 		conn.Release()
 	}()
-	key := store.RoomKey(room)
-	if held, err := store.WaitForSessionLock(ctx, conn, key.Session, key.Unlock, key.Args...); err != nil {
-		if held {
-			freeRoomLock(p.logger, conn, room)
-		}
-		return fmt.Errorf("lock document room: %w", err)
-	}
-	defer freeRoomLock(p.logger, conn, room)
+	// Control: no wait for the room's lock before fn, so each transaction of fn waits for it inside
+	// (lockDocumentRoom after Begin), as main's refusal did.
 	return fn(conn)
 }
 
@@ -526,16 +520,22 @@ func refusalBatch(ctx context.Context, conn *pgxpool.Conn, room string, walk *re
 		ranges[client] = refusedSuffix(clock)
 	}
 	writes := &pgx.Batch{}
+	// Control: the write transaction begins before the blob reads, which then run inside it.
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin removing a refused document part: %w", err)
+	}
+	defer tx.Rollback(ctx)
 	for _, blob := range blobs {
 		var stored []byte
 		var err error
 		switch blob.kind {
 		case "update":
-			err = conn.QueryRow(ctx, `select update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = $2`, room, blob.version).Scan(&stored)
+			err = tx.QueryRow(ctx, `select update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = $2`, room, blob.version).Scan(&stored)
 		case "checkpoint":
-			err = conn.QueryRow(ctx, `select state from doc_checkpoints where artifact_id = $1`, room).Scan(&stored)
+			err = tx.QueryRow(ctx, `select state from doc_checkpoints where artifact_id = $1`, room).Scan(&stored)
 		case "snapshot":
-			err = conn.QueryRow(ctx, `select state from doc_snapshots where artifact_id = $1 and name = $2`, room, blob.name).Scan(&stored)
+			err = tx.QueryRow(ctx, `select state from doc_snapshots where artifact_id = $1 and name = $2`, room, blob.name).Scan(&stored)
 		}
 		if err != nil {
 			return false, fmt.Errorf("read a document blob to remove a refused part: %w", err)
@@ -574,17 +574,12 @@ func refusalBatch(ctx context.Context, conn *pgxpool.Conn, room string, walk *re
 			room, clients, clocks, walk.version, through)
 	}
 	if writes.Len() > 0 {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return false, fmt.Errorf("begin removing a refused document part: %w", err)
-		}
-		defer tx.Rollback(ctx)
 		if err := tx.SendBatch(ctx, writes).Close(); err != nil {
 			return false, err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return false, fmt.Errorf("commit removing a refused document part: %w", err)
-		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit removing a refused document part: %w", err)
 	}
 	if !more {
 		return false, nil
