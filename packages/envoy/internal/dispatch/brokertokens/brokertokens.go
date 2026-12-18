@@ -137,8 +137,12 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
+// ErrNoCertificate is ReadCertificates' refusal of a file that holds no PEM certificate.
+var ErrNoCertificate = errors.New("brokertokens: the airlock certificate file holds no PEM certificate")
+
 // ReadCertificates is the PEM certificates path holds, as read and as a pool. A file that cannot
-// be read, or that holds none, is refused, naming neither the path nor its content.
+// be read, or that holds none (ErrNoCertificate), is refused, naming neither the path nor its
+// content.
 func ReadCertificates(path string) ([]byte, *x509.CertPool, error) {
 	pemBytes, err := os.ReadFile(path)
 	if err != nil {
@@ -146,7 +150,7 @@ func ReadCertificates(path string) ([]byte, *x509.CertPool, error) {
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(pemBytes) {
-		return nil, nil, errors.New("brokertokens: the airlock certificate file holds no PEM certificate")
+		return nil, nil, ErrNoCertificate
 	}
 	return pemBytes, roots, nil
 }

@@ -60,7 +60,7 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Conf
 		return brokertokens.Config{}, err
 	}
 	if _, _, err := brokertokens.ReadCertificates(values[2]); err != nil {
-		if strings.Contains(err.Error(), "holds no PEM certificate") {
+		if errors.Is(err, brokertokens.ErrNoCertificate) {
 			return brokertokens.Config{}, errors.New("DISPATCH_BROKER_CA_FILE holds no PEM certificate")
 		}
 		return brokertokens.Config{}, errors.New("DISPATCH_BROKER_CA_FILE cannot be read")
