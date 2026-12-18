@@ -97,6 +97,7 @@ func flagValues(flags []string, name string) []string {
 // The named revert: drop the proxy decision from the launch, and the tester's start names no
 // forwarder.
 func TestARoleBehindTheProxyIsStartedWithItsForwarder(t *testing.T) {
+	t.Parallel()
 	r := proxiedRuntime(t)
 	spec := workerSpec(t)
 	l := launchOf(t, r, spec)
@@ -165,6 +166,7 @@ func volumeNamed(pod corev1.PodSpec, name string) *corev1.Volume {
 // The named revert: pass the forwarder every configured pair that crosses owners, and the tester
 // is told the pair and routed to its `to` owner.
 func TestAForwarderRoutesByTheAppTokenBundlesRule(t *testing.T) {
+	t.Parallel()
 	r := proxiedRuntime(t)
 	r.gitHubRoute = routeOver(recordedSmoke)
 	flags, told := forwarderFlags(t, r, launchOf(t, r, workerSpec(t)))
@@ -184,6 +186,7 @@ func TestAForwarderRoutesByTheAppTokenBundlesRule(t *testing.T) {
 // start writes no forwarder file and its environment names no proxy. Here the map names the tester
 // alone, and every other role, the controller included, is checked.
 func TestARoleTheMapLeavesOutIsToldNoForwarderFlag(t *testing.T) {
+	t.Parallel()
 	r := proxiedRuntime(t)
 	for _, role := range r.launcherRoles() {
 		if role == claim.RoleTester {
@@ -210,6 +213,7 @@ func TestARoleTheMapLeavesOutIsToldNoForwarderFlag(t *testing.T) {
 // pod it keeps (keptPod.forwarder), and the controller's one slot, in a pod of its own, takes the
 // first.
 func TestEverySlotsForwarderHasAPortOfItsOwn(t *testing.T) {
+	t.Parallel()
 	slots := append(slices.Clone(claim.Roles), "implementer-2", "coder")
 	seen := map[string]claim.Role{}
 	for place, slot := range slots {
@@ -245,6 +249,7 @@ func TestEverySlotsForwarderHasAPortOfItsOwn(t *testing.T) {
 //
 // The named revert: put the base back at 47800, and every port is inside both ranges.
 func TestNoForwarderPortIsAnEphemeralOne(t *testing.T) {
+	t.Parallel()
 	const belowEverything = 14000
 	var slots []claim.Role
 	for place := 0; ; place++ {
@@ -268,6 +273,7 @@ func TestNoForwarderPortIsAnEphemeralOne(t *testing.T) {
 // agent of another name is named by no key the configuration can hold, so it keeps its App's
 // tokens. The decision is the slot's for the pod's life, whatever role its claim's step is on.
 func TestASlotIsBehindTheProxyWhereTheRoleItIsNamedForIs(t *testing.T) {
+	t.Parallel()
 	r := proxiedRuntime(t)
 	for slot, want := range map[claim.Role]bool{
 		claim.RoleTester: true, "tester-2": true, claim.RoleReviewer: false, "reviewer-2": false, "coder": false,
@@ -281,6 +287,7 @@ func TestASlotIsBehindTheProxyWhereTheRoleItIsNamedForIs(t *testing.T) {
 // With no agent_secrets.github, no role is started with a forwarder or a proxy, and every gh
 // volume projects the role's Secret as before.
 func TestNoMapStartsNoForwarder(t *testing.T) {
+	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +310,7 @@ func TestNoMapStartsNoForwarder(t *testing.T) {
 // deployment's exchange reserves (PodExchange), dispatch_token_broker's DISPATCH_TOKEN_BROKER
 // included, and not at all where no github map is set.
 func TestTheProxyVariablesAreTheRuntimesWhereTheMapIsSet(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		audience string
@@ -337,6 +345,7 @@ func TestTheProxyVariablesAreTheRuntimesWhereTheMapIsSet(t *testing.T) {
 // at the launch, and rewritten by a refresh tick that finds it stale, as every slot's is. The
 // architect beside it still gets its App's bundle.
 func TestARoleBehindTheProxyGetsNoAppToken(t *testing.T) {
+	t.Parallel()
 	list := []string{"https://github.com/sjawhar/legion-smoke.git"}
 	g := newRig(t, nil, func(_ *rig, o *Options) {
 		o.AgentSecrets, o.GitHubRoute, o.PrepushRepositories = proxiedSecrets(), routeOver(servingSmoke), list
@@ -382,6 +391,7 @@ func TestARoleBehindTheProxyGetsNoAppToken(t *testing.T) {
 // drifted, and a launch that keeps such a pod starts the tester with its forwarder, where a launch
 // that keeps the older pod starts it as that pod was built.
 func TestAPodWhoseRoleProjectsTokensDriftsOnceTheRoleIsBehindTheProxy(t *testing.T) {
+	t.Parallel()
 	before, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)

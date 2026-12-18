@@ -28,6 +28,7 @@ import (
 // TestForwarderRefusesAnIncompleteCall: every flag the forwarder needs, and the role's broker and
 // key directory, is required, and a call missing one exits 2 naming it before anything listens.
 func TestForwarderRefusesAnIncompleteCall(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	full := []string{"--role", "implementer", "--listen", "127.0.0.1:0", "--secret", "ROLE_APP", "--reason", "the implementer of ACME-1", "--github-host", "api.github.com", "--gh-dir", t.TempDir()}
 	without := func(flag string) []string {
 		at := slices.Index(full, flag)
@@ -140,6 +141,7 @@ func roleKeyDir(t *testing.T) string {
 // under --reason and no target; writes each account's placeholder into --gh-dir's account
 // directory, beside --rename's pair; and revokes the grant when it stops.
 func TestForwarderAsksWithTheRolesKeyWritesTheBundleAndRevokesAtItsStop(t *testing.T) {
+	t.Parallel()
 	broker := newForwarderBroker(t)
 	keyDir := roleKeyDir(t)
 	ghDir := filepath.Join(t.TempDir(), "gh")
