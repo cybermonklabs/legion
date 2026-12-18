@@ -23,7 +23,7 @@ import (
 // An answered day matches its own ListPullRequestsInWindow, ReadDeploys or ReadCIRows read.
 // Each day has its own pull request and run bounds; a day past a bound is refused alone and by
 // name. Both callers count a deploy's shipped pull requests by the same rule (Deploys.ShippedBy),
-// which reads each pull request's stored deploy (pull_request_deploys), and the pull requests merged
+// which reads each pull request's stored deploy (deploy_id), and the pull requests merged
 // before a window that its deploys shipped are read from those deploys (Deploys.Earlier), so no
 // read decides by time which pull requests a deploy shipped.
 //
@@ -394,9 +394,9 @@ type Deploys struct {
 }
 
 // ReadDeploys reads Deploys for [from, to) in q. Earlier is every population pull request of the
-// deploy repository merged before from whose stored deploy (pull_request_deploys) is the deploy the
-// timeline recorded of one of Applies (deploys, source delivery_run, by run id), each with that
-// deploy, in ListPullRequestsInWindow's order, up to maxPullRequestsPerWindow, the oldest first
+// deploy repository merged before from whose stored deploy (deploy_id) is the deploy the timeline
+// recorded of one of Applies (deploys, source delivery_run, by run id), each with that deploy, in
+// ListPullRequestsInWindow's order, up to maxPullRequestsPerWindow, the oldest first
 // (earlierPullRequests). It is read from those deploys, so no time decides which pull requests it
 // holds: a pull request merged long before the window, ahead of deploys that succeeded before every
 // one of Applies and do not hold it, is among them when one of Applies is its deploy. Nothing
@@ -434,24 +434,21 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 }
 
 // earlierPullRequests is the from and where clauses of Deploys.Earlier: every population pull
-// request of the deploy repository repo merged before before whose stored deploy
-// (pull_request_deploys) is the deploy the timeline recorded of a run whose id runIDs holds
-// (deploys, source delivery_run), each with that deploy as pullRequestShipColumns names it. runIDs
-// is a bigint[] of run ids, which the fragment unnests itself. The read starts at the runs: each
-// run's deploy through deploys_run, the pull requests that deploy shipped through
-// pull_request_deploys_deploy (pull_request_deploys.repo is the repository in lower case), and each
-// of them through delivery_pull_requests' primary key, so it reads no pull request another deploy
-// shipped and no time bounds it. A pull request has one stored deploy, so its ship columns are
-// those pullRequestShipJoin attaches to it. repo, runIDs and before are placeholders or
-// expressions of the statement that embeds it.
+// request of the deploy repository repo merged before before whose stored deploy (deploy_id) is the
+// deploy the timeline recorded of a run whose id runIDs holds (deploys, source delivery_run), each
+// with that deploy as pullRequestShipColumns names it. runIDs is a bigint[] of run ids, which the
+// fragment unnests itself. The read starts at the runs: each run's deploy through deploys_run, and
+// the pull requests that deploy shipped through delivery_pull_requests_deploy, so it reads no pull
+// request another deploy shipped and no time bounds it. A pull request has one stored deploy, so
+// its ship columns are those pullRequestShipJoin attaches to it. repo, runIDs and before are
+// placeholders or expressions of the statement that embeds it.
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
-			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
-			join pull_request_deploys a on a.deploy_id = deploy.id and a.repo = lower(` + repo + `)
 		) ship
-		join delivery_pull_requests on repo = ` + repo + ` and number = ship.shipped
+		join delivery_pull_requests on deploy_id = ship.ship_deploy and repo = ` + repo + `
 		where merged_at < ` + before
 }
 

@@ -354,6 +354,41 @@ The call leaves out each issue of a private project that the credential does not
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
+The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+Every route states a sight class, and the server refuses to start with a route that states none.
+It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
+`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
+The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
+The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
+The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
+A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A check result is also held to the project of the issue its check belongs to.
+  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+
+- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
+  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
+  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only: its heartbeat re-checks the credential alone, until a later slice of INFRA-7414 re-checks the viewer.
+
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+  The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+  So do the creates whose path names no row: an issue and a project.
+  Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+  The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
+
+- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+A kept comment list or event feed is keyed by the projects its caller sees.
+
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
@@ -644,8 +679,9 @@ This has the same effect as GitHub's destroyed event.
 A headless entry prevents this prune unless it is `QUEUED` or `UNMERGEABLE` with a read pull request.
 Other headless states, including unknown states, and headless incomplete entries still keep groups open.
 A present head is always recorded and protected.
-`merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
-Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
+The newest row of `merge_bot_queue_reads` for a repository holds its merge queue as the last read of it found it: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there, and its place in the read, by which the window reads the entries back front first (`delivery.lastQueueRead`).
+`merge_window_queues`, one row a repository, keeps the same entries for the release before migration `20261217063953`, which reads them there; each queue read writes both.
+Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; the queue records, which each queue read writes, notify nobody.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
@@ -3267,7 +3303,7 @@ A process that finds it held tries again
   An intake takes the hold before its NATS client connects and renews it while the database answers, whether NATS answers or not, so a live hold does not prove that pushes arrive: while the holder's NATS is out of reach, a covered source waits until its hour has passed, which bounds the lag.
   A push that reached an importer and that no import covered, because the process dropped it as it stopped or the import it started failed, clears the success recorded for its source, so the next pass of any process reads it (`architecture.Importer.readAtNextPass`).
 
-- The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
+- The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no stored deploy (`delivery_pull_requests.deploy_id` null), of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
   It reads the compare through `githubapp.Client.CommitOnBranch`, which asks for page 2 with one commit a page and decodes only `status`.
   One pull request's turn spends at most 10 of those calls, compare asks and commit reads together (`delivery.attributionTurnCalls`), so a pull request no deploy holds takes no more of a pass than that.
   A pull request merged into the default branch is held by its first or second candidate, so the turn's bound leaves room for rollbacks and several programs.
@@ -3286,11 +3322,11 @@ A process that finds it held tries again
 - A turn of the attribution step that ends with no holder for a reason of the pull request itself (a pair that fails while the repository holds the deploy's commit, the turn's bound, or every deploy answering that its commit does not hold the merge) sets the pull request's `attribution_tried_at` to the time it ended, and a turn that ends at a failure of the repository or at the end of the pass's calls does not, so such a pull request goes behind every pull request of its repository not tried since, holds back no other pull request, and takes turns with the others like it.
   A pull request every deploy is known not to hold leaves the listing until a new deploy of its repository, which lists it again behind those not tried since.
   No read but the listing takes `attribution_tried_at`, and the pull requests' change trigger ignores it, so its write changes no view.
-  The step stores the deploy it finds once, in `pull_request_deploys`, one row for each pull request, which no later deploy changes, so a rollback ships nothing again.
-  Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins that stored row (`pullRequestShipJoin`), and none decides by time.
+  The step stores the deploy it finds once, in the pull request's `delivery_pull_requests.deploy_id`, which no later deploy changes, so a rollback ships nothing again; it also stores it in `pull_request_deploys`, one row for each pull request, which the release before migration `20261217063950` reads, and a row that release stores there is copied to `deploy_id` in its own transaction (`pull_request_deploys_copy`).
+  Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins that stored column (`pullRequestShipJoin`), and none decides by time.
   `RecordDeployedEvents` writes one `issue.deployed`, naming the run, for a pull request whose attributed deploy has a run, and none for one whose attributed deploy has no run (a route's), which reads deployed at that deploy's `deployed_at`; a run's `ShippedPRs`, its `with_prs` and the timeline's `prs[]` list the pull requests attributed to that run's deploy.
-  The pull requests merged before a window that its deploys shipped (`Deploys.Earlier`, which `Deploys.ShippedBy` reads beside the window's own) are read from those deploys' rows of `pull_request_deploys` (`pull_request_deploys_deploy`), however long before the window they merged.
-  A pull request of a repository that has a row of `deploys` is tracked, whether or not that repository is the deploy repository, and one with no row of `pull_request_deploys` waits (`delivery.ComputeDeployedStatus`).
+  The pull requests merged before a window that its deploys shipped (`Deploys.Earlier`, which `Deploys.ShippedBy` reads beside the window's own) are read from those deploys through `delivery_pull_requests_deploy`, however long before the window they merged.
+  A pull request of a repository that has a row of `deploys` is tracked, whether or not that repository is the deploy repository, and one with no stored deploy waits (`delivery.ComputeDeployedStatus`).
   A pull request merged before the `deployed_at` of its repository's first row of `deploys` is attributed and reads deployed, but Dispatch has no record of the deploy that shipped it first, so the measures count no lead time to production for it (`PullRequestDeploy.LeadTimed`, `measures.PR.LeadTimed`), and open to merge still counts it.
 
 - The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy owes (`deploys.fanned_out_at` null): every new deploy a route records (`delivery.RecordDeploy`), a config-only roll at a new generation included, and each deploy `delivery.RecordProductionDeploys` records whose commit is not its program's current deploy's, outside the repository's first such pass.
@@ -3793,6 +3829,46 @@ The caller must read the committed resource, not repeat the write under another 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
+
+**A migration that makes a table classes it in `store.RowSecurityClasses`, and unless its class is N it enables row security on the table and makes the table's three policies.**
+The class says which rule decides the rows of the table that the request role, `dispatch_app`, and the read login see; class N is for a table none of whose rows names a project's row, and keeps row security off with no policy.
+A table of any other class gets `alter table public.<t> enable row level security`, not forced, and three policies, each calling its class's rule wrapper with the columns its entry names (`store.RowSecurityRuleOf`):
+
+- `viewer`, for all commands to `dispatch_app`, using and checking `public.dispatch_rule_<rule>(…)`.
+
+- `other_roles`, for all commands to `public`, using and checking `not public.dispatch_request_role()`, so the table's owner, the release before and the read login read and write as they did.
+
+- `limited_reader`, restrictive and for `select` alone, to `dispatch_row_limited`, the role the read login is a member of, using `public.dispatch_limited_rule_<rule>(…)`.
+
+`store.TestEveryTableIsClassedForRowSecurity` holds the rule over a migrated database: every table in exactly one class, every table but class N's with row security on and exactly those three policies, and class N's with neither.
+A table that already exists gets its row security in a migration of its own, one table per migration, since `enable row level security` and `create policy` each take `ACCESS EXCLUSIVE` on the table;
+`store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` admits that lock on a table that long reads hold only to a migration whose every statement enables row security on that one table or makes or alters a policy on it.
+A partition of `meaning_vectors` that Dispatch makes at run time gets row security and the same three policies from `store.EnsureMeaningVectorPartitions`: the attach gives them to the new table before it attaches it, and each pass gives them to an attached partition that lacks them.
+
+**A migration that changes the type or the collation of a column a row-security policy reads drops that policy before the change and makes it again after it, in the same migration.**
+Postgres refuses `alter table … alter column … type` on a column a policy's expression names (`cannot alter type of a column used in a policy definition`, SQLSTATE `0A000`), so each column a table's `viewer` or `limited_reader` passes to its wrapper, the columns `store.RowSecurityClasses` names for the table, is held to its type while the policy stands.
+The migration makes the policy again word for word as the table's row-security migration made it, and its locks are the change's own, since the column change takes `ACCESS EXCLUSIVE` on the table already.
+A test that changes such a column for its own set-up does the same (`api.TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs`, which puts `priority_tuples.to_id` under a deployment's collation).
+Such a migration, and one that drops such a column, takes a version later than every `*_row_security_*.up.sql` migration: one numbered below them applies after the policies on a database that already ran them, where Postgres refuses it, while a fresh database applies it before the policies exist and CI passes (the rule on concurrent pull requests below).
+
+**A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
+Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
+`store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
+
+**A Dispatch login without CREATEROLE runs the migrations once `dispatch_app` and `dispatch_row_limited` exist and it may set `dispatch_app`.**
+Postgres checks CREATEROLE before it checks whether a role exists, and a grant of a role needs the ADMIN option on it, so `20261216193500` and `20261216193501` make each role only where `pg_roles` lacks it, and grant `dispatch_app` to the login `WITH SET TRUE, INHERIT FALSE` only where the login cannot set it yet.
+A deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand, as an administrator, and grants `dispatch_app` to that login:
+
+```sql
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+GRANT dispatch_app TO <the Dispatch login> WITH SET TRUE, INHERIT FALSE;
+```
+
+`envoy-infra:aws:Dispatch`'s bootstrap does this (`infra/aws/dispatch_bootstrap.sh.tmpl`); a login with CREATEROLE, such as the Cloud SQL user `infra/gcp` makes, lets the migrations make both.
+An `aws:Dispatch` deployment takes the component release whose bootstrap does this before, or with, the Dispatch image that carries these migrations: the bootstrap runs again when its command changes, and the service waits for it, so one `pulumi up` that moves both runs the bootstrap first.
+`dispatch_row_limited` is made as theorem-labs/agent-infra's grants job makes it (`legion/dispatch-read.sh`), so it is the same role whichever makes it first.
+`store.TestTheRoleMigrationsRunAsALoginWithoutCreateRole` holds the rule: both migrations run as a database owner without CREATEROLE once the roles exist.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
@@ -4650,6 +4726,28 @@ An existing row gets the migration's time, which only delays a give-way.
 Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_passes.mint_retry_at` and `merge_window_passes.mint_give_way_since`, both `timestamptz`, nullable and with no default: when the evaluator may mint a repository's check token again, which every replica reads, and the start of the unread gap whose one give-way mint was tried (Merge window, above).
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
 A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds.
+
+**The delivery tables written beside their new places.**
+Each of these migrations gives a delivery table's rows a new place, which this release reads, while this release still writes the old table beside it, so the release before, which reads the old table, reads current rows while the two roll; the release after stops writing the old tables, and a later one drops them.
+
+Migration `20261217063946_merge_bot_marks` creates `merge_bot_marks (repo, kind, …)`, one row for each repository and kind: `judgement`, the last window judgement the merge bot accepted (`number`), which `mergebotstore.Store.RecordGroup` locks while it decides; `outcome_claim`, `staging_claim` and `tree_claim`, the database-clock rate claims (`claimed_at`); and the staging claim's walk of pending halves (`half_cursor_at`, `half_cursor_id`, `half_cursor_ordinal`).
+It copies the rows of `merge_bot_judgements`, `merge_bot_outcome_claims`, `merge_bot_staging_claims` and `merge_bot_tree_claims`, which each writer of a mark still writes in the same statement or transaction, after the mark.
+A claim the release before writes to one of the four while this release rolls is not copied, since a claim only paces a step.
+A judgement is allocated under the window's lease but recorded in the bot's own loop, which a bot of each release keeps running for an hour after its last pass, so the release before can accept one in `merge_bot_judgements` while this release rolls; it is not copied either, but `RecordGroup` and `LatestJudgement` take the greater of it and the mark, so no judgement is lowered.
+The four hold a row only for a repository whose bot mode is not off.
+Migration `20261217063947_row_security_merge_bot_marks` gives the table class X's row security, as the four have it.
+
+Migration `20261217063948_merge_bot_staging_prefix_keys` creates `merge_bot_staging_prefix_keys(members)`, every ordered prefix of a staging's members written as `merge_bot_staging_prefixes.prefix_key` writes it, and `20261217063949_merge_bot_stagings_prefix_keys` indexes it on `merge_bot_stagings (repo, …) where sha is not null`, `concurrently`, so the tree check's lookup of a passed staging (`mergebotstore.Store.PassedStagingFor`) reads the staging itself; `merge_bot_staging_prefixes` stays current through its trigger for the release before.
+
+Migration `20261217063950_delivery_pull_requests_deploy_id` adds `delivery_pull_requests.deploy_id`, the deploy that shipped the pull request, with a foreign key to `deploys` added `NOT VALID` over a column that holds null on every row, and adds it to the columns the row's change trigger ignores, since the attribution step logs the change itself.
+Its trigger `pull_request_deploys_copy` copies each row inserted into `pull_request_deploys`, which the release before writes and reads, to the pull request's `deploy_id` in the insert's transaction, so a row that release stores while this one rolls, or after an image rollback to it, reaches the column; and `delivery_pull_requests_deploy_id_copy` gives a delivery row inserted after its pull request's attribution, one deleted and written again among them, that attribution, so the column holds what `pull_request_deploys` holds for every pull request.
+Migration `20261217063951_delivery_pull_requests_deploy_id_fill` copies every row stored before, in a transaction of its own so the `ACCESS EXCLUSIVE` of the `ALTER` is not held through it, and `20261217063952_delivery_pull_requests_deploy` builds `delivery_pull_requests_deploy` on `(deploy_id)` `concurrently`, for the reads that start at a deploy.
+
+Migration `20261217063953_merge_bot_queue_reads_entry_states` gives each entry of a `merge_bot_queue_reads` row's groups its `state`, `against_held` and `place`, so the window reads a repository's merge queue from its newest read there, and writes each repository's last read so from `merge_window_queues`.
+Its trigger `merge_bot_queue_reads_entry_states` writes the groups of a row the release before writes, which hold none of the three, again from the `merge_window_queues` row that release wrote of the same read in the same transaction.
+
+These migrations rewrite no row of a table that long reads hold; each `ALTER` and trigger is a catalog change under its table's lock, and the copies write thousands of rows at most.
+Rolling back past them is an image rollback: the release before names none of the new columns and reads the old tables, which this release keeps current.
 
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`.
@@ -8525,10 +8623,11 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
 
-  A route whose path names a document (by its id, by its issue's or its project's slug, as one of an issue's or a project's documents, or as the target of a `document` mark at `/api/v2/me/marks/document/{id}`) refuses a caller that cannot see the document's project with the answer it gives a document, an issue or a project that does not exist, built from the caller's own spelling of the path, and does not run its handler (`withinSeenDocument`, `missingDocumentAnswer`, `internal/dispatch/api/document_project.go`).
-  The refusal runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order: a request that one of those refuses gets that refusal, for a hidden document as for a missing one.
-  The check resolves the caller before it reads anything of the path, so a caller whose credential does not resolve gets the 401 or 503 that credential gets everywhere, whether the document, issue or project the path names exists or not.
-  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer the document check or the handler writes, from their route declaration (`VariesOnAsks`).
+  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) is `sightPath` on that row, so the sight gate is its one rule: it refuses a caller that cannot see the document's project with the answer the route gives a document, an issue or a project that does not exist, before the project check, the body's decoder, the Idempotency-Key layer or the route read anything (The sight gate, above).
+  Two pairs of routes are held until a project is private (`sightUntilPrivate`), so the gate admits every full member and a check of their own holds the document behind it: the caller's read state of a document (`GET` and `PUT /api/v1/me/documents/{id}/read`) and the target of a `document` mark (`GET` and `PATCH /api/v2/me/marks/{kind}/{id}`).
+  That check runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order, and it answers a document the caller cannot see with the 404 the route gives an id no document has (`withinSeenDocument`, `internal/dispatch/api/document_project.go`).
+  It reads the viewer the gate resolved, so such a request resolves its caller once.
+  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer their handler writes, from their route declaration (`VariesOnAsks`).
   The prefix layer reads no block of such a document for a block written short, and an upload to such an issue is refused as an upload to a missing issue.
   A read whose query or body names a document answers it the same way (`hiddenDocumentRefs`, `documentsHiddenFrom`): `GET /references`, `GET /reference-targets` (a member answered `gone`), `GET /block-links`, `GET /api/v1/references/questions` and `GET /api/v2/asks?source=` for a document's address, a block of it, its id or a source on it, a `document` item of `PATCH /api/v2/me/marks`, and a Define of a document (`POST /definitions` with `document`).
   Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.

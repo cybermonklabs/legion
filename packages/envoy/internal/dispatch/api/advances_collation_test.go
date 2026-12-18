@@ -48,10 +48,21 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	// glibc's en_US was measured to follow. The walk orders and groups priority_tuples.to_id and
 	// joins it to priority_nodes.id, so both take the collation: one of them alone would leave the
 	// join comparing two columns of different collations. priority_tuples.from_id is left alone,
-	// since it holds issue keys and the walk joins it to issues.key.
+	// since it holds issue keys and the walk joins it to issues.key. Postgres refuses to change the
+	// type or collation of a column a row-security policy reads, and priority_tuples' viewer and
+	// limited_reader policies read to_id, so the two are dropped before the
+	// change and made again after it, word for word as their migration makes them, as a migration
+	// that changes such a column does (cmd/dispatch/README.md, "Database migrations").
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
+		`drop policy viewer on public.priority_tuples`,
+		`drop policy limited_reader on public.priority_tuples`,
 		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
+		`create policy viewer on public.priority_tuples for all to dispatch_app
+			using (public.dispatch_rule_priority_tuples(from_kind, from_id, to_kind, to_id))
+			with check (public.dispatch_rule_priority_tuples(from_kind, from_id, to_kind, to_id))`,
+		`create policy limited_reader on public.priority_tuples as restrictive for select to dispatch_row_limited
+			using (public.dispatch_limited_rule_priority_tuples(from_kind, from_id, to_kind, to_id))`,
 		`alter table priority_nodes alter column id type text collate punctuation_last`,
 	} {
 		// The server has ICU, so a statement it refuses here is a permission or a schema problem

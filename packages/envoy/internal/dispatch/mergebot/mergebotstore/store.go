@@ -115,6 +115,12 @@ func dayBounds(day time.Time) (start, end time.Time) {
 // RecordGroup serializes each repository's judgement marker and group decision.
 // A stale judgement records nothing; an unchanged group advances the marker
 // without inserting a row. Rechecks of the current judgement remain eligible.
+// The marker is the repository's judgement row of merge_bot_marks; every write
+// of it is copied to merge_bot_judgements in the same transaction, which the
+// release before this one locks, reads and writes alone, and that copy is
+// locked after the mark, so two writers of either release never wait on each
+// other in a cycle. A judgement the release before accepted there while this
+// one rolls counts as accepted, so none is lowered.
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
@@ -124,14 +130,23 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, number) values ($1, 'judgement', 0)
+		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select number from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, $2)
+		on conflict (repo) do nothing`, g.Repo, latest); err != nil {
+		return false, err
+	}
+	var kept int64
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&kept); err != nil {
+		return false, err
+	}
+	latest = max(latest, kept)
 	if latest > g.Judgement {
 		return false, nil
 	}
@@ -140,6 +155,9 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
+		if _, err := tx.Exec(ctx, `update merge_bot_marks set number = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
+			return false, err
+		}
 		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}

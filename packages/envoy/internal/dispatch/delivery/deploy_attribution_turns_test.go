@@ -99,7 +99,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	blockedAttributed := func(what string) {
 		t.Helper()
 		var attributed, stored int
-		if err := pool.QueryRow(ctx, `select (select count(*) from pull_request_deploys where number <> $1),
+		if err := pool.QueryRow(ctx, `select (select count(*) from delivery_pull_requests where deploy_id is not null and number <> $1),
 			(select count(*) from commit_holds where commit_sha = $2)`, after, unanswerable).Scan(&attributed, &stored); err != nil {
 			t.Fatal(err)
 		}

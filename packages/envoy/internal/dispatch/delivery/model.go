@@ -132,7 +132,7 @@ type DeliveryPullRequest struct {
 	UnfetchableReason *string            `json:"unfetchable_reason"`
 	UpdatedAt         time.Time          `json:"updated_at"`
 	Attribution       *AttributionInputs `json:"-"`
-	// Deploy is the deploy that shipped it (pull_request_deploys), nil while none is attributed:
+	// Deploy is the deploy that shipped it (deploy_id), nil while none is attributed:
 	// filled by the reads of pull requests a reader of a deploy reads (pullRequestShipJoin).
 	Deploy *PullRequestDeploy `json:"-"`
 }
@@ -264,7 +264,7 @@ type DeliveryRunJob struct {
 // DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API
 // sends it as the deployed_status string. It is "not_tracked" for a pull request of a repository
 // that is neither the configured deploy repository nor one that has a deploy, "deployed" for one
-// with an attributed deploy (pull_request_deploys), and "waiting" otherwise.
+// with an attributed deploy (deploy_id), and "waiting" otherwise.
 type DeployedStatus string
 
 const (
@@ -354,7 +354,7 @@ type DeliveryShippedPRView struct {
 // byte order), and RootFailingJob is the earliest-finishing failed job that isn't a summary/guard
 // job, falling back to the earliest failed job overall, ties by name. PRs
 // is every population pull request in the window attributed to the run's deploy, the first deploy
-// whose commit holds its merge (pull_request_deploys), whatever facets the request names, by merge
+// whose commit holds its merge (deploy_id), whatever facets the request names, by merge
 // time then id in byte order, and is always a slice, never nil, so it serializes as `[]` for a run
 // that shipped none.
 type DeliveryRunView struct {

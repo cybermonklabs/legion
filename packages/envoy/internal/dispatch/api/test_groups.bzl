@@ -2567,7 +2567,7 @@ GROUPS = [
         "TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec",
         "TestApprovalRequestWithTheVerificationDocumentReviewsBoth",
         "TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone",
-        "TestApprovalRequestsCostAtMostTwentyFiveRoundTrips",
+        "TestApprovalRequestsCostAtMostTwentyThreeRoundTrips",
         "TestApprovalWaitingOnSupportsTheMigrationMaximumVersion",
         "TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement",
         "TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker",

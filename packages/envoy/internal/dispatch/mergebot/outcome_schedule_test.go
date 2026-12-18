@@ -92,8 +92,8 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 // the production claim. The next step must still acquire it using database time.
 func expireOutcomeClaim(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	tag, err := pool.Exec(t.Context(), `update merge_bot_outcome_claims
-		set claimed_at = now() - $2::bigint * interval '1 microsecond' where repo = $1`,
+	tag, err := pool.Exec(t.Context(), `update merge_bot_marks
+		set claimed_at = now() - $2::bigint * interval '1 microsecond' where repo = $1 and kind = 'outcome_claim'`,
 		botRepo, mergebot.OutcomeInterval.Microseconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age the observed outcome claim: rows=%d error=%v", tag.RowsAffected(), err)

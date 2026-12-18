@@ -500,7 +500,7 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 // ListPullRequestsInWindow orders them), up to maxPullRequestsPerWindow, each with the deploy that
 // shipped it afterwards (DeliveryPullRequest.Deploy, nil while it still waits): what the
 // timeline's waiting line starts its window from. A pull request had shipped by at where its
-// stored deploy (pull_request_deploys, the first deploy whose commit holds its merge) was deployed
+// stored deploy (deploy_id, the first deploy whose commit holds its merge) was deployed
 // before at, and waits where it has none.
 func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, at time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := pool.Query(ctx, pullRequestsWaitingAtQuery, deployRepo, at, maxPullRequestsPerWindow)

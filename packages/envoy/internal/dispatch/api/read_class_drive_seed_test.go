@@ -595,9 +595,10 @@ func (w *driveWorld) seed(t *testing.T) {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `
-		insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
-			'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
-			  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
+		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, now() + make_interval(secs => $2),
+			'[{"group_sha": "group-21", "entries": [{"number": 21, "head": "head-21", "position": 1, "state": "AWAITING_CHECKS", "place": 1}]},
+			  {"entries": [{"number": 22, "head": "head-22", "position": 2, "state": "QUEUED", "place": 2},
+			    {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true, "place": 3}]}]')
 		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
 		t.Fatalf("record the merge window's read of the queue of %s: %v", driveWindowRepo, err)
 	}

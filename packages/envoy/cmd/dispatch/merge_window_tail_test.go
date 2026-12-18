@@ -43,9 +43,10 @@ func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_queues (repo, read_at, entries) values ('acme/widgets', $1,
-			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"}, {"number": 8, "head": "head-8", "position": 2, "state": "QUEUED"},
-			  {"position": 3, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true}]')`, read); err != nil {
+		insert into merge_bot_queue_reads (repo, read_at, groups) values ('acme/widgets', $1,
+			'[{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1, "state": "AWAITING_CHECKS", "place": 1}]},
+			  {"entries": [{"number": 8, "head": "head-8", "position": 2, "state": "QUEUED", "place": 2}, {"position": 3, "state": "QUEUED", "place": 3},
+			    {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true, "place": 4}]}]')`, read); err != nil {
 		t.Fatal(err)
 	}
 	return read
@@ -116,7 +117,7 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 		}
 	}
 	var entries string
-	if err := database.Pool.QueryRow(t.Context(), `select entries::text from merge_window_queues where repo = 'acme/widgets'`).Scan(&entries); err != nil || !strings.Contains(entries, `"head-9"`) {
+	if err := database.Pool.QueryRow(t.Context(), `select groups::text from merge_bot_queue_reads where repo = 'acme/widgets'`).Scan(&entries); err != nil || !strings.Contains(entries, `"head-9"`) {
 		t.Fatalf("the queue after the command = %s, %v; want it as it was", entries, err)
 	}
 
@@ -126,7 +127,7 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 		t.Fatalf("merge-window-tail with no cap: exit %d, stdout %q, stderr %q; want exit 1 listing nothing, saying why", code, stdout, stderr)
 	}
 
-	if _, err := database.Pool.Exec(t.Context(), `update merge_window_queues set entries = '[{"number": 7, "head": "head-7", "position": 1}]' where repo = 'acme/widgets'`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_queue_reads set groups = '[{"entries": [{"number": 7, "head": "head-7", "position": 1, "place": 1}]}]' where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runTail(env, "acme/widgets")
@@ -134,13 +135,13 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 		t.Fatalf("merge-window-tail with no state recorded: exit %d, stdout %q, stderr %q; want exit 1 listing nothing, saying why", code, stdout, stderr)
 	}
 
-	if _, err := database.Pool.Exec(t.Context(), `update merge_window_queues set entries = '[{"number": 7, "head": "head-7", "position": 1, "state": "QUEUED"}]' where repo = 'acme/widgets'`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_queue_reads set groups = '[{"entries": [{"number": 7, "head": "head-7", "position": 1, "state": "QUEUED", "place": 1}]}]' where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
 	if code, stdout, stderr = runTail(env, "acme/widgets"); code != 0 || !strings.Contains(stdout, "the queue holds 1 entry and its cap is 3\n") {
 		t.Fatalf("merge-window-tail with one entry: exit %d, stdout %q, stderr %q; want it to say 1 entry", code, stdout, stderr)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `delete from merge_window_queues where repo = 'acme/widgets'`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `delete from merge_bot_queue_reads where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
 	if code, stdout, stderr = runTail(env, "acme/widgets"); code != 1 || !strings.Contains(stdout, "lists nothing: the merge queue of acme/widgets not read") {

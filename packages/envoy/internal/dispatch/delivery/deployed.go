@@ -48,7 +48,7 @@ type shippedPullRequest struct {
 // RecordDeployedEvents appends issue.deployed on the issue of every merged pull request of the
 // deploy repository that a production run has shipped and that carries no deployed_event_at yet,
 // and sets that marker, each in a transaction of its own; it answers how many it wrote. The run is
-// that of the deploy attributed to the pull request (pull_request_deploys), the one the timeline's
+// that of the deploy attributed to the pull request (deploy_id), the one the timeline's
 // waiting line reads, so the event names the run the Delivery page shows. Once per pull request:
 // the marker is set in the event's transaction, under the row's lock and only while still null. If
 // two passes cross, or the row no longer names the same issue, the pass that cannot set the marker
@@ -74,7 +74,7 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 }
 
 // listUnrecordedShipped lists the deploy repository's merged pull requests that name an issue, carry
-// no deployed_event_at, and whose deploy (pull_request_deploys) is a production run's, oldest merge
+// no deployed_event_at, and whose deploy (deploy_id) is a production run's, oldest merge
 // first and those merged in one instant by id, as ListPullRequestsWaitingAt orders them. A pull
 // request a route's deploy shipped has no run for the event to name.
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {

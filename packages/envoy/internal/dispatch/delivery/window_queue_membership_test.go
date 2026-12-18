@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,10 +63,11 @@ func windowQueueEntryNode(group string, number int, head, state string, position
 // merge_bot_queue_reads, one row per read at the moment the read began, the moment
 // merge_window_queues records for it: each group's head commit and its entries front first, two
 // entries one group holds together, an entry GitHub names no pull request for with no number and
-// no head, and the entries GitHub builds no group for under no head commit. The next read adds a
-// row of its own, an empty queue as no group, and leaves the first as it was. A queue read that
-// writes no row, writes one per entry, keeps entries GitHub builds one group for apart, or writes
-// over the last read's row, fails.
+// no head, and the entries GitHub builds no group for under no head commit, each entry with its
+// state as GitHub answered it and its place in the read. The next read adds a row of its own, an
+// empty queue as no group, and leaves the first as it was. A queue read that writes no row, writes
+// one per entry, keeps entries GitHub builds one group for apart, records no state or place, or
+// writes over the last read's row, fails.
 func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -82,10 +85,11 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 		t.Fatalf("Pass: %v", err)
 	}
 	want := asJSONB(t, r, `[
-		{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1}]},
-		{"group_sha": "group-8", "entries": [{"number": 8, "head": "head-8", "position": 2}, {"number": 10, "head": "head-10", "position": 3}]},
-		{"group_sha": "group-x", "entries": [{"position": 4}]},
-		{"entries": [{"number": 9, "head": "head-9", "position": 5}, {"number": 11, "head": "head-11", "position": 6}]}]`)
+		{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1, "state": "AWAITING_CHECKS", "place": 1}]},
+		{"group_sha": "group-8", "entries": [{"number": 8, "head": "head-8", "position": 2, "state": "AWAITING_CHECKS", "place": 2},
+			{"number": 10, "head": "head-10", "position": 3, "state": "AWAITING_CHECKS", "place": 3}]},
+		{"group_sha": "group-x", "entries": [{"position": 4, "state": "MERGEABLE", "place": 4}]},
+		{"entries": [{"number": 9, "head": "head-9", "position": 5, "state": "QUEUED", "place": 5}, {"number": 11, "head": "head-11", "position": 6, "state": "QUEUED", "place": 6}]}]`)
 	var queueReadAt time.Time
 	if err := r.pool.QueryRow(t.Context(), `select read_at from merge_window_queues where repo = 'acme/widgets'`).Scan(&queueReadAt); err != nil {
 		t.Fatal(err)
@@ -194,4 +198,48 @@ func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 			t.Fatalf("the read after the trigger is gone recorded %+v; want one read", reads)
 		}
 	})
+}
+
+// A queue read whose two entries GitHub builds no merge group for stand apart, #1 in front of #2's
+// group and #3 behind it, is held as one group of #1 and #3 in merge_bot_queue_reads, where the
+// group stands at its first entry; and the window reads the queue back in the read's order, #1,
+// #2, #3, each at its position with its state and group, by each entry's place in the read. Read
+// back group by group it would hold #3 before #2, which the window takes for a queue whose order
+// disagrees with GitHub's positions (mergewindow.queueDisorder) and so holds as not read.
+func TestAQueueReadsEntriesComeBackInTheReadsOrder(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.queue = []any{
+		windowQueueEntryNode("", 1, "head-1", "QUEUED", 1),
+		windowQueueEntryNode("group-2", 2, "head-2", "AWAITING_CHECKS", 2),
+		windowQueueEntryNode("", 3, "head-3", "QUEUED", 3),
+	}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	want := asJSONB(t, r, `[
+		{"entries": [{"number": 1, "head": "head-1", "position": 1, "state": "QUEUED", "place": 1},
+			{"number": 3, "head": "head-3", "position": 3, "state": "QUEUED", "place": 3}]},
+		{"group_sha": "group-2", "entries": [{"number": 2, "head": "head-2", "position": 2, "state": "AWAITING_CHECKS", "place": 2}]}]`)
+	stored := botQueueReads(t, r)
+	if len(stored) != 1 || stored[0].groups != want {
+		t.Fatalf("the queue read recorded %+v; want one read holding %s, #1 and #3 in one group", stored, want)
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	var queue []string
+	for _, entry := range read.Queue {
+		queue = append(queue, fmt.Sprintf("#%d at %d %s %q", entry.Number, entry.Position, entry.State, entry.Group))
+	}
+	wantQueue := []string{`#1 at 1 QUEUED ""`, `#2 at 2 AWAITING_CHECKS "group-2"`, `#3 at 3 QUEUED ""`}
+	if !slices.Equal(queue, wantQueue) {
+		t.Fatalf("the window reads the queue as %q; want %q, the read's order", queue, wantQueue)
+	}
+	if read.QueueReadAt == nil || !read.QueueReadAt.Equal(stored[0].readAt) {
+		t.Fatalf("the window reads the queue as read at %v; want %s, the read's", read.QueueReadAt, stored[0].readAt)
+	}
 }

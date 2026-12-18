@@ -75,8 +75,8 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// For no key update, so a pull_request_deploys row that names the deploy, whose foreign key
-	// takes the row for key share, is not held up by a batch.
+	// For no key update, so a pull request row that names the deploy (delivery_pull_requests and
+	// pull_request_deploys), whose foreign key takes the row for key share, is not held up by a batch.
 	var cursor *string
 	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
 		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)

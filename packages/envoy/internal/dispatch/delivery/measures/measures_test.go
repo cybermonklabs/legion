@@ -17,7 +17,7 @@ import (
 // the prototype's fixture states (its own dora.test.ts inputs); expected.stored is the deploy the
 // prototype's containment derives from the fixture's runs, the first created after the merge,
 // which is the deploy whose commit holds the merge on the fixture's linear history and so the one
-// Dispatch's attribution stores (delivery's pull_request_deploys).
+// Dispatch's attribution stores (delivery_pull_requests.deploy_id).
 type fixtureFile struct {
 	Window struct {
 		From time.Time `json:"from"`

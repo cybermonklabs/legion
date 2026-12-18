@@ -576,11 +576,19 @@ func TestMergeBotGroupCheckBuildingIndexesEachPrefixOnce(t *testing.T) {
 	h := newTreeHarness(t)
 	id := uuid.Must(uuid.NewV7())
 	h.exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits) values($1,$2,$2,'base','[{"number":1,"head":"one"},{"number":2,"head":"two"}]','[]')`, treeRepo, id)
+	// The lookup reads each built staging's prefixes from merge_bot_stagings_prefix_keys; the
+	// trigger still writes merge_bot_staging_prefixes for the release before, and the two hold the
+	// same keys.
 	count := func(want int) {
 		t.Helper()
-		var n int
-		if err := h.pool.QueryRow(t.Context(), `select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, treeRepo, id).Scan(&n); err != nil || n != want {
-			t.Fatalf("prefix rows=%d want=%d err=%v", n, want, err)
+		var n, keys int
+		var same bool
+		if err := h.pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2),
+			(select coalesce(sum(cardinality(merge_bot_staging_prefix_keys(members))), 0) from merge_bot_stagings where repo=$1 and id=$2 and sha is not null),
+			coalesce((select array_agg(prefix_key order by prefix_length) from merge_bot_staging_prefixes where repo=$1 and staging=$2), '{}')
+				= coalesce((select merge_bot_staging_prefix_keys(members) from merge_bot_stagings where repo=$1 and id=$2 and sha is not null), '{}')`,
+			treeRepo, id).Scan(&n, &keys, &same); err != nil || n != want || keys != want || !same {
+			t.Fatalf("prefix rows=%d indexed prefixes=%d same keys=%t want=%d err=%v", n, keys, same, want, err)
 		}
 	}
 	count(0)

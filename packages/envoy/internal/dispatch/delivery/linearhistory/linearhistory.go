@@ -1,6 +1,6 @@
 // Package linearhistory writes the attribution of a delivery history whose main is linear: the
 // deploys the delivery timeline records of its production applies, and each merged pull request's
-// deploy (pull_request_deploys), as the reconcile's attribution step would store them, for a
+// deploy (delivery_pull_requests.deploy_id), as the reconcile's attribution step would store them, for a
 // history written with no commits for that step to compare. ShipLinearly is the one writer of it.
 //
 // Test rigs call it (deliveryseed.Write, deliverytest.ShipAsALinearHistory) and so does a program
@@ -35,7 +35,7 @@ type Shipping struct {
 // ShipLinearly records each production apply of the deploy runs on main of settings' deploy
 // repository as the deploy the delivery timeline records of it, announced already, and attributes
 // each merged pull request of that repository to the first of them, by completion, whose run
-// GitHub created after the merge (pull_request_deploys), logging each attributed pull request's
+// GitHub created after the merge (deploy_id), logging each attributed pull request's
 // change as the reconcile's attribution step does (delivery_change_log). On a history whose main is
 // linear, that is the first deploy whose commit holds the merge, which the attribution step would
 // find: a history written with no commits to compare is attributed by this rather than by that
@@ -48,6 +48,11 @@ type Shipping struct {
 // hexadecimal, padded the same. An apply the timeline recorded already
 // (delivery.RecordProductionDeploys, which legionbench's load runs first) keeps its row, and its
 // pull requests are attributed to that row.
+//
+// It writes the attribution to pull_request_deploys, whose trigger copies it to deploy_id on a
+// database this build migrated (pull_request_deploys_copy), and names no column of this build's:
+// legionbench's load also writes databases a build before this one migrated, which hold
+// pull_request_deploys and no deploy_id.
 //
 // It is the one writer of a linear history's attribution: deliveryseed.Write,
 // deliverytest.ShipAsALinearHistory and legionbench's load call it. The tests of package delivery

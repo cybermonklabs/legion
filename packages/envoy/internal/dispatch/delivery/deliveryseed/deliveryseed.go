@@ -15,7 +15,7 @@
 // minutes against a real Postgres database.
 //
 // Each deploy run's production apply is a deploy, and a pull request of the deploy repository is
-// attributed (pull_request_deploys) to the first deploy whose commit holds its merge. The history
+// attributed (delivery_pull_requests.deploy_id) to the first deploy whose commit holds its merge. The history
 // writes no commit, head or ancestry row: its main is linear, so the deploy that holds a merge is
 // the earliest-completing successful production job of a deploy run on main that GitHub created
 // after the merge, and the history writes that attribution, as the reconcile's attribution step
@@ -204,7 +204,7 @@ type Fixture struct {
 	Jobs map[int64][]delivery.DeliveryRunJob
 	// Applies is every deploy run's production apply (delivery.ProductionApplies over the deploy
 	// runs on main), each written as a deploy of the deploy repository. Shipped is the apply's run
-	// each deploy repository pull request is attributed to (pull_request_deploys), by its index
+	// each deploy repository pull request is attributed to (deploy_id), by its index
 	// in PullRequests: the history's main is linear, so the deploys whose commits hold a merge are
 	// those of the runs GitHub created after it, and the first of them, by completion, ships it
 	// (linearhistory.ShipLinearly, which answers both).
