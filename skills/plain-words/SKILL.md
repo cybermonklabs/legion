@@ -40,7 +40,7 @@ Apply these to every sentence, in author mode as constraints and in edit or dete
 5. **Density.** One device proves nothing. Three or more distinct patterns in a passage, or one repeated across passages, is a finding.
 6. **Decision first.** Does the first sentence carry the outcome the reader needs?
 7. **Cold reader.** Can someone without your working context understand the text? Explain each label and unfamiliar term by what it means for them.
-8. **Links.** Does each pointer have a working link and words that describe its target? A bare ID or hash is not an explanation. On a page that people outside the company can read, such as a public repository's pull request, review, issue or commit, a link to a private host works for nobody there and names that host. There, cite a Dispatch record by its `dispatch://` reference, such as `dispatch://<KEY>` or `dispatch://<KEY>/comment/<id>`, with words that describe it, and link nothing private.
+8. **Links.** Does each pointer have a working link and words that describe its target? A bare ID or hash is not an explanation.
 9. **Causes.** What evidence establishes each claimed cause? Cite it. Distinguish an observed sequence from a cause, and label an inference as an inference.
 
 Keep exact identifiers, paths, commands, and thresholds. For wording choices, read `skill://plain-words/references/terminology.md`.
