@@ -54,14 +54,13 @@ on:
 
 # One scheduled run at a time. A run that overran into the next night would otherwise run beside
 # the new one on the same runners; `cancel-in-progress: false` queues the new run instead of
-# killing the old one, so neither night's report is lost. A dispatch takes the group of its own
-# ref, after the event: GitHub cancels a waiting run when a newer run joins its group, so a
-# dispatch would otherwise cancel a waiting scheduled run, which is the only run of its job that
-# day, or another branch's waiting dispatch. The event comes first because GitHub compares group
-# names without regard to case, so a group of the ref alone would put a branch named `Main` in
-# main's.
+# killing the old one, so neither night's report is lost. The group holds the event and the ref,
+# and a dispatch's also its run: GitHub cancels a waiting run when a newer run joins its group, so a
+# shared group would let a dispatch cancel a waiting scheduled run, which is the only run of its job
+# that day, or another dispatch's waiting run, and GitHub compares group names without regard to
+# case, so a group of the ref alone would put a dispatch of a branch named `Main` in main's.
 concurrency:
-  group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}
+  group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
