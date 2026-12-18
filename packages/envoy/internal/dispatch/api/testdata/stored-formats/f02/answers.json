@@ -243,6 +243,7 @@
   },
   "GET /api/v1/artifacts/{id}/text?as_of={the cut between versions 1 and 2}": {
     "body": {
+      "delete_count": 0,
       "markdown": "# Stored formats\n\nThis synthetic document holds each element its release creates, so that a later build reads it back.\n\n## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).\n\n## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step\n\n## Table\n\n| Element | Kind |\n| :--- | :--- |\n| heading | block |\n| emphasis | mark |\n\n## Code\n\n```go\nfunc stored() string { return \"format\" }\n```\n\n## Quote\n\n> A quoted line of synthetic text.\n",
       "unsettled": false,
       "version": 1
