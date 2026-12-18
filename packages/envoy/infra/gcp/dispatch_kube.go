@@ -1188,8 +1188,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 		migratePrerequisites = append(migratePrerequisites, jobPolicy)
+		jobWait := dispatchMigrateJobWait(s.migrateDeadlineSeconds)
 		jobOpts := append([]pulumi.ResourceOption{
-			pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "30m", Update: "30m"}),
+			pulumi.Timeouts(&pulumi.CustomTimeouts{Create: jobWait, Update: jobWait}),
 			pulumi.DependsOn(migratePrerequisites), pulumi.DependsOn(database.migrateWaitFor), appGrantWait,
 		}, priorityClassWait...)
 		job, err := batchv1.NewJob(ctx, jobName, &batchv1.JobArgs{
@@ -1199,7 +1200,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			},
 			Spec: &batchv1.JobSpecArgs{
 				BackoffLimit:          pulumi.Int(2),
-				ActiveDeadlineSeconds: pulumi.Int(1800),
+				ActiveDeadlineSeconds: pulumi.Int(s.migrateDeadlineSeconds),
 				Template: corev1.PodTemplateSpecArgs{
 					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
 					Spec:     jobPod,
@@ -1292,6 +1293,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	return uids, nil
+}
+
+// dispatchMigrateJobWait is the apply's create and update wait on the migrate Job, its deadline
+// as a Pulumi duration: whole minutes as minutes and any other value as seconds, so the default
+// 1800 renders "30m", the wait TestTheMigrateStepRendersAJobOfTheAppPod holds.
+func dispatchMigrateJobWait(seconds int) string {
+	if seconds%60 == 0 {
+		return strconv.Itoa(seconds/60) + "m"
+	}
+	return strconv.Itoa(seconds) + "s"
 }
 
 // dispatchAppPod builds the pod spec shared by the app Deployment and the migration Job.

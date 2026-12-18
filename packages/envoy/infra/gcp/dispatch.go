@@ -117,6 +117,14 @@ const (
 	defaultDispatchPreStopSeconds = 5
 	defaultDispatchGraceSeconds   = defaultDispatchPreStopSeconds + dispatchStopGraceSeconds
 
+	// defaultDispatchMigrateDeadlineSeconds is the migrate Job's activeDeadlineSeconds, and the
+	// apply's create and update wait on that Job, when migrateDeadlineSeconds is unset, and
+	// dispatchMigrateDeadlineFloorSeconds the least value that input takes: the deadline counts the
+	// Job pod's start, its wait for a node, its image pull and its proxy sidecar's start, before
+	// envoy-dispatch migrate runs.
+	defaultDispatchMigrateDeadlineSeconds = 1800
+	dispatchMigrateDeadlineFloorSeconds   = 120
+
 	// dispatchStopGraceSeconds is the seconds envoy-dispatch's shutdown takes once the kubelet
 	// signals it: stopGrace in packages/envoy/cmd/dispatch/shutdown.go, copied because this module
 	// imports no package main (AGENTS.md). That package's TestDispatchPodGracePeriodCoversStopGrace
@@ -684,6 +692,13 @@ type DispatchArgs struct {
 	// periods.
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
+	// MigrateDeadlineSeconds is the migrate Job's activeDeadlineSeconds and the apply's create and
+	// update wait on that Job, one value for both, so the two cannot differ. 1800 by default. The
+	// deadline counts the Job pod's start, its wait for a node, its image pull and its proxy
+	// sidecar's start, so a value below 120 is refused; so is a value past the longest wait
+	// Pulumi's engine reads as a duration, and the input without migrateStep, whose Job alone it
+	// bounds.
+	MigrateDeadlineSeconds *int `pulumi:"migrateDeadlineSeconds,optional"`
 
 	// NatsInCluster: the app and the listener dial natsUrl directly, at an address their own
 	// cluster resolves, rather than through the front door's SOCKS5 proxy. Neither NATS client
@@ -1269,6 +1284,7 @@ type dispatchSettings struct {
 	signIn                                      struct{ clientID, domain string }
 	signInWorkspaceDomains                      []string
 	migrateStep                                 bool
+	migrateDeadlineSeconds                      int // The migrate Job's activeDeadlineSeconds and the apply's wait on it.
 	migrateJobConnections                       int // Connection demand declared for the migration Job.
 	parentStatusRule                            bool
 	issueCreateScope                            bool
@@ -1647,6 +1663,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"migrateStep", args.MigrateStep},
+		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
@@ -2812,6 +2829,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.migrateStep {
 		s.migrateJobConnections = dispatchConnectionsPerPod
 	}
+	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
@@ -3149,6 +3169,29 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 	return preStop, grace, nil
 }
 
+// newDispatchMigrateDeadline resolves migrateDeadlineSeconds: defaultDispatchMigrateDeadlineSeconds
+// when it is unset. It refuses the input without migrateStep, which renders the only Job it
+// bounds, so a set value that changes nothing is not taken as a change; a value below
+// dispatchMigrateDeadlineFloorSeconds, which the Job's own pod start can use up before migrate
+// runs; and a value past the longest duration Pulumi's engine parses for the Job's wait, which it
+// would refuse at the apply naming no input.
+func newDispatchMigrateDeadline(args *DispatchArgs) (int, error) {
+	if args.MigrateDeadlineSeconds == nil {
+		return defaultDispatchMigrateDeadlineSeconds, nil
+	}
+	seconds := *args.MigrateDeadlineSeconds
+	if !args.MigrateStep {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep renders, so it would change nothing; set migrateStep or leave it unset")
+	}
+	if seconds < dispatchMigrateDeadlineFloorSeconds {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is below %d: the migrate Job's deadline counts its pod's start, the wait for a node, the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for %d", seconds, dispatchMigrateDeadlineFloorSeconds, defaultDispatchMigrateDeadlineSeconds)
+	}
+	if ceiling := math.MaxInt64 / int64(time.Second); int64(seconds) > ceiling {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is above %d, the longest wait Pulumi's engine reads as a duration, so the apply would refuse the Job's wait; leave it unset for %d", seconds, ceiling, defaultDispatchMigrateDeadlineSeconds)
+	}
+	return seconds, nil
+}
+
 // newDispatchSigningKeyGenerations resolves signingKeyGenerations, the generations the component
 // registers a signing key for and the order the server holds them in: [0] when the input is unset
 // or empty, which is the single key this component has always registered, since generation 0
@@ -3464,17 +3507,17 @@ func mebibytes(bytes *big.Rat) string {
 // cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
 // and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
 // longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
-// Job, so the apply first waits for the Job, up to its own Create and Update timeouts of 30
-// minutes, which match its activeDeadlineSeconds, and the two waits add up: 2,795 seconds with
-// the default grace period. With replaceUnderHold true, heldReplacement gives the app's
-// Deployment pulumi.com/skipAwait: the timeouts stay registered, but the apply does not wait for
-// its readiness. The margin covers scheduling, image pulls, readiness and any minReadySeconds, and
-// in a roll above one replica the pods after the first, which run no migration; it does not grow
-// with the replica count. A consumer's job deadline must budget for these waits plus its Preview,
-// its other work and the reserves it keeps after the apply. Nothing bounds the rest of an apply,
-// so a job with a finite deadline can still stop Pulumi in the middle of another operation and
-// leave the stack's lock held. A delete of the app's Deployment, and every other Deployment,
-// keeps the provider's default timeout.
+// Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
+// its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
+// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
+// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. A consumer's job deadline must
+// budget for these waits plus its Preview, its other work and the reserves it keeps after the
+// apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still stop
+// Pulumi in the middle of another operation and leave the stack's lock held. A delete of the app's
+// Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.

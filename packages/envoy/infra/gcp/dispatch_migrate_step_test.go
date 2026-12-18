@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
@@ -287,6 +288,77 @@ func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
 	require.Equal(t, "30m", timeouts.GetCreate())
 	require.Equal(t, "30m", timeouts.GetUpdate())
 	require.Empty(t, timeouts.GetDelete())
+}
+
+// One input sets the migrate Job's deadline and the apply's wait on that Job. Unset, the Job holds
+// its golden and its 30-minute wait (TestTheMigrateStepRendersAJobOfTheAppPod). At 300 the Job
+// renders activeDeadlineSeconds 300 and waits 300 seconds to create and update, and every other
+// resource, the rest of the Job and every other wait render as they do unset; so do 120, the
+// floor, 150, which is no whole number of minutes, and the longest wait Pulumi reads. 119 and one
+// second past that longest wait are refused, and so is the input without migrateStep, whose Job
+// alone it bounds.
+func TestTheMigrateDeadlineSetsTheJobsDeadlineAndItsWait(t *testing.T) {
+	t.Parallel()
+	// render is every registration of m by type and name, as its inputs and its custom timeouts,
+	// with the migrate Job's deadline and waits taken out once they are held to deadline and wait.
+	render := func(m *pulumitest.Mocks, deadline float64, wait time.Duration) map[string]string {
+		t.Helper()
+		rendered := map[string]string{}
+		for _, r := range m.Registrations() {
+			inputs := normalizedProperty(resource.NewProperty(r.Inputs)).(map[string]any)
+			timeouts := r.RPC.GetCustomTimeouts()
+			create, update := timeouts.GetCreate(), timeouts.GetUpdate()
+			if r.Type == dispatchMigrateJobType {
+				spec := inputs["spec"].(map[string]any)
+				require.Equal(t, deadline, spec["activeDeadlineSeconds"])
+				delete(spec, "activeDeadlineSeconds")
+				for _, got := range []string{create, update} {
+					parsed, err := time.ParseDuration(got)
+					require.NoError(t, err)
+					require.Equal(t, wait, parsed, "the Job's wait %q", got)
+				}
+				create, update = "", ""
+			}
+			encoded, err := json.Marshal(map[string]any{"inputs": inputs, "create": create, "update": update, "delete": timeouts.GetDelete()})
+			require.NoError(t, err)
+			key := r.Type + " " + r.Name
+			require.NotContains(t, rendered, key)
+			rendered[key] = string(encoded)
+		}
+		return rendered
+	}
+	deadline := func(seconds int) func(*gcp.DispatchArgs) {
+		return func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(seconds) }
+	}
+	unset := render(runDispatchWithMigrateStep(t, nil), 1800, 30*time.Minute)
+	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(300)), 300, 300*time.Second))
+	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(120)), 120, 120*time.Second))
+	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(150)), 150, 150*time.Second))
+	const ceiling = 9223372036 // math.MaxInt64 / int64(time.Second): the longest wait Pulumi reads
+	require.Equal(t, unset, render(runDispatchWithMigrateStep(t, deadline(ceiling)), ceiling, ceiling*time.Second))
+
+	for _, row := range []struct {
+		name    string
+		step    bool
+		seconds int
+		want    string
+	}{
+		{"119 seconds", true, 119, "migrateDeadlineSeconds 119 is below 120: the migrate Job's deadline counts its pod's start, the wait for a node, " +
+			"the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for 1800"},
+		{"a second past the longest wait", true, ceiling + 1, "migrateDeadlineSeconds 9223372037 is above 9223372036, the longest wait Pulumi's " +
+			"engine reads as a duration, so the apply would refuse the Job's wait; leave it unset for 1800"},
+		{"without migrateStep", false, 300, "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep " +
+			"renders, so it would change nothing; set migrateStep or leave it unset"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.MigrateStep = row.step
+			deadline(row.seconds)(args)
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, row.want)
+			requireInputError(t, err, "migrateDeadlineSeconds")
+		})
+	}
 }
 
 func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
