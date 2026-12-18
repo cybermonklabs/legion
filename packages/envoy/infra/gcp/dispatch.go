@@ -256,8 +256,8 @@ type DispatchArgs struct {
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
 	// MergeBotModes is each repository's merge bot mode: off, print, stage, drain or land.
 	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
-	// pushes and reads staging groups; land also posts tested-tree checks and starts CI;
-	// drain finishes what land started and begins nothing new.
+	// pushes and reads staging groups; land also merges each passed group itself, with no
+	// merge queue; drain merges nothing new and ends what land started.
 	// Production stays off or print until the owner's cutover approval. Each repository is
 	// one of mergeWindowRepos, compared without case and named once. The
 	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
@@ -270,6 +270,12 @@ type DispatchArgs struct {
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeBotStacks names the repositories whose stack route is proven, rendered as
+	// DISPATCH_MERGE_BOT_STACKS in name order, joined by commas. Until a repository is named, land
+	// mode leaves every layer of a GitHub stack out of its groups. Each name is one of
+	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
+	// variable. Refused with clusterOnly.
+	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -1060,6 +1066,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeBotGroupSizes", true
 		}
 	}
+	for i, repo := range args.MergeBotStacks {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
 	for i, entry := range args.MergeGroupCancels {
 		if bus.HoldsSeed(entry) {
 			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
@@ -1688,6 +1699,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2726,6 +2738,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotStacks(args.MergeBotStacks, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {

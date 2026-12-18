@@ -993,6 +993,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
+`mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1425,10 +1426,10 @@ Each name must be one of `mergeWindowRepos`, compared without case as Dispatch c
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `drain` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
-Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
+Stage also builds, pushes and reads staging groups.
 Stage's push of each staging ref starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/` branches, and the bot judges the push run on the staging's own branch by its `ci-ok`.
-Land pushes a last merge group whose tree differs from the tree its group's staging tested to that group's next staging ref and follows that push run; the bot starts and cancels no workflow run.
-Drain enters nothing new and removes the bot's own queue entries from the tail, one per queue read; move a repository from land to drain, and wait until nothing is in flight, before moving it to off or print (the server configuration reference describes it).
+Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
+Drain merges nothing new: it waits for a stack merge GitHub is running, then ends the landing in flight; move a repository from land to drain, and wait until no staging is in flight, before moving it to off or print (the server configuration reference describes it).
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
@@ -1443,7 +1444,13 @@ Every repository in print, stage, drain or land mode needs N: cybermonklabs/legi
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
 
-The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
+`mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
+Until a repository is in it, land mode leaves every layer of a GitHub stack, its bottom layer included, out of its groups with the reason `stack_not_proven`; print and stage take stacks whatever it says.
+Name a repository only after one asynchronous squash merge of a stack's top layer, made as land mode makes it, landed every layer as tested in a throwaway repository with the same rules.
+An empty list is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
+
+The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
