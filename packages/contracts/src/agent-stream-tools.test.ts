@@ -12,7 +12,11 @@ import {
 describe("a replay or watch request", () => {
   test("keeps the state frames it names that this build knows, each once, and only on a replay", () => {
     expect(
-      parseAgentStreamControlMessage({ frames: ["subagents", "later", "plan", "plan"], type: "replay", v: 1 })
+      parseAgentStreamControlMessage({
+        frames: ["subagents", "later", "plan", "plan"],
+        type: "replay",
+        v: 1,
+      })
     ).toEqual({ frames: ["subagents", "plan"], type: "replay", v: 1 });
     expect(parseAgentStreamControlMessage({ frames: ["later"], type: "replay", v: 1 })).toEqual({
       type: "replay",
@@ -50,8 +54,12 @@ describe("a call's views", () => {
       diff: { files: [{ hunks: [{ lines: hunkLines, newStart: 1, oldStart: 0 }], path: "a.ts" }] },
       kind: "edit",
     });
-    expect(readAgentStreamToolResultView(diff(lines(AGENT_STREAM_TOOL_LIMITS.diffLines)))).toBeDefined();
-    expect(readAgentStreamToolResultView(diff(lines(AGENT_STREAM_TOOL_LIMITS.diffLines + 1)))).toBeUndefined();
+    expect(
+      readAgentStreamToolResultView(diff(lines(AGENT_STREAM_TOOL_LIMITS.diffLines)))
+    ).toBeDefined();
+    expect(
+      readAgentStreamToolResultView(diff(lines(AGENT_STREAM_TOOL_LIMITS.diffLines + 1)))
+    ).toBeUndefined();
     const wide = "y".repeat(AGENT_STREAM_TOOL_LIMITS.diffChars / 2);
     expect(readAgentStreamToolResultView(diff(lines(2, wide)))).toBeDefined();
     expect(readAgentStreamToolResultView(diff(lines(3, wide)))).toBeUndefined();
@@ -85,7 +93,17 @@ describe("a plan and the subagents", () => {
     expect(readAgentStreamSubagents([{ ...child, toolCallId: undefined }])).toBeUndefined();
     expect(readAgentStreamSubagents([{ ...child, state: "sleeping" }])).toBeUndefined();
     expect(
-      readAgentStreamSubagents([{ ...child, recentCalls: [{ toolName: "Bash" }, { toolName: "Bash" }, { toolName: "Read" }, { toolName: "Read" }] }])
+      readAgentStreamSubagents([
+        {
+          ...child,
+          recentCalls: [
+            { toolName: "Bash" },
+            { toolName: "Bash" },
+            { toolName: "Read" },
+            { toolName: "Read" },
+          ],
+        },
+      ])
     ).toBeUndefined();
   });
 });

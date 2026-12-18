@@ -127,7 +127,10 @@ function toolCallFields(part: Record<string, unknown>): Partial<AgentStreamPart>
  * part of a type this build does not know is dropped and the message kept, so a publisher can add
  * a part type without blanking the message in this build.
  */
-function renderablePart(part: unknown, role: AgentStreamMessage["role"]): AgentStreamPart | undefined {
+function renderablePart(
+  part: unknown,
+  role: AgentStreamMessage["role"]
+): AgentStreamPart | undefined {
   if (typeof part !== "object" || part === null) return undefined;
   const fields = part as Record<string, unknown>;
   if (fields.type === "text") {

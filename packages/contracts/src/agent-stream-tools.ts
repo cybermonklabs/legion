@@ -268,9 +268,7 @@ function isTime(value: unknown): value is number {
 
 /** A capped text may end with the truncation marker past its cap (`capAgentStreamText`). */
 function isText(value: unknown, limit: number): value is string {
-  return (
-    typeof value === "string" && value.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length
-  );
+  return typeof value === "string" && value.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length;
 }
 
 function optional<T>(value: unknown, read: (value: unknown) => value is T): boolean {
@@ -476,9 +474,15 @@ function isSubagentCall(value: unknown): value is AgentStreamSubagentCall {
   return (
     isObject(value) &&
     isLine(value["toolName"]) &&
-    optional(value["kind"], (v): v is AgentStreamToolKind => readAgentStreamToolKind(v) !== undefined) &&
+    optional(
+      value["kind"],
+      (v): v is AgentStreamToolKind => readAgentStreamToolKind(v) !== undefined
+    ) &&
     optional(value["title"], isLine) &&
-    optional(value["status"], (v): v is AgentStreamToolStatus => readAgentStreamToolStatus(v) !== undefined)
+    optional(
+      value["status"],
+      (v): v is AgentStreamToolStatus => readAgentStreamToolStatus(v) !== undefined
+    )
   );
 }
 
