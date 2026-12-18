@@ -26,8 +26,7 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 }
 
 // An owning client made while its server is down is returned at once, not connected, and
-// reconciles the stream on its first connection: before WithConnectInBackground the constructor
-// failed, which ended envoy-dispatch's boot.
+// reconciles the stream on its first connection.
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)

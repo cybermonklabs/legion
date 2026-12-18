@@ -19,6 +19,16 @@
 # 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
 # $TEST_TMPDIR is longer than that inside a sandbox.
 #
+# The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
+# of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,
+# posix): initdb runs with the setting and writes it into postgresql.conf, which the server reads,
+# though initdb's log still names the posix it would have chosen. /dev/shm is the host's, and a
+# Kubernetes container's is 64 MiB: a parallel HNSW build at the default maintenance_work_mem asks
+# for one segment of 61 MiB, which fits beside an idle server's own segments (1.2 MiB) with 1.5 MiB
+# to spare, and fails with "could not resize shared memory segment" (SQLSTATE 53100) once the
+# server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
+# (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
+#
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
 #   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200).
@@ -115,8 +125,8 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -E UTF8 --locale=en_US.utf8 --no-sync \
-  --no-instructions >>"$log" 2>&1; then
+  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
+  -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
   if [ "$log" != /dev/stderr ]; then
     tail -n 20 -- "$log" >&2

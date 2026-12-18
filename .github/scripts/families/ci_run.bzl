@@ -8,26 +8,29 @@ load("//bazel/sh:defs.bzl", "harness_test")
 def ci_run_targets():
     """Declares the targets."""
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
-    # refusal of the targets job's selection by name, the change base in the checkout (through
-    # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare
+    # refusal of the targets job's selection by name, the change base in the checkout (a checkout
+    # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
+    # refused by name, and real-git cases in a checkout the history step made), what prepare
     # readies from the part (the Go modules, the listener and held-port image
     # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
     # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
-    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
+    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
+    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
+    # the step's timeout-minutes.
     harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
-            "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
+            "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
@@ -89,7 +92,7 @@ def ci_run_targets():
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",
         data = [
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "postgres-service-settings.sh",
             "test-lib.sh",
         ],
@@ -123,10 +126,11 @@ def ci_run_targets():
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
-    # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
-    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
-    # lists the fixture's test files with the go on PATH.
+    # 1 to 5 through wrappers (the plugin-pack part among them, and parts of other builds and run
+    # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
+    # block comment and a raw string write, a test after a string's escaped backslash and a rune's
+    # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
+    # go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -138,24 +142,15 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no GitHub).
+    # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
+    # GitHub), in checkouts the history step (fetch-main-history.sh) made whole, and its refusal of
+    # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the fetch that gives a depth to a shallow checkout alone (fixture git remotes;
-    # no GitHub).
-    harness_test(
-        name = "fetch_depth_if_shallow_test",
-        src = "fetch-depth-if-shallow.test.sh",
-        data = [
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -167,15 +162,14 @@ def ci_run_targets():
         name = "with_legion_base_test",
         src = "with-legion-base.test.sh",
         data = [
-            "fetch-depth-if-shallow.sh",
             "test-lib.sh",
             "with-legion-base.sh",
         ],
     )
 
-    # Job test-arm64: the fetch of main's history and the release tags that ci.yaml's test-x86_64
-    # job and the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep
-    # stand-ins).
+    # Job test-arm64: the one fetch of history every CI job that reads history makes, HEAD's and
+    # main's history and the release tags without their files (a fixture git remote; pkill and
+    # pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",
@@ -242,7 +236,7 @@ def ci_run_targets():
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
