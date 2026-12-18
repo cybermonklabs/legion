@@ -18,12 +18,13 @@
 #                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
 #                   conclusion; and each other run of runs.json at that head with its gate decision,
 #                   read from the gate.json of its current attempt's ci-gate-<attempt> artifact
-#                   (never an earlier attempt's, which a re-run's gate replaces), else null;
-#                   or {"unread": true, "why": ...}.
-# Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
-# head, its current attempt's ci-gate-<attempt> download (one call where it has none, two where it
-# has one). A gate decision of a completed attempt does not change, so it is kept under
-# <dir>/gate-cache and not fetched again.
+#                   (never an earlier attempt's, which a re-run's gate replaces), else null; no
+#                   verdict and no run, with no read, where runs.json lists no other run at that head
+#                   and no hold stands; or {"unread": true, "why": ...}.
+# Its API calls: two, and where it reads head-runs.json, with another run at the head or a hold, one
+# more and, for each other run of the head, its current attempt's ci-gate-<attempt> download (one
+# call where it has none, two where it has one). A gate decision of a completed attempt does not
+# change, so it is kept under <dir>/gate-cache and not fetched again.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
 # pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
@@ -120,6 +121,14 @@ if [ -z "$state" ] || [ -z "$runs" ]; then
   exit 0
 fi
 head=$(jq -r '.head' <<< "$state")
+listed=$(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
+  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
+# Under a hold the verdicts are read even at a head no other run has: an earlier attempt of this
+# run may have posted the pass that the hold must fail.
+if [ -z "$listed$held" ]; then
+  jq -n '{verdicts: [], runs: []}' > "$out/head-runs.json"
+  exit 0
+fi
 
 if ! checks=$(gh_read gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok&filter=latest&per_page=100"); then
   unread head-runs.json "GitHub did not answer the read of $head's ci-ok check runs (gh-read.sh exit $?)"
@@ -157,6 +166,5 @@ while IFS=$'\t' read -r id attempt status; do
   made=$(decision "$id" "$attempt" "$status")
   others=$(jq -c --argjson id "$id" --arg status "$status" --argjson decision "$made" \
     '. + [{id: $id, status: $status, decision: $decision}]' <<< "$others")
-done < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
-  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
+done <<< "$listed"
 jq -n --argjson verdicts "$verdicts" --argjson runs "$others" '{verdicts: $verdicts, runs: $runs}' > "$out/head-runs.json"

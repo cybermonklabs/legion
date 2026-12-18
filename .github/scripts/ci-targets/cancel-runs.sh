@@ -10,6 +10,10 @@
 #     this does, before the run's selection.
 #   * A run that decided `held` also cancels each older run of the current head that has not
 #     ended, so a hold that came after a run read the labels stops that run's tests too.
+#   * A push run that decided anything but `draft` also cancels each older run of the current head
+#     that has not ended and whose gate decided `draft` (pr-state.sh's head-runs.json), which tests
+#     nothing: a draft's run has a concurrency group of its own, which the run of its head marked
+#     ready does not wait for.
 #   * A run that decided `stale` cancels nothing: its head is the older one. Nor does a run whose
 #     pull request's state could not be read: it cannot tell which head is the older one.
 # Every call is one POST actions/runs/<id>/cancel. A run that ended in between answers 409, and a
@@ -64,10 +68,17 @@ jq -e 'type == "array"' "$runs" > /dev/null || {
   exit 1
 }
 
-# The runs to cancel: older runs of another head on a push run, and also the current head's on a hold.
-mapfile -t targets < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" --arg kind "$kind" --arg decision "$decision" '
+# The current head's runs whose gate decided `draft`, where pr-state.sh read the head's runs.
+drafts='[]'
+if [ -f "$1/head-runs.json" ]; then drafts=$(jq -c '[.runs[]? | select(.decision == "draft") | .id]' "$1/head-runs.json"); fi
+
+# The runs to cancel: older runs of another head on a push run, and also the current head's on a
+# hold, and its draft runs on a push run that is no draft's.
+mapfile -t targets < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" --arg kind "$kind" --arg decision "$decision" \
+  --argjson drafts "$drafts" '
   .[] | select(.status != "completed" and .id < $self)
-  | select((.head_sha != $head and $kind == "push") or (.head_sha == $head and $decision == "held"))
+  | select((.head_sha != $head and $kind == "push") or (.head_sha == $head and $decision == "held")
+    or (.head_sha == $head and $kind == "push" and $decision != "draft" and (.id as $id | any($drafts[]; . == $id))))
   | "\(.id) \(.head_sha)"' "$runs")
 if [ "${#targets[@]}" -eq 0 ]; then
   echo "cancel-runs.sh: no run of this pull request to cancel"

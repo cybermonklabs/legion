@@ -1613,10 +1613,16 @@ def gate_verdicts(gate=GATE):
 
     passed = {"verdicts": [{"run": 7, "conclusion": "success"}], "runs": []}
     testing = {"verdicts": [], "runs": [{"id": 8, "status": "in_progress", "decision": "test"}]}
+
+    def tested(conclusion):
+        return {"verdicts": [{"run": 7, "conclusion": conclusion}], "runs": [{"id": 7, "status": "completed", "decision": "test"}]}
+
     rows = [("push", head, False, state(), gate.NO_RUNS), ("push", head, True, state(), gate.NO_RUNS),
             ("push", other, False, state(), gate.NO_RUNS), ("push", head, False, state([gate.HELD_LABEL]), passed),
             ("push", head, False, state([gate.HELD_LABEL]), gate.NO_RUNS), ("held-label", head, False, state(), passed),
-            ("held-label", head, False, state(), testing), ("push", head, False, state(review="REVIEW_REQUIRED"), gate.NO_RUNS)]
+            ("held-label", head, False, state(), testing), ("push", head, False, state(review="REVIEW_REQUIRED"), gate.NO_RUNS),
+            ("push", head, False, state(), tested("success")), ("push", head, False, state(), tested("failure")),
+            ("push", head, False, state(), testing)]
     return [gate.decide_run(kind, event_head, draft, read, runs)[:2] for kind, event_head, draft, read, runs in rows]
 
 
@@ -1645,15 +1651,19 @@ class Gate(unittest.TestCase):
         cases = {case.name: case for case in CASES}
         return {name: self.concurrency(document, cases[name]) for name in (
             "pull request", "pull request opened", "pull request ready for review", f"pull request labeled {HELD}",
-            f"pull request unlabeled {HELD}", "pull request labeled another label", "merge group")}
+            f"pull request unlabeled {HELD}", "pull request labeled another label", "draft pull request", "merge group")}
 
     def test_each_pull_request_run_is_grouped_by_its_head(self):
-        push = (f"ci-42-{HEAD_SHA}", True)
+        # A push run waits for the run of its head before it, whose verdict its gate reads, and
+        # cancels none; a draft's run is grouped apart, so the run of its head marked ready does not
+        # wait for it. A run of the hold's label keeps its cancel.
+        push = (f"ci-42-{HEAD_SHA}", False)
         self.assertEqual(self.groups(load(CI_TEXT)), {
             "pull request": push, "pull request opened": push, "pull request ready for review": push,
             f"pull request labeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
             f"pull request unlabeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
             "pull request labeled another label": (f"ci-42-label-{RUN_ID}", False),
+            "draft pull request": (f"ci-42-{HEAD_SHA}-draft", False),
             "merge group": ("ci-" + "c" * 40, False)})
         # The closed pull request's workflow joins its head's push group, which it cancels.
         closed = load((REPO / ".github/workflows/tests-closed.yaml").read_text())
@@ -1663,9 +1673,19 @@ class Gate(unittest.TestCase):
         # and every head in one group, where a late run of one cancels the run another needs.
         broken = mutate(("format('{0}-{1}', github.event.pull_request.number, github.event.label.name && "
                          "(github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) "
-                         "|| format('label-{0}', github.run_id)) || github.event.pull_request.head.sha)",
+                         "|| format('label-{0}', github.run_id)) || format(github.event.pull_request.draft && '{0}-draft' || "
+                         "'{0}', github.event.pull_request.head.sha))",
                          "github.event.pull_request.number"))
         self.assertEqual(len({group for group, _ in list(self.groups(broken).values())[:6]}), 1)
+        # The controls: the pull_request term of the cancel before this one cancels the run of the
+        # same head that a push run waits for; with no draft group the ready run waits for the draft's.
+        cancelling = mutate(("${{ github.event.label.name == 'merge-window:held' ||",
+                             "${{ github.event_name == 'pull_request' && !(github.event.label.name && "
+                             "github.event.label.name != 'merge-window:held') ||"))
+        self.assertEqual(self.groups(cancelling)["pull request"], (push[0], True))
+        draftless = mutate(("format(github.event.pull_request.draft && '{0}-draft' || '{0}', github.event.pull_request.head.sha)",
+                            "github.event.pull_request.head.sha"))
+        self.assertEqual(self.groups(draftless)["draft pull request"], push)
 
     def test_another_labels_run_starts_nothing(self):
         document = load(CI_TEXT)
@@ -1690,10 +1710,12 @@ class Gate(unittest.TestCase):
     def admitting(self, document, judge=None, verdicts=None):
         """Each (decision, check) of a run that tests nothing on which the run would leave a passing
         check named ci-ok: the head could enter the merge queue on a ci-ok that ran no test.
-        tested-before re-posts the pass of the head's newest verdict that tested, so it is no
-        untested head."""
+        tested-before under the plain ci-ok re-posts the pass of a run that tested the head, so it is
+        no untested head; one under a name of its own keeps that run's failure, which no plain pass
+        may replace."""
         return [(decision, check) for decision, check in (verdicts or gate_verdicts())
-                if decision not in ("test", "tested-before") and self.name_of_ci_ok(document, decision, check) == "ci-ok"
+                if decision != "test" and (decision, check) != ("tested-before", "ci-ok")
+                and self.name_of_ci_ok(document, decision, check) == "ci-ok"
                 and self.judged(decision, check, judge).returncode == 0]
 
     def test_no_decision_that_tests_nothing_leaves_a_passing_ci_ok(self):
@@ -1702,18 +1724,22 @@ class Gate(unittest.TestCase):
         self.assertEqual(verdicts, [
             ("test", "ci-ok"), ("draft", GATE.NOT_TESTED["draft"]), ("stale", "ci-ok"), ("held", "ci-ok"),
             ("held", GATE.NOT_TESTED["held"]), ("tested-before", "ci-ok"), ("testing-now", "ci-ok (run 8 tests this head)"),
-            ("unapproved", GATE.NOT_TESTED["unapproved"])])
+            ("unapproved", GATE.NOT_TESTED["unapproved"]), ("tested-before", "ci-ok"),
+            ("tested-before", "ci-ok (run 7 tested this head)"), ("testing-now", "ci-ok (run 8 tests this head)")])
         self.assertEqual(self.admitting(document), [])
         # A run whose gate gave no decision (cancelled before it, or failed) posts no ci-ok either.
         self.assertEqual(self.name_of_ci_ok(document, "", ""), "ci-ok (not decided: the gate gave no decision)")
         self.assertEqual(self.name_of_ci_ok(document, "", "", "merge group"), "ci-ok")
         # The controls: ci-ok's name that ignores the gate's check, and a judge that passes a plain
-        # ci-ok the gate failed, each leave a passing ci-ok on a head no test ran on.
+        # ci-ok the gate failed, each leave a passing ci-ok on a head no test ran on; with both the
+        # first and a judge that passes a tested-before run keeping a failure, that failure passes.
         ignoring = mutate(("(needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)')", "'ci-ok'"))
         self.assertEqual([decision for decision, _ in self.admitting(ignoring)],
-                         ["draft", "held", "testing-now", "unapproved"])
+                         ["draft", "held", "testing-now", "unapproved", "testing-now"])
         judge = Verdict().broken('    if [ "${CHECK:-ci-ok}" = ci-ok ]; then', "    if false; then")
         self.assertEqual([decision for decision, _ in self.admitting(document, judge)], ["stale", "held"])
+        kept = Verdict().broken('    if [ "${CHECK:-ci-ok}" != ci-ok ]; then', "    if false; then")
+        self.assertIn(("tested-before", "ci-ok (run 7 tested this head)"), self.admitting(ignoring, kept))
 
     def test_a_hold_fails_ci_ok_only_over_a_standing_pass(self):
         # A hold over a head whose ci-ok passed fails the plain ci-ok, so that pass does not admit
@@ -1739,6 +1765,8 @@ class Gate(unittest.TestCase):
                 ("draft", GATE.NOT_TESTED["draft"], 0, f"::notice title={GATE.NOT_TESTED['draft']}::"),
                 ("testing-now", "ci-ok (run 8 tests this head)", 0, "::notice title=ci-ok (run 8 tests this head)::"),
                 ("tested-before", "ci-ok", 0, "::notice::ci-ok judges this run's jobs: "),
+                ("tested-before", "ci-ok (run 7 tested this head)", 1, "::error title=ci-ok (run 7 tested this head)::ci-ok "
+                                                                       "(run 7 tested this head): the gate decided tested-before"),
                 ("test", "ci-ok", 0, None), ("", "", 0, None),
                 ("shrugged", "ci-ok", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. "),
                 ("shrugged", "", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. ")):

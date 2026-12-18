@@ -11,8 +11,8 @@ decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
   `gate-record: <json>` (each attempt's record, which outlives a re-run as the job's log does),
   then writes it to <dir>/gate.json (the newest attempt's file), and appends `decision`, `tests`
   (`none` where the run tests nothing, else empty), `check` (the name ci-ok posts under), `head`,
-  `run` and `why` to $GITHUB_OUTPUT. It reads --head-runs on a run of the held label's event and
-  where the pull request carries that label, and refuses to miss it there.
+  `run` and `why` to $GITHUB_OUTPUT. It reads --head-runs on each run that is no draft's and whose
+  pull request's state was read, and refuses to miss it there.
 
 approved --state <pr-state.json> --head-runs <file>
   Prints one JSON object: what ci-approved.yaml does for the pull request's current head.
@@ -49,7 +49,8 @@ NOT_TESTED = {
 }
 DECISIONS = ("test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved")
 # The decisions whose plain ci-ok reports no test of their own: the gate failed it itself (a hold,
-# an older head), or re-posted an earlier run's pass (tested-before).
+# an older head), or re-posted an earlier run's pass (tested-before; one that keeps an earlier run's
+# failure posts under a name of its own instead).
 NOT_A_TEST = ("held", "stale", "tested-before")
 # The decisions of a run that an approval re-runs: the run that its new attempt then tests.
 RERUN = ("unapproved", "held")
@@ -160,8 +161,10 @@ def live_tests(head_runs):
                   key=lambda run: run["id"], reverse=True)
 
 
-# The decisions of a run whose plain ci-ok can still pass: it tests, or it re-posts the head's
-# standing pass.
+# The decisions of a run whose plain ci-ok may still pass: it tests, or it re-posts the head's
+# standing pass. A tested-before run that keeps a failure posts under a name of its own, but a run's
+# record holds no check name, so it counts too: a hold over it then fails only a plain ci-ok that a
+# failed test left failing already.
 CAN_PASS = ("test", "tested-before")
 
 
@@ -179,6 +182,18 @@ def could_pass(head_runs, state):
     starts no re-run under a hold."""
     return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"
             and (run["decision"] in CAN_PASS or run["decision"] is None)]
+
+
+def tested_verdict(head_runs):
+    """The head's newest other run that decided `test`, and its plain ci-ok's conclusion, where that
+    run ended and its ci-ok passed or failed; else None, since a run cancelled, or ended with no
+    verdict, did not do the work."""
+    tests = sorted((run for run in head_runs["runs"] if run["decision"] == "test"), key=lambda run: run["id"])
+    if not tests or tests[-1]["status"] != "completed":
+        return None
+    conclusion = next((verdict["conclusion"] for verdict in head_runs["verdicts"] if verdict["run"] == tests[-1]["id"]),
+                      None)
+    return (tests[-1]["id"], conclusion) if conclusion in ("success", "failure") else None
 
 
 def decide_run(kind, event_head, draft, state, head_runs):
@@ -216,10 +231,19 @@ def decide_run(kind, event_head, draft, state, head_runs):
         if passed:
             return ("tested-before", CHECK, head, passed, f"run {passed} tested {head} and its ci-ok, the head's newest "
                     "verdict that tested, passed, so the hold's end needs no second test of it")
-        testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]
-        if testing:
-            return ("testing-now", f"ci-ok (run {testing[0]} tests this head)", head, testing[0],
-                    f"run {testing[0]} tests {head} now, and its ci-ok is the head's verdict")
+    else:
+        earlier = tested_verdict(head_runs)
+        if earlier and earlier[1] == "success":
+            return ("tested-before", CHECK, head, earlier[0], f"run {earlier[0]} tested {head} and its ci-ok passed, so "
+                    "this run tests it no second time")
+        if earlier:
+            return ("tested-before", f"ci-ok (run {earlier[0]} tested this head)", head, earlier[0], f"run {earlier[0]} "
+                    f"tested {head} and its ci-ok failed, which stays the head's verdict; `gh run rerun {earlier[0]} "
+                    "--failed` runs its failed jobs again")
+    testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]
+    if testing:
+        return ("testing-now", f"ci-ok (run {testing[0]} tests this head)", head, testing[0],
+                f"run {testing[0]} tests {head} now, and its ci-ok is the head's verdict")
     if state["review_decision"] != APPROVED:
         return ("unapproved", NOT_TESTED["unapproved"], head, None, f"not tested: {head} needs an approving review. A "
                 "pull request's CI runs its test jobs once an approving review stands on it (GitHub's review decision "
@@ -231,7 +255,7 @@ def decide(args):
     kind, event_head, draft = gate_event(read_json(args.event, "the event payload"))
     state = read_state(args.state)
     head_runs = NO_RUNS
-    if not draft and not state.get("unread") and (kind == "held-label" or HELD_LABEL in state["labels"]):
+    if not draft and not state.get("unread"):
         head_runs = read_head_runs(args.head_runs)
     decision, check, head, run, why = decide_run(kind, event_head, draft, state, head_runs)
     record = {"decision": decision, "check": check, "kind": kind, "head": head, "event_head": event_head, "run": run,

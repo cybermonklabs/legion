@@ -12,8 +12,9 @@
 # planted fault in a copy of the program that each row catches.
 # approved: what an approval's run does for the current head, cancel-then-re-run of a gated run
 # that has not ended among it, each row with a planted fault.
-# The scripts: two reads on a push run, the head's verdicts and runs on a label run or under a
-# hold; the cancel of older runs alone; the approval's re-run, its cancel first, and its refusals.
+# The scripts: two reads at a head no other run of the pull request has, the head's verdicts and
+# runs where one has, the run itself left out; the cancel of older runs alone, and of the head's
+# draft runs; the approval's re-run, its cancel first, and its refusals.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -79,12 +80,12 @@ def planted(old, new, *more):
 class Decide(unittest.TestCase):
     # name, event, the state read now, the head's other runs (None: no file), decision, check, run.
     ROWS = [
-        ("a push run of an approved head", event(), state(), None, "test", "ci-ok", None),
+        ("a push run of an approved head", event(), state(), NONE, "test", "ci-ok", None),
         ("a draft's run", event(draft=True), state(draft=True), None, "draft", NOT_TESTED["draft"], None),
         ("a draft's run whose state could not be read", event("opened", draft=True), UNREAD, None, "draft",
          NOT_TESTED["draft"], None),
         ("a state that could not be read", event(), UNREAD, None, "test", "ci-ok", None),
-        ("a push run of an older head", event(), state(head=NEW_HEAD), None, "stale", "ci-ok", None),
+        ("a push run of an older head", event(), state(head=NEW_HEAD), NONE, "stale", "ci-ok", None),
         ("a hold over a head with no pass", event(), state(labels=[HELD]), NONE, "held", NOT_TESTED["held"], None),
         ("a hold over a head whose ci-ok passed", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
@@ -120,13 +121,36 @@ class Decide(unittest.TestCase):
          state(labels=[HELD], review="CHANGES_REQUESTED"), head_runs((), (8, "in_progress", None)), "held", "ci-ok", 8),
         ("a hold the event's copy does not show", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
-        ("a hold that ended after the event", event(copied=[HELD]), state(), None, "test", "ci-ok", None),
-        ("no approving review", event(), state(review="REVIEW_REQUIRED"), None, "unapproved", NOT_TESTED["unapproved"],
+        ("a hold that ended after the event", event(copied=[HELD]), state(), NONE, "test", "ci-ok", None),
+        ("no approving review", event(), state(review="REVIEW_REQUIRED"), NONE, "unapproved", NOT_TESTED["unapproved"],
          None),
-        ("changes requested", event(), state(review="CHANGES_REQUESTED"), None, "unapproved", NOT_TESTED["unapproved"],
+        ("changes requested", event(), state(review="CHANGES_REQUESTED"), NONE, "unapproved", NOT_TESTED["unapproved"],
          None),
-        ("no review decision at all", event(), state(review=None), None, "unapproved", NOT_TESTED["unapproved"], None),
-        ("a push run where another run passed", event(), state(), head_runs([(7, "success")]), "test", "ci-ok", None),
+        ("no review decision at all", event(), state(review=None), NONE, "unapproved", NOT_TESTED["unapproved"], None),
+        # A push run decides from the verdict of its head's newest other run that decided `test`,
+        # before the approval, as the hold's end does. A run cancelled, or with no verdict, did not
+        # do the work. A re-run attempt's own run is no other run (pr-state.sh lists the head's
+        # runs but itself), so its earlier attempt's verdict alone tests again.
+        ("a push run where another run passed", event(), state(), head_runs([(7, "success")], (7, "completed", "test")),
+         "tested-before", "ci-ok", 7),
+        ("a push run where another run failed", event("reopened"), state(),
+         head_runs([(7, "failure")], (7, "completed", "test")), "tested-before", "ci-ok (run 7 tested this head)", 7),
+        ("a push run where the newest test failed after an older one passed", event(), state(),
+         head_runs([(5, "success"), (7, "failure")], (5, "completed", "test"), (7, "completed", "test")),
+         "tested-before", "ci-ok (run 7 tested this head)", 7),
+        ("a push run where another run tests", event("ready_for_review"), state(),
+         head_runs((), (8, "in_progress", "test")), "testing-now", "ci-ok (run 8 tests this head)", 8),
+        ("a push run where another run was cancelled", event(), state(),
+         head_runs([(7, "cancelled")], (7, "completed", "test")), "test", "ci-ok", None),
+        ("a push run whose head's runs could not be read", event(), state(), UNREAD, "test", "ci-ok", None),
+        ("a re-run of a run whose ci-ok failed", event(), state(), head_runs([(7, "failure")]), "test", "ci-ok", None),
+        ("a re-run of a run whose ci-ok passed", event(), state(), head_runs([(7, "success")]), "test", "ci-ok", None),
+        ("a push run where another run passed, unapproved", event(), state(review="REVIEW_REQUIRED"),
+         head_runs([(7, "success")], (7, "completed", "test")), "tested-before", "ci-ok", 7),
+        ("a push run where another run failed, unapproved", event(), state(review="REVIEW_REQUIRED"),
+         head_runs([(7, "failure")], (7, "completed", "test")), "tested-before", "ci-ok (run 7 tested this head)", 7),
+        ("a push run where another run was cancelled, unapproved", event(), state(review="REVIEW_REQUIRED"),
+         head_runs([(7, "cancelled")], (7, "completed", "test")), "unapproved", NOT_TESTED["unapproved"], None),
         ("the hold's label added", event("labeled", HELD), state(labels=[HELD]), NONE, "held", NOT_TESTED["held"], None),
         ("the hold's label added and gone already", event("labeled", HELD), state(), NONE, "test", "ci-ok", None),
         ("the hold's end at a head that passed", event("unlabeled", HELD, copied=[HELD]), state(),
@@ -183,13 +207,17 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decisions(), {row[0]: tuple(row[4:]) for row in self.ROWS})
 
     def test_the_outputs_and_record(self):
-        result, record, lines = self.run_decide(event(), state(review="REVIEW_REQUIRED"))
+        result, record, lines = self.run_decide(event(), state(review="REVIEW_REQUIRED"), NONE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((lines["decision"], lines["tests"], lines["check"], lines["head"], lines["run"]),
                          ("unapproved", "none", NOT_TESTED["unapproved"], EVENT_HEAD, ""))
         self.assertEqual((record["kind"], record["read"], record["run_id"], record["run_attempt"]), ("push", True, RUN_ID, "2"))
-        result, record, lines = self.run_decide(event(), state())
+        result, record, lines = self.run_decide(event(), state(), NONE)
         self.assertEqual((lines["decision"], lines["tests"], lines["check"]), ("test", "", "ci-ok"))
+        # A push run whose read of the head's runs failed tests, and its log says why.
+        result, record, lines = self.run_decide(event(), state(), UNREAD)
+        self.assertEqual(lines["decision"], "test")
+        self.assertIn("gate: the head's other runs could not be read (GitHub did not answer)", result.stderr)
         result, record, lines = self.run_decide(event(), UNREAD)
         self.assertIs(record["read"], False)
 
@@ -206,8 +234,9 @@ class Decide(unittest.TestCase):
         directory = Path(tempfile.mkdtemp(prefix="gate-decide-"))
         (directory / "event.json").write_text(json.dumps(event()))
         (directory / "pr-state.json").write_text(json.dumps(state()))
+        (directory / "head-runs.json").write_text(json.dumps(NONE))
         failed = subprocess.run([sys.executable, str(GATE), "decide", "--event", str(directory / "event.json"), "--state",
-                                 str(directory / "pr-state.json"), "--head-runs", str(directory / "none.json"),
+                                 str(directory / "pr-state.json"), "--head-runs", str(directory / "head-runs.json"),
                                  "--out", str(blocked / "record")], capture_output=True, text=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('gate-record: {"check":"ci-ok","decision":"test"', failed.stderr)
@@ -222,7 +251,7 @@ class Decide(unittest.TestCase):
         # The record a real decide prints, inside a log as GitHub serves it (each line led by a
         # timestamp), reads back whole; a missing, a second, a malformed and another run's or
         # attempt's line are UNREAD, never a decision.
-        result, record, _ = self.run_decide(event(), state(review="REVIEW_REQUIRED"))
+        result, record, _ = self.run_decide(event(), state(review="REVIEW_REQUIRED"), NONE)
         line = next(line for line in result.stderr.splitlines() if line.startswith("gate-record: "))
         stamp = "2026-12-17T13:49:53.1710565Z "
         log = f"{stamp}##[group]Run .github/scripts/ci-targets/gate.sh\n{stamp}{line}\n{stamp}gate: unapproved: ...\n"
@@ -299,10 +328,34 @@ class Decide(unittest.TestCase):
                  "a hold over a head whose tested-before run has not ended, unapproved"),
                 ('    if state["review_decision"] != APPROVED:\n        return ("unapproved"',
                  '    if False:\n        return ("unapproved"', "no approving review"),
-                # A push run reads no other run of its head and decides no hold's end: both guards at once.
-                ('    if kind == "held-label":\n', "    if True:\n",
-                 '(kind == "held-label" or HELD_LABEL in state["labels"])', "True",
+                # A push run that reads no other run of its head tests it again.
+                ('    if not draft and not state.get("unread"):\n',
+                 '    if not draft and not state.get("unread") and (kind == "held-label" or HELD_LABEL in state["labels"]):\n',
                  "a push run where another run passed"),
+                ('f"ci-ok (run {earlier[0]} tested this head)"', "CHECK", "a push run where another run failed"),
+                ('key=lambda run: run["id"])\n', 'key=lambda run: -run["id"])\n',
+                 "a push run where the newest test failed after an older one passed"),
+                ('    testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]',
+                 '    testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed" and kind != "push"]',
+                 "a push run where another run tests"),
+                ('conclusion in ("success", "failure")', "conclusion is not None", "a push run where another run was cancelled"),
+                ('conclusion in ("success", "failure")', "conclusion is not None",
+                 "a push run where another run was cancelled, unapproved"),
+                ('        return {**NO_RUNS, "unread": True}', '        raise Refusal("unread")',
+                 "a push run whose head's runs could not be read"),
+                # A push branch that reads the head's newest verdict, its own earlier attempt's among them.
+                ("        earlier = tested_verdict(head_runs)\n", '        earlier = (lambda v: v and (v[-1]["run"], '
+                 'v[-1]["conclusion"]))(sorted(head_runs["verdicts"], key=lambda v: v["run"]))\n',
+                 "a re-run of a run whose ci-ok failed"),
+                ("        earlier = tested_verdict(head_runs)\n", '        earlier = (lambda v: v and (v[-1]["run"], '
+                 'v[-1]["conclusion"]))(sorted(head_runs["verdicts"], key=lambda v: v["run"]))\n',
+                 "a re-run of a run whose ci-ok passed"),
+                ("    else:\n        earlier = tested_verdict(head_runs)\n",
+                 '    elif state["review_decision"] == APPROVED:\n        earlier = tested_verdict(head_runs)\n',
+                 "a push run where another run passed, unapproved"),
+                ("    else:\n        earlier = tested_verdict(head_runs)\n",
+                 '    elif state["review_decision"] == APPROVED:\n        earlier = tested_verdict(head_runs)\n',
+                 "a push run where another run failed, unapproved"),
                 ("if verdict[\"run\"] not in not_a_test", "if True",
                  "the hold's end after its own failed ci-ok over a pass"),
                 ('NOT_A_TEST = ("held", "stale", "tested-before")', 'NOT_A_TEST = ("held", "stale")',
@@ -310,8 +363,8 @@ class Decide(unittest.TestCase):
                 ('    if verdicts and verdicts[-1]["conclusion"] == "success":',
                  '    if any(verdict["conclusion"] == "success" for verdict in verdicts):',
                  "the hold's end where a newer test failed"),
-                ('        testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]',
-                 '        testing = [run["id"] for run in head_runs["runs"] if run["status"] != "completed"]',
+                ('    testing = [run["id"] for run in live_tests(head_runs) if run["status"] != "completed"]',
+                 '    testing = [run["id"] for run in head_runs["runs"] if run["status"] != "completed"]',
                  "the hold's end beside a run that tests nothing"),
                 ('if run["decision"] == "test" and run["id"] > held)', 'if run["decision"] == "test")',
                  "the hold's end at a head whose test run the hold cancelled"),
@@ -449,6 +502,15 @@ class Scripts(unittest.TestCase):
         self.assertEqual(len(self.made()), 2, self.made())
         self.assertIn("branch=feature%2Fx", self.made()[1])
         self.assertFalse((self.out / "head-runs.json").exists())
+        # With --head-runs, as gate.sh runs it on each run: a head no other run of the pull request
+        # has costs no further read, and has no verdict and no run.
+        shutil.rmtree(self.out)
+        self.answers(runs=[{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                           {"id": 5, "head_sha": "a" * 40, "status": "in_progress", "run_attempt": 1}])
+        result = self.script("pr-state.sh", "--head-runs", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.made()), 2, self.made())
+        self.assertEqual(json.loads((self.out / "head-runs.json").read_text()), {"verdicts": [], "runs": []})
 
     def test_a_label_run_and_a_hold_read_the_heads_verdicts_and_runs(self):
         for name, args, labels in (("label run", ["--head-runs"], ()), ("hold", [], (HELD,))):
@@ -536,6 +598,14 @@ class Scripts(unittest.TestCase):
         self.cancel("test", "push")
         (self.fake / "post-5-cancel.txt").write_text("gh: Resource not accessible by integration (HTTP 403)\n")
         self.assertEqual(self.cancel("test", "push"), ["5"])
+        # A run of a head marked ready also cancels the head's older run whose gate decided `draft`,
+        # which tests nothing; a draft's own run and a label run do not.
+        self.gate_artifact(8, 2, "draft")
+        self.assertEqual(self.script("pr-state.sh", "--head-runs", str(self.out)).returncode, 0)
+        self.assertEqual(self.cancel("unapproved", "push"), ["5", "8"])
+        self.assertEqual(self.cancel("tested-before", "push"), ["5", "8"])
+        self.assertEqual(self.cancel("draft", "push"), ["5"])
+        self.assertEqual(self.cancel("tested-before", "held-label"), [])
 
     def test_the_cancel_rule_is_what_keeps_the_newer_run(self):
         self.answers()
@@ -570,6 +640,41 @@ class Scripts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads((self.dir / "ci-gate-record/gate.json").read_text())["check"], NOT_TESTED["draft"])
         self.assertEqual([call.split()[3].split("/")[-2] for call in self.made() if call.startswith("api -X POST")], ["5"])
+        # A push run reads its head's other runs: run 7 tested the head and passed, so this run
+        # decides tested-before, before the approval; and it cancels run 8, whose gate decided draft.
+        # The runs above kept run 7's missing record in pr-state.sh's cache, which this clears.
+        shutil.rmtree(self.dir / "ci-gate")
+        self.answers(review="REVIEW_REQUIRED")
+        self.gate_artifact(7, 1, "test")
+        self.gate_artifact(8, 2, "draft")
+        result = self.script("gate.sh", GITHUB_OUTPUT=str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.dir / "ci-gate-record/gate.json").read_text())
+        self.assertEqual((record["decision"], record["check"], record["run"]), ("tested-before", "ci-ok", 7))
+        self.assertEqual(sorted(call.split()[3].split("/")[-2] for call in self.made() if call.startswith("api -X POST")),
+                         ["5", "8"])
+
+    def test_a_re_run_attempt_tests_again(self):
+        # A re-run attempt's gate lists the head's runs but its own, so neither its attempt before,
+        # which decided test, nor that attempt's failed ci-ok makes it tested-before or testing-now.
+        self.gate_artifact(101, 1, "unapproved")
+        self.gate_artifact(102, 1, "test")
+        runs = [(101, EVENT_HEAD, "completed"), (102, EVENT_HEAD, "in_progress")]
+        decision, record, _ = self.gate_step(102, EVENT_HEAD, EVENT_HEAD, runs, checks=[(102, "failure")])
+        self.assertEqual((decision, record["check"]), ("test", "ci-ok"))
+        # The control: a pr-state.sh that lists the run itself reads its own test as another run's.
+        copy_dir = Path(tempfile.mkdtemp(prefix="pr-state-planted-"))
+        self.addCleanup(shutil.rmtree, copy_dir, ignore_errors=True)
+        shutil.copytree(HERE, copy_dir / "ci-targets")
+        shutil.copy(HERE.parent / "gh-read.sh", copy_dir / "gh-read.sh")
+        text = (HERE / "pr-state.sh").read_text()
+        self.assertEqual(text.count(" and .id != $self)"), 1)
+        (copy_dir / "ci-targets/pr-state.sh").write_text(text.replace(" and .id != $self)", ")"))
+        result = subprocess.run(["bash", str(copy_dir / "ci-targets/gate.sh")],
+                                env=self.env(GITHUB_RUN_ID="102", GITHUB_OUTPUT=str(self.dir / "output")),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.dir / "ci-gate-record/gate.json").read_text())["decision"], "testing-now")
 
     H1, H2 = "1" * 40, "2" * 40
 

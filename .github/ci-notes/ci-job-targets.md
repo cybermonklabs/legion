@@ -98,11 +98,16 @@ Its one step, `.github/scripts/ci-targets/gate.sh`, reads the pull request as Gi
 | `merge-window:held` stands, over a head whose verdicts could not be read | `held` | `ci-ok`, failing | Tests nothing, cancels the head's older runs: a pass it could not read may stand. |
 | `merge-window:held` stands, over a head with no pass | `held` | `ci-ok (not tested: the merge window holds this pull request)`, passing | Tests nothing, cancels the head's older runs. |
 | A run of that label's event, at a head whose standing verdict passed | `tested-before` | `ci-ok`, judging its jobs | Tests nothing, re-posts the pass. |
-| A run of that label's event, at a head another run tests now | `testing-now` | `ci-ok (run <id> tests this head)`, passing | Tests nothing; that run's `ci-ok` is the head's. |
+| A push run, at a head whose newest other run that decided `test` ended with a passing `ci-ok` | `tested-before` | `ci-ok`, judging its jobs | Tests nothing, re-posts the pass. |
+| A push run, at a head whose newest other run that decided `test` ended with a failed `ci-ok` | `tested-before` | `ci-ok (run <id> tested this head)`, failing | Tests nothing; that run's failed `ci-ok` stays the head's, and `gh run rerun <id> --failed` runs its failed jobs again. |
+| A run of that label's event, or a push run, at a head another run tests now | `testing-now` | `ci-ok (run <id> tests this head)`, passing | Tests nothing; that run's `ci-ok` is the head's. |
 | GitHub does not read the required review as approved | `unapproved` | `ci-ok (not tested: needs an approving review at this head)`, passing | Tests nothing. |
 | Any other | `test` | `ci-ok` | Tests as the selection chose. |
 
-A run that tested nothing never passes a plain `ci-ok`: it posts one only to fail it, for an older head and for a hold over a pass, so that pass does not admit the head to the queue while held.
+A push run whose head's newest other test run ended `cancelled`, or with no `ci-ok`, goes on to the rows after its own, since that run did not do the work; so does a push run whose read of the head's runs failed, and its log says why.
+A re-run attempt's own run is no other run of the head, since `pr-state.sh` lists every run of the head but the run itself: the gate of "Re-run all jobs" never decides from its run's earlier attempt, and a re-run of failed jobs runs no gate, so its legs read the first attempt's decision and test again.
+
+A run that tested nothing passes a plain `ci-ok` only where it re-posts the pass of a run that tested the head (`tested-before`), and otherwise posts one only to fail it, for an older head and for a hold over a pass, so that pass does not admit the head to the queue while held.
 Every other untested head has no `ci-ok` rather than a failed one, because it did not fail: main's ruleset and the merge queue read a missing required check as no pass ("Expected"), while a failed `ci-ok` would read as a failure everywhere a failure is read, since Dispatch derives a fail for each Verification check whose `ci_check` names it (`deriveCIResults` in `packages/envoy/internal/dispatch/api/results_ci.go`) and a Legion reviewer holds its approval on a red required check, while the approval is what starts the tests.
 GitHub keeps the newest run of each check name, workflow and event on a head ([the evidence](../../docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md)), so a draft's run, a hold lifted from an unapproved head, or a run cancelled before its gate would otherwise leave a failed `ci-ok` that no later untested run replaces; a run whose gate gave no decision (cancelled before it, or failed) posts `ci-ok (not decided: the gate gave no decision)`.
 
@@ -128,11 +133,12 @@ The re-run keeps the event `pull_request`, so its `ci-ok` is the head's `ci-ok` 
 A fork's `pull_request_review` token cannot hold `actions: write`, so an approval of a fork's pull request re-runs nothing: its maintainer re-runs the head's run.
 
 A pull request's runs are grouped by the head their event carries ([concurrency](#concurrency-and-check-names)), so GitHub cancels no run of another head; `cancel-runs.sh` does, from the `gate` job, beside the selection: a push run, a draft's too, cancels the pull request's older runs of other heads, and a `held` decision the head's older runs too.
+A push run that decided anything but `draft` also cancels the head's older runs whose gate decided `draft`, which test nothing, since a draft's run has a group of its own that the run of its head marked ready does not wait for.
 It cancels only runs older than its own (a lower run id; run ids rise and a re-run keeps its id), so a newer head's run that GitHub listed between the two reads stays.
 It cancels runs of its own pull request alone, as GitHub lists them: GitHub lists in a run's pull requests every open pull request whose head branch or commit matches, so two open pull requests on one head branch share runs, and a hold on one cancels the other's run of that head.
 A run of another label's event than `merge-window:held` starts no job, and posts no check named `ci-ok` or `pr-title`: GitHub posts a job its `if:` skipped under the literal text of its `name:` expression.
 
-Its API calls, all with the run's own token: a push run's `gate` makes two reads (the pull request, the branch's runs of ci.yaml) and one cancel for each older run it replaces; a run of the held label's event, and a push run under a hold, make one more read (the head's `ci-ok` check runs) and one artifact download for each other run of the head; a round of `ci-approved.yaml` makes the same three reads and its downloads, at most once a minute, and one re-run, after one cancel where the run has not ended.
+Its API calls, all with the run's own token: each run's `gate` makes two reads (the pull request, the branch's runs of ci.yaml) and one cancel for each older run it replaces; where those runs list another run of its head, or a hold stands, it makes one more read (the head's `ci-ok` check runs) and one artifact download for each other run of the head; a round of `ci-approved.yaml` makes the same reads and downloads, at most once a minute, and one re-run, after one cancel where the run has not ended.
 Where a read fails, the run tests as with no gate, so a read failure costs runner time and never an untested pass.
 
 ## Graph selection and partitioning
@@ -297,8 +303,11 @@ They refuse any other value, or that fact together with an explicit base.
 
 ## Concurrency and check names
 
-A pull request's run keys on the pull request and the head its event carries: a push run on `ci-<number>-<head>`, a run of `merge-window:held`'s labeled or unlabeled event on `ci-<number>-<head>-held`, each cancelling the run before it in its own group, and a run of another label's event on `ci-<number>-label-<run id>`, which cancels nothing.
-So a run for one head never cancels a run for another, in whatever order GitHub starts them, and a label run never cancels a push run; the `gate` job cancels the pull request's older runs of other heads ([the gate](#the-pull-request-gate)), and `tests-closed.yaml` joins the closed head's push group when the pull request closes.
+A pull request's run keys on the pull request and the head its event carries: a push run on `ci-<number>-<head>`, a draft's run on `ci-<number>-<head>-draft`, a run of `merge-window:held`'s labeled or unlabeled event on `ci-<number>-<head>-held`, and a run of another label's event on `ci-<number>-label-<run id>`.
+Of a pull request's runs, only a run of `merge-window:held`'s event cancels the run before it in its group.
+A push run waits for the run of its head before it to end, so that its gate reads that run's verdict and tests the head no second time ([the gate](#the-pull-request-gate)); GitHub keeps one pending run a group, so a newer run of the head takes the place of one that waits, which has started no job.
+A draft's run tests nothing, so it has a group of its own: the run of its head marked ready does not wait for it, and that run's gate cancels it once the draft's gate record reads `draft`.
+So a run for one head never cancels a run for another, in whatever order GitHub starts them, and a label run never cancels a push run; the `gate` job cancels the pull request's older runs of other heads, and `tests-closed.yaml` joins the closed head's push group when the pull request closes, which cancels the run there but no draft's run.
 A cancelled run ends in about a minute: no job of it starts after the cancel, and a cancelled job skips its steps under `!cancelled()` (`ci-ok` and its judge step, off a merge group, and each test leg's evidence, upload and verdict).
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.

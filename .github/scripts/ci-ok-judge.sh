@@ -16,8 +16,10 @@
 # Every other run that tested nothing posts its verdict under the gate's name of its own for it
 # (CHECK, such as `ci-ok (not tested: needs an approving review at this head)`), which passes and
 # says why: the head then has no failed ci-ok for a test that never ran, and no ci-ok at all until a
-# run tests it, which the ruleset and the queue read as no pass. A run that tests, and a label run
-# that re-posts the head's standing pass, judge their jobs.
+# run tests it, which the ruleset and the queue read as no pass. A run that tests, and a run that
+# re-posts a pass of a run that tested the head, judge their jobs; a push run at a head whose test
+# failed keeps that failure as the head's ci-ok, and fails under its own name
+# (`ci-ok (run <id> tested this head)`).
 #
 # Env: NEEDS (toJSON(needs)), MERGE_BOT_STAGING, UNTOUCHED (the untouched step's verdict, empty
 # where it did not run), DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and
@@ -30,7 +32,14 @@ summary() {
 }
 case ${DECISION:-} in
   '' | test) ;;
-  tested-before) echo "::notice::ci-ok judges this run's jobs: ${WHY:-}" ;;
+  tested-before)
+    if [ "${CHECK:-ci-ok}" != ci-ok ]; then
+      echo "::error title=$CHECK::$CHECK: ${WHY:-the gate gave no reason}"
+      summary "$CHECK"
+      exit 1
+    fi
+    echo "::notice::ci-ok judges this run's jobs: ${WHY:-}"
+    ;;
   *)
     if [ "${CHECK:-ci-ok}" = ci-ok ]; then
       case $DECISION in
