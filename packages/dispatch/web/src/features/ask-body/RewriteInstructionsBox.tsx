@@ -26,7 +26,10 @@ export const INSTRUCTIONS_MAX = 2_000;
 /** Past this many characters the box shows its count. */
 const COUNT_SHOWN_FROM = 1_800;
 
+/** The box's colours inside `NoTooltips`, each the page's: its frame on the question's tint, its
+ *  field on the paper, its quiet words, and its refusal in the page's failed red. */
 const ON_PAGE = {
+  failed: pageFailedText,
   field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   frame: `${pageHairBorder} bg-page-question-tint`,
   muted: pageMutedText,
@@ -135,7 +138,7 @@ export function RewriteInstructionsBox({
       </div>
       {refusal === null ? null : (
         <p
-          className={`text-xs ${tooltips ? dangerText : pageFailedText}`}
+          className={`text-xs ${tooltips ? dangerText : ON_PAGE.failed}`}
           data-rewrite-instructions-refusal=""
           id={`${id}-refusal`}
           role="status"
