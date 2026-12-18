@@ -1271,6 +1271,10 @@ MODULES = {
         "Cores.Workflow.ProgressRelease",
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.ProgressSelfCoveredStep10": [
+        "Cores.Workflow.ProgressSelfCovered",
+        "Cores.Workflow.ProgressSelfCoveredStep9",
+    ],
     "Cores.Workflow.ProgressSelfCoveredStep2": [
         "Cores.Workflow.ProgressSelfCoveredStep",
     ],
@@ -1292,6 +1296,10 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressSelfCoveredStep8": [
         "Cores.Workflow.ProgressSelfCoveredStep7",
+    ],
+    "Cores.Workflow.ProgressSelfCoveredStep9": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressSelfCoveredStep8",
     ],
     "Cores.Workflow.ProgressSettle": [
         "Cores.Workflow.ProgressEntryMoves",
