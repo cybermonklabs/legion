@@ -35,6 +35,7 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "export_test.go",
+        "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
     ],
