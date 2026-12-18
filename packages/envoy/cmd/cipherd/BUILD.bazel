@@ -525,34 +525,45 @@ go_test(
 )
 
 # The audit scenario tests: each runs packages/envoy/scripts/audit-check.sh, which builds the head,
-# the merge base and the control brokers with the host go from the checkout and its git history;
-# and the database-role process proofs, which run packages/envoy/scripts/database-roles-check.sh's
-# real migrate and serving processes. cipherd_multiprocess_test skips them and
-# cipherd_audit_scenarios_test runs them, by this one list.
+# the merge base and the control brokers with the host go from the checkout and its git history.
+# cipherd_multiprocess_test skips them and cipherd_audit_scenarios_test runs them, by this one list.
 _AUDIT_SCENARIOS = [
     "TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass",
     "TestAuditRuntimeArchitecture",
-    "TestAuditRuntimeBackfill",
-    "TestAuditRuntimeExport",
-    "TestAuditRuntimeExportLarge",
     "TestAuditRuntimeFacts",
     "TestAuditRuntimeGenerationLock",
     "TestAuditRuntimeJudged",
     "TestAuditRuntimeMaintenancePrerequisite",
     "TestAuditRuntimePartitions",
-    "TestAuditRuntimeReaderResources",
     "TestAuditRuntimeRedaction",
-    "TestAuditRuntimeStartup",
     "TestAuditRuntimeWriter",
-    "TestCipherMigrationBootstrapProcesses",
-    "TestCipherRoleCatalogCapture",
-    "TestCipherRoleProcessesPreserveOperations",
     "TestTheMergeBaseBrokerServesOnTheHeadSchema",
+]
+
+# The audit scenarios that use the CI job's own PostgreSQL service container, which
+# AUDIT_PG_SERVICE_CONTAINER names (.github/workflows/ci.yaml's test legs export it): they exec into
+# it, read its log, route a relay to its address and run its image's clients. Each runs in a target
+# of its own, below, since each takes most of a leg's time.
+_AUDIT_SERVICE_SCENARIOS = [
+    "TestAuditRuntimeBackfill",
+    "TestAuditRuntimeExport",
+    "TestAuditRuntimeExportLarge",
+    "TestAuditRuntimeReaderResources",
+]
+
+# The scenarios that start the merge base's or the previous release's real serving broker beside
+# the head's: TestAuditRuntimeStartup runs packages/envoy/scripts/audit-check.sh's startup mode,
+# and TestThePreviousReleaseServesOnTheExpandedSchema builds the merge base's broker from git
+# history. cipherd_release_scenarios_test runs them.
+_RELEASE_SCENARIOS = [
+    "TestAuditRuntimeStartup",
     "TestThePreviousReleaseServesOnTheExpandedSchema",
 ]
 
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag, but the
-# audit scenarios. They take cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of
+# audit and release scenarios. The database-role process proofs are no part of it: their files
+# also need the databaseroles tag, which only packages/envoy/scripts/database-roles-check.py sets.
+# They take cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of
 # the brokers Bazel built on that Postgres and reach them on the sandbox's loopback, and the
 # database-skip count runs after them as after cipherd_test.
 # keep
@@ -561,7 +572,7 @@ go_tagged_test(
     of = "cipherd_test",
     args = [
         "-test.skip",
-        anchored(_AUDIT_SCENARIOS),
+        anchored(_AUDIT_SCENARIOS + _AUDIT_SERVICE_SCENARIOS + _RELEASE_SCENARIOS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1200,
@@ -594,8 +605,8 @@ go_test_part(
 # which no declared binary can be. crane exports the previous serving broker from its pinned image
 # with no Docker daemon. merge-group-placement: each run builds about twenty brokers and runs every
 # causal control, so the scenarios run on merge groups and the daily run, never on a pull request.
-# The 3,000 s deadline covers those builds and the scenarios, which took 1,889 s on a loaded
-# test-arm64 leg.
+# The 3,600 s deadline covers those builds and the scenarios: the maintenance, locks and schema
+# scenarios alone took 1,889 s on a loaded test-arm64 leg.
 # keep
 go_tagged_test(
     name = "cipherd_audit_scenarios_test",
@@ -605,11 +616,158 @@ go_tagged_test(
         anchored(_AUDIT_SCENARIOS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 3000,
+    deadline = 3600,
     env = {},
     env_inherit = ["LEGION_BASE_SHA"],
     tag = "multiprocess",
     tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
+    ],
+)
+
+# The release scenarios, as cipherd_audit_scenarios_test runs its list: outside the sandbox, with
+# the change base (LEGION_BASE_SHA) and the network for its history, the Go modules and the
+# previous image, on merge groups and the daily run only.
+# keep
+go_tagged_test(
+    name = "cipherd_release_scenarios_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_RELEASE_SCENARIOS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 3600,
+    env = {},
+    env_inherit = ["LEGION_BASE_SHA"],
+    tag = "multiprocess",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
+    ],
+)
+
+# Each audit scenario of _AUDIT_SERVICE_SCENARIOS, as cipherd_audit_scenarios_test runs its list,
+# but against the CI job's PostgreSQL service rather than a Postgres of the target's own: external,
+# so it inherits the job's server URLs (bazel/go/services.bzl's JOB_URLS) and starts no service,
+# with the service's container id beside them.
+# keep
+go_tagged_test(
+    name = "cipherd_audit_backfill_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestAuditRuntimeBackfill"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 3600,
+    env = {},
+    env_inherit = [
+        "AUDIT_PG_SERVICE_CONTAINER",
+        "LEGION_BASE_SHA",
+    ],
+    services = [],
+    tag = "multiprocess",
+    tags = [
+        "external",
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "cipherd_audit_export_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestAuditRuntimeExport"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 5400,
+    env = {},
+    env_inherit = [
+        "AUDIT_PG_SERVICE_CONTAINER",
+        "LEGION_BASE_SHA",
+    ],
+    services = [],
+    tag = "multiprocess",
+    tags = [
+        "external",
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "cipherd_audit_export_large_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestAuditRuntimeExportLarge"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 5400,
+    env = {},
+    env_inherit = [
+        "AUDIT_PG_SERVICE_CONTAINER",
+        "LEGION_BASE_SHA",
+    ],
+    services = [],
+    tag = "multiprocess",
+    tags = [
+        "external",
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "cipherd_audit_reader_resources_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestAuditRuntimeReaderResources"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 7200,
+    env = {},
+    env_inherit = [
+        "AUDIT_PG_SERVICE_CONTAINER",
+        "LEGION_BASE_SHA",
+    ],
+    services = [],
+    tag = "multiprocess",
+    tags = [
+        "external",
         "merge-group-placement",
         "no-sandbox",
         "requires-network",

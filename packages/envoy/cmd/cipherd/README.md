@@ -256,8 +256,9 @@ For each pending closed numbered concurrent file, it acquires `MixedMigration()`
 deployed session-bigint class `mixed-migration`, key `8330002`, by the same idle `TryHold` polling.
 It keeps that key through the file's check, build and version record, then acknowledges its unlock
 before unrelated work.
-Serving boot takes only `MixedMigration()`, only while a closed numbered file is pending, and
-rechecks the recorded state under that key before building.
+An earlier release's serving boot takes only `MixedMigration()`, only while a closed numbered
+file is pending, and rechecks the recorded state under that key before building; this release's
+serving boot runs no migration.
 Each runner explicitly unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
 The ten deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;

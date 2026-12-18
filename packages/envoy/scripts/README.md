@@ -3,6 +3,7 @@
 ## database-roles-check.sh
 
 Builds and runs the database-role process proofs, with a `bootstrap` mode that needs no released-image input.
+The proofs' files in `cmd/cipherd` (`roles_*_multiprocess_test.go`) need the `databaseroles` build tag beside `multiprocess`, so no Bazel target builds them; this script builds its driver with both tags.
 Control patches require exact context and create no backup files: `all:migrations` would embed those backups and the loader would refuse them before the intended fault runs.
 
 ## prepare-cipher-roles-fixture.sh
@@ -72,8 +73,7 @@ Builds the audit, maintenance and advisory-registry runtime inputs once.
 The shared runner uses the same real-process driver for the head and its causal controls.
 Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks`, `schema`, `previous-release`, `startup`, `export`, `export-large` and `reader-resources`.
 
-Run the full build and real-process scenarios outside an issue pod: CI runs the scenario tests in
-`//packages/envoy/cmd/cipherd:cipherd_audit_scenarios_test` on merge groups and the daily run.
+Run the full build and real-process scenarios in CI (the `cipherd_audit_*` and `cipherd_release_scenarios_test` targets of `packages/envoy/cmd/cipherd/BUILD.bazel`, below), not an issue pod.
 Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `build` and `architecture`, which need no database.
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 `export`, `export-large` and `reader-resources` also need Docker, which their rigs reach through testcontainers-go, and their contained rigs need `AUDIT_PG_SERVICE_CONTAINER`, the PostgreSQL service container whose address they route to.
@@ -617,7 +617,7 @@ A shared property fails if any group fails, passes only if every group passes, a
 Controls run only after every head property passes.
 Export and reader-resource children have 30-minute hang guards.
 Export-large and backfill children have 60-minute guards.
-The CI workflow runs each long mode in its existing separate matrix leg through Bazel.
+CI runs `backfill`, `export`, `export-large` and `reader-resources` each in a Bazel target of its own, below.
 
 Head runs every required property of its mode.
 A control runs its declared fail/pass properties through the same driver.
@@ -630,11 +630,13 @@ A refusal by the product's own parser, or a substitute error a property forbids,
 The retained evidence contains normalized producer rows, safe identities, counts, statuses and non-Output test2json events.
 It contains no raw process logs, requests or credentials.
 The one Output line kept is the work-pool redial test's structured observation, and only its allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new backend's fresh mints and sign-in method.
-`cipherd_audit_scenarios_test` requires `TestAuditRuntimeMaintenancePrerequisite`,
-`TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
-`TestTheMergeBaseBrokerServesOnTheHeadSchema` each to pass in
-`github.com/sjawhar/envoy/cmd/cipherd`; the target reads the network and the checkout, so Bazel
-never answers it from a cached result.
+CI runs the scenarios as Bazel test targets of `packages/envoy/cmd/cipherd/BUILD.bazel`, each outside the Bazel sandbox, with the host go, the checkout's git history and network access.
+`cipherd_audit_scenarios_test` runs the scenarios of `_AUDIT_SCENARIOS` (every mode but the four below, `previous-release` and `startup`) against the Postgres the target starts.
+`cipherd_audit_backfill_test`, `cipherd_audit_export_test`, `cipherd_audit_export_large_test` and `cipherd_audit_reader_resources_test` each run one scenario of `_AUDIT_SERVICE_SCENARIOS` against the job's PostgreSQL service instead (`external`, so it inherits the job's server URLs), with that service's container id in `AUDIT_PG_SERVICE_CONTAINER`, which `.github/workflows/ci.yaml`'s test legs export.
+`cipherd_release_scenarios_test` runs `TestAuditRuntimeStartup` and `TestThePreviousReleaseServesOnTheExpandedSchema` of `_RELEASE_SCENARIOS` against the Postgres the target starts.
+`cipherd_multiprocess_test` runs the package's other multiprocess tests in the sandbox and skips every scenario of those lists.
+Each of these targets is tagged `merge-group-placement`: it runs on merge groups, the daily run and dispatches, never on a pull request.
+Each reads the network and the checkout, so Bazel never answers it from a cached result.
 Under Bazel the evidence goes to the test's undeclared outputs, which the CI leg keeps with its
 `test.log`, unless `AUDIT_EVIDENCE` names a directory.
 A passing redial row without that line is UNKNOWN.

@@ -658,6 +658,10 @@ jobs:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
+          # The job's PostgreSQL service container, which the secrets broker's external audit
+          # scenarios exec into and read the log of (packages/envoy/cmd/cipherd/BUILD.bazel's
+          # _AUDIT_SERVICE_SCENARIOS); '' in a job with no such service.
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       # The evidence, its upload and the verdict run after a failed test step, but not once the
       # run is cancelled, so a run a newer push replaced ends in about a minute.

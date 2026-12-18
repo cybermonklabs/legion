@@ -496,7 +496,7 @@ def build(args):
     # executable package main. Stamp both spellings; the driver checks its
     # actual variable before accepting any artifact or opening a database.
     driver_stamp = f"-X main.buildCommit={args.head} -X {PACKAGE}.buildCommit={args.head}"
-    driver_flags = ["-tags", "multiprocess", "-buildvcs=false", "-trimpath", "-ldflags", driver_stamp]
+    driver_flags = ["-tags", "multiprocess,databaseroles", "-buildvcs=false", "-trimpath", "-ldflags", driver_stamp]
     command(["go", "test", "-c", *driver_flags, "-o", driver, "./cmd/cipherd"], module)
     manifest["driver"] = {"path": driver, "flags": driver_flags, "head": actual}
     manifest["build_commands"] = BUILD_COMMANDS

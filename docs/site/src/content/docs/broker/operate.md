@@ -2009,21 +2009,19 @@ The full field contract is in `packages/envoy/cmd/cipherd/README.md`; the develo
 `prepare-cipher-roles-fixture.sh` interface is in `packages/envoy/scripts/README.md`.
 That fixture is not a production bootstrap or an activation authorization.
 
-Run `envoy-broker migrate` with the image you mean to roll out before serving a release with a
-timestamped concurrent-index migration.
-Serving boot leaves that file and every later pending file for this command; it never builds a
-timestamped concurrent index.
+Run `envoy-broker migrate` with the image you mean to roll out before serving it.
+Serving boot runs no migration: it builds no concurrent index, timestamped or numbered.
 The closed numbered concurrent files `0061_person_signin_tokens.up.sql` and
-`0062_person_signin_credentials.up.sql` are the exception: an unmigrated serving boot builds
-them before continuing to later transactional files.
-The migrate step records them first when they are pending, so serving pods need not build them.
-These two indexes provide the sign-in revoke lookups; do not omit the migration-before-rollout
-step for timestamped concurrent migrations or assume serving boot completes those migrations.
+`0062_person_signin_credentials.up.sql` are built by `migrate` too.
+An earlier release's serving boot may still build them, so explicit migrate builds them under
+that release's key, below.
+These two indexes provide the sign-in revoke lookups.
 The canonical advisory registry preserves ten deployed classes.
 Explicit migrate takes `MigrationRunner()` for the whole command, then takes `MixedMigration()`
 (`8330002`) only through each `0061`/`0062` check, build and version record.
-It releases that compatibility key before unrelated work; serving boot uses only that key for
-those two files and rechecks their recorded state after acquiring it.
+It releases that compatibility key before unrelated work.
+An earlier release's serving boot uses only that key for those two files and rechecks their
+recorded state after acquiring it.
 Both paths retry the key while idle, with no transaction, snapshot or advisory waiter, and no
 `8330001` transaction lock survives a poll or a build.
 PostgreSQL must acknowledge each unlock before the connection is reset; an uncertain acquisition

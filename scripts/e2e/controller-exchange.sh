@@ -162,7 +162,8 @@ drive() {
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_REPO_ROOT="$tree" -e LEGION_E2E_CHECKOUT_ROOT="$tree" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/listener" \
     -e LEGION_E2E_FIXTURE_BUCKETS_BIN="$work/bin/fixturebuckets" \
-    -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
+    -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_BROKER_BIN="$work/bin/cipherd" \
+    -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
     -e CONTROLLER_EXCHANGE_NODE_IP="$node_ip" -e CONTROLLER_EXCHANGE_EVIDENCE_DIR="$evidence/$arm" \
     -e CONTROLLER_EXCHANGE_ARM="$arm" --entrypoint /bin/sh "$image" \
     -c 'export LEGION_E2E_HOST=$(awk -v h="$(cat /etc/hostname)" "\$2 == h {print \$1; exit}" /etc/hosts); exec "$0" -test.v -test.count=1 -test.timeout=90m -test.run "^TestControllerOnlyExchangeLive$"' \
