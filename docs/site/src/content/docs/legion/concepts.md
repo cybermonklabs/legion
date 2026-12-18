@@ -983,9 +983,11 @@ reviewer is required. Dispatch holds the two kinds of approval that count:
   session a person or a role pod started approves (`HEAD_APPROVAL_SESSION_ORIGIN` otherwise): a
   person's sign-in or machine login, a role pod's session, and the session of an account entry
   that names no person and no project. Every job's token is refused, whether a workflow's, a job
-  pod's or a Google account's, and so is a machine nobody signed in on. A workflow under an entry
-  that names a person and a project reads the same as a role pod's entry, which the broker's
-  answer does not tell apart. It reads the
+  pod's or a Google account's, and so are a Legion daemon's own token and a machine nobody signed
+  in on. Any other token of an entry that names a person and a project reads the same as a role
+  pod's, which the broker's answer does not tell apart, so it approves too: today that is four
+  entries with a fixed session that no person or role pod starts, two scheduled jobs' and two
+  run-hold pods'. Moving them to job entries closes that. It reads the
   pull request from GitHub and refuses a head that is not its current head
   (`HEAD_NOT_CURRENT`). It refuses an author (`HEAD_APPROVAL_BY_AUTHOR`): each session that an
   `Omp-Session` trailer of the pull request's commits names, and each session its body or its

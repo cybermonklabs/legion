@@ -240,26 +240,31 @@ func writeHeadApprovalSessionRequired(w http.ResponseWriter, r *http.Request) {
 
 // headApprovalOriginKnown answers whether a broker-issued credential comes from a session a person
 // or a role pod started, whose approval of a head stands, from what the broker's answer proves
-// (Credential.Principal, ciphertoken.Caller.Principal's forms, ProjectScope and Projects): a
-// person's own sign-in or a machine login a person signed in on (person:), a Dispatch sign-in
+// (Credential.Principal, ciphertoken.Caller.Principal's forms, Scopes, ProjectScope and Projects):
+// a person's own sign-in or a machine login a person signed in on (person:), a Dispatch sign-in
 // (consented:), and an operator's entry naming a person (named:<projects>:<person>), a role pod's
-// account entry; and, of the tokens naming no person, only an account entry's that names no person
-// and no project: its service a Kubernetes account (oauthwire.AccountSubjectPrefix), the project
-// scope named and no project. Every job token is refused, whatever its identity: a pod account's
+// account entry, unless it holds legion-status, which the broker grants a Legion daemon's own token
+// alone; and, of the tokens naming no person, only an account entry's that names no person and no
+// project: its service a Kubernetes account (oauthwire.AccountSubjectPrefix), the project scope
+// named and no project. Every job token is refused, whatever its identity: a pod account's
 // (public, or named with its one project, as a probe's or a monitor's job entry mints), a
 // workflow's (its service is <repository>/<workflow path>@<ref>) and a Google account's; so is a
 // machine nobody signed in on, which the sign-in check refuses first. The broker refuses to start
 // on one account that is both a job account and an entry naming neither a person nor a project, so
 // the two shapes of a Kubernetes account's token do not overlap.
 //
-// The broker's answer names no entry, so a workflow's token under an entry naming a person and a
-// project reads as a role pod's account entry does, and this test lets it through: that closes
-// only once the broker's token and introspection answer carry the subject token type.
+// The broker's answer names no entry, so every token an account entry naming a person mints reads
+// as a role pod's, and this test lets it through: a workflow's under such an entry, and an entry
+// with a fixed session that a scheduled job or a run pod holds. A subject token type in the
+// broker's answer would close the first; the second closes only when such an entry becomes a job
+// entry.
 func headApprovalOriginKnown(credential *model.Credential) bool {
 	principal := credential.Principal
 	switch {
-	case strings.HasPrefix(principal, "person:"), strings.HasPrefix(principal, "consented:"), strings.HasPrefix(principal, "named:"):
+	case strings.HasPrefix(principal, "person:"), strings.HasPrefix(principal, "consented:"):
 		return true
+	case strings.HasPrefix(principal, "named:"):
+		return !slices.Contains(credential.Scopes, model.ScopeLegionStatus)
 	case strings.HasPrefix(principal, "service:"):
 		return credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0 &&
 			strings.HasPrefix(strings.TrimPrefix(principal, "service:"), oauthwire.AccountSubjectPrefix)

@@ -3136,8 +3136,8 @@ export const dispatchToolSpecs = [
       "merges when its required checks pass and one approval stands at its exact head: this approval, from a session " +
       "that is not one of its authors, or a GitHub approving review from a person with write access other than its " +
       "author. No Legion reviewer is required. Dispatch takes your session from your own broker-issued credential, so " +
-      "the shared agent token is refused, and so is a job's session, a workflow's or a job pod's " +
-      "(HEAD_APPROVAL_SESSION_ORIGIN): only a session a person or a role pod started approves. It reads the pull request from GitHub now and refuses a head that is not its " +
+      "the shared agent token is refused, and so are a job's session, a workflow's or a job pod's, and a Legion " +
+      "daemon's own token (HEAD_APPROVAL_SESSION_ORIGIN): only a session a person or a role pod started approves. It reads the pull request from GitHub now and refuses a head that is not its " +
       "current head: an approval of an earlier head does not carry to a later one. It refuses you where you are one " +
       "of its authors: a session that an Omp-Session trailer of its commits, its body or its Legion footer names. A " +
       "task subagent records with its parent's session, so it is refused as its parent is. Where no commit, body or " +

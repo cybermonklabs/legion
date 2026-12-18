@@ -240,11 +240,12 @@ func jobOf(service, scope string) func(jkt string) ciphertoken.Introspection {
 // Only a session a person or a role pod started approves a head. A job's token is no such session,
 // whatever its identity: a workflow's, public as a deploy workflow's on main is or named, a pod
 // account's (a probe's or a monitor's job entry), public or named with its one project, and a
-// Google account's. Each is 403 HEAD_APPROVAL_SESSION_ORIGIN before GitHub is read, and no head
-// approval is stored; a machine nobody signed in on is refused earlier still, 403
-// SIGN_IN_REQUIRED, as every write it sends is. Negative control: a role pod's session, a person's
-// own session and the session of an account entry naming no person and no project (named, no
-// project, a Kubernetes account) each record.
+// Google account's. Nor is a Legion daemon's own token, which names a person and a project as a
+// role pod's does and holds legion-status. Each is 403 HEAD_APPROVAL_SESSION_ORIGIN before GitHub
+// is read, and no head approval is stored; a machine nobody signed in on is refused earlier still,
+// 403 SIGN_IN_REQUIRED, as every write it sends is. Negative control: a role pod's session, a
+// person's own session and the session of an account entry naming no person and no project (named,
+// no project, a Kubernetes account) each record.
 func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newHeadApprovalRig(t)
@@ -263,6 +264,7 @@ func TestAHeadApprovalFromAWorkflowSessionIsRefused(t *testing.T) {
 		{"a job pod's public token", jobOf(jobPod, ciphertoken.ProjectScopePublic), "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a job pod's named single-project token", jobOf(jobPod, ciphertoken.ProjectScopeNamed), "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a Google account's job token", jobOf("deployer@acme-project.iam.gserviceaccount.com", ciphertoken.ProjectScopeNamed), "HEAD_APPROVAL_SESSION_ORIGIN"},
+		{"a Legion daemon's own token", liveDaemonToken, "HEAD_APPROVAL_SESSION_ORIGIN"},
 		{"a machine nobody signed in on", serviceOnlyToken, "SIGN_IN_REQUIRED"},
 	} {
 		response := rig.asBrokerCaller(t, row.answer, http.MethodPost, "/api/v2/head-approvals", body)
