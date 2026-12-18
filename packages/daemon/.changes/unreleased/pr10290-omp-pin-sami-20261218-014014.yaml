@@ -14,11 +14,10 @@ body: |-
     stall there. `00786973` keeps the shim's record of a file on POSIX locks until the file's last
     close that is under way returns, so another thread's first lock in that time stays on POSIX
     locks. omp installs the shim before it opens its first database, so its startup holds no SQLite
-    lock taken before the
-    shim. An install scan that cannot list the descriptors, or cannot `fstat` one for a reason other
-    than `EBADF`, leaves every file on POSIX locks; an `fdinfo` read that fails with an error other
-    than `ENOENT` leaves that file on POSIX locks; and a lock request on a file the shim cannot
-    identify or open again goes to the real `fcntl` unchanged.
+    lock taken before the shim. An install scan that cannot list the descriptors, or cannot `fstat`
+    one for a reason other than `EBADF`, leaves every file on POSIX locks; an `fdinfo` read that
+    fails with an error other than `ENOENT` leaves that file on POSIX locks; and a lock request on a
+    file the shim cannot identify or open again goes to the real `fcntl` unchanged.
   - A background `task` job's live widget no longer keeps the output buffers of child jobs the job
     manager has dropped, also for a subagent on a worker thread (`102ead05`). A job can offer more
     than one buffer: a bash job offers its output (its newest 256 Ki characters) and each tapped
