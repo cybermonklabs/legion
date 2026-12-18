@@ -93,6 +93,28 @@ func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
 	}
 }
 
+// Land stands only on a result of a staging it started and ended in land: one land started that
+// passed in drain landed nothing, so back in land the same members at the same base stage again
+// rather than wait for main or a member to move.
+func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
+	r, _, release := drainingStaging(t, mergebot.ModeLand)
+	release()
+	r.step(t)
+	r.step(t)
+	drained := r.first(t)
+	var ended string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(ended_mode,'') from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, drained.ID).Scan(&ended); err != nil ||
+		drained.Verdict != mergebot.StagingPassed || drained.EndedAt.IsZero() || ended != mergebot.ModeDrain {
+		t.Fatalf("control: the land staging did not pass and end in drain: %+v, ended in %q (%v); logs %s", drained, ended, err, r.logs.String())
+	}
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.step(t)
+	all := r.all(t)
+	if len(all) != 2 || all[1].StartedMode != mergebot.ModeLand || all[1].BaseSHA != drained.BaseSHA || !sameMembers(all[1].Members, drained.Members) {
+		t.Fatalf("back in land, the members that passed in drain did not stage again: %+v; logs %s", all, r.logs.String())
+	}
+}
+
 // Drain merges nothing and starts no staging (spec "The handover"). It reads a pending stack call
 // until GitHub resolves it, posts failure on each head where a success of the bot's stands and did
 // not merge, and writes the journal's drained row, which the cutover's rollback waits for, only in

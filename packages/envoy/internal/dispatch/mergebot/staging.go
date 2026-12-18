@@ -203,8 +203,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		// Land tests again what another mode tested: it lands only a staging it started.
-		if found && (mode != ModeLand || last.StartedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		// Land tests again what another mode tested, and what passed in drain: it lands only a
+		// staging it started and that ended in land.
+		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
 		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
