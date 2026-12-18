@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kept_answers_test.go holds the room's keeping of an answered ask's block from a socket whose
-// writes are not a person's own (kept_answers.go). Each row runs on DOC-1's spec (newRestoreIssue),
-// whose ask of block q-own alice answers before the socket opens.
+// kept_asks_test.go holds the room's keeping of an ask's block from a socket a broker-issued token
+// opened (kept_asks.go). Each row runs on DOC-1's spec (newRestoreIssue), whose ask of block q-own
+// alice answers before the socket opens, but for the open-ask row's.
 
 const (
 	keptAnswersHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
@@ -164,15 +164,15 @@ func withBlockAppended(block *pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// requireAnsweredAskKeptClose fails unless the room closed peer's socket with the answered-ask
-// refusal: DocumentTooLargeCloseCode and DocumentAnsweredAskKeptCloseReason.
-func requireAnsweredAskKeptClose(t *testing.T, peer *docstest.Peer) {
+// requireAskBlockKeptClose fails unless the room closed peer's socket with the ask-block
+// refusal: DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason.
+func requireAskBlockKeptClose(t *testing.T, peer *docstest.Peer) {
 	t.Helper()
-	requireEnds(t, peer, "its update took an answered ask's block out")
+	requireEnds(t, peer, "its update took an ask's block out")
 	_, readErr := peer.DroppedWithoutCloseFrame()
 	var closed *gws.CloseError
-	if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAnsweredAskKeptCloseReason {
-		t.Fatalf("the socket ended with %v, want the close %d %q", readErr, contracts.DocumentTooLargeCloseCode, contracts.DocumentAnsweredAskKeptCloseReason)
+	if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAskBlockKeptCloseReason {
+		t.Fatalf("the socket ended with %v, want the close %d %q", readErr, contracts.DocumentTooLargeCloseCode, contracts.DocumentAskBlockKeptCloseReason)
 	}
 }
 
@@ -198,10 +198,10 @@ func requireAnswerKept(t *testing.T, issue *restoreIssue, ask string) {
 // ANSWERED_ASK_KEPT (refuseDroppedAnsweredAsks). Alice answers q-own; the socket's update removes
 // its block, retypes it to a paragraph under the same id, or removes the callout that holds it.
 // Each is refused whole: the room closes the socket with DocumentTooLargeCloseCode and
-// DocumentAnsweredAskKeptCloseReason, still holds the block, settles a version that holds it, and
+// DocumentAskBlockKeptCloseReason, still holds the block, settles a version that holds it, and
 // records no removal of the ask.
 //
-// Controls: an apply check that keeps no answer (keptAnswersCheck answering check alone) takes
+// Controls: an apply check that keeps no answer (keptAsksOf reading no answered ask) takes
 // each update: the socket stays open and the version leaves q-own out. A check that asks only
 // whether the block's id is still in the tree, whatever its type, takes the retype. A rule read
 // off the update's top-level blocks alone takes the callout's removal.
@@ -221,7 +221,7 @@ func TestASocketWhoseWritesAreNotAPersonsOwnKeepsAnAnsweredAsksBlock(t *testing.
 			issue, ask, peer := answeredAskSocket(t, row.markdown, SocketCaller{Actor: agentTokenSession("session-keeps-the-answer"), MayWrite: true})
 			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, row.change)
 			defer unsubscribe()
-			requireAnsweredAskKeptClose(t, peer)
+			requireAskBlockKeptClose(t, peer)
 			requireAnswerKept(t, issue, ask)
 		})
 	}
@@ -266,7 +266,7 @@ func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.
 // (holdRoomRemovals, versionPerson): a broker-issued token's socket whose credential holds the
 // person scope (SocketCaller.PersonScoped), whose edits name its owner, and a person's sign-in.
 //
-// Controls: keptAnswersOf reading the actor alone (personsOwnWrite with personScoped false)
+// Controls: keptAsksOf reading the actor alone (personsOwnWrite with personScoped false)
 // refuses the token's removal and closes its socket. A check that refuses every socket's removal
 // refuses both.
 func TestASocketWhoseWritesAreAPersonsOwnRemovesAnAnsweredAsksBlockAsThatPerson(t *testing.T) {
@@ -317,7 +317,7 @@ func TestAPersonsBrowserBesideARefusedSocketIsRecordedAsNoRemover(t *testing.T) 
 	}
 	_, _, unsubscribeAgent := sendTreeAs(t, issue.service, issue.spec, agent, withoutBlockByID("q-own"))
 	defer unsubscribeAgent()
-	requireAnsweredAskKeptClose(t, agent)
+	requireAskBlockKeptClose(t, agent)
 	requireAnswerKept(t, issue, ask)
 	if latest := issue.latest(issue.spec); !strings.Contains(latest, note) {
 		t.Fatalf("the settled version holds no paragraph of carol's, so the row proves nothing of her authorship:\n%s", latest)
@@ -355,9 +355,46 @@ func TestAParkingUpdateThatTakesAnAnsweredAsksBlockOutIsRefusedWhole(t *testing.
 	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
 		t.Fatalf("send the parking update: %v", err)
 	}
-	requireAnsweredAskKeptClose(t, peer)
+	requireAskBlockKeptClose(t, peer)
 	if guarded := room.PendingStats().Guarded; guarded != 0 {
 		t.Fatalf("the room's guarded queue holds %d structs of the refused update, want none", guarded)
 	}
 	requireAnswerKept(t, issue, ask)
+}
+
+// No socket a broker-issued token opened may take an open ask's block out of the document, as the
+// edits route refuses every token's write that drops it (400 INVALID_ASK_BLOCK,
+// refuseBatchDroppedAskBlocks), a token whose credential holds the person scope among them: only a
+// person's own editor removes an open ask's block, and settlement then retracts its ask. q-own is
+// open; a token's socket whose credential holds the person scope, and one whose credential does
+// not, each send an update that removes its block. Each is refused whole with the ask-block
+// close, the room still holds the block, and the ask is still open after the settlement.
+//
+// Control: keptAsksOf reading answered asks alone takes the removal, and the settlement retracts
+// q-own's ask.
+func TestNoTokenSocketTakesAnOpenAsksBlockOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller SocketCaller
+	}{
+		{"a token whose credential holds the person scope", SocketCaller{Actor: tokenSession(), MayWrite: true, PersonScoped: true}},
+		{"a token whose credential does not", SocketCaller{Actor: agentTokenSession("session-opens-no-ask"), MayWrite: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue := newRestoreIssue(t, keptAnswersSpec)
+			peer := socketOn(t, issue, row.caller)
+			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
+			defer unsubscribe()
+			requireAskBlockKeptClose(t, peer)
+			if askBlockIn(liveTree(t, issue.service, issue.spec), "q-own") == nil {
+				t.Fatal("the room holds no ask block q-own after the refused update")
+			}
+			settleCurrentGeneration(t, issue.service, issue.spec)
+			if state := blockAskOn(t, issue.service, issue.spec, "q-own").State; state != "open" {
+				t.Fatalf("q-own's ask is %q after the refused update and its settlement, want open", state)
+			}
+		})
+	}
 }
