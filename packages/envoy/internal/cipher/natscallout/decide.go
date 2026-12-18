@@ -123,7 +123,9 @@ type Decision struct {
 	Name string
 	// Grant is what the user may publish and subscribe.
 	Grant natsgrant.Permissions
-	// Expires is when the user expires: when the credential it was issued for does.
+	// Expires is when the user expires: when the credential it was issued for does, and for a
+	// session or the operator no later than ten minutes after the decision (sessionLife,
+	// operatorLife).
 	Expires time.Time
 }
 
@@ -375,12 +377,13 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 // guard refuses a grant the service must never answer with, whatever produced it; admit
 // (callout.go) runs it on every answer before any user is encoded.
 //
-// A grant naming a system subject (natsgrant.NamesSystemSubject): the server merges a deny of the
-// publish of $SYS.REQ.USER.AUTH into every client of the callout account (nats-server
-// server/auth.go, mergeDenyPermissions), and that deny is publish only, so such a grant would give
-// a connection a subscribe to the authorization requests that nothing takes away. And a grant that
-// opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in that
-// direction, not none, whatever deny list stands beside it.
+// A grant naming a system subject (natsgrant.NamesSystemSubject): the server takes from every
+// client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
+// $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
+// 2.15.1 took only the publish of the first), so such a grant would give a connection every other
+// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
+// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
+// that direction, not none, whatever deny list stands beside it.
 func guard(grant natsgrant.Permissions) *Refusal {
 	if entry, named := natsgrant.NamesSystemSubject(grant); named {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
@@ -399,6 +402,13 @@ func openDirectionReason(direction string) string {
 // sessionNamePrefix opens the name of a session's user.
 const sessionNamePrefix = "session/"
 
+// sessionLife is the longest a session's user lives from its decision, whatever its token's life:
+// the server closes the connection at the user's expiry (nats-server client.go, the expiration
+// timer), and the client's reconnect presents the token it holds then, which is decided again. So
+// a token the broker stops holding live, or whose person it stops serving, keeps an open
+// connection for at most this long.
+const sessionLife = 10 * time.Minute
+
 // decideSession decides a session's connection from the broker's introspection of its token, the
 // provider's own in this process, which asks the hold gate (hold.Gate.Decide) about the
 // person the token names. After the credential's own checks (live, bound to the key the proof is
@@ -411,7 +421,7 @@ const sessionNamePrefix = "session/"
 // as_of, reaches here with a not_held_until every clock is past (oauth.Provider's withHold), so it
 // is refused as a deadline passed too. Every other case the gate cannot tell is introspection's
 // *oauth.HoldUncheckableError, refused under its own label, apart from a broker that did not
-// answer.
+// answer. An admitted user expires no later than sessionLife after the decision.
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -463,6 +473,9 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		if deadline.Before(expires) {
 			expires = deadline
 		}
+	}
+	if longest := deps.now().Add(sessionLife); expires.After(longest) {
+		expires = longest
 	}
 	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
 }

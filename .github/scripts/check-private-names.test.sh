@@ -1169,7 +1169,10 @@ check "skips the stranger's" "$(contains "$out" '^skipped comment:406: its autho
 
 # The pr-title step on a merge group: #7's group is built on #6's, which lands with it when it
 # passes. #6's title is no conventional commit subject; #7's is one. The step runs as CI runs it,
-# in a checkout one commit deep of a fixture origin whose main is the commit under both entries.
+# in a checkout of a fixture origin whose main is the commit under both entries: the one commit
+# actions/checkout leaves, and then the whole history of HEAD and of main, without file contents,
+# which the step that runs fetch-main-history.sh brings. The base script reads the range's base
+# from that history and fetches nothing.
 echo "case: the pr-title step on a merge group behind an entry whose title fails names that entry and fails"
 group_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
@@ -1179,6 +1182,7 @@ group_origin="$work/group-origin.git"
 group_fixture="$work/group-fixture"
 group_git init -q --bare "$group_origin"
 group_git -C "$group_origin" config uploadpack.allowAnySHA1InWant true
+group_git -C "$group_origin" config uploadpack.allowFilter true
 group_git init -q -b main "$group_fixture"
 for subject in 'main, its tip' 'Keep the inbox order (#6)' 'fix(dispatch): keep the inbox order (#7)'; do
   echo "$subject" > "$group_fixture/file.txt"
@@ -1191,10 +1195,18 @@ group_head=$(group_git -C "$group_fixture" rev-parse HEAD)
 group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/main" \
   "$group_head:refs/heads/gh-readonly-queue/main/pr-7-$group_ahead"
 group_checkout="$work/group-checkout"
-group_git init -q "$group_checkout"
-group_git -C "$group_checkout" remote add origin "file://$group_origin"
-group_git -C "$group_checkout" fetch -q --no-tags --depth=1 origin "$group_head"
-group_git -C "$group_checkout" checkout -q --detach FETCH_HEAD
+group_git clone -q --depth=1 --no-tags --single-branch \
+  --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir -p "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+(cd "$group_checkout" && PATH="$work/history-stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  "$script_dir/fetch-main-history.sh") > /dev/null
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
 # #6, laid out under $work/pr.6 as #7 is under $work.

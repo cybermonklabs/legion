@@ -102,7 +102,7 @@ Dispatch records delivery deduplication and durable invalidation before it ackno
 A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
-This release appends no ownerless `github_repository.invalidated` event to the browser stream, because the release a rollback reaches does not know the type; a page keeps its snippet copies until it reloads.
+The browser stream carries the ownerless `github_repository.invalidated` event.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
@@ -959,7 +959,7 @@ credential is configured.
 The listener is `envoy-listener` in the `ghcr.io/cybermonklabs/legion/envoy` image. Pin it by digest and
 verify it as [Running Dispatch](/legion/dispatch/running-dispatch/) shows.
 
-It needs nats-server v2.15.0 or later, and the hubs this repository deploys run v2.15.1. An
+It needs nats-server v2.15.0 or later, and the hub this repository deploys runs v2.15.4. An
 earlier server loses a message it is pushing to the listener's durable consumer as that
 consumer's only subscriber goes, as at a restart or a cut connection: it miscounts that push and
 drops the message at the ack wait, with no redelivery, so a session never receives it.
@@ -1001,6 +1001,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_VERDICT_APP_ID` | Required with `github`, unless the former `ENVOY_REVIEWER_APP_ID` is set: the id of the GitHub App that writes `legion-verdict`. The listener records a `tester` or `architect` check run only from that App, and no `legion-verdict` run from any App. It leaves the App's own check suites out of the CI record in every action, and logs `ci: left out the verdict App's own check suite` or `ci: left out the verdict App's own legion-verdict run` for each of the App's own, so a head settles beside the suite GitHub makes the App on each push, and the daemon's own verdict wakes no role. A value that is not a whole number above 0 with no leading zero refuses startup. Give Dispatch the same value as `DISPATCH_VERDICT_APP_ID` so both programs accept `tester` and `architect` check runs from the same App. |
 | `ENVOY_MERGE_WINDOW_APP_ID` | Read with `github`: Dispatch's numeric GitHub App id, the App that posts the merge window's runs. Only the listener may first mark a run, and only when its name is `merge-window` and this App posted it. A marked run leaves a waiting claim and its request in place. On a settled head it re-arms the record; an already-verified snapshot then settles again without a new request. Unset or blank, the listener marks no run. Dispatch never first marks a run, and every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. Give it Dispatch's `DISPATCH_APP_ID`. Deploy Dispatch with support for the new CI record fields before this listener release, and roll the listener back before rolling Dispatch below that support. See the [CI listener rollout](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#ci-listener-rollout). |
 | `ENVOY_GITHUB_MENTION_TRIGGER` | The mention that publishes a `.mention` event. Defaults to `@legion`. |
+| `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` exactly as its topology row declares it when the hub lacks it; a hub that holds it keeps it as it is, and the listener logs each way it differs from the row. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the delivery, repository, job and head commit without the body; a reader skips a marker or reads that job from GitHub. `envoy_webhook_ci_lane_total` counts each `workflow_job` by `action` and `result`. Unset or blank, the listener stores no `workflow_job` and makes no call on the stream. Any other value refuses startup. |
 | `ENVOY_SLACK_SIGNING_SECRET` | Required with `slack`: the Slack app's signing secret. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | The bytes of webhook body the listener holds at once across every webhook route; default 64 MiB. A delivery that finds no room within its route's short wait is answered `503` with `Retry-After: 1`. |
 
@@ -1378,8 +1379,8 @@ something else on the machine uses one, move it in `.env` (`NATS_PORT`, `NATS_MO
 `ENVOY_LISTENER_PORT`) and use that port wherever a command or the `envoy.json` below names the
 default.
 
-The file pins nats-server 2.15.1 by digest: the release Envoy's own tests run their embedded server
-on, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
+on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server
@@ -1389,8 +1390,8 @@ start; a server that creates the stream takes the cap at any version. A machine 
 earlier version of this file has an older server and a stream in its `envoy-single-node_nats-data`
 volume: update your checkout, then
 `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait`,
-which starts 2.15.1 on the same volume, and the listener's next start sets the cap. A store
-written by nats-server 2.10.29 opens on 2.15.1 with its stream, its messages and its consumers
+which starts 2.15.4 on the same volume, and the listener's next start sets the cap. A store
+written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
 **The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
@@ -1399,7 +1400,7 @@ in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message 
 filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
 both forms of its name), so on such a server a session would lose messages with no error. No 2.10
 release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.1 this file pins is past all of them; a machine still on an earlier file's
+candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
 2.10 moves to it as above.
 
 1. Write the machine's settings:

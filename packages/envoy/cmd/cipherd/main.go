@@ -312,20 +312,28 @@ func main() {
 	airlockTestUpstreamRoots, err := readAirlockTestUpstreamRoots(cfg.AirlockTestUpstreamCAFile)
 	fatal(err)
 	// The proxy port's own server, built far below once the boot has bound its socket, and none
-	// for a deployment with no airlock. It is declared here, and held in a pointer read and
-	// written atomically, because the two reread paths below — this pod's own, and a peer's
-	// notification — are wired before it is built: the listener's goroutine is already running
-	// when it is stored, so the store and those reads are on different goroutines.
+	// for a deployment with no airlock, and the request machine, built below once the boot has
+	// loaded the policy. Each is declared here, and held in a pointer read and written
+	// atomically, because the two reread paths below — this pod's own, and a peer's
+	// notification — are wired before either is built: the listener's goroutine is already
+	// running when they are stored, so the stores and those reads are on different goroutines.
 	var airlockProxy atomic.Pointer[proxy.Server]
-	// dropAirlockName is what one reread of a secret's name does to the proxy, for each name the
+	var requestMachine atomic.Pointer[requests.Machine]
+	// dropAirlockName is what one reread of a secret's name does to the airlock, for each name the
 	// reread moved the value of (policy.Lookup.Moved): it drops that name's value from every
 	// grant the proxy holds values for, so the next request of such a grant reads the value again
-	// and mints again from it. The reread of the name is the signal for a stored value, not the
+	// and mints again from it, and the tokens the request machine holds for the GitHub scopes a
+	// release of that name minted for (requests.Machine.DropScopeTokens), so that read mints from
+	// the value as it now stands. The reread of the name is the signal for a stored value, not the
 	// policy version: a new version of a secret's value moves neither the policy's version nor
 	// the set of names it serves, so nothing else this process sees says that the value the proxy
-	// is holding is the old one. Nothing to do when there is no proxy, which is both a deployment
-	// with no airlock and the window between the listener starting and the proxy being built.
+	// is holding is the old one. Nothing to do for what is not built yet: no proxy, which is both a
+	// deployment with no airlock and the window between the listener starting and the proxy being
+	// built, and no request machine, which holds no token before it is built.
 	dropAirlockName := func(name string) {
+		if machine := requestMachine.Load(); machine != nil {
+			machine.DropScopeTokens(name)
+		}
 		if proxy := airlockProxy.Load(); proxy != nil {
 			proxy.DropName(name)
 		}
@@ -392,6 +400,7 @@ func main() {
 	}
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
+	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
 	// The one registry every metric this process serves is built on, and the one the metrics
 	// port serves (BROKER_METRICS_LISTEN_ADDR). The policy's store-read counter is built on it
 	// here, before the loader that counts through it takes the first load, so the boot's own
@@ -561,6 +570,9 @@ func main() {
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
+	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
+	requestMachine.Store(reqMachine)
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -766,6 +778,7 @@ func main() {
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,
+		PersonContainers:   personContainers(cfg, opened.Writer),
 		TrustedProxyHeader: cfg.TrustedProxyHeader,
 		Approval:           page,
 		Hold:               holdGate,
@@ -1511,6 +1524,42 @@ func readProfiles(path string, services []string) (policy.Profiles, error) {
 	return profiles, nil
 }
 
+// personContainersRefusal refuses the boot of a broker that declares container kinds
+// (BROKER_PERSON_CONTAINERS) it could not write or serve: on store, a store the broker does not
+// write (writer nil, secretstore.Opened.Writer), every write would fail after a person sent their
+// credential; and a kind the profiles file declares no kind of the same name for, or one whose
+// ways do not hold the way the container's type goes into a call by (policy.WayOf), would make
+// each container of it unservable, since a container goes behind its kind (its proxy tag) and the
+// policy refuses a proxy tag naming no kind or a way the kind lacks. No kinds is no refusal.
+func personContainersRefusal(kinds []policy.ContainerKind, store string, writer secretstore.BrokerWriter, declared []proxyrules.Kind) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	if writer == nil {
+		return fmt.Errorf("BROKER_PERSON_CONTAINERS declares container kinds, and the broker writes no container in the store %s; unset it, or keep the agent secrets in a store the broker writes (gcp-secret-manager)", store)
+	}
+	for _, kind := range kinds {
+		i := slices.IndexFunc(declared, func(k proxyrules.Kind) bool { return k.Name == kind.Kind })
+		if i < 0 {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE declares no kind of that name, which each container of it is served behind; declare the kind in the profiles file", kind.Kind)
+		}
+		if way, held := policy.WayOf(declared[i], kind.Type); !held {
+			return fmt.Errorf("BROKER_PERSON_CONTAINERS declares the container kind %s, and BROKER_PROFILES_FILE's kind %s does not hold the way %s, by which a %q container's credential goes into a call; add %s to its ways", kind.Kind, kind.Kind, way, kind.Type, way)
+		}
+	}
+	return nil
+}
+
+// personContainers is api.Deps.PersonContainers: cfg's domain and kinds with the broker's own
+// writer of its store, and no writer where cfg declares no kind, so a broker that writes no
+// container holds no way to write one.
+func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.PersonContainers {
+	if len(cfg.PersonContainers) == 0 {
+		return api.PersonContainers{}
+	}
+	return api.PersonContainers{Domain: cfg.PersonDomain, Kinds: cfg.PersonContainers, Writer: writer}
+}
+
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
 // BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
 // holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
@@ -1644,8 +1693,10 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry. A github-installations token has no give-back: it is the token the
-		// secret stores, which every other release of it hands over too.
+		// secret stores, which every other release of it hands over too. Nor has the scope's token
+		// of a value-token profile behind the airlock, which every release of the scope is served.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
+		ScopeTokenCheck: githubApp.TokenLive,
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
 		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a

@@ -19,9 +19,9 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for textcheck_go_list_test and for //:go_work, the go.mod the
-# model manifest's test validates, and the two the worker image's go-modules stage copies, for its
-# image target (//packages/daemon:worker_image).
+# The module files go.work names, for the tests that run go list (textcheck_go_list_test and
+# pg_source_walk_test) and for //:go_work, the go.mod the model manifest's test validates, and the
+# two the worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
 # keep
 exports_files(
     [
@@ -31,9 +31,56 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The module of each Go tool under pinned/ that a script, a test or an image builds from that
+# module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
+# keep
+filegroup(
+    name = "pinned_golangci_lint",
+    srcs = [
+        "pinned/golangci-lint/go.mod",
+        "pinned/golangci-lint/go.sum",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "pinned_go_licenses",
+    srcs = [
+        "pinned/go-licenses/go.mod",
+        "pinned/go-licenses/go.sum",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "pinned_gopls",
+    srcs = [
+        "pinned/gopls/go.mod",
+        "pinned/gopls/go.sum",
+    ],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "pinned_nats_server_config_reloader",
+    srcs = [
+        "pinned/nats-server-config-reloader/go.mod",
+        "pinned/nats-server-config-reloader/go.sum",
+    ],
+    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
 )
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
@@ -55,17 +102,16 @@ filegroup(
     visibility = ["//tools/bazelci:__subpackages__"],
 )
 
-# Two of those captured shapes, cold and flaky (their bep.json and testlogs), for the harnesses of
-# the test jobs' leg scripts in .github/scripts: ci-leg.test.sh's verdict cases, its FLAKY control
-# among them, and leg-evidence.test.sh's fixture BEPs.
 # keep
 filegroup(
     name = "bazelci_testdata_leg",
     srcs = glob([
         "bazelci/testdata/bazel/cold/bep.json",
         "bazelci/testdata/bazel/cold/testlogs/**",
+        "bazelci/testdata/bazel/failure/bep.json",
         "bazelci/testdata/bazel/flaky/bep.json",
         "bazelci/testdata/bazel/flaky/testlogs/**",
+        "bazelci/testdata/uploads/build/results/bep.json",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
 )
