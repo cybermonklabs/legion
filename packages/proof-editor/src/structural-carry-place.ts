@@ -1,12 +1,13 @@
 /**
  * Where a character the page deliberately deleted stands among a replaced unit's tokens, for the
  * explanation of the page's logged deletes (./structural-carry-alignment.ts, `explainLogged`): at
- * the gap its own item gives it (`ownGap`), or between its two neighbours (`unmatchedSpan`). The
- * planner reads what orders the items that were not visible (`UnitOrder`); the log reads which
- * neighbour places an entry (`placingNeighbour`). It imports nothing of the carry's.
+ * the gap its own item gives it (`ownGap`), or between its two neighbours (`unmatchedSpan`), read
+ * from what orders the items that were not visible (`UnitOrder`); the log reads which neighbour
+ * places an entry (`placingNeighbour`).
  */
 
 import { type ItemId, itemKey } from "./item-ranges";
+import type { UnitOrder } from "./structural-carry-types";
 
 /**
  * Where a character the page deliberately deleted stood: its content and marks, its own item
@@ -29,50 +30,6 @@ export interface LoggedPlace {
  */
 export function placingNeighbour(place: Pick<LoggedPlace, "before" | "after">): "before" | "after" {
   return place.before === null ? "after" : "before";
-}
-
-/**
- * A run of a unit's characters that were not visible before the transaction, deleted earlier or
- * by a compensating delete the page has not written yet: `length` code units from `client` at
- * `clock`, standing after `at` tokens of the unit, in the unit's child at `child`.
- */
-export interface HiddenRun {
-  readonly client: number;
-  readonly clock: number;
-  readonly length: number;
-  readonly at: number;
-  readonly child: number;
-}
-
-/**
- * The items a unit token was written between, as Yjs keeps them: its left and right origins; and
- * the unit's child at `child` that holds it, a text, or the inline node itself.
- */
-export interface Origins {
-  readonly origin: ItemId | null;
-  readonly rightOrigin: ItemId | null;
-  readonly child: number;
-}
-
-/**
- * The unit's children that a child of the unit was written between: the places, among all the
- * unit's children, deleted ones included, of those its left and right origins name, or undefined
- * for a list's start or end.
- */
-export interface ChildOrigins {
-  readonly origin: number | undefined;
-  readonly rightOrigin: number | undefined;
-}
-
-/**
- * What tells where an item that was not visible stands among a unit's tokens: the unit's hidden
- * runs, each token's origins, index for index, and each child's, place for place. All are empty
- * where the planner read none.
- */
-export interface UnitOrder {
-  readonly hidden: readonly HiddenRun[];
-  readonly origins: readonly Origins[];
-  readonly children: readonly ChildOrigins[];
 }
 
 /** The index of `id` among a unit's tokens, or `edge` for `null`, the unit's start or end. */

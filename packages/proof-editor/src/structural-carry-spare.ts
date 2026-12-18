@@ -47,16 +47,19 @@ export class LookCounts {
     return true;
   }
 
-  /** Takes one of `key` in any look out of the pool, answering whether one was left. */
-  takeAny(key: string): boolean {
+  /**
+   * Takes one of `key` in `marks` out of the pool, or, where none of that look is left, one of
+   * `key` in any look, where one is left.
+   */
+  takeInLookOrAny(key: string, marks: string | undefined): void {
+    if (this.take(key, marks)) return;
     for (const keys of this.counts.values()) {
       const left = keys.get(key) ?? 0;
       if (left <= this.everyLook) continue;
       keys.set(key, left - 1);
       this.total -= 1;
-      return true;
+      return;
     }
-    return false;
   }
 
   /** Takes `count` of every look out of the pool, where so many are left. */
@@ -180,11 +183,9 @@ function keepSurplus(
   // The count leans to carrying: a letter counted that she never held can make one of the
   // page's letters read twice, but one left out that she held would lose a typed letter.
   for (const { client, clock, key, marks, own } of unit.tokens) {
-    if ((!own || clock <= boundary(client)) && !spare.take(key, marks)) spare.takeAny(key);
+    if (!own || clock <= boundary(client)) spare.takeInLookOrAny(key, marks);
   }
-  for (const { content, marks } of unit.logged) {
-    if (!spare.take(content, marks)) spare.takeAny(content);
-  }
+  for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
   const formats = log.removedFormats(unit.targetBlockId);
@@ -234,7 +235,7 @@ function takeDeleted(
         offset += character.length;
         if (visible && !reading.unwritten.has(client, at)) continue;
         if (logged.has(itemKey({ client, clock: at }))) continue;
-        if (!spare.take(character, marks)) spare.takeAny(character);
+        spare.takeInLookOrAny(character, marks);
       }
     } else if (content instanceof Y.ContentDeleted) {
       if (logged.size === 0 && formats.size === 0) {

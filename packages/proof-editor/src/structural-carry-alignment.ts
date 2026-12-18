@@ -8,8 +8,9 @@
  * the tokens it read.
  */
 
-import { type ItemId, type ItemRange, itemKey } from "./item-ranges";
-import { type LoggedPlace, ownGap, type UnitOrder, unmatchedSpan } from "./structural-carry-place";
+import { type ItemRange, itemKey } from "./item-ranges";
+import { type LoggedPlace, ownGap, unmatchedSpan } from "./structural-carry-place";
+import type { Member, Refusal, UnitOrder } from "./structural-carry-types";
 
 /**
  * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
@@ -26,7 +27,7 @@ export const WILDCARD = "";
 export const COLLECTED = "\u0000";
 
 /** Whether `key` is an inline node's rather than a character's. */
-function isInlineKey(key: string): boolean {
+export function isInlineKey(key: string): boolean {
   return key.length > 2 && key.startsWith("<");
 }
 
@@ -112,6 +113,13 @@ export interface TargetToken {
    */
   readonly later?: boolean;
   /**
+   * Whether its writer wrote it at a text's end, after an item of hers that she did not write
+   * right before it: it has no right origin, and its origin is her item at another clock than the
+   * one before its own. The replacer wrote her copy as one run of clocks, so such a letter of
+   * hers is no part of it, though it stands before no item and `later` does not name it.
+   */
+  readonly appended?: boolean;
+  /**
    * Its marks as the copy wrote them, as the planner reads them, where they can differ from
    * `marks`: a format item written later, or by another writer, sets marks on the copy by place.
    */
@@ -123,35 +131,6 @@ export interface TargetToken {
   readonly known?: readonly string[];
   /** Whether a live format item of another writer than the replacer sets a key of its look. */
   readonly foreign?: boolean;
-}
-
-/**
- * An item of the replaced element on the page, in Yjs order, that a copy can hold: a character
- * or an inline node visible before the transaction, deleted earlier, or inserted by the
- * transaction before it replaced the element. `key` is its content, `WILDCARD` for a character
- * whose content Yjs collected and no log entry holds. A character's `marks` hold the keys certain
- * in the replacer's view and `unknown` the others; undefined `marks` match any marks. `unlogged`
- * marks a character deleted earlier that the page's log does not hold: a writer the page cannot
- * name deleted it, so a copy may hold it or not.
- */
-export interface Member {
-  readonly key: string;
-  readonly marks: string | undefined;
-  readonly unknown?: readonly string[];
-  readonly client: number;
-  readonly clock: number;
-  readonly unlogged?: boolean;
-}
-
-/**
- * A placed logged character that explained nothing, by its item, and the rule that refused it:
- * an equal character around its place, its window's count, an equal token of the replacer's in
- * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
- * order does not decide (`pairsInOrder`).
- */
-export interface Refusal {
-  readonly id: ItemId;
-  readonly rule: "around" | "count" | "look" | "order";
 }
 
 /**
@@ -580,6 +559,22 @@ function sameLook(
 }
 
 /**
+ * The indexes in `target` of the replacer's copy (`inCopy`), in order, or undefined where its
+ * table against `members` members, a row and a column more, would pass `ALIGNMENT_BOUND`.
+ */
+export function copyIndexes(
+  target: readonly TargetToken[],
+  replacer: number,
+  members: number
+): number[] | undefined {
+  const copy: number[] = [];
+  for (const [at, token] of target.entries()) {
+    if (inCopy(token, replacer)) copy.push(at);
+  }
+  return (copy.length + 1) * (members + 1) > ALIGNMENT_BOUND ? undefined : copy;
+}
+
+/**
  * Where the copy, the replacer's fresh tokens of `target` that are not `later`, in order, embeds
  * into the replaced element's `members` in exactly one way: each copy token paired, in order, with
  * a member of equal content whose look `sameLook` matches, any member free to pair with none.
@@ -599,7 +594,8 @@ function uniqueEmbedding(
   replacer: number,
   members: readonly Member[]
 ): ReadonlyMap<string, number> | undefined {
-  const copy: number[] = [];
+  const copy = copyIndexes(target, replacer, members.length);
+  if (copy === undefined) return undefined;
   const parsed = new Map<string, Readonly<Record<string, unknown>>>();
   const read = (marks: string) => {
     let value = parsed.get(marks);
@@ -609,13 +605,9 @@ function uniqueEmbedding(
     }
     return value;
   };
-  for (const [at, token] of target.entries()) {
-    if (inCopy(token, replacer)) copy.push(at);
-  }
   const n = copy.length;
   const m = members.length;
   const width = m + 1;
-  if ((n + 1) * width > ALIGNMENT_BOUND) return undefined;
   const pairs = (i: number, j: number): boolean => {
     const token = target[copy[i]];
     const member = members[j];
@@ -664,106 +656,6 @@ function uniqueEmbedding(
     place = j + 1;
   }
   return embedding;
-}
-
-/** The name of the inline node whose key is `key`, `<name attributes>`. */
-function nodeName(key: string): string {
-  return key.slice(1, key.indexOf(" "));
-}
-
-/**
- * The members at `asked`, the page's own inline nodes, that the copy cannot hold, by member
- * index, each with the place every way of the copy into `members` leaves it: the target index of
- * the copy token it goes right after, -1 for the copy's start, or null where the ways leave it
- * more than one place. A way pairs the copy, the replacer's fresh tokens that are not `later`, in
- * order, with members that can hold them: a character member a copy character of its content, an
- * inline member a copy inline node of its name, a wildcard one copy character, and a child Yjs
- * collected whole (`COLLECTED`), which may have been several texts and inline nodes, any run of
- * copy tokens; a member may hold none. A copy wildcard, which may have been a format item, and a
- * copy token no member can hold, which may copy a letter the page never had, may stand anywhere.
- * Looks and attributes are not compared, and a collected child holds anything, so that a member
- * the copy may hold never reads as one it cannot. Undefined where the copy has no way into the
- * members, or where its table would pass `ALIGNMENT_BOUND`.
- *
- * Each copy token copies an item of the replaced element, so this rests, as every reading of the
- * copy against the members does, on causal delivery and on the members holding every such item.
- * A frame that brings structs its sender had collected breaks the latter: the copy may hold what
- * they held, anywhere, and the planner reads no members then.
- */
-export function absentNodes(
-  target: readonly TargetToken[],
-  replacer: number,
-  members: readonly Member[],
-  asked: readonly number[]
-): ReadonlyMap<number, number | null> | undefined {
-  const copy: number[] = [];
-  for (const [at, token] of target.entries()) {
-    if (inCopy(token, replacer)) copy.push(at);
-  }
-  const n = copy.length;
-  const m = members.length;
-  const width = m + 1;
-  if ((n + 1) * width > ALIGNMENT_BOUND) return undefined;
-  const collected = (j: number) => members[j].key === COLLECTED;
-  const holds = (j: number, i: number): boolean => {
-    const { key } = target[copy[i]];
-    const member = members[j].key;
-    if (key === WILDCARD || member === COLLECTED) return false;
-    if (isInlineKey(key)) return isInlineKey(member) && nodeName(member) === nodeName(key);
-    return member === WILDCARD || member === key;
-  };
-  const anyCollected = members.some(({ key }) => key === COLLECTED);
-  const free = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    let held = target[copy[i]].key !== WILDCARD && anyCollected;
-    for (let j = 0; j < m && !held; j++) held = holds(j, i);
-    free[i] = held ? 0 : 1;
-  }
-  // before[i * width + j]: whether the copy's first i tokens have a way into the first j members;
-  // after[i * width + j]: whether its tokens from i on have one into the members from j on.
-  const before = new Uint8Array((n + 1) * width).fill(1, 0, width);
-  for (let i = 1; i <= n; i++) {
-    for (let j = 0; j <= m; j++) {
-      const up = before[(i - 1) * width + j] === 1;
-      const way =
-        (free[i - 1] === 1 && up) ||
-        (j > 0 &&
-          (before[i * width + j - 1] === 1 ||
-            (collected(j - 1) && up) ||
-            (holds(j - 1, i - 1) && before[(i - 1) * width + j - 1] === 1)));
-      before[i * width + j] = way ? 1 : 0;
-    }
-  }
-  if (before[n * width + m] === 0) return undefined;
-  const after = new Uint8Array((n + 1) * width).fill(1, n * width);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m; j >= 0; j--) {
-      const down = after[(i + 1) * width + j] === 1;
-      const way =
-        (free[i] === 1 && down) ||
-        (j < m &&
-          (after[i * width + j + 1] === 1 ||
-            (collected(j) && down) ||
-            (holds(j, i) && after[(i + 1) * width + j + 1] === 1)));
-      after[i * width + j] = way ? 1 : 0;
-    }
-  }
-  const absent = new Map<number, number | null>();
-  for (const x of asked) {
-    let held = false;
-    for (let i = 0; i < n && !held; i++) {
-      held = holds(x, i) && before[i * width + x] === 1 && after[(i + 1) * width + x + 1] === 1;
-    }
-    if (held) continue;
-    let place: number | null | undefined;
-    for (let k = 0; k <= n && place !== null; k++) {
-      if (before[k * width + x] === 1 && after[k * width + x + 1] === 1) {
-        place = place === undefined ? (k === 0 ? -1 : copy[k - 1]) : null;
-      }
-    }
-    absent.set(x, place ?? null);
-  }
-  return absent;
 }
 
 /** Which of the three moves a cell of the alignment took. */

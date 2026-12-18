@@ -28,14 +28,13 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
+import { absentNodes } from "./structural-carry-absent";
 import {
   ALIGNMENT_BOUND,
-  absentNodes,
   alignTokens,
   alignTokensBanded,
   explainLogged,
   inCopy,
-  type Member,
   type TargetToken,
 } from "./structural-carry-alignment";
 import {
@@ -66,6 +65,7 @@ import {
   carryWork,
   type DeletionLog,
   type Marks,
+  type Member,
   type PendingMoveRecord,
   type PendingMoves,
   type SparedLetter,
@@ -242,9 +242,10 @@ class Carry {
    * allocate, takes the fallback: it matches nothing, so no pair the alignment did not make counts
    * as evidence. Its copy's clock is then the replacer's own clocks on the target, its evidence
    * what needs no table, the origins of the replacer's items and the other units' matches, and
-   * `lostRuns` carries the page's own characters above that boundary at the target's start, where
-   * a character the copy also holds reads twice, unless its marks name its author and the copy
-   * holds a letter of its look beyond those the unit's letters account for (`keepSurplus`).
+   * `lostRuns` carries the page's own characters above that boundary at the target's start or,
+   * after an inline node read absent, at that node's place, where a character the copy also holds
+   * reads twice, unless its marks name its author and the copy holds a letter of its look beyond
+   * those the unit's letters account for (`keepSurplus`).
    *
    * A page's own inline node its copy cannot hold (`absentNodes`) is left out of the alignment: an
    * inline node carries no author, so the copy's equal node, one of another writer or the copy of
@@ -339,8 +340,8 @@ class Carry {
     );
     const absent = new Map<number, number>();
     for (const [at, member] of pairs) {
-      const place = places?.get(member);
-      if (place !== undefined && place !== null) absent.set(at, place);
+      const place = places.get(member);
+      if (place !== undefined) absent.set(at, place);
     }
     return absent;
   }

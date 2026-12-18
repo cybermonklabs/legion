@@ -12,17 +12,19 @@ import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
 import {
   COLLECTED,
-  type Member,
   type TargetToken,
   type UnitToken,
   WILDCARD,
 } from "./structural-carry-alignment";
-import type { ChildOrigins, HiddenRun, Origins } from "./structural-carry-place";
 import {
   type CarriedNode,
+  type ChildOrigins,
   carryWork,
+  type HiddenRun,
   type LoggedCharacter,
   type Marks,
+  type Member,
+  type Origins,
   type RemovedFormat,
 } from "./structural-carry-types";
 
@@ -597,6 +599,7 @@ function targetText(
       marks = marksKey(Object.fromEntries(current));
     } else if (content instanceof Y.ContentString) {
       const later = writtenLater(transaction, item);
+      const appended = writtenAtEnd(item);
       let at = 0;
       for (const character of content.str) {
         tokens.push({
@@ -611,6 +614,7 @@ function targetText(
           offset,
           ...(copied ? lookOfCopy() : {}),
           ...(foreign.size > 0 ? { foreign: true } : {}),
+          ...(appended ? { appended } : {}),
         });
         at += character.length;
         if (live) offset += character.length;
@@ -640,6 +644,19 @@ function writtenLater(transaction: Y.Transaction, { id, rightOrigin }: Y.Item): 
   if (rightOrigin === null) return false;
   if (rightOrigin.client === id.client) return rightOrigin.clock < id.clock;
   return rightOrigin.clock >= (transaction.beforeState.get(rightOrigin.client) ?? 0);
+}
+
+/**
+ * Whether its writer wrote `item` at a text's end, after an item of her own that she did not write
+ * right before it (`TargetToken.appended`).
+ */
+function writtenAtEnd({ id, origin, rightOrigin }: Y.Item): boolean {
+  return (
+    rightOrigin === null &&
+    origin !== null &&
+    origin.client === id.client &&
+    origin.clock !== id.clock - 1
+  );
 }
 
 /**

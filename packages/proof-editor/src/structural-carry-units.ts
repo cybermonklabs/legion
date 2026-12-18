@@ -9,7 +9,6 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import type { TargetToken } from "./structural-carry-alignment";
-import type { UnitOrder } from "./structural-carry-place";
 import {
   addedBy,
   blockIdBefore,
@@ -40,6 +39,7 @@ import {
   type PendingMoveRecord,
   type PendingMoves,
   type RecordedAttribute,
+  type UnitOrder,
 } from "./structural-carry-types";
 
 /** What one alignment reads: a replaced unit, its target's sequence and the writer of the copy. */

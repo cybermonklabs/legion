@@ -16,7 +16,6 @@ import {
   alignTokens,
   alignTokensBanded,
   explainLogged,
-  type Member,
   type TargetToken,
   type UnitToken,
 } from "../src/structural-carry-alignment";
@@ -24,7 +23,7 @@ import { DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PendingMoveStore } from "../src/structural-carry-pending";
 import type { LoggedPlace } from "../src/structural-carry-place";
 import { marksKey } from "../src/structural-carry-read";
-import type { CarryPlan } from "../src/structural-carry-types";
+import type { CarryPlan, Member } from "../src/structural-carry-types";
 
 /** An alignment's input: the unit's tokens and the target's. */
 interface Pair {

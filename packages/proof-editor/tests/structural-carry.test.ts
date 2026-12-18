@@ -3657,3 +3657,63 @@ describe("the unlike pool", () => {
     expect(new UnlikePool(unitWith(false)).take("a", hers, 1, 0, true)).toBe(true);
   });
 });
+
+describe("an inline node of the page's beside a letter the replacer appended to a text after her copy", () => {
+  /**
+   * Straight through Yjs, Bob types b after a as a text of its own, then his break between them,
+   * so the copy's evidence of what Alice saw of his, her b's match, stays below his break; Alice
+   * has seen both. He then types a and a break after his break and deletes both: his log holds
+   * the a, and his Undo keeps the break's item, so his members read a, break, a, break, b. Alice
+   * Tabs and, where `appends`, types a at the end of her copy's first text, and both reach Bob in
+   * one frame. Her a stands before no item, so it is not `later`; were it part of the copy, its
+   * only way into the members would pair it with Bob's deleted a, which the carry would then
+   * delete, and her break with his deleted one, so his break would read absent and come back
+   * beside hers.
+   */
+  for (const appends of [true, false]) {
+    test(`Alice Tabs${appends ? " and appends a to her copy's first text" : ""}, and every page reads Bob's break once${appends ? "" : ", which the page holds, so it writes nothing"}`, () => {
+      const list = seed("- first\n- a\n");
+      const unit = textblockId(list.doc, "a");
+      const { page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+        trackedOrigins: new Set([ySyncPluginKey]),
+      });
+      writeRaw(page, (doc) => elementById(doc, unit).insert(1, [new Y.XmlText("b")]));
+      writeRaw(page, (doc) => {
+        const hardbreak = new Y.XmlElement("hardbreak");
+        // Yjs types attribute values by the element's type parameter; the binding writes this one.
+        hardbreak.setAttribute("isInline", false as unknown as string);
+        elementById(doc, unit).insert(1, [hardbreak]);
+      });
+      alice.receive(page.flush());
+      writeRaw(page, (doc) => {
+        const paragraph = elementById(doc, unit);
+        const own = paragraph.get(1);
+        if (!(own instanceof Y.XmlElement)) throw new Error("Bob's break is not second");
+        paragraph.insert(2, [new Y.XmlText("a"), own.clone()]);
+      });
+      writeRaw(page, (doc) => {
+        const paragraph = elementById(doc, unit);
+        const typed = paragraph.get(2);
+        if (!(typed instanceof Y.XmlText)) throw new Error("Bob's typed a is not third");
+        typed.delete(0, 1);
+        paragraph.delete(3, 1);
+      });
+      expect(undo.undoStack.length).toBeGreaterThan(0);
+      page.flush();
+      alice.write(tab(unit));
+      if (appends) {
+        writeRaw(alice, (doc) => {
+          const first = elementById(doc, unit).get(0);
+          if (!(first instanceof Y.XmlText)) throw new Error("the copy's first child is no text");
+          first.insert(first.length, "a");
+        });
+      }
+      page.receiveMerged(alice.flush());
+      const text = appends ? "aa<hardbreak>b" : "a<hardbreak>b";
+      expect(textsOf(resultDocs(page, watch, [alice]), unit)).toEqual([text, text]);
+      if (!appends) expect(watch.plans).toEqual([]);
+    });
+  }
+});

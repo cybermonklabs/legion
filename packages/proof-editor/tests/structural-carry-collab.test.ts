@@ -59,7 +59,7 @@ import {
   STRUCTURAL_CARRY_TR_META,
   structuralCarryOf,
 } from "../src/structural-carry-plugin";
-import { carryWork, resetCarryWork } from "../src/structural-carry-types";
+import { carryWork, type Refusal, resetCarryWork } from "../src/structural-carry-types";
 import {
   runTableAction,
   run as runTableTransaction,
@@ -11436,7 +11436,7 @@ describe("a letter Bob kept is paired with Alice's copy by the look its writer w
           marks: bolded,
         },
       ];
-      const refused: alignment.Refusal[] = [];
+      const refused: Refusal[] = [];
       const explained = alignment.explainLogged(
         unit,
         target,
@@ -11859,6 +11859,108 @@ describe("where Bob's own element holds, beside his hard break, a child it can r
           }
         );
       });
+    }
+  }
+});
+
+describe("the fourth case loses a hard break Bob puts inside a text Alice copied, as at main, and every letter he typed before it", () => {
+  // His break inside a text makes y-prosemirror write the rest of that text again after it, as
+  // new items of his at higher clocks. Alice, who saw none of it, Tabs; the alignment pairs those
+  // letters with her copy of the seed's, and the match reads as her having held his client up to
+  // them, so his break and each letter he typed before it stay lost, as at main, which loses all
+  // his typing. A letter he typed after the break has a higher clock and is carried, and so is a
+  // second break put beside the first, which writes nothing again. Each row reads its fourth
+  // column; the fifth is the trace's text, which it reads once the fourth case carries his break.
+  const bobTypes = (offset: number, text: string) => (view: EditorView, unitId: string) =>
+    typesAs(view, unitId, offset, text, "human:bob");
+  const ROWS: readonly (readonly [
+    string,
+    string,
+    (view: EditorView, unitId: string) => void,
+    string,
+    string,
+  ])[] = [
+    ["in abcd Bob puts a break after c", "abcd", bobEdits(["break", 3]), "abcd", "abc<hardbreak>d"],
+    [
+      "in ab, a hard break and cd, Bob puts a break after c",
+      "ab\ncd",
+      bobEdits(["break", 4]),
+      "ab<hardbreak>cd",
+      "ab<hardbreak>c<hardbreak>d",
+    ],
+    [
+      "in abcd Bob types XY at the start, then puts a break after c",
+      "abcd",
+      (view, unitId) => {
+        bobTypes(0, "XY")(view, unitId);
+        bobEdits(["break", 5])(view, unitId);
+      },
+      "abcd",
+      "XYabc<hardbreak>d",
+    ],
+    [
+      "in abcd Bob puts a break after c, then types XY at the start",
+      "abcd",
+      (view, unitId) => {
+        bobEdits(["break", 3])(view, unitId);
+        bobTypes(0, "XY")(view, unitId);
+      },
+      "XYabcd",
+      "XYabc<hardbreak>d",
+    ],
+    [
+      "in abcd Bob puts two breaks after c",
+      "abcd",
+      bobEdits(["break", 3], ["break", 3]),
+      "abc<hardbreak>d",
+      "abc<hardbreak><hardbreak>d",
+    ],
+  ];
+  for (const [steps, unitText, edits, text] of ROWS) {
+    const markdown = `- first\n- ${unitText.replace("\n", "\\\n  ")}\n- last\n`;
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        for (const order of ORDERS) {
+          test(`${steps}; Alice, who saw none of it, Tabs, ${order}, through the ${relay} relay, ${via}: ${text}`, async () => {
+            await withRoom(markdown, { relay }, async (room) => {
+              const unitId = await deleteBesideATab(room, edits, unitText, relay, via, order);
+              expectHeld(room, unitId, { text });
+            });
+          });
+        }
+      }
+    }
+  }
+});
+
+describe("the eleventh case: a hard break Bob inserted pairs with Alice's copy of the one he deleted, and a letter he deleted comes back, as at main", () => {
+  // Bob deletes the seed's break, so y-prosemirror writes b again at the end of a, before the
+  // seed's break and its text in Yjs order, and the break he puts at the end of that text stands
+  // before them too. A way of Alice's stale copy into his element puts her copy of the seed's
+  // break on his, so nothing shows that she lacks his break: it stays in the alignment and pairs
+  // with hers. His delete of the b written again, read before his break, then finds no copy of b
+  // in its window, and her b stays, as at main, where his break and his delete are both lost.
+  for (const authored of [false, true]) {
+    const seed = authored ? ", the seed text authored" : "";
+    for (const relay of ["sender", "room"] as const) {
+      for (const via of VIAS) {
+        for (const order of ORDERS) {
+          test(`in a<hard break>b Bob deletes the break, puts a break at the end, then deletes b; Alice, stale, Tabs${seed}, ${order}, through the ${relay} relay, ${via}: a<hardbreak>b`, async () => {
+            const options = authored ? { author: SEED_AUTHOR } : {};
+            await withRoom("- first\n- a\\\n  b\n", { ...options, relay }, async (room) => {
+              const unitId = await deleteBesideATab(
+                room,
+                bobEdits(1, ["break", 2], 1),
+                "a\nb",
+                relay,
+                via,
+                order
+              );
+              expectHeld(room, unitId, { text: "a<hardbreak>b" });
+            });
+          });
+        }
+      }
     }
   }
 });

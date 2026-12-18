@@ -1,0 +1,116 @@
+/**
+ * The page's own inline nodes a replacer's copy cannot hold, read from the replaced element's
+ * members, for the carry of structural edits (./structural-carry.ts): the planner leaves each one
+ * out of the alignment (`absentNodes`).
+ */
+
+import {
+  COLLECTED,
+  copyIndexes,
+  isInlineKey,
+  type TargetToken,
+  WILDCARD,
+} from "./structural-carry-alignment";
+import type { Member } from "./structural-carry-types";
+
+/** The name of the inline node whose key is `key`, `<name attributes>`. */
+function nodeName(key: string): string {
+  return key.slice(1, key.indexOf(" "));
+}
+
+/**
+ * The members at `asked`, the page's own inline nodes, that the copy cannot hold and that every
+ * way of the copy into `members` leaves one place, by member index, each with that place: the
+ * target index of the copy token it goes right after, or -1 for the copy's start. A member some
+ * way holds, or the ways leave more than one place, is not in it. A way pairs the copy, the
+ * replacer's fresh tokens that are not `later`, in order, with members that can hold them: a
+ * character member a copy character of its content, an inline member a copy inline node of its
+ * name, a wildcard one copy character, and a child Yjs collected whole (`COLLECTED`), which may
+ * have been several texts and inline nodes, any run of copy tokens; a member may hold none. A copy
+ * wildcard, which may have been a format item, a copy token no member can hold, which may copy a
+ * letter the page never had, and one the replacer wrote at a text's end after her copy
+ * (`TargetToken.appended`), which copies nothing, may stand anywhere. Looks and attributes are not
+ * compared, and a collected child holds anything, so that a member the copy may hold never reads
+ * as one it cannot. Empty where the copy has no way into the members, or where its table would
+ * pass `ALIGNMENT_BOUND`.
+ *
+ * Each other copy token copies an item of the replaced element, so this rests, as every reading
+ * of the copy against the members does, on causal delivery and on the members holding every such
+ * item. A frame that brings structs its sender had collected breaks the latter: the copy may hold
+ * what they held, anywhere, and the planner reads no members then.
+ */
+export function absentNodes(
+  target: readonly TargetToken[],
+  replacer: number,
+  members: readonly Member[],
+  asked: readonly number[]
+): ReadonlyMap<number, number> {
+  const absent = new Map<number, number>();
+  const copy = copyIndexes(target, replacer, members.length);
+  if (copy === undefined) return absent;
+  const n = copy.length;
+  const m = members.length;
+  const width = m + 1;
+  const collected = (j: number) => members[j].key === COLLECTED;
+  const holds = (j: number, i: number): boolean => {
+    const { key } = target[copy[i]];
+    const member = members[j].key;
+    if (key === WILDCARD || member === COLLECTED) return false;
+    if (isInlineKey(key)) return isInlineKey(member) && nodeName(member) === nodeName(key);
+    return member === WILDCARD || member === key;
+  };
+  const anyCollected = members.some(({ key }) => key === COLLECTED);
+  const free = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const token = target[copy[i]];
+    let held = token.key !== WILDCARD && anyCollected;
+    for (let j = 0; j < m && !held; j++) held = holds(j, i);
+    free[i] = held && !token.appended ? 0 : 1;
+  }
+  // before[i * width + j]: whether the copy's first i tokens have a way into the first j members;
+  // after[i * width + j]: whether its tokens from i on have one into the members from j on.
+  const before = new Uint8Array((n + 1) * width).fill(1, 0, width);
+  for (let i = 1; i <= n; i++) {
+    for (let j = 0; j <= m; j++) {
+      const up = before[(i - 1) * width + j] === 1;
+      const way =
+        (free[i - 1] === 1 && up) ||
+        (j > 0 &&
+          (before[i * width + j - 1] === 1 ||
+            (collected(j - 1) && up) ||
+            (holds(j - 1, i - 1) && before[(i - 1) * width + j - 1] === 1)));
+      before[i * width + j] = way ? 1 : 0;
+    }
+  }
+  if (before[n * width + m] === 0) return absent;
+  const after = new Uint8Array((n + 1) * width).fill(1, n * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m; j >= 0; j--) {
+      const down = after[(i + 1) * width + j] === 1;
+      const way =
+        (free[i] === 1 && down) ||
+        (j < m &&
+          (after[i * width + j + 1] === 1 ||
+            (collected(j) && down) ||
+            (holds(j, i) && after[(i + 1) * width + j + 1] === 1)));
+      after[i * width + j] = way ? 1 : 0;
+    }
+  }
+  for (const x of asked) {
+    let held = false;
+    for (let i = 0; i < n && !held; i++) {
+      held = holds(x, i) && before[i * width + x] === 1 && after[(i + 1) * width + x + 1] === 1;
+    }
+    if (held) continue;
+    let place: number | undefined;
+    let more = false;
+    for (let k = 0; k <= n && !more; k++) {
+      if (before[k * width + x] === 1 && after[k * width + x + 1] === 1) {
+        more = place !== undefined;
+        place = k === 0 ? -1 : copy[k - 1];
+      }
+    }
+    if (place !== undefined && !more) absent.set(x, place);
+  }
+  return absent;
+}

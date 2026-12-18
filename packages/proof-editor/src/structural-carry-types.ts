@@ -1,14 +1,86 @@
 /**
  * The data the modules of the carry of structural edits (./structural-carry.ts) hand each other:
  * what a plan carries, the page's books as the planner reads them, the log of its deliberate
- * deletes and the pending records of a move in two transactions, and the work the tests count
- * (`carryWork`). It imports nothing but types, so every module of the carry can import it.
+ * deletes and the pending records of a move in two transactions, what the alignment reads and
+ * refuses, and the work the tests count (`carryWork`). It imports nothing of the carry's, so every
+ * module of the carry can import it.
  */
 
 import type * as Y from "yjs";
 import type { ItemId, ItemRange } from "./item-ranges";
-import type { Member, Refusal } from "./structural-carry-alignment";
-import type { UnitOrder } from "./structural-carry-place";
+
+/**
+ * An item of the replaced element on the page, in Yjs order, that a copy can hold: a character
+ * or an inline node visible before the transaction, deleted earlier, or inserted by the
+ * transaction before it replaced the element. `key` is its content, `WILDCARD` for a character
+ * whose content Yjs collected and no log entry holds. A character's `marks` hold the keys certain
+ * in the replacer's view and `unknown` the others; undefined `marks` match any marks. `unlogged`
+ * marks a character deleted earlier that the page's log does not hold: a writer the page cannot
+ * name deleted it, so a copy may hold it or not.
+ */
+export interface Member {
+  readonly key: string;
+  readonly marks: string | undefined;
+  readonly unknown?: readonly string[];
+  readonly client: number;
+  readonly clock: number;
+  readonly unlogged?: boolean;
+}
+
+/**
+ * A placed logged character that explained nothing, by its item, and the rule that refused it:
+ * an equal character around its place, its window's count, an equal token of the replacer's in
+ * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
+ * order does not decide (`pairsInOrder`).
+ */
+export interface Refusal {
+  readonly id: ItemId;
+  readonly rule: "around" | "count" | "look" | "order";
+}
+
+/**
+ * A run of a unit's characters that were not visible before the transaction, deleted earlier or
+ * by a compensating delete the page has not written yet: `length` code units from `client` at
+ * `clock`, standing after `at` tokens of the unit, in the unit's child at `child`.
+ */
+export interface HiddenRun {
+  readonly client: number;
+  readonly clock: number;
+  readonly length: number;
+  readonly at: number;
+  readonly child: number;
+}
+
+/**
+ * The items a unit token was written between, as Yjs keeps them: its left and right origins; and
+ * the unit's child at `child` that holds it, a text, or the inline node itself.
+ */
+export interface Origins {
+  readonly origin: ItemId | null;
+  readonly rightOrigin: ItemId | null;
+  readonly child: number;
+}
+
+/**
+ * The unit's children that a child of the unit was written between: the places, among all the
+ * unit's children, deleted ones included, of those its left and right origins name, or undefined
+ * for a list's start or end.
+ */
+export interface ChildOrigins {
+  readonly origin: number | undefined;
+  readonly rightOrigin: number | undefined;
+}
+
+/**
+ * What tells where an item that was not visible stands among a unit's tokens: the unit's hidden
+ * runs, each token's origins, index for index, and each child's, place for place. All are empty
+ * where the planner read none.
+ */
+export interface UnitOrder {
+  readonly hidden: readonly HiddenRun[];
+  readonly origins: readonly Origins[];
+  readonly children: readonly ChildOrigins[];
+}
 
 /** A run's formatting as Yjs writes it: each format key (a mark's name) and its value. */
 export type Marks = Readonly<Record<string, unknown>>;
