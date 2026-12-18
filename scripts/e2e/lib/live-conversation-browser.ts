@@ -4,6 +4,8 @@ import {
   type AgentStreamTurnFrame,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
+  pictureCaption,
+  pictureSyntax,
 } from "@legion/contracts";
 import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
 import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
@@ -41,6 +43,8 @@ export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 /** The delivery mode the composer sends in: a Send, or an Aside. */
 export type SendMode = "steer" | "aside";
+/** A picture the composer's file input attaches, as Playwright hands a file to it. */
+export type ComposerPicture = { name: string; mimeType: string; buffer: Buffer };
 /**
  * A Send whose POST answer the page is not given (`ConversationPage.holdSendAnswer`): Dispatch
  * stores the message and delivers it, while the page's write stays out, as one whose answer is
@@ -462,16 +466,25 @@ export class ConversationPage {
    * Send `message` from the composer, in Dispatch's Send mode or as an Aside (`mode`), and watch
    * the rows drawn while it is pending. The watch puts the reader in older history by default, or
    * inside the pending Send itself (`inside-send`). With `held`, the page is given no answer
-   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read.
+   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read. With `picture`, the
+   * composer attaches it after the words, and the Send's body is what the composer writes then
+   * (`attachPicture`).
    */
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    {
+      mode = "steer",
+      held,
+      picture,
+    }: { mode?: SendMode; held?: HeldAnswer; picture?: ComposerPicture } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
-    await composer.locator("textarea").fill(message);
+    const box = composer.locator("textarea");
+    await box.fill(message);
+    const written =
+      picture === undefined ? message : await this.attachPicture(composer, box, message, picture);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
@@ -815,7 +828,7 @@ export class ConversationPage {
           (response) =>
             response.url() === url &&
             response.request().method() === "POST" &&
-            fields(response.request().postDataJSON()).body === message,
+            fields(response.request().postDataJSON()).body === written,
           { timeout: 60000 }
         );
         return {
@@ -833,7 +846,7 @@ export class ConversationPage {
         throw new Error(`The live page did not send in the ${mode} delivery mode`);
       }
       const { id, body, author } = stored.answer;
-      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
+      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== written) {
         throw new Error("Dispatch did not store the fixture user's exact Send text");
       }
       return { body, id };
@@ -842,6 +855,34 @@ export class ConversationPage {
       await this.endSendWatch().catch(() => {});
       throw error;
     }
+  }
+
+  /**
+   * Attaches `picture` through the composer's file input after `words`, and answers the draft once
+   * the upload has landed in it: `words`, a space, and the picture's line the composer appends,
+   * `![<caption>](dispatch://agent/<session>/artifact/<slug>@v<n>)` (`uploadedFileText`,
+   * packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx).
+   */
+  private async attachPicture(
+    composer: Locator,
+    box: Locator,
+    words: string,
+    picture: ComposerPicture
+  ): Promise<string> {
+    await composer.locator('input[type="file"]').setInputFiles(picture);
+    const opening = `${words} ![${pictureCaption(picture.name)}](dispatch://agent/${this.session}/artifact/`;
+    return waitFor(
+      "the composer to add the uploaded picture's line",
+      async () => {
+        const draft = await box.inputValue();
+        return draft.startsWith(opening) &&
+          draft.slice(words.length + 1).replace(pictureSyntax(), "") === ""
+          ? draft
+          : undefined;
+      },
+      60000,
+      this.signal
+    );
   }
 
   /** Send `message` as `send` does by default, and end its watch once Dispatch stored it, for a

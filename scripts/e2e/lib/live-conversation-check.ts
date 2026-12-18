@@ -4,6 +4,7 @@ import {
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
+  pictureSyntax,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
@@ -829,15 +830,19 @@ export function assess(
         actualFirst === fields(row?.message).content &&
         domText[0] === normalize(text(actualFirst));
     } else if (dispatch) {
+      // The session's row of the Send carries the stored body as its one text part, or, where the
+      // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
+      // its image block became. The row draws a picture's line as the picture, with no words.
+      const said = body ?? [dispatch.body];
       source =
         message.role === "user" &&
         message.dispatchMessageId === dispatch.id &&
         (nativeId === undefined || message.id === nativeId) &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        first === dispatch.body &&
+        parts.length === said.length &&
+        parts.every((part, at) => part.type === "text" && part.text === said[at]) &&
         dispatchKey(dom) === `dispatch:${dispatch.id}` &&
-        domText.join(" ") === normalize(dispatch.body);
+        normalize(domText.join(" ")) ===
+          normalize(said.map((words) => words.replace(pictureSyntax(), "")).join(" "));
     } else {
       source =
         ids.has(dom.id) &&

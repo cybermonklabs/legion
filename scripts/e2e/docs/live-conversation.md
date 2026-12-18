@@ -31,7 +31,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --older-d
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"                              # expect exit 0
 ```
 
-The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
+The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/b29a7d9a77a56035638243b50edeec6829a8f2cc), `main` before the first change this proof judges.
 It uses the same driver, fixtures, and loopback services as the head run.
 `--plugins-from REV` selects another revision.
 `--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`, which the driver hands the stack as `SESSION_DELIVERY_WEB_DIST`.
@@ -152,7 +152,20 @@ On head, the wire and the rendered row must show the exact source heading, live 
 Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
 No record of the plugin's names that inbox line, so on the head the case expects its whole event, its words and `[image]`, under `sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs`, and on the baseline the person's row of the same words.
-It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+A person's own picture comes through the live view instead, in the case `user picture (Dispatch Send)`.
+The driver writes a line with a marker in the composer, attaches the fixture PNG through the composer's file input, and presses Send in Dispatch's Send mode.
+The composer uploads the PNG as an artifact of the session and adds its line after the words, `![conversation-picture.png](dispatch://agent/<session>/artifact/<slug>@v1)` (`uploadedFileText`), and Dispatch stores the words and that line as the Send's body.
+The plugin reads the picture back from Dispatch and writes the Send to the pane as the body's text and one image block (`withDeliveredPictures` and `claudeContentBlocks`).
+The case takes Claude Code's row of the Send by that image block and by text that says the body's words, with or without the picture's line (`pictureSendRow`).
+Live and after reload, the session's row must be drawn as the person's row under the Send's stored message (`dispatch:<id>`), from a frame that holds the row's text and then `[image]`.
+Dispatch's own copy of the Send must not be drawn beside it.
+The row draws the picture's line as the picture, which has no words, so its drawn words are the body's words without that line, then `[image]`.
+The baseline expects the same row (`shown`).
+At [main `b29a7d9a`](https://github.com/cybermonklabs/legion/commit/b29a7d9a77a56035638243b50edeec6829a8f2cc), the plugin tags the pane's row with the Send by its text without the picture's line ([`observe`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/claude-envoy/src/user-turn-router.ts#L801-L838)).
+Its publisher writes the image block as `[image]` ([`conversationParts`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/pi-shared/src/agent-stream.ts#L423-L427)), and its web lets such a row take the stored copy's place ([`turnSaysBody`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/dispatch/web/src/features/agent-view/conversation.ts#L724-L741)).
+The stack's Claude Code is a stream-json session under the bridge, with no terminal a person types into, so no case types a picture at Claude Code's terminal.
+``A person's picture Send is the session's row of its words and `[image]` under the Send's stored message, never beside Dispatch's own copy`` and `A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check how the case judges the drawn row and how it takes the native row.
+The driver checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
 The runner creates its synthetic skill in a private copy of the Claude Code fixture plugin for that run.
 It checks a `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
 Claude Code writes a task reminder at a cadence of its own, so the case takes the first written between the queued turn's Bash result and its queued input, and where none was written there the phase's first, and fails only on a phase that holds none (`taskReminder` in `lib/live-conversation-scenarios.ts`).
@@ -191,10 +204,11 @@ New Dispatch-first journal markers store the instructions inserted into the conv
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited: the first delivery the bridge logs after the send, which names the plugin's own inbox line rather than the event, and the case fails where the bridge logs another with it.
 Exit 1 proves the baseline: the expected omissions, old user attribution, ordering defect, and ordinary checks hold live and after reload.
-The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, the Claude picture, and the followed-issue card.
+The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, the Claude picture the driver writes at the bridge's inbox, and the followed-issue card.
 The pinned release must show their native text as a person message, not omit it.
 For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
+The ordinary checks include each Dispatch Send, the person's picture Send among them, which the baseline must draw once as the person's row under its stored message.
 With `--main-reference`, exit 0 means each case is drawn as `main`'s own web app draws it ([Old clients](#old-clients)).
 Exit 2 means the proof failed.
 A missing witness, unexpected attribution, browser or stack error, or failed head assertion produces exit 2.
@@ -229,7 +243,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments
 Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
 The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
 On exit from either profile, the stack stops its client sessions, then stops the loopback Claude model provider and waits for it to exit.
-The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.
+The baseline builds both plugins and the web app from `b29a7d9a77a56035638243b50edeec6829a8f2cc`.
 The regular proof above keeps its own inputs and cases.
 
 | Profile | Native append | What makes Claude Code write it |

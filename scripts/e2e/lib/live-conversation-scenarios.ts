@@ -2,10 +2,13 @@ import { type FileHandle, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
-import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
+import {
+  comparableLines,
+  PICTURE_PLACEHOLDER,
+} from "../../../packages/contracts/src/dispatch-text-rules";
 import { legacyDispatchIssueSubject } from "../../../packages/contracts/src/subject";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
-import type { ConversationPage, StoredSend } from "./live-conversation-browser";
+import type { ComposerPicture, ConversationPage, StoredSend } from "./live-conversation-browser";
 import {
   type Check,
   checkPhase,
@@ -453,6 +456,20 @@ function unrecordedPicture(operation: string, input: string): Check {
     marker: input,
     role: "user",
   };
+}
+
+/** Whether `row` is Claude Code's row of a person's Send with a picture, stored as `body`: a
+ *  person's row that holds an image block, and whose text says the body's words. The picture
+ *  crosses as that block, so the row's text may hold the picture's line or not, and both sides
+ *  are read without it (`comparableLines`). */
+export function pictureSendRow(row: TranscriptRow, body: string): boolean {
+  if (row.type !== "user" || roleOf(row) !== "user") return false;
+  const content = blocks(fields(row.message).content);
+  const said = content.flatMap((part) => (part.type === "text" ? [text(part.text)] : []));
+  return (
+    content.some((part) => part.type === "image") &&
+    comparableLines(said.join("\n")).join("\n") === comparableLines(body).join("\n")
+  );
 }
 
 export async function post(
@@ -931,8 +948,10 @@ export async function scenarios(
       ms,
       signal
     );
-  const send = async (marker: string) => {
-    const stored = await view.send(`Reply ${marker}-ACK. Do not call tools.`);
+  const send = async (marker: string, picture?: ComposerPicture) => {
+    const stored = await view.send(`Reply ${marker}-ACK. Do not call tools.`, "history", {
+      picture,
+    });
     sends.set(marker, stored);
     try {
       await seen("the answer to Dispatch Send", textFrom("assistant", `${marker}-ACK`));
@@ -955,6 +974,22 @@ export async function scenarios(
           (runtimeName !== "pi" || fields(row.message).tag === stored.id)
       ),
       dispatch: stored,
+    };
+  };
+  // A picture Send's frame must carry the parts of the session's own row (`eventBody`, which
+  // `assess` reads for a Send): its text, then the `[image]` its image block became.
+  const pictureSend = (operation: string, marker: string): Check => {
+    const stored = sends.get(marker);
+    return {
+      ...words(
+        "user picture (Dispatch Send)",
+        operation,
+        "user",
+        marker,
+        (row) => stored !== undefined && pictureSendRow(row, stored.body)
+      ),
+      dispatch: stored,
+      eventBody: messageBody,
     };
   };
 
@@ -1967,6 +2002,15 @@ export async function scenarios(
     );
     await idle(rig.cc);
   });
+  const ccPictureSend = "Dispatch picture Send to Claude Code";
+  const ccPictureMarker = "CONVERSATION-CLAUDE-PICTURE-SEND";
+  await attempt(ccPictureSend, () =>
+    send(ccPictureMarker, {
+      buffer: Buffer.from(fixturePng, "base64"),
+      mimeType: "image/png",
+      name: "conversation-picture.png",
+    })
+  );
   await attempt("Claude Code local /usage", () => promptWhenIdle(rig.cc, "/usage", signal));
   await attempt("Claude Code native plug-in note", () =>
     promptWhenIdle(rig.cc, "CONVERSATION-CLAUDE-NOTE-PROBE. Reply OK only.", signal)
@@ -2011,6 +2055,7 @@ export async function scenarios(
       personText: ccFgInput.replaceAll("`", ""),
     },
     unrecordedPicture("Claude Code image input", ccImage),
+    pictureSend(ccPictureSend, ccPictureMarker),
     {
       ...words("answer", ccFg, "assistant", "CONVERSATION-CLAUDE-REPLY"),
       select: (rows) => answerTo(rows, ccFgInput, "CONVERSATION-CLAUDE-REPLY"),

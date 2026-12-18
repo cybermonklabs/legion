@@ -51,7 +51,7 @@ import {
 } from "./live-conversation-codex";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
-import { taskReminder } from "./live-conversation-scenarios";
+import { pictureSendRow, taskReminder } from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
   cardBoundProblems,
@@ -1419,6 +1419,91 @@ test("On main, a picture is the person's row of its words and `[image]`, under i
   // The words without the picture are another row, and so is the same row under another id.
   expect(judged(`u:${uuid}`, [words])).toContain(unattributed);
   expect(judged(`u1794614355037:${uuid}`, [words, "[image]"])).toContain(unattributed);
+});
+
+test("A person's picture Send is the session's row of its words and `[image]` under the Send's stored message, never beside Dispatch's own copy", () => {
+  const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
+  const body = `${words} ![conversation-picture.png](dispatch://agent/0f3c2f4e-5b0a-4d47-9a51-0c6a1c8e7d21/artifact/conversation-picture-png@v1)`;
+  const uuid = "6a1f3e2b-8c4d-4e5f-9a0b-1c2d3e4f5a6b";
+  const id = `u:${uuid}`;
+  const stored = { id: "send-picture", body };
+  const picture: Check = {
+    baseline: "shown",
+    dispatch: stored,
+    kind: "user picture (Dispatch Send)",
+    marker: "CONVERSATION-CLAUDE-PICTURE-SEND",
+    operation: "Dispatch picture Send to Claude Code",
+    role: "user",
+    testId: "agent-message-user",
+  };
+  // The row Claude Code wrote of the Send: the stored body as its text, then the picture.
+  const crossed = [body, "[image]"];
+  const judged = (parts: string[], drawn: Row[], tag = stored.id) => {
+    const sent = frame(id, "", tag);
+    const message = {
+      ...fields(sent.message),
+      parts: parts.map((part) => ({ text: part, type: "text" })),
+    };
+    const observed = assess(
+      picture,
+      { row: { line: 120, type: "user", uuid }, body: crossed },
+      drawn,
+      { messages: new Map([[id, { ...sent, message }]]), results: new Map() },
+      "shown",
+      new Set(),
+      false,
+      false
+    );
+    return problems(observed, "shown");
+  };
+  const drawn = (text: string[], dispatchTurn: string | null = `dispatch:${stored.id}`): Row => ({
+    ...row(id, ""),
+    dispatchTurn,
+    text,
+  });
+  const wrong = "wrong frame shape, source or rendered content";
+  // The row draws the picture's line as a picture, which has no words, and then `[image]`.
+  expect(judged(crossed, [drawn([words, "[image]"])])).toEqual([]);
+  // A frame without the `[image]` the picture became, or without the line the row holds.
+  expect(judged([body], [drawn([words, "[image]"])])).toContain(wrong);
+  expect(judged([words, "[image]"], [drawn([words, "[image]"])])).toContain(wrong);
+  // Drawn as Dispatch's own copy draws the body, with no `[image]`, or the line drawn as words.
+  expect(judged(crossed, [drawn([words])])).toContain(wrong);
+  expect(judged(crossed, [drawn([body, "[image]"])])).toContain(wrong);
+  // Under another stored message's key, or from a frame tagged with another message.
+  expect(judged(crossed, [drawn([words, "[image]"], "dispatch:send-other")])).toContain(wrong);
+  expect(judged(crossed, [drawn([words, "[image]"])], "send-other")).toContain(wrong);
+  // The session's row drawn on its own beside Dispatch's own copy of the Send.
+  const copy: Row = { ...row(`dispatch:${stored.id}`, ""), text: [words] };
+  expect(judged(crossed, [copy, drawn([words, "[image]"], null)])).toContain(
+    "2 matching rendered rows, expected one"
+  );
+});
+
+test("A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block", () => {
+  const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
+  const body = `${words} ![conversation-picture.png](dispatch://agent/0f3c2f4e-5b0a-4d47-9a51-0c6a1c8e7d21/artifact/conversation-picture-png@v1)`;
+  const image = {
+    source: { data: "iVBORw0KGgo", media_type: "image/png", type: "base64" },
+    type: "image",
+  };
+  const written = (content: Fields[], role = "user"): TranscriptRow => ({
+    line: 1,
+    message: { content, role },
+    type: role,
+  });
+  // The body as the person wrote it, and with its picture's line gone, the picture a block of
+  // its own.
+  expect(pictureSendRow(written([{ text: body, type: "text" }, image]), body)).toBe(true);
+  expect(pictureSendRow(written([{ text: words, type: "text" }, image]), body)).toBe(true);
+  // No picture crossed, other words, or the model's own row.
+  expect(pictureSendRow(written([{ text: body, type: "text" }]), body)).toBe(false);
+  expect(pictureSendRow(written([{ text: `${words} And this.`, type: "text" }, image]), body)).toBe(
+    false
+  );
+  expect(pictureSendRow(written([{ text: body, type: "text" }, image], "assistant"), body)).toBe(
+    false
+  );
 });
 
 test("Against main's drawing, a row not the person's may be an event row", () => {

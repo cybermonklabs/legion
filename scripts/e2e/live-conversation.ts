@@ -21,9 +21,10 @@ import {
 } from "./lib/live-conversation-native-pi";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
-const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
-// The first `main` with the live view's Stop of a Claude Code turn, which the pin above predates:
-// the control of the focused Claude Code runs.
+// `main` before the first change this proof judges, which each case's baseline describes.
+const mainRevision = "b29a7d9a77a56035638243b50edeec6829a8f2cc";
+// The first `main` with the live view's Stop of a Claude Code turn: the control of the focused
+// Claude Code runs.
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 // The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
 // the control of the earlier-turns step.
