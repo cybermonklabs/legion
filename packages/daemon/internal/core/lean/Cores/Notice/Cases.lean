@@ -51,11 +51,11 @@ theorem monotone_of_pairwise {evs : List Event} (h : evs.Pairwise fun a b => a.t
 /-! ## A raise, by the recipient's holder -/
 
 /-- A running, eligible recipient: the notice is delivered, and nothing starts. -/
-example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1] := by decide
+example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0] = [.deliver 1 1 1 10] := by decide
 
 /-- A startable recipient: the notice is delivered, and a session is wanted for it. -/
 example : lastEffects [ctlUp, role1 startable, .raise 1 r1 .plain 0] =
-    [.deliver 1 1 1, .start 1 r1] := by decide
+    [.deliver 1 1 1 10, .start 1 r1] := by decide
 
 /-- A suspended, not admitted, not startable, absent, or ineligible recipient: the controller gets
 the notice at once (F1, F3, F4, F5, F6, R3). -/
@@ -84,7 +84,7 @@ the controller (U1); one addressed to the controller is too. One its recipient t
 example : lastEffects [ctlUp, role1 (held .notStartable), .raise 1 r1 .upgrade 0] =
       [.issue 1, .alert 1] ∧
     lastEffects [ctlUp, .raise 1 .controller .upgrade 0] = [.issue 1, .alert 1] ∧
-    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0] = [.deliver 1 1 1] := by decide
+    lastEffects [ctlUp, role1 up, .raise 1 r1 .upgrade 0] = [.deliver 1 1 1 10] := by decide
 
 /-- A raise of an id the core holds changes nothing. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 1 r1 .plain 1] = [] := by decide
@@ -119,14 +119,14 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .tick 15] = [] ∧
 
 /-- A later notice to the same recipient is delivered at once and has its own bound: no fence (F2). -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1] =
-      [.deliver 2 1 1] ∧
+      [.deliver 2 1 1 10] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .result 1 1 .held 1,
       .result 2 1 .held 2, .tick 15, .tick 16] = [.escalate 2 2] := by decide
 
 /-- A keep of 0 and a lag of 0: each publish waits for its answer, and each answer moves the notice
 on: to the controller, then into the outage item. -/
 example : (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up]) (.raise 1 r1 .plain 0)).2 =
-      [.deliver 1 1 1] ∧
+      [.deliver 1 1 1 0] ∧
     (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0])
       (.result 1 1 .held 0)).2 = [.escalate 1 2] ∧
     (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0,
@@ -164,7 +164,7 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 (.refu
 /-- A failed publish goes again, as often as it fails, and its bound stays: no copy limit (F10). A
 failed answer at or past the bound moves it on instead. -/
 example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
-      .result 1 2 .failed 2, .result 1 3 .failed 3, .result 1 4 .failed 4] = [.deliver 1 1 5] ∧
+      .result 1 2 .failed 2, .result 1 3 .failed 3, .result 1 4 .failed 4] = [.deliver 1 1 5 6] ∧
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .failed 1,
       .result 1 2 .failed 2, .result 1 3 .failed 15] = [.escalate 1 4] := by decide
 

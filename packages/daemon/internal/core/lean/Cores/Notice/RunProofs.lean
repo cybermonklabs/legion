@@ -148,12 +148,14 @@ theorem evolve_await {l : Limits} {s : State} {e : Event} {x z : Notice}
         simp [toController] at this
       | failed =>
         rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨-, hf⟩ |
-            ⟨-, -, hf⟩ <;> rw [hf] at he
+            ⟨-, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf] at he
         · have h1 := congrArg Prod.fst he
           have := congrArg Notice.attempts (moveOn_some h1).1
           simp [toController] at this
         · have := congrArg (fun p => (p.1.map Notice.attempts)) he
           simp [bump] at this
+        · have := congrArg (fun p => (p.1.map Notice.awaiting)) he
+          simp [answered, ha] at this
     | _ => exact hans.elim
   · rw [he] at hz ⊢
     cases o with
@@ -162,11 +164,12 @@ theorem evolve_await {l : Limits} {s : State} {e : Event} {x z : Notice}
     | refused w => exact Or.inl (moveOn_await hz)
     | failed =>
       rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨-, hf⟩ |
-          ⟨-, hb, hf⟩ <;> rw [hf] at hz ⊢
+          ⟨-, hb, -, hf⟩ | ⟨-, -, -, hf⟩ <;> rw [hf] at hz ⊢
       · exact Or.inl (moveOn_await hz)
       · simp at hz; subst hz
-        exact Or.inl ⟨sends_sendTo _ _ (fun g hg => List.mem_append_left _ hg),
+        exact Or.inl ⟨sends_sendTo l _ _ _ (fun g hg => List.mem_append_left _ hg),
           Nat.le_of_lt (Nat.lt_of_not_le hb)⟩
+      · simp at hz; subst hz; simp [answered] at ha
   · rw [he] at hz ⊢; exact Or.inl (moveOn_await hz)
   · rw [he] at hz; simp at hz
 
@@ -222,7 +225,7 @@ theorem awaiting_step {l : Limits} {s : State} {e : Event} {n : Id} {y : Notice}
             exact ⟨sends_mono hs hp, ht⟩
           · rw [publish_of_canSend hc] at hz hp
             simp at hz; subst hz
-            exact ⟨sends_mono (sends_sendTo _ _ (fun g hg => List.mem_append_left _ hg)) hp,
+            exact ⟨sends_mono (sends_sendTo l _ _ _ (fun g hg => List.mem_append_left _ hg)) hp,
               Nat.le_add_right _ _⟩
     · exact absurd hy (by rw [(step_absent hx (fun t k tm h => hr ⟨t, k, tm, h⟩)).1]; simp)
 
@@ -282,7 +285,9 @@ theorem answer_comes {l : Limits} {evs : List Event} {R : Time} {n : Id}
   have hyn : y.id = n := (find_some hy).2
   unfold Sends at hs
   split at hs
-  · obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hs
+  · obtain ⟨f, hf, hd⟩ := hs
+    obtain ⟨kf, rfl⟩ := deliversAttempt_eq hd
+    obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hf
     exact hq q hq2 (by omega) (by rw [← hyn]; exact hq3)
   · obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hs
     exact hq q hq2 (by omega) (by rw [← hyn]; exact hq3)

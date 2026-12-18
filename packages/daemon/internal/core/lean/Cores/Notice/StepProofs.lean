@@ -82,7 +82,8 @@ theorem clause_published (l : Limits) (s : State) (n : Id) (t : Target) (k : Kin
     rw [canSend_clocked_mid he, ← mayWait_post_iff_canSend_mid, fresh_target]; exact hw
   have hp := publish_of_canSend (l := l) hc
   have hmid := (mid_new_mem (l := l) (t := t) (k := k) (tm := tm) hn).2
-  have hin : ∀ g ∈ sendTo (bump (fresh (clocked s (.raise n t k tm)) n t k)) ++
+  have hin : ∀ g ∈ sendTo l (clocked s (.raise n t k tm))
+      (bump (fresh (clocked s (.raise n t k tm)) n t k)) ++
       startFor (clocked s (.raise n t k tm)) (bump (fresh (clocked s (.raise n t k tm)) n t k)),
       g ∈ (step l s (.raise n t k tm)).2 := by
     intro g hg
@@ -92,7 +93,9 @@ theorem clause_published (l : Limits) (s : State) (n : Id) (t : Target) (k : Kin
   refine ⟨?_, fun hh => ?_⟩
   · cases t with
     | role r =>
-      refine ⟨.deliver n r 1, hin _ (List.mem_append_left _ ?_), by simp [Effect.delivers]⟩
+      refine ⟨.deliver n r 1 (keepLeft l (clocked s (.raise n (.role r) k tm))
+          (bump (fresh (clocked s (.raise n (.role r) k tm)) n (.role r) k))),
+        hin _ (List.mem_append_left _ ?_), by simp [Effect.delivers]⟩
       simp [sendTo, bump, fresh, Notice.target]
     | controller =>
       refine ⟨.escalate n 1, hin _ (List.mem_append_left _ ?_), by simp [Effect.escalates]⟩
@@ -165,8 +168,10 @@ theorem clause_later_at_once (l : Limits) (s : State) (e : Event) (n : Id) (x : 
     | held => exact kept (answered x) (by rw [hev]; rfl) rfl rfl rfl
     | refused w => exact Or.inl (fromEvolve (by rw [hev]; exact moveOn_movesOn l _ x))
     | failed =>
-      rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨-, hf⟩ | ⟨hc, -, -⟩
+      rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨-, hf⟩ |
+          ⟨hc, -, -, -⟩ | ⟨hc, -, -, -⟩
       · exact Or.inl (fromEvolve (by rw [hev, hf]; exact moveOn_movesOn l _ x))
+      · rw [canSend_clocked_mid he, hcm] at hc; cases hc
       · rw [canSend_clocked_mid he, hcm] at hc; cases hc
   · exact Or.inl ((moveOn_movesOn l _ x).mono
       (fun g hg => step_effects_of_mid (hge g (by rw [hev]; exact hg))))

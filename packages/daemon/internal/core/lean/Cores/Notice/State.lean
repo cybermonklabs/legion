@@ -133,18 +133,28 @@ inductive Refusal where
   deriving DecidableEq, Repr
 
 /-- What Envoy answered one publish. No answer says a session took the publish: only Envoy's take
-receipt does (`Event.taken`; LEGION for #10420, 2026-12-18 15:35Z and 15:58Z).
+receipt does (`Event.taken`; LEGION for #10420, 2026-12-18 15:35Z and 15:58Z). The core's publishes
+are the daemon's own, sent under its session `legion-daemon:<P>` (`WithSourceSession`,
+`internal/daemon/workflow_supervision_attach.go:101`), which is what earns them a 200 `holder`
+answer and a take receipt at all (LEGION's relay of #10420).
 
 - `stored`: Envoy answered 200 `holder`: the stream stored the publish on the holder's agent
   subject, and the holder's receipt is owed. Today's daemon reads it as a session having taken the
   notice (`noticeOutcome`, `internal/daemon/notice_core.go:366-367` on `origin/infra-3570/notice-core`
-  `53fce86d`); the holder can lose the role before its session acknowledges the frame, so the core
-  reads it as `held` (LEGION, 15:35Z). It takes the codec's tag 0, where `reached` was.
-- `held`: Envoy keeps it on the role's kept lane, and no session took it yet (an earlier listener's
-  200 before its forward, or a lost answer, `notify.ErrAnswerLost`).
+  `53fce86d`; ported as `Stored` at `5e58256c`, `:381-382`); the holder can lose the role before
+  its session acknowledges the frame, so the core reads it as `held` (LEGION, 15:35Z). It takes the
+  codec's tag 0, where `reached` was.
+- `held`: Envoy may hold the message, and no session took it yet. It is Envoy's kept answer (202),
+  a lost answer (`notify.ErrAnswerLost`), and the 503 whose code is `maybe_stored`, which a role
+  send whose publish went out unacknowledged gets (`listenerwire.CodeMaybeStored`,
+  `packages/envoy/listenerwire/listenerwire.go:136-142`; `send_role.go:274-276` on
+  `origin/infra-3570/notice-core` `5e58256c`). A send that may have stored is never the 504
+  (LEGION's relay of #10420), so the core holds it and republishes none of it: a repeat could
+  double-send.
 - `refused`: the target's session or the listener refused it, for a `Refusal`.
-- `failed`: the publish did not reach Envoy, or the forward failed (a receipt timeout among
-  them). -/
+- `failed`: the publish did not reach Envoy, or the send stored nothing: the 504
+  `RoleSendFailure`, whose reason is `delivery_failed` (`listenerwire.go:894-899`; an earlier
+  release also answered `receipt_timeout`, which a send that may have stored no longer gets). -/
 inductive Outcome where
   | stored
   | held
@@ -162,16 +172,18 @@ inductive Outcome where
   the controller): Envoy dropped the copy it kept for that target, and no session took it
   (`endKeptCopyWithDeadLetter`, `packages/envoy/cmd/listener/role_keep.go:2562-2607` on #10289's
   head `2d385593`, which writes the drop's claim to the lane's cursor before it publishes the dead
-  letter, `endKeptCopyWithPublish`, `:2654-2680`). The daemon raises it from the dead letter its own
-  session `legion-daemon:<P>` receives; the dead letter names the copy's key, which names the notice,
-  and its role topic, which names the target.
+  letter, `endKeptCopyWithPublish`, `:2654-2680`). The daemon reads it on the reports subject of
+  its own project, `notifications.legion.<P>.reports` (LEGION's relay of #10420; I did not find
+  that subject in the code on `origin/infra-3570/notice-core` `5e58256c`). The dead letter names
+  the copy's key, which names the notice, and its role topic, which names the target.
 - `taken`: Envoy's receipt that a session of target `t` took notice `n`: Envoy sends it only once
   the holder's session consumer acknowledged the frame, whether the frame came from the holder's
   agent subject (a publish answered `stored`) or from the role's kept lane, a later holder's take or
   a takeover's copy (LEGION, 2026-12-18 08:25Z; for #10420, 15:35Z and 15:58Z: "a take receipt
-  means delivered"). It is the one input that says a session took a notice. Today's listener sends
-  no such receipt (`role_keep.go:1631`: "no holder answers a receipt"); LEGION's NoticeCore lane
-  adds it to Envoy. -/
+  means delivered"). Envoy sends it for a daemon's publish under its own session, and the daemon
+  reads it on `notifications.legion.<P>.reports`, as it reads a dead letter. It is the one input
+  that says a session took a notice. Today's listener sends no such receipt (`role_keep.go:1631`:
+  "no holder answers a receipt"); LEGION's NoticeCore lane adds it to Envoy. -/
 inductive Event where
   | raise (n : Id) (to : Target) (k : Kind) (at_ : Time)
   | result (n : Id) (attempt : Nat) (o : Outcome) (at_ : Time)
@@ -186,7 +198,12 @@ def Event.time : Event → Time
 
 /-- The core's outputs.
 
-- `deliver`: publish `attempt` of notice `n` to role `r`'s topic.
+- `deliver`: publish `attempt` of notice `n` to role `r`'s topic, asking Envoy to keep it for
+  `keepFor`: the time left of the notice's keep at that role, its first publish there plus
+  `Limits.keep` less the clock (ProtocolModels' Quint model, #10368, as LEGION relayed its fault
+  and chose the fix on 2026-12-18).
+  Each publish asks for the time left, never the full keep again, so no copy Envoy keeps outlives
+  the notice's bound at that role (`Cores.Notice.Spec.KeptWithinBound`).
 - `start`: a session of `t` is wanted for notice `n` (design row 21: "A session started for a
   message stays wanted until its first turn ends").
 - `escalate`: publish `attempt` of notice `n` to the project's controller.
@@ -195,7 +212,7 @@ def Event.time : Event → Time
   log line where no alert topic is set.
 - `outage`: write notice `n` into the project's outage item (R14's person stage). -/
 inductive Effect where
-  | deliver (n : Id) (r : Role) (attempt : Nat)
+  | deliver (n : Id) (r : Role) (attempt : Nat) (keepFor : Time)
   | start (n : Id) (t : Target)
   | escalate (n : Id) (attempt : Nat)
   | issue (n : Id)

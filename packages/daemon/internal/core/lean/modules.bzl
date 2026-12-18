@@ -453,6 +453,7 @@ MODULES = {
         "Cores.Notice.Faults.F8DeniedDropped",
         "Cores.Notice.Faults.F9RefusedDropped",
         "Cores.Notice.Faults.H1HolderReached",
+        "Cores.Notice.Faults.K1FullKeepRepublish",
         "Cores.Notice.Faults.ObligationControllerPoint",
         "Cores.Notice.Faults.R1ReleasedDropped",
         "Cores.Notice.Faults.R2KeptOnIssue",
@@ -462,6 +463,7 @@ MODULES = {
         "Cores.Notice.Faults.T1TakeIgnored",
         "Cores.Notice.Faults.U1UpgradeToController",
         "Cores.Notice.Frame",
+        "Cores.Notice.KeptProofs",
         "Cores.Notice.Lemmas",
         "Cores.Notice.Link",
         "Cores.Notice.OnceProofs",
@@ -562,6 +564,9 @@ MODULES = {
     "Cores.Notice.Faults.H1HolderReached": [
         "Cores.Notice.Cases",
     ],
+    "Cores.Notice.Faults.K1FullKeepRepublish": [
+        "Cores.Notice.Cases",
+    ],
     "Cores.Notice.Faults.ObligationControllerPoint": [
         "Cores.Notice.Cases",
     ],
@@ -589,6 +594,9 @@ MODULES = {
     "Cores.Notice.Frame": [
         "Cores.Notice.Lemmas",
     ],
+    "Cores.Notice.KeptProofs": [
+        "Cores.Notice.RunProofs",
+    ],
     "Cores.Notice.Lemmas": [
         "Cores.Notice.Spec",
     ],
@@ -605,6 +613,7 @@ MODULES = {
     "Cores.Notice.Proofs": [
         "Cores.Notice.AwaitProofs",
         "Cores.Notice.ExpiryProofs",
+        "Cores.Notice.KeptProofs",
         "Cores.Notice.OnceProofs",
     ],
     "Cores.Notice.RunProofs": [

@@ -24,7 +24,7 @@ def rules : Rules :=
   { Rules.model with
     expire := fun l s x t =>
       match x.target, t with
-      | .controller, .role _ => (some (bump x), sendTo (bump x))
+      | .controller, .role _ => (some (bump x), sendTo l s (bump x))
       | _, _ => expire l s x t }
 
 def step : StepFn := rules.step

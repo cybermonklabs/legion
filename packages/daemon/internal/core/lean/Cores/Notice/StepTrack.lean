@@ -34,7 +34,11 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
        (ExpiredBy e x ∧ x.awaiting = false ∧ evolve l s e x = moveOn l (clocked s e) x) ∨
        (AnswerOf e x ∧ canSend (clocked s e) x = true ∧
          ¬ x.sent + l.bound x.target ≤ (clocked s e).now ∧
-         evolve l s e x = (some (bump x), sendTo (bump x) ++ startFor (clocked s e) (bump x))) ∨
+         evolve l s e x = (some (bump x),
+           sendTo l (clocked s e) (bump x) ++ startFor (clocked s e) (bump x))) ∨
+       (AnswerOf e x ∧ canSend (clocked s e) x = true ∧
+         ¬ x.sent + l.bound x.target ≤ (clocked s e).now ∧
+         evolve l s e x = (some (answered x), [])) ∨
        (AnswerOf e x ∧ mustMove l (clocked s e) (answered x) = true ∧
          evolve l s e x = moveOn l (clocked s e) x))) := by
   rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, ha, he⟩ | ⟨t, tm, rfl, -⟩
@@ -47,9 +51,11 @@ theorem evolve_class (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ 
     | refused w => exact Or.inr ⟨hne, Or.inr (Or.inl ⟨⟨rfl, rfl⟩, he⟩)⟩
     | failed =>
       rcases failed_cases l (clocked s (.result x.id x.attempts .failed tm)) x with ⟨hm, hf⟩ |
-          ⟨hc, hb, hf⟩
-      · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inr ⟨hans, hm, by rw [he, hf]⟩)))⟩
+          ⟨hc, hb, -, hf⟩ | ⟨hc, hb, -, hf⟩
+      · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hans, hm, by rw [he, hf]⟩))))⟩
       · exact Or.inr ⟨hne, Or.inr (Or.inr (Or.inr (Or.inl ⟨hans, hc, hb, by rw [he, hf]⟩)))⟩
+      · exact Or.inr ⟨hne,
+          Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hans, hc, hb, by rw [he, hf]⟩))))⟩
   · exact Or.inr ⟨(fun _ _ _ h => by cases h), Or.inr (Or.inr (Or.inl ⟨⟨rfl, rfl⟩, ha, he⟩))⟩
   · exact absurd rfl hr
 
@@ -107,12 +113,13 @@ theorem step_track {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     rw [← he, hxn] at hmov
     exact hmov.mono hev
   rcases evolve_class l s e x hr with he | ⟨-, ⟨-, he⟩ | ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ |
-      ⟨-, -, he⟩⟩
+      ⟨-, -, -, he⟩ | ⟨-, -, he⟩⟩
   · exact settled x (by rw [he]) rfl rfl rfl rfl
   · exact settled (answered x) (by rw [he]) rfl rfl rfl rfl
   · exact viaMove he
   · exact viaMove he
   · exact settled (bump x) (by rw [he]) rfl rfl rfl rfl
+  · exact settled (answered x) (by rw [he]) rfl rfl rfl rfl
   · exact viaMove he
 
 /-- One step on the notice a raise of a new id makes: moved on from its recipient, or held there
@@ -167,13 +174,13 @@ theorem moveEff_id {n : Id} {t : Target} {g : Effect} (h : MoveEff n t g) :
     exact ⟨rfl, by intro t' h; cases h⟩
 
 /-- A publish under `canSend` moves nothing on from its target. -/
-theorem moveEff_not_send {σ : State} {y : Notice} {g : Effect} (h : MoveEff y.id y.target g) :
-    g ∉ sendTo y ++ startFor σ y := by
+theorem moveEff_not_send {l : Limits} {σ : State} {y : Notice} {g : Effect}
+    (h : MoveEff y.id y.target g) : g ∉ sendTo l σ y ++ startFor σ y := by
   intro hg
   rcases List.mem_append.mp hg with hg | hg
   · rcases h with rfl | rfl | ⟨ht, he⟩
-    · exact (sendTo_not y y.id).1 hg
-    · exact (sendTo_not y y.id).2.2 hg
+    · exact (sendTo_not l σ y y.id).1 hg
+    · exact (sendTo_not l σ y y.id).2.2 hg
     · obtain ⟨a, rfl⟩ := escalates_eq he
       exact ht (escalate_sendTo hg)
   · rcases h with rfl | rfl | ⟨-, he⟩
@@ -212,7 +219,7 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
     apply mustMove_false.mpr
     exact Or.inr ⟨hcz, by rw [hzs, hzt, hmn]; exact hk⟩
   rcases evolve_class l s e x hr with he | ⟨hne, ⟨-, he⟩ | ⟨hrf, -⟩ | ⟨hexp, -, -⟩ |
-      ⟨-, -, -, he⟩ | ⟨-, hmv, -⟩⟩
+      ⟨-, -, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, hmv, -⟩⟩
   · rw [he] at hsrc
     rcases hsrc with h | ⟨z, hz, h⟩
     · simp at h
@@ -227,9 +234,14 @@ theorem step_cause {l : Limits} {s : State} {e : Event} {n : Id} {x : Notice} (h
   · exact hd hexp
   · rw [he] at hsrc
     rcases hsrc with h | ⟨z, hz, h⟩
-    · exact moveEff_not_send (y := bump x) hge h
+    · exact moveEff_not_send (l := l) (y := bump x) hge h
     · simp at hz; subst hz
       rw [stays (bump x) rfl rfl rfl (by rw [canSend_bump]; exact hcm)] at h; simp at h
+  · rw [he] at hsrc
+    rcases hsrc with h | ⟨z, hz, h⟩
+    · simp at h
+    · simp at hz; subst hz
+      rw [stays (answered x) rfl rfl rfl (by rw [canSend_answered]; exact hcm)] at h; simp at h
   · rcases mustMove_true.mp hmv with ⟨-, hc | hb⟩
     · rw [canSend_answered, canSend_clocked_mid hne, hcm] at hc; cases hc
     · exact hk hb
@@ -277,7 +289,7 @@ theorem outage_none_publish {l : Limits} {σ : State} {x : Notice} {m : Id}
   · rw [publish_of_canSend hc] at h
     exact absurd h (fun h' => by
       rcases List.mem_append.mp h' with h' | h'
-      · exact (sendTo_not _ m).2.2 h'
+      · exact (sendTo_not l σ _ m).2.2 h'
       · exact (startFor_not σ _ m).2.2.1 h')
 
 theorem outage_none_settle {l : Limits} {σ : State} {x : Notice} {m : Id}
@@ -296,9 +308,11 @@ theorem outage_none_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {m 
     | held => simp [onResult] at h
     | refused _ => exact outage_none_moveOn (l := l) h
     | failed =>
-      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, hf⟩ <;> rw [hf] at h ⊢
+      rcases failed_cases l (clocked s e) x with ⟨-, hf⟩ | ⟨hc, -, -, hf⟩ | ⟨-, -, -, hf⟩ <;>
+        rw [hf] at h ⊢
       · exact outage_none_moveOn h
       · rw [← publish_of_canSend (l := l) hc] at h ⊢; exact outage_none_publish h
+      · simp at h
   · exact outage_none_moveOn h
 
 /-- An outage write ends the notice in its step. -/

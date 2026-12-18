@@ -191,7 +191,7 @@ instance : Wire Event where
 
 instance : Wire Effect where
   put
-    | .deliver n r a, rest => putCount 0 (Wire.put n (Wire.put r (Wire.put a rest)))
+    | .deliver n r a kf, rest => putCount 0 (Wire.put n (Wire.put r (Wire.put a (Wire.put kf rest))))
     | .start n t, rest => putCount 1 (Wire.put n (Wire.put t rest))
     | .escalate n a, rest => putCount 2 (Wire.put n (Wire.put a rest))
     | .issue n, rest => putCount 3 (Wire.put n rest)
@@ -204,7 +204,8 @@ instance : Wire Effect where
       let (n, bs) ← Wire.get bs
       let (r, bs) ← Wire.get bs
       let (a, bs) ← Wire.get bs
-      pure (.deliver n r a, bs)
+      let (kf, bs) ← Wire.get bs
+      pure (.deliver n r a kf, bs)
     | 1 =>
       let (n, bs) ← Wire.get bs
       let (t, bs) ← Wire.get bs
@@ -292,7 +293,8 @@ instance : Mark Event where
 
 instance : Mark Effect where
   mark p
-    | .deliver n r a => .deliver (Mark.mark (p + 1) n) (Mark.mark (p + 2) r) (Mark.mark (p + 3) a)
+    | .deliver n r a kf => .deliver (Mark.mark (p + 1) n) (Mark.mark (p + 2) r)
+        (Mark.mark (p + 3) a) (Mark.mark (p + 4) kf)
     | .start n t => .start (Mark.mark (p + 1) n) (Mark.mark (p + 2) t)
     | .escalate n a => .escalate (Mark.mark (p + 1) n) (Mark.mark (p + 2) a)
     | .issue n => .issue (Mark.mark (p + 1) n)
