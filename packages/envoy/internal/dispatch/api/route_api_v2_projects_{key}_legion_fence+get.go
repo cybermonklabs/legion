@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Auth: authAny,
-		Read: readNoHistory,
+		Read:  readNoHistory,
+		Sight: sightPath,
 		Description: "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the " +
 			"highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), " +
 			"when that raise wrote it, holding the gate, just before its commit, and the session that made it; epoch 0 " +

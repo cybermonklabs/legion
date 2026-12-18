@@ -599,11 +599,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 }
 
 // TestEachHandlerThatReadsItsCallerTakesTheGatesRead: the handlers that hold their answer to what
-// their caller sees - the merge bot's groups, stagings and tested-tree checks, the search records
-// and a project's controller binding - take the sight gate's one read of it (viewerAt) and resolve
-// it no second time, so each request sends the viewer's statement once (isViewerResolve). The
-// mounted walk counts the same on each read row it reaches; it sends these merge-bot rows no day,
-// so they stop before their handler reads the viewer there.
+// their caller sees - the merge bot's groups, stagings and tested-tree checks, the search records,
+// a project's controller binding and its Legion fence - take the sight gate's one read of it
+// (viewerAt) and resolve it no second time, so each request sends the viewer's statement once
+// (isViewerResolve). The mounted walk counts the same on each read row it reaches; it sends these
+// merge-bot rows no day, so they stop before their handler reads the viewer there.
 func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
 	t.Parallel()
 	statements := &statementCounter{}
@@ -624,6 +624,8 @@ func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
 		"/api/v2/search-records?" + window,
 		"/api/v1/projects/" + project + "/controller",
 		"/api/v2/projects/" + project + "/controller",
+		"/api/v1/projects/" + project + "/legion/fence",
+		"/api/v2/projects/" + project + "/legion/fence",
 	} {
 		awaitBackgroundWrites(t, served)
 		since := statements.mark()

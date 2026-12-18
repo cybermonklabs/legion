@@ -55,13 +55,13 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 	return state, err
 }
 
-// refuseUnseenProject answers nil when actor sees the project key, as access.Resolve reads through
-// q what it sees; errProjectNotFound when it does not, since a key no project holds and a private
-// project the caller does not see are one answer (project_scope.go); and Resolve's error where
-// that read fails. getProjectController resolves through its read-only snapshot, getLegionFence
-// through the pool.
-func refuseUnseenProject(ctx context.Context, q queryer, actor model.Actor, key string) error {
-	viewer, err := access.Resolve(ctx, q, actor)
+// refuseUnseenProject answers nil when actor sees the project key, by the request's one read of
+// what it sees (viewerAt, the read the sight gate held this path's project to); errProjectNotFound
+// when it does not, since a key no project holds and a private project the caller does not see
+// are one answer (project_scope.go); and the read's error where it fails. getProjectController
+// and getLegionFence call it.
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.viewerAt(ctx, actor)
 	if err != nil {
 		return err
 	}
@@ -85,10 +85,18 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	if err := refuseUnseenProject(ctx, tx, actor, key); err != nil {
+	// The project is held to the request's one read of what its caller sees (viewerAt), the read
+	// the sight gate held this path's project to; the binding is read in a snapshot of its own.
+	if err := s.refuseUnseenProject(ctx, actor, key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
