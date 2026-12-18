@@ -227,10 +227,11 @@ func inputDone(need Task) bool {
 // onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
 // settles on: the tasks the report names, or the one input of a failure that names none) and every
 // task it names is on main (onMain), an implementing task failed by its own tester or reviewer
-// included. Such a failure is main's: no return can take that work back, so the report is refused
-// (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570,
-// (i)(a)): any failure that names only merged work is refused, whatever the evidence the report
-// would keep.
+// included. Such a failure is main's: no return can take that work back, so a current report of it
+// is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
+// (INFRA-3570, (i)(a)): any current failure that names only merged work is refused. A late report
+// (attestationOf's late) is not refused: it is taken as main takes it, keeping no evidence (LEGION
+// 2026-12-18 17:14Z; main 689380f4 workflow/attestation.go:43-45).
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
@@ -610,7 +611,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case onMainFailure(s, failed):
+	case !late && onMainFailure(s, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
 		return nil, "", ""

@@ -327,10 +327,13 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 FAILED_INPUTS_ON_MAIN"}},
+		// Row 8 (a), the late path: the review already returned a, a's own pull request merged after, and the
+		// reviewer's report arrives late. LEGION 2026-12-18 17:14Z: row 7 refuses no late report, which is taken as
+		// main takes it (689380f4 workflow/attestation.go:43-45): the report's step is recorded and c joins again.
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"effect refuse 409 FAILED_INPUTS_ON_MAIN"}},
+				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
+				"effect report_step", "effect join task=c attempt=2"}},
 		// Row 8 (b1), LEGION 22:48Z (i)(b) and (iii): a linked pull request's rejection fails only a, merged.
 		{name: "row8_b1_linked_a_merged", start: b1, event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",

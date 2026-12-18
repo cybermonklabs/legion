@@ -3444,6 +3444,40 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-18 17:14Z, the copy's Faults/LateReportTaken.lean controls: the review returned a, then
+			// a's own pull request merged, then c's reviewer reports at c1 with its row uncompleted (late). Main takes
+			// such a report (workflow/attestation.go:43-45 at 689380f4), and so does the narrowed row 7
+			// (attest.go's !late): the step records it, refusing nothing, and the copy answers the rest of its
+			// effects. A Go whose row 7 reads no late (3e5132c7) refuses it FAILED_INPUTS_ON_MAIN.
+			name:   "late_report_of_merged_input_taken",
+			start:  lateReportOfMergedInput(false),
+			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				stepped := false
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectRefuse {
+						t.Fatalf("the late report was refused %s; want it taken", e.Refuse.Code)
+					}
+					stepped = stepped || e.Kind == workflow.EffectReportStep
+				}
+				if !stepped {
+					t.Fatalf("the late report's effects = %+v, want the report's step", effects[0])
+				}
+			},
+		},
+		{
+			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
+			// the report is current and row 7 still refuses it (LEGION 2026-12-17 22:48Z, (i)(a)).
+			name:   "current_report_of_merged_input_refused",
+			start:  lateReportOfMergedInput(true),
+			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
+					t.Fatalf("the current report's effects = %+v, want one refusal FAILED_INPUTS_ON_MAIN", effects[0])
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -3693,6 +3727,48 @@ func firstStartWaits() workflow.State {
 			Verdict: workflow.VerdictPass, Completed: 50}},
 		LastEffect: 10,
 	}
+}
+
+// lateReportOfMergedInput is Faults/LateReportTaken.lean's lateState, and with completed its currentState: a
+// implements, passed at a1, its own pull request merged; c attests a, waits for attestation at its reviewer's place
+// after the review returned a (its evidence holds c's fail of a), its pull request open at c1; the reviewer's row
+// requested changes at c1 and is not completed, or with completed is completed at 50 and c waits for nothing.
+func lateReportOfMergedInput(completed bool) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true,
+		Type: workflow.TypeReview}
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
+	c := workflow.Task{ID: "c", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
+		Needs: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
+		JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"}
+	row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Record: "rec-rev",
+		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}
+	if completed {
+		c.Wait, row.Completed = "", 50
+	}
+	return workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c",
+			MergeState: "clean"},
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}, PullState: workflow.PullRequestMerged, PullHead: "a1"},
+			c,
+		},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 1, Given: true}},
+		Rows: []workflow.Row{row},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1",
+			ReadHead: "c1", Verdict: workflow.VerdictFail}},
+	}
+}
+
+// lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
+func lateReviewReport() workflow.Report {
+	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Write: workflow.WriteWritten, Record: "rec-rev",
+		Version: 1, Session: "s-rev"}
 }
 
 // noRunHead is mergedUnreadHead with c's pull request in state pull and no run of c: the plan
