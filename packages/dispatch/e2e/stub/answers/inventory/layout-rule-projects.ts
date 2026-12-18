@@ -30,6 +30,7 @@ import {
 import { projectArchitecture } from "../builders/projects";
 import { references, referenceTargets } from "../builders/references";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { layoutStressState } from "../states/layout-stress";
 import { displayText, displayTree, textWithTree } from "../trees";
 import { defineDocEntry, type IdMap, type InventoryEntry } from "../types";
@@ -545,7 +546,14 @@ const outlineTargetsEntry = defineGetEntry(layoutStressState, {
   }),
 });
 
+/** The read of several records the runbook's page sends for its margin's ask card
+ *  (`reference-reads.ts`). */
+const runbookAskReads = deriveReferenceReads(layoutStressState, "layout-rule-runbook-ask-reads", [
+  runbookAskThread,
+]);
+
 export const layoutRuleProjectsInventory: readonly InventoryEntry[] = [
+  runbookAskReads,
   architectureEntry,
   unlinkedDocuments,
   runbookBySlug,

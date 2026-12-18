@@ -26,6 +26,7 @@ import {
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
 import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { agentNameLongState, agentNameState, LONG_TITLE } from "../states/agent-name";
 import { displayText, displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -1141,7 +1142,15 @@ export const agentNameLongReplies = defineGetEntry(agentNameLongState, {
   query: (ids) => ({ issue: ids.issue, limit: "200" }),
 });
 
+/** The read of several records the List and Board rows send: the margin's cards of the run's and
+ *  the stop's asks, batched however the page asks them (`reference-reads.ts`). */
+export const agentNameAskReads = deriveReferenceReads(agentNameState, "agent-name-ask-reads", [
+  agentNameRunAsk,
+  agentNameStopAsk,
+]);
+
 export const agentNameInventory: readonly InventoryEntry[] = [
+  agentNameAskReads,
   agentNameAgents,
   agentNameAgentStates,
   agentNameAgentStates2,

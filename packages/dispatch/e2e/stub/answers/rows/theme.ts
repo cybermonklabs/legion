@@ -28,6 +28,7 @@ export const themeRows: readonly RowSpec[] = [
       "theme-artifact-blocks",
       "theme-artifact-text",
       "theme-ask",
+      "theme-ask-reads",
       "theme-issue",
       "theme-issue-asks",
       "theme-issue-ask-threads",

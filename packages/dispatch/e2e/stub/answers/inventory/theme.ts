@@ -24,6 +24,7 @@ import {
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
 import { defineGetEntry, deriveCommentThreadPage, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { themeState } from "../states/theme";
 import { displayText, displayTree, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -632,7 +633,11 @@ export const themeAsksWaitingCount = defineGetEntry(themeState, {
   path: "/api/v1/me/asks/waiting-count",
 });
 
+/** The read of several records the spec sends for its margin's ask card (`reference-reads.ts`). */
+export const themeAskReads = deriveReferenceReads(themeState, "theme-ask-reads", [themeAsk]);
+
 export const themeInventory: readonly InventoryEntry[] = [
+  themeAskReads,
   themeProjects,
   themeInbox,
   themeMeState,

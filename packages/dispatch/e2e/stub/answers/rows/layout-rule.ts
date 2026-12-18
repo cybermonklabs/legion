@@ -84,6 +84,7 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   [
     "inbox",
     [
+      "layout-stress-issue-reads",
       "layout-stress-replies-inbox",
       "layout-stress-unknown-summary",
       "layout-stress-issue",
@@ -189,6 +190,7 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
       "layout-rule-runbook-subscribers",
       "layout-rule-runbook-asks",
       "layout-rule-runbook-ask",
+      "layout-rule-runbook-ask-reads",
       "layout-rule-runbook-references",
       "layout-rule-runbook-doc",
     ],
@@ -252,7 +254,13 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   ["pipeline", ["layout-rule-pipeline"]],
 ];
 
-const ISSUE_READS = [...LAYOUT_STRESS_ISSUE_PAGE, ...LAYOUT_STRESS_ISSUE_TABS];
+// Every issue tab reads the margin's ask card, and Plan and Verification their link titles'
+// issue with it, through one read of several records (`layout-stress-issue-reads`).
+const ISSUE_READS = [
+  ...LAYOUT_STRESS_ISSUE_PAGE,
+  ...LAYOUT_STRESS_ISSUE_TABS,
+  "layout-stress-issue-reads",
+];
 
 const ISSUE_ROUTES = [
   "issue-activity",
@@ -263,9 +271,7 @@ const ISSUE_ROUTES = [
 ];
 
 /** The requirements, Spec, Plan and Verification panels measure the live document, not just its
- *  HTTP preview. The requirements artifact also reads its document-level reference graph, and the
- *  Plan and Verification tabs read the margin's ask and their link titles' issue together
- *  (`layout-stress-issue-reads`). */
+ *  HTTP preview. The requirements artifact also reads its document-level reference graph. */
 const DOCUMENT_ROUTES = [
   ["issue-artifact", "requirements"],
   ["issue-spec", "spec"],
@@ -304,7 +310,6 @@ export const layoutRuleRows: readonly RowSpec[] = [
   ...DOCUMENT_ROUTES.map(([route, doc]) =>
     issueRow(route, [
       `layout-rule-${doc}-doc`,
-      ...(doc === "plan" || doc === "verification" ? ["layout-stress-issue-reads"] : []),
       ...(doc === "requirements"
         ? [
             "layout-rule-requirements",

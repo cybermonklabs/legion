@@ -53,6 +53,7 @@ const PAGES = [
   "table-controls-issue-asks",
   "table-controls-ask",
   "table-controls-core-2-ask",
+  "table-controls-ask-reads",
   "table-controls-issue-comments",
   "table-controls-issue-replies",
   "table-controls-issue-references",

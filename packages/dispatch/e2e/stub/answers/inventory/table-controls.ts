@@ -37,6 +37,7 @@ import {
 import { priorities, priorityHistory, projects } from "../builders/projects";
 import { searchResults, searchUnnarrowed } from "../builders/search";
 import { defineGetEntry, deriveIssueSummaryPage, READS_ASKS } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import {
   PHONE_LIST_COUNT,
   PHONE_OPTIONS_COUNT,
@@ -1564,7 +1565,16 @@ export const tableControlsPhoneOptionsAgentStates2 = defineGetEntry(
   }
 );
 
+/** The read of several records the pages send for the margin's and a hit's ask cards: `CORE-1`'s
+ *  and `CORE-2`'s asks, batched however the page asks them (`reference-reads.ts`). */
+export const tableControlsAskReads = deriveReferenceReads(
+  tableControlsState,
+  "table-controls-ask-reads",
+  [tableControlsAsk, tableControlsCore2Ask]
+);
+
 export const tableControlsInventory: readonly InventoryEntry[] = [
+  tableControlsAskReads,
   tableControlsInbox,
   tableControlsProjectInbox,
   tableControlsRepliesCount,

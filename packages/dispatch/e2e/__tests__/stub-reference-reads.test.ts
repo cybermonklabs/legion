@@ -57,8 +57,8 @@ const summaryEntry = (id: string, path: string, query?: Readonly<Record<string, 
 
 const askRead = defineHttpEntry(state, {
   id: "reads-ask",
-  answer: (ids) => askThread({ ask: { ...askThread().body.ask, id: ids.ask } }),
-  compare: [{ kind: "value", pointer: "/ask/id" }],
+  answer: () => askThread(),
+  compare: [{ kind: "value", pointer: "/ask/state" }],
   minted: ["/ask/created_at"],
   request: (ids) => ({ method: "GET", path: `/api/v1/asks/${ids.ask}`, principal: ALICE }),
 });
