@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -98,10 +99,15 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
 }
 
-// The boot snapshot carries each project's GitHub repositories as repo_projects maps them, in
-// lower case, as the store's GitHub and CI tables hold them: a renamed repository under its old
-// name and the name GitHub sends today (renamed_to), and a project that maps none with none. The
-// store keeps a private project's GitHub and CI rows from legion_reader by these names.
+// The boot snapshot carries each project's GitHub repositories as Dispatch counts them (api's
+// projectsNameRepositoryQuery): its default repository, as PUT /api/v1/projects/{key}/default-
+// repository writes it, and each repository one of its issues names as its own, as the issue
+// create writes it, each once, in lower case as the store's GitHub and CI tables hold them. A
+// project with neither has none. A row of repo_projects adds nothing: no Dispatch code writes or
+// reads that table now, and INFRA-8501 drops it. The store keeps a private project's GitHub and CI
+// rows from legion_reader by these names. PP has a default, an issue naming another repository, an
+// issue naming its default and an issue naming none; RR has an issue's repository alone, SS a
+// default alone, QQ neither.
 func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -111,14 +117,19 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 		insert into projects (key, name, default_assignee, owner) values
 			('PP', 'P', 'olga@example.com', 'olga@example.com'),
 			('QQ', 'Q', 'olga@example.com', 'olga@example.com'),
-			('RR', 'R', 'olga@example.com', 'olga@example.com');
+			('RR', 'R', 'olga@example.com', 'olga@example.com'),
+			('SS', 'S', 'olga@example.com', 'olga@example.com');
 		insert into repo_projects (repo, project, created_by, renamed_to) values
-			('Acme/PP-Repo', 'PP', '{"kind":"user","id":"olga@example.com"}', 'Acme/PP-New'),
-			('acme/pp-tools', 'PP', '{"kind":"user","id":"olga@example.com"}', null),
-			('acme/rr', 'RR', '{"kind":"user","id":"olga@example.com"}', null);
+			('acme/pp-legacy', 'PP', '{"kind":"user","id":"olga@example.com"}', 'acme/pp-legacy-new');
 	`); err != nil {
-		t.Fatalf("seed three projects and their repositories: %v", err)
+		t.Fatalf("seed four projects and a legacy repo_projects row: %v", err)
 	}
+	setDefaultRepository(t, database.Pool, "PP", "acme/pp-default")
+	setDefaultRepository(t, database.Pool, "SS", "acme/ss-default")
+	createIssueNaming(t, database.Pool, "PP-1", "PP", 1, "acme/pp-tools")
+	createIssueNaming(t, database.Pool, "PP-2", "PP", 2, "acme/pp-default")
+	createIssueNaming(t, database.Pool, "PP-3", "PP", 3, "")
+	createIssueNaming(t, database.Pool, "RR-1", "RR", 1, "acme/rr")
 	snapshot, err := projectVisibilities(database.Pool)(ctx)
 	if err != nil {
 		t.Fatalf("read the boot snapshot: %v", err)
@@ -128,15 +139,45 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 		read[project.Project] = project.Repositories
 	}
 	for project, want := range map[string][]string{
-		"PP": {"acme/pp-new", "acme/pp-repo", "acme/pp-tools"},
+		"PP": {"acme/pp-default", "acme/pp-tools"},
 		"QQ": {},
 		"RR": {"acme/rr"},
+		"SS": {"acme/ss-default"},
 	} {
 		if got, ok := read[project]; !ok || !slices.Equal(got, want) {
 			t.Errorf("the snapshot reads %s's repositories %q (read: %t), want %q", project, got, ok, want)
 		}
 	}
 	t.Logf("the snapshot's repositories: %v", read)
+}
+
+// setDefaultRepository sets project key's default repository to repo with the statement Dispatch's
+// PUT /api/v1/projects/{key}/default-repository runs (api's writeProjectDefaultRepository).
+func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+		update projects set default_repo = $2
+		where key = $1 and default_repo is distinct from $2
+	`, key, repo); err != nil {
+		t.Fatalf("set %s's default repository to %s: %v", key, repo, err)
+	}
+}
+
+// createIssueNaming inserts issue key of project, numbered number, naming repo as its own
+// repository ("" for none), with the columns of the issue create's insert (api's createIssue) it
+// does not leave null. Each issue of one project takes its own number, which ranks it.
+func createIssueNaming(t *testing.T, pool *store.Pool, key, project string, number int, repo string) {
+	t.Helper()
+	var named *string
+	if repo != "" {
+		named = &repo
+	}
+	if _, err := pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank, repo)
+		values ($1, $2, $3, $4, '{"kind":"user","id":"olga@example.com"}', $5, $6)
+	`, key, project, number, "an issue of "+project, string(rune('T'+number)), named); err != nil {
+		t.Fatalf("create issue %s naming repository %q: %v", key, repo, err)
+	}
 }
 
 // newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.

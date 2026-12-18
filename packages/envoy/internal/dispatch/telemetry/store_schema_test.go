@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -247,7 +246,7 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
 // project's; every typed table but the version table, which it reads only through the views that
-// leave a private project's rows out (laneViews, repoViews, dispatch_events_public,
+// leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
 // dispatch_records_public, bus_freshness); each project's visibility; and the sets of public
 // projects and private repositories those views read.
 var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
@@ -270,9 +269,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
 	}
-	for _, lane := range repoViews {
-		made = append(made, lane.view)
-	}
+	made = append(made, repositoryViews...)
 	for _, want := range made {
 		if !slices.Contains(tables, want) {
 			t.Fatalf("the migrations made %v, which lacks events.%s", tables, want)
@@ -909,7 +906,7 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 
 // laneViews are the typed tables whose rows can name a project, each with the view legion_reader
 // reads it through and the lane of bus_freshness its rows count in. GitHub's and the CI lane's rows
-// name no project; their views keep a row by its repository (repoViews).
+// name no project; their views keep a row by its repository (repositoryViews).
 var laneViews = []struct{ table, view, lane string }{
 	{"legion_state_events", "legion_state_events_public", "legion"},
 	{"legion_worker_events", "legion_worker_events_public", "legion"},
@@ -1042,174 +1039,7 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 	}
 }
 
-// repoViews are GitHub's and the CI lane's tables, whose rows name a repository and no project,
-// each with the view legion_reader reads it through and the stream and lane of bus_freshness its
-// rows count in.
-var repoViews = []struct{ table, view, stream, lane string }{
-	{"github_deliveries", "github_deliveries_public", "ENVOY_NOTIFICATIONS", "github"},
-	{"ci_jobs", "ci_jobs_public", "ENVOY_CI_EVENTS", "ci"},
-	{"ci_runs", "ci_runs_public", "ENVOY_CI_EVENTS", "ci"},
-	{"ci_markers", "ci_markers_public", "ENVOY_CI_EVENTS", "ci"},
-}
-
-// repoMessages are, for repository (owner/name as GitHub writes it), the rows of events.bus_in the
-// reader inserts for: a pull request review, as the listener's webhook route builds it
-// (contracts.GithubEnvelopes); a workflow_job and a marker of one, as its CI lane builds them
-// (GithubWorkflowJobEnvelope, GithubCIMarkerEnvelope); and a workflow_run in the CI lane's
-// envelope, built here, since the lane's workflow_run route is not on main.
-func repoMessages(t *testing.T, repository string) []string {
-	t.Helper()
-	owner, name, _ := strings.Cut(repository, "/")
-	tag := strings.ToLower(name)
-	repo := map[string]any{"full_name": repository, "name": name, "owner": map[string]any{"login": owner}}
-	sha := "0123456789abcdef0123456789abcdef01234567"
-	review := map[string]any{
-		"action":     "submitted",
-		"repository": repo,
-		"pull_request": map[string]any{"number": 7, "title": "the title of a pull request of " + repository, "user": map[string]any{"login": "olga"},
-			"head": map[string]any{"sha": sha}, "html_url": "https://github.com/" + repository + "/pull/7"},
-		"review": map[string]any{"id": 99, "body": "the body of a review on " + repository, "state": "commented",
-			"user": map[string]any{"login": "olga"}, "html_url": "https://github.com/" + repository + "/pull/7#r99",
-			"submitted_at": "2026-12-18T10:00:00Z", "commit_id": sha},
-	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request_review", Delivery: "guid-review-" + tag, EventID: "evt-review-" + tag, Body: review}, "@legion")
-	if len(envelopes) == 0 {
-		t.Fatalf("contracts.GithubEnvelopes built nothing for a review on %s", repository)
-	}
-	job := map[string]any{"action": "completed", "repository": repo,
-		"workflow_job": map[string]any{"id": 501, "run_id": 77, "run_attempt": 1, "name": "the job of " + repository, "workflow_name": "CI",
-			"head_branch": "a branch of " + repository, "head_sha": sha, "status": "completed", "conclusion": "success"}}
-	raw, err := json.Marshal(job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: job}
-	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: job}
-	run, err := json.Marshal(map[string]any{"action": "completed", "repository": repo,
-		"workflow_run": map[string]any{"id": 6600, "run_attempt": 1, "workflow_id": 901, "name": "CI", "path": ".github/workflows/ci.yaml",
-			"event": "push", "status": "completed", "conclusion": "success", "head_branch": "a branch of " + repository, "head_sha": sha}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	workflowRun := contracts.Envelope{EventID: "evt-run-" + tag, Source: "github", SourceEventID: "guid-run-" + tag,
-		Topic: contracts.GithubCISubject(owner, name, "workflow_run"), DedupeKey: "github.guid-run-" + tag, IssuedAt: contracts.NowMillis(),
-		PayloadSummary: "workflow_run completed " + repository, Payload: string(run)}
-	var rows []string
-	add := func(stream string, envelope contracts.Envelope) {
-		body, err := json.Marshal(envelope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		row, err := json.Marshal(map[string]string{"stream": stream, "subject": envelope.Topic, "body": string(body)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows = append(rows, string(row))
-	}
-	for _, envelope := range envelopes {
-		add("ENVOY_NOTIFICATIONS", envelope)
-	}
-	add("ENVOY_CI_EVENTS", contracts.GithubWorkflowJobEnvelope(jobInput, raw))
-	add("ENVOY_CI_EVENTS", contracts.GithubCIMarkerEnvelope(markerInput, 1100000, "too large to publish whole"))
-	add("ENVOY_CI_EVENTS", workflowRun)
-	return rows
-}
-
-// repositoriesIn is the repositories the rows of events.<table> name as login reads them.
-func repositoriesIn(t *testing.T, store *telemetrytest.Store, login telemetry.Login, table string) string {
-	t.Helper()
-	return store.Query(t, login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+table)
-}
-
-// freshRepoRows is how many rows bus_freshness counts for stream and lane as legion_reader reads
-// it, and how many rows of repositories the lane's tables hold.
-func freshRepoRows(t *testing.T, store *telemetrytest.Store, stream, lane, repositories string) (fresh, held int) {
-	t.Helper()
-	answer := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count) FROM events.bus_freshness WHERE stream = '"+stream+"' AND lane = '"+lane+"'")
-	fresh, err := strconv.Atoi(answer)
-	if err != nil {
-		t.Fatalf("legion_reader's count of lane %s in events.bus_freshness answered %q", lane, answer)
-	}
-	for _, each := range repoViews {
-		if each.lane == lane {
-			held += count(t, store, "SELECT count() FROM events."+each.table+" WHERE repository IN ("+repositories+")")
-		}
-	}
-	return fresh, held
-}
-
-// legion_reader reads GitHub's and the CI lane's rows only through their views (repoViews), which
-// keep a row of a repository that no project not marked public maps: a public project's
-// repository (acme/pub-repo) and a repository of no project (acme/loose-repo), and no row of a
-// private project's repository (Acme/Priv-Repo, matched in any case, and its old name before a
-// rename, acme/priv-old). Before Dispatch's first snapshot the views show no row; a later
-// visibility event, which names no repository, keeps the snapshot's repositories, so PUB made
-// private by one hides its repository too. bus_freshness counts each lane through the views. Every
-// row is a real producer's envelope, inserted as the reader inserts. Control: the views as they
-// were before the repository filter (the GitHub view keeping a row of no project, the CI tables
-// read whole) show legion_reader the private repository's rows.
-func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	store := migratedStore(t)
-	ctx := t.Context()
-	var rows []string
-	for _, repository := range []string{"Acme/Priv-Repo", "acme/priv-old", "acme/pub-repo", "acme/loose-repo"} {
-		rows = append(rows, repoMessages(t, repository)...)
-	}
-	if err := store.Client(telemetrytest.Connect).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+strings.Join(rows, "\n")+"\n"); err != nil {
-		t.Fatalf("insert the GitHub and CI rows as the reader: %v", err)
-	}
-	all := "['acme/loose-repo','acme/priv-old','acme/priv-repo','acme/pub-repo']"
-	for _, lane := range repoViews {
-		if stored := repositoriesIn(t, store, telemetrytest.Admin, lane.table); stored != all {
-			t.Fatalf("events.%s holds rows of %s, want a row of each of %s, so a view's want of a row is its filter's doing", lane.table, stored, all)
-		}
-		if _, err := store.Client(telemetrytest.Reader).Query(ctx, "SELECT count() FROM events."+lane.table); !telemetry.IsCode(err, accessDenied) {
-			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", lane.table, err)
-		}
-	}
-	seen := func(when, want string) {
-		t.Helper()
-		for _, lane := range repoViews {
-			if got := repositoriesIn(t, store, telemetrytest.Reader, lane.view); got != want {
-				t.Errorf("%s, legion_reader reads rows of %s in events.%s, want %s", when, got, lane.view, want)
-			}
-		}
-	}
-	seen("before any snapshot", "[]")
-
-	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: "PRIV", Visibility: model.ProjectPrivate, EventID: 1, Repositories: []string{"acme/priv-old", "acme/priv-repo"}},
-		{Project: "PUB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/pub-repo"}},
-	}); err != nil {
-		t.Fatalf("store the snapshot: %v", err)
-	}
-	seen("after the snapshot", "['acme/loose-repo','acme/pub-repo']")
-	for _, lane := range []struct{ stream, lane string }{{"ENVOY_NOTIFICATIONS", "github"}, {"ENVOY_CI_EVENTS", "ci"}} {
-		if fresh, held := freshRepoRows(t, store, lane.stream, lane.lane, "'acme/loose-repo', 'acme/pub-repo'"); fresh != held || held == 0 {
-			t.Errorf("events.bus_freshness counts %d rows for lane %s, want %d, its rows of acme/loose-repo and acme/pub-repo", fresh, lane.lane, held)
-		}
-	}
-
-	for _, project := range []string{"PRIV", "PUB"} {
-		telemetrytest.Direct(t, store, dispatchEvent(t, 2, project, "", "project.access_changed",
-			model.ProjectAccessEventPayload{Project: project, Change: model.AccessVisibilityChanged, Visibility: model.ProjectPrivate}))
-	}
-	store.Settle(t)
-	seen("after PRIV and PUB are made private by events that name no repository", "['acme/loose-repo']")
-
-	admin := store.Client(telemetrytest.Admin)
-	for _, lane := range repoViews {
-		before := "SELECT * FROM events." + lane.table
-		if lane.table == "github_deliveries" {
-			before += " WHERE project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects)"
-		}
-		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events."+lane.view+" DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+before); err != nil {
-			t.Fatalf("control: events.%s as it was before the repository filter: %v", lane.view, err)
-		}
-		if got := repositoriesIn(t, store, telemetrytest.Reader, lane.view); !strings.Contains(got, "'acme/priv-repo'") {
-			t.Errorf("control: events.%s as it was before the repository filter shows legion_reader rows of %s, none of acme/priv-repo, so the check cannot fail", lane.view, got)
-		} else {
-			t.Logf("control: events.%s as it was before the repository filter shows legion_reader rows of %s", lane.view, got)
-		}
-	}
-}
+// repositoryViews are the views legion_reader reads GitHub's and the CI lane's tables through,
+// which keep a row by its repository (cmd/dispatch's
+// TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository).
+var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
