@@ -18,8 +18,8 @@ import (
 // within the 5 s every transaction of Dispatch keeps.
 const sessionTransactionTimeout = 5 * time.Second
 
-// withSessionTransactionTimeout is a store on db's database whose every connection starts with
-// transaction_timeout at sessionTransactionTimeout.
+// withSessionTransactionTimeout is a store on db's database, with db's attach bounds, whose every
+// connection starts with transaction_timeout at sessionTransactionTimeout.
 func withSessionTransactionTimeout(t *testing.T, db *Store) *Store {
 	t.Helper()
 	config := db.Pool.Config()
@@ -32,7 +32,7 @@ func withSessionTransactionTimeout(t *testing.T, db *Store) *Store {
 		t.Fatalf("open a pool whose sessions default transaction_timeout to %s: %v", sessionTransactionTimeout, err)
 	}
 	t.Cleanup(pool.Close)
-	timed := &Store{Pool: NewPool(pool)}
+	timed := &Store{Pool: NewPool(pool), meaningAttachBounds: db.meaningAttachBounds}
 	var setting string
 	if err := timed.Pool.QueryRow(context.Background(), `show transaction_timeout`).Scan(&setting); err != nil {
 		t.Fatalf("read the session default of transaction_timeout: %v", err)

@@ -9,23 +9,18 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// liftMeaningVectorAttachBounds lifts the attach's bounds to a minute for the length of the test,
-// past the time the test holds an attach at its gate (gateMeaningVectorAttach). A test that calls
-// it is not parallel, so no other test's attach runs under the lifted bounds.
-func liftMeaningVectorAttachBounds(t *testing.T) {
-	t.Helper()
-	setMeaningVectorAttachBounds(t, time.Minute, time.Minute, time.Minute)
+// liftMeaningVectorAttachBounds lifts the bounds of db's attaches to a minute: past the time a test
+// holds an attach at its gate (gateMeaningVectorAttach), and past the time a loaded test machine
+// takes for any of an attach's statements, for a test that does not judge those bounds. Only db's
+// attaches, and those of the stores made from it (workerStore, withSessionTransactionTimeout), run
+// under them, so a test beside it keeps its own.
+func liftMeaningVectorAttachBounds(db *Store) {
+	setMeaningVectorAttachBounds(db, time.Minute, time.Minute, time.Minute)
 }
 
-// setMeaningVectorAttachBounds sets the attach's statement and transaction bounds for the length
-// of the test.
-func setMeaningVectorAttachBounds(t *testing.T, step, move, transaction time.Duration) {
-	t.Helper()
-	was := [3]time.Duration{meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound, meaningVectorsAttachTransactionBound}
-	t.Cleanup(func() {
-		meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound, meaningVectorsAttachTransactionBound = was[0], was[1], was[2]
-	})
-	meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound, meaningVectorsAttachTransactionBound = step, move, transaction
+// setMeaningVectorAttachBounds sets the statement and transaction bounds of db's attaches.
+func setMeaningVectorAttachBounds(db *Store, step, move, transaction time.Duration) {
+	db.meaningAttachBounds = meaningVectorsAttachBounds{step, move, transaction}
 }
 
 // gateMeaningVectorAttach makes db's next ATTACH PARTITION of meaning_vectors wait, inside the
@@ -82,9 +77,7 @@ func gateMeaningVectorAttach(t *testing.T, db *Store) (waitAtGate, open func()) 
 // attach queues for each owner it moved removes it. The control discards the attach's repair, and
 // the moved copy stays.
 func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
-	// Not parallel: it lifts the attach's bounds (liftMeaningVectorAttachBounds) while its gate
-	// holds the attach; its subtests run in parallel with one another.
-	liftMeaningVectorAttachBounds(t)
+	t.Parallel()
 	for _, operation := range []string{"delete", "clear"} {
 		for _, control := range []bool{false, true} {
 			name := operation
@@ -181,7 +174,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABQ", "meaning_vectors_p_labq")
+		moved, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABQ", "meaning_vectors_p_labq", db.attachBounds())
 		if err != nil || moved != 7 {
 			tx.Rollback(context.Background())
 			t.Fatalf("the attach moved %d rows, %v; want the 7 of LABQ", moved, err)

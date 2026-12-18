@@ -65,6 +65,12 @@ type Store struct {
 	// walk ended and whose truncate a held lock refused (drainMeaningVectorsDefault), so the next
 	// pass tries the truncate alone; 0 for none.
 	meaningDefaultWalked atomic.Int64
+	// meaningAttachBounds are the bounds of this store's partition attaches (attachBounds). The zero
+	// value, as Open leaves it and as production runs, is meaningVectorsAttachStepBound,
+	// meaningVectorsAttachMoveBound and meaningVectorsAttachTransactionBound; only a test sets
+	// others, on its own store, so an attach it does not judge ends by what it does and not by how
+	// fast a loaded test machine runs it, while a test beside it keeps the production bounds.
+	meaningAttachBounds meaningVectorsAttachBounds
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search

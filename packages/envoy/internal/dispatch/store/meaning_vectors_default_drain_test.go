@@ -186,7 +186,7 @@ func TestAProjectWithManyRowsInTheDefaultPartitionAttachesWithEachTransactionUnd
 	// The attach's own statement bounds are lifted, so each attach runs to its end on the test
 	// machine and its time on production's storage, every page charged, is judged by the move bound.
 	moveBound := meaningVectorsAttachMoveBound
-	liftMeaningVectorAttachBounds(t)
+	liftMeaningVectorAttachBounds(worker)
 	var steps []chargedStep
 	var mark int64
 	step, err := chargeColdStep(t, db, worker, "the mark of the walk", func() (err error) {
@@ -540,11 +540,11 @@ func TestAReaderOfMeaningVectorsWaitsMillisecondsBehindTheDrain(t *testing.T) {
 // bound: the attach's bounds are lifted, so such an attach would run to its end and attach. Once
 // nothing writes the partition, the next pass drains it and attaches.
 func TestAPassWhoseDrainStoppedAttachesNothing(t *testing.T) {
-	// Not parallel: it lifts the attach's bounds (liftMeaningVectorAttachBounds).
+	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	withoutDefaultAutovacuum(t, db)
-	liftMeaningVectorAttachBounds(t)
+	liftMeaningVectorAttachBounds(db)
 	execFixture(t, ctx, db, "seed STOP", `insert into projects (key, name, default_assignee) values ('STOP', 'Stopped', 'alice@d.example')`)
 	staged := stageDefaultRows(t, db, "STOP", 1, 200, 100)
 	// Only the walk queues a repair awaiting a partition; an attach's move queues none awaiting.
@@ -725,7 +725,7 @@ func TestAnAttachOfADefaultPartitionAtTheDrainSizeKeepsItsBoundCold(t *testing.T
 	pages := defaultPartitionPages(t, db)
 	worker := workerStore(t, db)
 	moveBound := meaningVectorsAttachMoveBound
-	liftMeaningVectorAttachBounds(t)
+	liftMeaningVectorAttachBounds(worker)
 	attach, err := chargeColdStep(t, db, worker, "the attach of DRND", func() error {
 		return worker.attachMeaningVectorPartition(ctx, "DRND", meaningVectorPartitionName("DRND"))
 	})
@@ -810,14 +810,13 @@ func writeVectorHeld(ctx context.Context, writer *Store, owner string, value flo
 // refusals, the drain's time and batches, and the plan of the walk's statement as the role's
 // setting plans it.
 func TestTheDrainFinishesInOnePassBesideVectorWritesUnderGenericPlans(t *testing.T) {
-	// Not parallel: it reads the records the default logger is sent (logtest.SetDefault), and it
-	// lifts the attach's bounds (liftMeaningVectorAttachBounds).
+	// Not parallel: it reads the records the default logger is sent (logtest.SetDefault).
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	withoutDefaultAutovacuum(t, db)
 	// The attach's statement bounds are lifted so the attach runs to its end on a slow test machine;
 	// its locks stay NOWAIT and its other tries 1 ms.
-	liftMeaningVectorAttachBounds(t)
+	liftMeaningVectorAttachBounds(db)
 	owners := []string{"LABL-1", "LABL-2", "LABL-3"}
 	execFixture(t, ctx, db, "seed LIVE and two more issues of LABL", `
 		insert into projects (key, name, default_assignee) values ('LIVE', 'Live', 'alice@d.example');

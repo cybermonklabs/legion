@@ -393,15 +393,16 @@ type wayRun struct {
 
 // transactionCase is one case of the transaction log's tests, which every way runs: a transaction
 // held open for hold that fails where fail is set, and, where readAt is set, a read of each log
-// that long after the transaction opened, before it ends, when atRead, where set, runs too, given
-// the test's database. evidenceAfter, where set, is each store's evidence threshold
-// (WithTransactionEvidenceAfter).
+// that long after the transaction opened, before it ends, when atRead, where set, runs too, given a
+// connection of the test's own to the test's database, opened before the ways open theirs, and a
+// channel closed once every way's call has returned. evidenceAfter, where set, is each store's
+// evidence threshold (WithTransactionEvidenceAfter).
 type transactionCase struct {
 	hold          time.Duration
 	fail          bool
 	readAt        time.Duration
 	evidenceAfter time.Duration
-	atRead        func(t *testing.T, database string)
+	atRead        func(t *testing.T, reader *pgx.Conn, returned <-chan struct{})
 	// check holds each watched way's lines, as the log reads whole (longtx.Read), to the case.
 	check func(t *testing.T, run wayRun, lines []longtx.Line)
 }
@@ -427,6 +428,16 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 		// threshold set, as every deployment runs.
 		runs[i].store, runs[i].log = openWatched(t, database, way.name == "Pool.Begin" && c.evidenceAfter == 0, opts...)
 	}
+	var reader *pgx.Conn
+	if c.atRead != nil {
+		// Opened now, so no read waits for a connection of its own while the ways hold theirs.
+		connected, err := pgx.Connect(context.Background(), database)
+		if err != nil {
+			t.Fatalf("connect a reader of the test's own to its database: %v", err)
+		}
+		t.Cleanup(func() { connected.Close(context.Background()) })
+		reader = connected
+	}
 	var opened, ended sync.WaitGroup
 	for i := range runs {
 		run := &runs[i]
@@ -438,6 +449,11 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 			run.returned = time.Now()
 		})
 	}
+	returned := make(chan struct{})
+	go func() {
+		ended.Wait()
+		close(returned)
+	}()
 	if c.readAt > 0 {
 		opened.Wait()
 		latest := runs[0].opened
@@ -451,10 +467,10 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 			runs[i].before = runs[i].log.text.String()
 		}
 		if c.atRead != nil {
-			c.atRead(t, database)
+			c.atRead(t, reader, returned)
 		}
 	}
-	ended.Wait()
+	<-returned
 	for _, run := range runs {
 		switch {
 		case c.fail && run.way.failsWithError:
@@ -762,20 +778,25 @@ func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 
 // With the evidence threshold at 2.5 s, a transaction held open 3 s has one evidence record on
 // every way, and nothing the transaction log's reader reads. The record names the transaction by
-// the identity Postgres gives it: the test reads, 2.8 s after the ways opened, the backend's pid
-// and start and the virtual transaction id of every transaction of its database then open 2 s or
-// more, as the fixtures read their own (fixtureIdentityItems), and each way's record names one of
-// them that no other way's names. Its age is at least the threshold and within a second of the
-// hold, its path and application are its way's, and its initiating_path starts with its path's
-// first frame. Each way's observer made every read, its evidence looks among them, on the one
-// connection its pool holds.
+// the identity Postgres gives it: from 2 s after the ways opened until every way's call has
+// returned, the test reads, on a connection it opened before them (openTransactionsWhile), the
+// backend's pid and start and the virtual transaction id of every transaction of its database then
+// open 2 s or more, as the fixtures read their own (fixtureIdentityItems), and each way's record
+// names one of them that no other way's names. A way's transaction begins once its connection is
+// open, which on a loaded machine can be a second or more after its call, so no one moment finds
+// every way's transaction between 2 s old and its end. Its age is at least the threshold and
+// within a second of the hold, its path and application are its way's, and its initiating_path
+// starts with its path's first frame. Each way's observer made every read, its evidence looks among
+// them, on the one connection its pool holds.
 func TestATransactionOpenPastTheEvidenceThresholdHasOneEvidenceRecordOnEveryWay(t *testing.T) {
 	t.Parallel()
-	const threshold, hold = 2500 * time.Millisecond, 3 * time.Second
+	const threshold, hold, older = 2500 * time.Millisecond, 3 * time.Second, 2 * time.Second
 	var open map[string]bool
 	ways := map[string]string{}
-	runs := runTransactionCase(t, transactionCase{hold: hold, readAt: 2800 * time.Millisecond, evidenceAfter: threshold,
-		atRead: func(t *testing.T, database string) { open = openTransactions(t, database, 2*time.Second) },
+	runs := runTransactionCase(t, transactionCase{hold: hold, readAt: older, evidenceAfter: threshold,
+		atRead: func(t *testing.T, reader *pgx.Conn, returned <-chan struct{}) {
+			open = openTransactionsWhile(t, reader, older, returned)
+		},
 		check: func(t *testing.T, run wayRun, lines []longtx.Line) {
 			if len(lines) > 0 {
 				t.Errorf("%s: a transaction of 3 s logged %+v", run.way.name, lines)
@@ -791,7 +812,7 @@ func TestATransactionOpenPastTheEvidenceThresholdHasOneEvidenceRecordOnEveryWay(
 			}
 			tx := attributes[longtx.TxKey]
 			if !open[tx] {
-				t.Errorf("%s: the evidence record names %s, none of the transactions open 2 s or more that Postgres named at 2.8 s: %v", run.way.name, tx, open)
+				t.Errorf("%s: the evidence record names %s, none of the transactions Postgres named open 2 s or more while the ways ran: %v", run.way.name, tx, open)
 			}
 			if other, named := ways[tx]; named {
 				t.Errorf("%s: the evidence record names %s, as %s's does", run.way.name, tx, other)
@@ -866,37 +887,44 @@ func evidenceFaults(entry longtx.Entry, threshold time.Duration) []string {
 	return faults
 }
 
-// openTransactions is the identity (longtx.TxID) of each transaction of database open at least
-// older, read in one statement on a connection of the test's own, which no watch follows: the
-// backend's pid and start and the virtual transaction id of the transaction's own lock, as the
-// fixtures read them from inside a transaction (fixtureIdentityItems).
-func openTransactions(t *testing.T, database string, older time.Duration) map[string]bool {
+// openTransactionReadEvery is how far apart openTransactionsWhile's reads start: each is one
+// statement, and a tenth of the second a transaction of the evidence case spends between 2 s old
+// and its end, so several reads land in that second.
+const openTransactionReadEvery = 100 * time.Millisecond
+
+// openTransactionsWhile is the identity (longtx.TxID) of each transaction of reader's database
+// that one of its reads found open at least older, reading every openTransactionReadEvery until
+// returned is closed, each read one statement on reader, a connection of the test's own, which no
+// watch follows: the backend's pid and start and the virtual transaction id of the transaction's
+// own lock, as the fixtures read them from inside a transaction (fixtureIdentityItems).
+func openTransactionsWhile(t *testing.T, reader *pgx.Conn, older time.Duration, returned <-chan struct{}) map[string]bool {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, database)
-	if err != nil {
-		t.Fatalf("connect to the test's database: %v", err)
-	}
-	defer conn.Close(ctx)
-	rows, err := conn.Query(ctx, `select a.pid, (extract(epoch from a.backend_start) * 1000000)::bigint, l.virtualxid
-		from pg_stat_activity a join pg_locks l
-		  on l.pid = a.pid and l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted
-		where a.datname = current_database() and a.pid <> pg_backend_pid()
-		  and a.xact_start <= clock_timestamp() - $1::float8 * interval '1 second'`, older.Seconds())
-	if err != nil {
-		t.Fatalf("read the open transactions: %v", err)
-	}
 	open := map[string]bool{}
-	var pid int32
-	var started int64
-	var vxid string
-	if _, err := pgx.ForEachRow(rows, []any{&pid, &started, &vxid}, func() error {
-		open[longtx.TxID(int(pid), time.UnixMicro(started), vxid)] = true
-		return nil
-	}); err != nil {
-		t.Fatalf("read the open transactions: %v", err)
+	for {
+		rows, err := reader.Query(ctx, `select a.pid, (extract(epoch from a.backend_start) * 1000000)::bigint, l.virtualxid
+			from pg_stat_activity a join pg_locks l
+			  on l.pid = a.pid and l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted
+			where a.datname = current_database() and a.pid <> pg_backend_pid()
+			  and a.xact_start <= clock_timestamp() - $1::float8 * interval '1 second'`, older.Seconds())
+		if err != nil {
+			t.Fatalf("read the open transactions: %v", err)
+		}
+		var pid int32
+		var started int64
+		var vxid string
+		if _, err := pgx.ForEachRow(rows, []any{&pid, &started, &vxid}, func() error {
+			open[longtx.TxID(int(pid), time.UnixMicro(started), vxid)] = true
+			return nil
+		}); err != nil {
+			t.Fatalf("read the open transactions: %v", err)
+		}
+		select {
+		case <-returned:
+			return open
+		case <-time.After(openTransactionReadEvery):
+		}
 	}
-	return open
 }
 
 // A transaction still open 6.2 s after it opened has its line in the log then, before it ends

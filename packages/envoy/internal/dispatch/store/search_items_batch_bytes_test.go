@@ -86,8 +86,9 @@ func drainEverySearchItem(t *testing.T, db *Store) {
 // SearchItemsBatchBytes was set by.
 const pageCharge = 687 * time.Microsecond
 
-// workerStore is a store over one connection of db's, closed when t ends, as the worker's batches
-// run on a pooled connection that lives across them: chargedBatch counts its backend's pages read.
+// workerStore is a store over one connection of db's, with db's attach bounds, closed when t ends,
+// as the worker's batches run on a pooled connection that lives across them: chargedBatch counts its
+// backend's pages read.
 func workerStore(t *testing.T, db *Store) *Store {
 	t.Helper()
 	config := db.Pool.Config()
@@ -97,7 +98,7 @@ func workerStore(t *testing.T, db *Store) *Store {
 		t.Fatalf("open a pool of one connection: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return &Store{Pool: NewPool(pool)}
+	return &Store{Pool: NewPool(pool), meaningAttachBounds: db.meaningAttachBounds}
 }
 
 // chargedBatch runs one batch of the worker at budget on worker (workerStore) as

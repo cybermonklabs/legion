@@ -25,17 +25,28 @@ const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 // move and ATTACH PARTITION, which scans the default partition for rows of the project, each under
 // meaningVectorsAttachMoveBound: 4.4 s in all, so a slow statement ends at its own bound before the
 // transaction's.
-//
-// The three are variables only so a test can lift them past the time it holds an attach at a gate,
-// as embeddingProjectKeyProgressEvery is a variable only so a test can see a progress line; such a
-// test is not parallel.
-var (
+const (
 	meaningVectorsAttachStepBound        = 100 * time.Millisecond
 	meaningVectorsAttachMoveBound        = 1900 * time.Millisecond
 	meaningVectorsAttachTransactionBound = 4500 * time.Millisecond
 )
 
 const meaningVectorsAttachIdleBound = 500 * time.Millisecond
+
+// meaningVectorsAttachBounds are the step, move and transaction bounds one attach runs under
+// (attachMeaningVectorPartitionInTx): the constants above, or those a test set on its store
+// (Store.meaningAttachBounds).
+type meaningVectorsAttachBounds struct{ step, move, transaction time.Duration }
+
+// attachBounds are the bounds s's attaches run under: s.meaningAttachBounds where a test set them,
+// and meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound and
+// meaningVectorsAttachTransactionBound otherwise.
+func (s *Store) attachBounds() meaningVectorsAttachBounds {
+	if s.meaningAttachBounds != (meaningVectorsAttachBounds{}) {
+		return s.meaningAttachBounds
+	}
+	return meaningVectorsAttachBounds{meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound, meaningVectorsAttachTransactionBound}
+}
 
 // The lines an attach writes for an operator to follow it: one that committed
 // (attachMeaningVectorPartition), and one that rolled back at a bound (EnsureMeaningVectorPartitions,
@@ -123,22 +134,24 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 }
 
 // attachMeaningVectorPartition attaches table as key's partition in a transaction of its own
-// (attachMeaningVectorPartitionInTx), and logs meaningVectorsAttachedLine, with the project, the
-// rows it moved out of the default partition and how long it took, once one commits. A commit
-// PostgreSQL ends at one of the transaction's bounds answers meaningVectorsAttachPassedBound too.
+// (attachMeaningVectorPartitionInTx) under s's attach bounds (attachBounds), and logs
+// meaningVectorsAttachedLine, with the project, the rows it moved out of the default partition and
+// how long it took, once one commits. A commit PostgreSQL ends at one of the transaction's bounds
+// answers meaningVectorsAttachPassedBound too.
 func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table string) error {
 	started := time.Now()
+	bounds := s.attachBounds()
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	moved, err := attachMeaningVectorPartitionInTx(ctx, tx, key, table)
+	moved, err := attachMeaningVectorPartitionInTx(ctx, tx, key, table, bounds)
 	if err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return meaningVectorsAttachBound(ctx, "COMMIT", meaningVectorsAttachMoveBound, moved, err)
+		return meaningVectorsAttachBound(ctx, "COMMIT", bounds.move, bounds.transaction, moved, err)
 	}
 	if moved >= 0 {
 		slog.Info(meaningVectorsAttachedLine, "project", key, "rows", moved, "duration", time.Since(started))
@@ -147,9 +160,10 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table str
 }
 
 // meaningVectorsAttachBound is err as meaningVectorsAttachPassedBound where PostgreSQL ended the
-// attach's statement at one of its bounds, bound being that statement's statement_timeout and rows
-// the rows it was to move, and err as it is otherwise.
-func meaningVectorsAttachBound(ctx context.Context, statement string, bound time.Duration, rows int64, err error) error {
+// attach's statement at one of its bounds, bound being that statement's statement_timeout,
+// transaction the attach's transaction_timeout and rows the rows it was to move, and err as it is
+// otherwise.
+func meaningVectorsAttachBound(ctx context.Context, statement string, bound, transaction time.Duration, rows int64, err error) error {
 	var pgErr *pgconn.PgError
 	if ctx.Err() != nil || !errors.As(err, &pgErr) {
 		return err
@@ -159,7 +173,7 @@ func meaningVectorsAttachBound(ctx context.Context, statement string, bound time
 	case "57014":
 		passed.timeout, passed.bound = "statement_timeout", StatementTimeout(bound)
 	case "25P04":
-		passed.timeout, passed.bound = "transaction_timeout", StatementTimeout(meaningVectorsAttachTransactionBound)
+		passed.timeout, passed.bound = "transaction_timeout", StatementTimeout(transaction)
 	case "25P03":
 		passed.timeout, passed.bound = "idle_in_transaction_session_timeout", StatementTimeout(meaningVectorsAttachIdleBound)
 	default:
@@ -173,24 +187,24 @@ func meaningVectorsAttachBound(ctx context.Context, statement string, bound time
 // which joins no lock queue, so no writer of the default partition queues behind the attach; and
 // lock_timeout 1 ms for what is left. A refusal answers 55P03, and the next minute's pass tries
 // again. ONLY, because LOCK TABLE on a partitioned table locks every partition too, which a vacuum
-// or a graph build of any partition would refuse. Its first statement sets its bounds: the
-// transaction's (meaningVectorsAttachTransactionBound, meaningVectorsAttachIdleBound) and each
-// statement's (meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound). An attach PostgreSQL
-// ends at one answers meaningVectorsAttachPassedBound, the transaction rolls back, leaving the
-// default partition as it was, and the next minute's pass tries again. It answers how many rows it
-// moved out of the default partition, or -1 where it attached nothing: another attach held the key,
-// or the partition was attached already.
-func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string) (int64, error) {
+// or a graph build of any partition would refuse. Its first statement sets the bounds it is given:
+// the transaction's (bounds.transaction, meaningVectorsAttachIdleBound) and each statement's
+// (bounds.step, bounds.move). An attach PostgreSQL ends at one answers
+// meaningVectorsAttachPassedBound, the transaction rolls back, leaving the default partition as it
+// was, and the next minute's pass tries again. It answers how many rows it moved out of the default
+// partition, or -1 where it attached nothing: another attach held the key, or the partition was
+// attached already.
+func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string, bounds meaningVectorsAttachBounds) (int64, error) {
 	rows := int64(-1)
 	bounded := func(statement string, bound time.Duration, err error) (int64, error) {
-		return -1, meaningVectorsAttachBound(ctx, statement, bound, rows, err)
+		return -1, meaningVectorsAttachBound(ctx, statement, bound, bounds.transaction, rows, err)
 	}
-	step := meaningVectorsAttachStepBound
+	step := bounds.step
 	millis := func(d time.Duration) string { return strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) }
 	// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
 	// armed at the begin when a positive value replaces it, and arms one anew only from 0.
 	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0; set local transaction_timeout = `+
-		millis(meaningVectorsAttachTransactionBound)+
+		millis(bounds.transaction)+
 		`; set local idle_in_transaction_session_timeout = `+millis(meaningVectorsAttachIdleBound)+
 		`; `+StatementTimeoutSetting(step)+`; set local lock_timeout = '1ms'`); err != nil {
 		return -1, err
@@ -223,7 +237,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		return bounded("check constraint of the partition", step, err)
 	}
 	if err := tx.QueryRow(ctx, `select (select count(*) from only public.meaning_vectors_default where project_key = $1),
-		set_config('statement_timeout', $2, true)`, key, millis(meaningVectorsAttachMoveBound)).Scan(&rows, nil); err != nil {
+		set_config('statement_timeout', $2, true)`, key, millis(bounds.move)).Scan(&rows, nil); err != nil {
 		return bounded("count of the rows to move", step, err)
 	}
 	// A writer outside Dispatch, or a release before 20261216010614, wrote these rows, so a copy can
@@ -235,10 +249,10 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		  select * from moved returning kind, id)
 		insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {
-		return bounded("move of the project's rows", meaningVectorsAttachMoveBound, err)
+		return bounded("move of the project's rows", bounds.move, err)
 	}
 	if _, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`); err != nil {
-		return bounded("ATTACH PARTITION", meaningVectorsAttachMoveBound, err)
+		return bounded("ATTACH PARTITION", bounds.move, err)
 	}
 	return rows, nil
 }

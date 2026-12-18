@@ -169,6 +169,8 @@ func TestAMeaningVectorIndexBuildOpenPast5sLogsNoLongTransactionAndEndsValid(t *
 	t.Parallel()
 	database := latestTemplateCopy(t)
 	store, log := openWatched(t, database, false)
+	// The test judges the index build; the attach that makes WTCH's partition only sets it up.
+	liftMeaningVectorAttachBounds(store)
 	ctx := testwait.Context(t)
 	if _, err := store.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values ('WTCH','Watched','alice@example.test')`); err != nil {
 		t.Fatal(err)

@@ -290,6 +290,7 @@ func assertMeaningVectorPartitionLog(t *testing.T, output, project, level string
 func TestAMeaningVectorPartitionAttachPastItsBoundRollsBackWithinItAndLeavesItsRowsInTheDefaultPartition(t *testing.T) {
 	// Not parallel: it reads the attach's line through the default logger (logtest.SetDefault).
 	db := openLabelTestStore(t)
+	setMeaningVectorAttachBounds(db, meaningVectorsAttachStepBound, meaningVectorsAttachMoveBound, meaningVectorsAttachTransactionBound)
 	ctx := testwait.Context(t)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
