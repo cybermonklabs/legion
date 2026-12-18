@@ -282,9 +282,14 @@ func TestASocketWhoseWritesAreAPersonsOwnRemovesAnAnsweredAsksBlockAsThatPerson(
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, row.caller)
-			_, recorded, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
+			// A removal inserts nothing, so its update carries no clock of the socket's client
+			// and observeBrowserUpdate never fires for it: the room's tree is read instead.
+			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
 			defer unsubscribe()
-			testwait.Receive(t, "the room to take the removal", recorded)
+			testwait.Until(t, "the room to take the removal", func() (string, bool) {
+				tree := liveTree(t, issue.service, issue.spec)
+				return "the room still holds q-own", askBlockIn(tree, "q-own") == nil
+			})
 			settleCurrentGeneration(t, issue.service, issue.spec)
 			if latest := issue.latest(issue.spec); strings.Contains(latest, "#q-own ") {
 				t.Fatalf("the settled version still holds q-own, which the socket removed:\n%s", latest)

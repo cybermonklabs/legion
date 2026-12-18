@@ -18,6 +18,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -42,12 +43,21 @@ func (rig *documentSocketTokenRig) answeredTransportAsk(t *testing.T) string {
 		t.Fatalf("settle %s's documents: %v", key, err)
 	}
 	var askID string
-	testwait.UntilPolling(t, 20*time.Millisecond, "the ask of block decision to be indexed", func() (string, bool) {
+	testwait.Until(t, "the ask of block decision to be indexed", func() (string, bool) {
 		err := rig.database.Pool.QueryRow(ctx,
 			`select id::text from asks where block_artifact_id = $1 and block_id = 'decision'`, rig.artifactID).Scan(&askID)
 		return fmt.Sprint(err), err == nil
 	})
-	if answered := rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{"selected": []string{"REST"}}); answered.Code != http.StatusOK {
+	read := rig.asPerson(t, http.MethodGet, "/api/v1/asks/"+askID, nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read ask %s: status=%d body=%s", askID, read.Code, read.Body.String())
+	}
+	ask := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, read).Ask
+	if answered := rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"REST"}, "expected_edited_at": ask.EditedAt,
+	}); answered.Code != http.StatusOK {
 		t.Fatalf("answer ask %s: status=%d body=%s", askID, answered.Code, answered.Body.String())
 	}
 	return askID
@@ -114,7 +124,7 @@ func TestADocumentSocketKeepsAnAnsweredAskFromATokenWithoutThePersonScope(t *tes
 			t.Fatalf("the socket is answered %q, want read-write: the token is its person's own", scope)
 		}
 		peer.edit(t, withoutTopLevelBlockID("decision"))
-		testwait.UntilPolling(t, 20*time.Millisecond, "the person's own removal of the answered ask's block to be stored", func() (string, bool) {
+		testwait.Until(t, "the person's own removal of the answered ask's block to be stored", func() (string, bool) {
 			stored := storedDocumentText(t, rig.database, rig.artifactID)
 			return stored, !strings.Contains(stored, question)
 		})
