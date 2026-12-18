@@ -18,13 +18,16 @@ const beforeEventKeys = 20261218184400
 
 // TestTheOutboxRecordsAnUnfilledEvent: an event the release before the key columns appended, on a
 // database migrated through beforeEventKeys, holds no key once the rest of the migrations run, as an
-// event the key fill has not reached yet; the outbox's record statement (recordBatch) records it
-// published as any other event: the statement succeeds and stores published_at, and the event's key
-// columns stay as the record found them, for the fill. The release before records such events too,
-// so a check on the key columns waits for the fill (flip slice 3's events_one_subject).
+// event the key fill has not reached yet. The expiry of a kept copy of it, as recordExpiry writes
+// one, takes the event's true project, which its key trigger computes from the event's own columns;
+// and the outbox's record statement (recordBatch) records the event published as any other: the
+// statement succeeds and stores published_at, and the event's key columns stay as the record found
+// them, for the fill. The release before records such events too, so a check on the key columns
+// waits for the fill (flip slice 3's events_one_subject).
 //
-// Control: events_one_subject added not valid in the events key migration fails the record, naming
-// the check: a check added not valid skips the rows stored before it but holds every update of one.
+// Controls: events_one_subject added not valid in the events key migration fails the record, naming
+// the check, since a check added not valid skips the rows stored before it but holds every update of
+// one; dispatch_keys_from_event reading the event's own new key columns fails the expiry's key.
 func TestTheOutboxRecordsAnUnfilledEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,6 +60,19 @@ func TestTheOutboxRecordsAnUnfilledEvent(t *testing.T) {
 	}
 	if !unkeyed() {
 		t.Fatal("issue.updated, stored before events' key columns, holds a key before any fill ran, so this test reads no unfilled event")
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+		values ($1, 'reviewer', 1, 1, 'unfilled', now(), now(), null, null)`, updated.ID); err != nil {
+		t.Fatalf("record the expiry of a kept copy of issue.updated: %v", err)
+	}
+	var expiryKey string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(project_key, '<null>') from outbox_role_copy_expiries where event_id = $1`,
+		updated.ID).Scan(&expiryKey); err != nil {
+		t.Fatalf("read the expiry's key: %v", err)
+	}
+	if expiryKey != "TT" {
+		t.Errorf("the expiry of a copy of issue.updated, which the key fill has not reached, holds project_key %s, want TT, its issue's project: its key trigger computes the key from the event's own columns", expiryKey)
 	}
 
 	item, err := envelope(updated, "")
