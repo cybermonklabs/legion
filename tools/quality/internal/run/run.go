@@ -58,10 +58,15 @@ type Side struct {
 
 // Plan is what both sides of a tool read.
 type Plan struct {
-	Pin    string
-	Units  []string
-	Whole  bool
+	Pin   string
+	Units []string
+	Whole bool
+	// Unread are the changed files the tool cannot read, which make its row PARTIAL.
 	Unread []string
+	// Settled are the changed files the plan read and found nothing to analyse in, such as a
+	// go.mod whose change moves nothing the linter's analysis depends on. A side of settled files
+	// alone reads no input and is no failure: the tool answered for them.
+	Settled []string
 }
 
 // Result is what a tool read and found on one side.
@@ -220,7 +225,13 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		if res.Version != pin {
 			return failed(fmt.Sprintf("%s: version %q is not the pin %q", side.Name, res.Version, pin))
 		}
-		if res.Inputs == 0 && len(side.Files) > 0 {
+		var pending []string
+		for _, f := range side.Files {
+			if !slices.Contains(plan.Settled, f) {
+				pending = append(pending, f)
+			}
+		}
+		if res.Inputs == 0 && len(pending) > 0 {
 			reason := fmt.Sprintf("%s: read 0 inputs, with %d changed files of its classes", side.Name, len(side.Files))
 			var notRead []string
 			for _, f := range side.Files {

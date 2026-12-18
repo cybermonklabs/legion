@@ -186,6 +186,32 @@ func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
 	requireReason(t, row, "scripts/a.ts, scripts/b.ts")
 }
 
+// TestSettledFilesReadNoInputAndDoNotFailTheRow: a plan that read a changed file and found nothing
+// to analyse in it, such as a go.mod whose change moves nothing golangci-lint reads, settles it,
+// so a side of settled files alone reads no input and the row still ran. A changed file the plan
+// did not settle fails the row as before.
+func TestSettledFilesReadNoInputAndDoNotFailTheRow(t *testing.T) {
+	env := fakeEnv(t, map[string]string{"packages/daemon/go.mod": "go-module", "packages/daemon/go.sum": "go-module"})
+	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
+	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+		return Result{Version: "2.15.0"}, nil
+	}
+	changes := []gitx.Change{{Status: 'M', Path: "packages/daemon/go.mod"}, {Status: 'M', Path: "packages/daemon/go.sum"}}
+	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+		return Plan{Settled: []string{"packages/daemon/go.mod", "packages/daemon/go.sum"}}, nil
+	}
+	row := Execute(context.Background(), tool, env, changes)
+	requireStatus(t, row, StatusRan)
+	if row.Inputs != [2]int{0, 0} {
+		t.Fatalf("inputs %v, want none read", row.Inputs)
+	}
+	// The control: with one of them unsettled, the row fails as a tool that read nothing.
+	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+		return Plan{Settled: []string{"packages/daemon/go.mod"}}, nil
+	}
+	requireStatus(t, Execute(context.Background(), tool, env, changes), StatusFailed)
+}
+
 func TestNotSelectedToolSaysWhy(t *testing.T) {
 	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	env := fakeEnv(t, map[string]string{"README.md": "markdown"})

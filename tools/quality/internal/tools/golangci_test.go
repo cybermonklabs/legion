@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
 // golangciIssue is one issue of a golangci-lint JSON report: its linter, its file relative to the
@@ -61,6 +62,55 @@ func golangciSide(t *testing.T, source string, issues ...golangciIssue) []diag.F
 		t.Fatal(err)
 	}
 	return findings
+}
+
+// golangciModuleFile is a go.mod of the module example.com/server, with the requirements require
+// and the trailing text extra.
+func golangciModuleFile(require, extra string) string {
+	return "module example.com/server\n\ngo 1.22\n" + require + extra
+}
+
+// TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsBuildListMoved: a change of a
+// go.mod or go.sum that leaves what the module builds against as it was reads no package and is
+// settled, so the report does not read it as a tool that read nothing; one that moves a
+// requirement, the go directive or a replacement reads the whole module, which on this
+// repository's two large modules is every package of both sides.
+func TestIntegrationGolangciPlanWidensToTheWholeModuleOnlyWhereItsBuildListMoved(t *testing.T) {
+	requireTools(t, "go", "git")
+	const require = "require example.com/dep v1.2.3\n"
+	base := golangciModuleFile(require, "")
+	for _, c := range []struct {
+		name, goMod, goSum string
+		want               []string
+	}{
+		{"a comment", golangciModuleFile(require, "\n// the module of the server\n"), "dep sums\n", nil},
+		{"an unchanged go.mod beside a new sum", base, "dep sums\nmore sums\n", nil},
+		{"a requirement moved", golangciModuleFile("require example.com/dep v1.2.4\n", ""), "dep sums\n", []string{"server/..."}},
+		{"a requirement added", golangciModuleFile(require+"require example.com/other v0.1.0\n", ""), "dep sums\n", []string{"server/..."}},
+		{"the go directive moved", "module example.com/server\n\ngo 1.23\n" + require, "dep sums\n", []string{"server/..."}},
+		{"a replacement added", golangciModuleFile(require, "\nreplace example.com/dep => ../dep\n"), "dep sums\n", []string{"server/..."}},
+	} {
+		repo := testgit.Init(t, map[string]string{"server/go.mod": base, "server/go.sum": "dep sums\n", "server/main.go": "package main\n\nfunc main() {}\n"})
+		baseRev := testgit.Git(t, repo, "rev-parse", "HEAD")
+		headRev := testgit.Commit(t, repo, map[string]string{"server/go.mod": c.goMod, "server/go.sum": c.goSum}, nil, c.name)
+		env := run.Env{Repo: repo, BaseRoot: repo, HeadRoot: repo, Base: baseRev, Head: headRev, Temp: t.TempDir(),
+			Cache: t.TempDir(), Classes: classesAs("go-module")}
+		files := []string{"server/go.mod", "server/go.sum"}
+		plan, err := NewGolangci().Plan(context.Background(), env, files, files, false)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !reflect.DeepEqual(plan.Units, c.want) {
+			t.Errorf("%s: units %v, want %v", c.name, plan.Units, c.want)
+		}
+		settled := files
+		if c.want != nil {
+			settled = nil
+		}
+		if !reflect.DeepEqual(plan.Settled, settled) {
+			t.Errorf("%s: settled %v, want %v", c.name, plan.Settled, settled)
+		}
+	}
 }
 
 func TestGolangciParseMarksTheMeasuredFindings(t *testing.T) {
