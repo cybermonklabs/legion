@@ -438,6 +438,24 @@ func TestPutTasksStartsAStoppedTaskAgain(t *testing.T) {
 	})
 }
 
+// recordtest.PutTasks takes a running task back to waiting at no act as the daemon's wait at no act
+// moves it (workflow's waitAtNoAct): task a, which PutPlan started at its second step, stands
+// waiting at no act, on the branch its start gave it.
+func TestPutTasksTakesARunningTaskBackToWaitingAtNoAct(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
+		tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		back := []PlanTask{{Issue: planIssue, Generation: 1, Task: "a", State: TaskWaiting}}
+		must(t, recordtest.PutTasks(ctx, tx, records, planGivenAt, back))
+		if got := taskOf(t, tx, planIssue, 1, "a"); got.State != TaskWaiting || got.Place != (TaskPlace{}) || got.Branch != tasks[0].Branch {
+			t.Fatalf("task a stands as %+v, want it waiting at no act on %s", got, tasks[0].Branch)
+		}
+	})
+}
+
 // In a run that takes task attestations the daemon's join end reads the passed heads of the task's
 // needs (StoredPlan.JoinInputs) and writes them with the head the join left. Task c needs a and b,
 // both passed with their heads. recordtest.PutPlan keeps c's join wait where the test asks for it;
