@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -753,7 +754,7 @@ func (b *Bot) sweepHeads(ctx context.Context, store LandStore, reads LandReads, 
 			b.log().Warn("dispatch: merge bot: sweep cannot read merge-bot; it merges nothing until it can", "repo", repo, "pull_request", h.Number, "head", h.Head, "error", err)
 			return false, posted, nil
 		}
-		if conclusion != "success" {
+		if cievidence.Conclusion(conclusion).Class() != cievidence.ClassPass {
 			continue
 		}
 		if i < journalled {
