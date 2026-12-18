@@ -302,17 +302,24 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean`): the
-  decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The engine
-  handles it only where the task's review round stands, read at the task's record phase, which is done for a passed
-  task (`record.PhaseAt`, `record/plan.go:767-770`; `review.go:1172` returns before any write), so the task is not
-  passed. The effects the runner keeps have ids above 0 (`IdsPositive`, as for a core event). -/
+  decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9).
+  - The task is not passed: the handler returns before any write where the round does not stand
+    (`review.go:1172`, `if !s.reviewRoundStands()`), which reads the task's record phase (`standsAt`,
+    `workflow/scope.go:157-160`), and `record.PhaseAt` is done for a passed task (`record/plan.go:767-769`), so no round
+    stands there (`passed_round_breaks`, ProgressWrites.lean, is the write on a passed task).
+  - The effects' ids are above 0: the copy mints the write's effects from the core's counter, which the store keeps
+    at or above 0 and refuses to wrap (`store/migrations/20261217084903_core_runner.up.sql:40`, `minted bigint not null
+    check (minted >= 0)`; bigint arithmetic raises on overflow), and whose effects it refuses at an id not above 0
+    (`:57`, `id bigint not null check (id > 0)`), as for a core event (`IdsPositive`). -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       (s.tasks.getD (taskIndex s.tasks v.task).1 default).state ≠ TaskPassed →
       IdsPositive (Workflow.reviewHandler s «at» v).2 →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 [] []
-  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`), where the round
-  stands, so of a task that is not passed (`record/plan.go:767-770`; `reviewRoundStands`, `roundAt`), its effects' ids
-  above 0. -/
+  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`). The task is not
+  passed: each caller settles only an open round (`reaskRound`'s `s.reviewRoundOpen()`, `workflow/pullrequest.go:800`;
+  `settleRoundsAfter`, `:886`; `review.go:421`; `engine_retry.go:506`), which reads the task's standing
+  (`workflow/scope.go:149-152`), done for a passed task (`record/plan.go:767-769`). Its effects' ids are above 0, as for
+  `reviewHandler` (`core_runner.up.sql:40, 57`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) :
       (s.tasks.getD (taskIndex s.tasks task).1 default).state ≠ TaskPassed →
       IdsPositive (roundSettle s «at» task).2 → EngineWrite s (roundSettle s «at» task).1 [] []
