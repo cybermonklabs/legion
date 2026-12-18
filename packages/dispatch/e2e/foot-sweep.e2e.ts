@@ -1128,29 +1128,50 @@ declare global {
 
 /** Scrolls the document, and the box `end.box` selects where it names one, to the real end of
  *  its scroll (`scrollHeight - scrollTop - clientHeight <= 1`), read until each stands there two
- *  frames after its scroll, so the end room a float's pass adds has landed first. */
+ *  frames after its scroll, so the end room a float's pass adds has landed first, and until two
+ *  such readings a poll apart find the same scroll heights and the same top of the last content
+ *  `end.last` matches: a settled state, as the file's header holds every reading to. Content that
+ *  still moves when the reading starts moves under it for a reason no float gave: at 92356ba9,
+ *  whose blocks share one seeded state, 10 of 40 runs of the moment row read the Conversation's
+ *  last content move down 64 to 448px (whole turns) within 70 ms of the first frame, before the
+ *  float went, against 0 of 40 runs at its base (INFRA-8839's B0). */
 async function standAtTheEnd(page: Page, end: MomentEnd, cell: string): Promise<void> {
+  let before = "";
   await expect
     .poll(
-      () =>
-        page.evaluate(async (box) => {
-          const scrollers = [
-            document.documentElement,
-            ...(box === null ? [] : [document.querySelector(box)]),
-          ];
-          for (const scroller of scrollers) {
-            if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
-          }
-          const frames = Promise.withResolvers<void>();
-          requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-          await frames.promise;
-          return scrollers.flatMap((scroller) => {
-            if (scroller === null) return [`${box} is not in the page`];
-            const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-            return gap > 1 ? [`${scroller.tagName} stands ${gap}px short of its end`] : [];
-          });
-        }, end.box),
-      { message: `${cell}: every scroll at its real end` }
+      async () => {
+        const { problems, reading } = await page.evaluate(
+          async ({ box, last }) => {
+            const scrollers = [
+              document.documentElement,
+              ...(box === null ? [] : [document.querySelector(box)]),
+            ];
+            for (const scroller of scrollers) {
+              if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+            }
+            const frames = Promise.withResolvers<void>();
+            requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+            await frames.promise;
+            const lastContent = [...document.querySelectorAll(last)].at(-1);
+            return {
+              problems: scrollers.flatMap((scroller) => {
+                if (scroller === null) return [`${box} is not in the page`];
+                const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+                return gap > 1 ? [`${scroller.tagName} stands ${gap}px short of its end`] : [];
+              }),
+              reading: JSON.stringify([
+                scrollers.map((scroller) => scroller?.scrollHeight ?? null),
+                lastContent?.getBoundingClientRect().top ?? null,
+              ]),
+            };
+          },
+          { box: end.box, last: end.last }
+        );
+        const settled = reading === before;
+        before = reading;
+        return settled ? problems : [...problems, `the end still moves: ${reading}`];
+      },
+      { message: `${cell}: every scroll at its real end, and the end settled` }
     )
     .toEqual([]);
 }
