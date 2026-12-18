@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -339,6 +339,8 @@ interface WorkerRun {
   readonly record: unknown
   /** Claude Code's whole `--debug` log, for a failure's sake. */
   readonly debug: string
+  /** Scratch control: what main's read, `<session>.txt` alone, holds. */
+  readonly sessionDebug: string
 }
 
 /**
@@ -369,6 +371,8 @@ async function runWorker(options: {
   readonly role?: Role
   /** Run in the worker's empty workspace before Claude Code starts in it. */
   readonly prepare?: (workspace: string) => Promise<void>
+  /** Scratch control plant: put the log files in the layout run 50173856003 left. */
+  readonly lateSwitch?: boolean
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -574,6 +578,8 @@ async function runWorker(options: {
   }
   await child.exited
 
+  if (options.lateSwitch === true) await plantLateSwitch(configDir)
+  const sessionDebug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
   const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
   const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
@@ -593,7 +599,28 @@ async function runWorker(options: {
     ...settleLines(paneLog),
     record,
     debug,
+    sessionDebug,
   }
+}
+
+/**
+ * Scratch control plant: the layout of the log files a later switch to `--session-id` leaves, as
+ * run 50173856003 had it. The session's log loses its head, through the legion hooks line, to the
+ * log Claude Code wrote before the switch.
+ */
+async function plantLateSwitch(configDir: string): Promise<void> {
+  const directory = join(configDir, "debug")
+  const own = join(directory, `${SESSION}.txt`)
+  const text = await readFile(own, "utf8")
+  const at = text.indexOf("Read hooks.json for plugin legion (enabled=true)")
+  if (at < 0) throw new Error("plant: the session's log holds no legion hooks line to move")
+  const cut = text.indexOf("\n", at) + 1
+  const other = (await readdir(directory, { withFileTypes: true })).find(
+    (entry) => entry.isFile() && entry.name.endsWith(".txt") && entry.name !== `${SESSION}.txt`,
+  )
+  if (other === undefined) throw new Error("plant: no earlier log file to move the head into")
+  await appendFile(join(directory, other.name), text.slice(0, cut))
+  await writeFile(own, text.slice(cut))
 }
 
 /** The text of every user message in a Messages request, joined. */
@@ -696,6 +723,43 @@ test.skipIf(skipped)(
   },
   180_000,
 )
+
+// Scratch control rows, not part of any change. Under the plant (plantLateSwitch), main's read of
+// `<session>.txt` alone must miss the legion hooks line, as run 50173856003's read did, and this
+// change's read must find it with the hooks in the same order, none read twice.
+for (const attempt of [1, 2]) {
+  test.skipIf(skipped)(
+    `scratch control ${attempt}: a switch after the hooks line, read the old way and the new`,
+    async () => {
+      if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+      const run = await runWorker({
+        binary: claude,
+        prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+        replies: [
+          [{ type: "text", text: "WAITING on the daemon's assignment." }],
+          [{ type: "text", text: "I have started." }],
+          [{ type: "text", text: "Still going." }],
+        ],
+        lateSwitch: true,
+      })
+      const line = `Read hooks.json for plugin legion (enabled=true): ${join(await builtPlugin(), "legion", "roles", "implementer", "legion", "hooks", "hooks.json")}`
+      if (run.sessionDebug.includes(line)) {
+        throw new Error("control did not reproduce: main's read of <session>.txt still holds the line")
+      }
+      console.log(`reproduced ${attempt}: main's read of <session>.txt misses the legion hooks line`)
+      expect(run.debug).toContain(line)
+      expect(run.hooks.map(({ event }) => event)).toEqual([
+        "UserPromptSubmit",
+        "Stop",
+        "UserPromptSubmit",
+        "Stop",
+        "Stop",
+      ])
+      console.log(`fixed ${attempt}: the read of every log file holds the line, hooks in order`)
+    },
+    180_000,
+  )
+}
 
 test.skipIf(skipped)(
   "PostToolUse fires for the model's own tool call and for no call the hook itself makes",
