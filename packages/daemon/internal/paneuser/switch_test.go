@@ -256,6 +256,51 @@ func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testi
 	}
 }
 
+// A released helper's exit is the pane user's to time: on a loaded machine a shell's exit, after
+// the daemon's reply released it and its input closed, took longer than procgroup's delay, a
+// second in the product, and the op then answered that it had ended the helper (INFRA-7852). The
+// self-test it was came back unanswered, so the boot went on unproven and no pane started until a
+// probe passed. The op waits for a released helper's own exit until the op's bound.
+func TestHostOneHeldWaitsForAReleasedHelpersSlowExit(t *testing.T) {
+	t.Parallel()
+	host := switchTo(t, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
+		"read -r reply || exit 3\n"+
+			"exec >&-\n"+
+			"cat >/dev/null\n"+
+			"sleep "+strconv.Itoa(slowExit)+"\n"))
+	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+		_, err := paneuser.HostOneHeld(context.Background(), host, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) {})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("the held op of a helper that exits %d s after its release answered %v, want no error: its exit is its own until the op's bound", slowExit, err)
+	}
+}
+
+// slowExit is how many seconds the slow helper takes to exit once released: past procgroup's
+// delay, a second in the product.
+const slowExit = 3
+
+// The control of the row above: a released helper that does not exit is still ended, at its op's
+// bound, and reaped, so the wait for a released helper's own exit holds no act past that bound.
+//
+// Not parallel: it gives the self-test a bound of its own (paneusertest.Bound).
+func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
+	paneusertest.Bound(t, paneuser.OpSelfTest, 3*paneusertest.RowBound)
+	helper := paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()},
+		paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
+			"read -r reply || exit 3\n"+
+				"exec >&-\n"+
+				"trap '' TERM\n"+
+				"exec sleep 86400\n"))
+	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+		_, err := paneuser.HostOneHeld(context.Background(), helper.Switch, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) {})
+		return err
+	})
+	paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
+	helper.Reaped(t)
+}
+
 // lifeOf is a FIFO this test binary holds open for writing until t ends or the binary does, by
 // its cleanup or by the kernel's close of a dead process's files: a helper that has it open gets
 // end-of-file then (runsOn), so a helper that runs on past an op's context still ends with its

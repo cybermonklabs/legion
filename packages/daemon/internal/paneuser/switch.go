@@ -456,7 +456,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
+	// A helper that answered all it had to exits on its own time, which a loaded machine makes
+	// longer than any stop's delay: finish waits for that exit until the op's bound. One whose
+	// answer failed is told to stop, and gets the delay alone.
+	ownTime := ctx.Done()
+	if answerErr != nil {
+		ownTime = alreadyDone
+	}
+	ended := s.finish(op, cmd, exited, ownTime, reap, said, grace, delay)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -544,13 +551,15 @@ func Unanswered(err error) bool {
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
 // Host has told it to stop by the close of its input, under the stop's grace and delay Host read
-// as it started (stop). It waits for the helper to exit no longer than whatever still holds a
-// pipe of its own gets (delay): a helper that answered and went as its own deadline passed is a
-// helper that ended, so what the wait says outranks the end of that span wherever the two come
-// together. A helper still there then is ended with every process of its session (end). It
-// answers nil for a helper that exited when told to, with status 0, and otherwise how the helper
-// went: the status it exited with, followed by the first line of what it said on its standard
-// error, the end of its session (errEnded), or why it could not be ended (unendedError).
+// as it started (stop). It waits for the helper to exit until ownTime closes — the op's bound,
+// for a helper that answered all it had to, whose exit is its own to time — and then no longer
+// than whatever still holds a pipe of its own gets (delay): a helper that answered and went as
+// its own deadline passed is a helper that ended, so what the wait says outranks the end of that
+// span wherever the two come together. A helper still there then is ended with every process of
+// its session (end). It answers nil for a helper that exited when told to, with status 0, and
+// otherwise how the helper went: the status it exited with, followed by the first line of what
+// it said on its standard error, the end of its session (errEnded), or why it could not be ended
+// (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So
@@ -559,8 +568,8 @@ func Unanswered(err error) bool {
 // the end's own helper, as it may since that helper is the pane user's too, leaves no process of
 // the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
 // under that child, and the end did not reach, may outlive the act.
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
-	if within(exited, delay) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited, ownTime <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
+	if exitsBy(ownTime, exited, delay) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			// ErrWaitDelay: the helper exited and something it started held its standard error
@@ -599,6 +608,23 @@ func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{},
 	}
 	return errEnded
 }
+
+// exitsBy is whether done closes before ownTime does, or within span after it.
+func exitsBy(ownTime, done <-chan struct{}, span time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	case <-ownTime:
+	}
+	return within(done, span)
+}
+
+// alreadyDone is a channel that is closed already: a wait on it ends at once.
+var alreadyDone = func() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}()
 
 // within is whether done closes within span.
 func within(done <-chan struct{}, span time.Duration) bool {
