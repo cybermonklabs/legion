@@ -6,11 +6,12 @@
 // `describe` is "envoy OMP extension", the one `envoy.test.ts` uses, so a row's full name is the
 // same in every file. The files share one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
+import { signedIn, stubIssuer, writeSignIn } from "@legion/envoy-client/test/sign-ins";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { ErrorCode, NatsError } from "nats";
@@ -34,6 +35,7 @@ import {
   inRow,
   natsStandIn,
   natsState,
+  originalFetch,
   responseWithRegistration,
   rowCheck,
   rowFetch,
@@ -401,6 +403,110 @@ describe("envoy OMP extension", () => {
       await stop();
       // What can hang is a wait for a trade's read of the pod's token from disk or for the start's
       // dial (`clock.wait`, `clock.waitOn`), which has no bound of turns: the read is real I/O.
+    })
+  );
+
+  // A session whose launcher handed it the broker and the machine identity but not the sign-in
+  // client, on a machine where its person signed in and whose settings file names that client
+  // (`~/.config/agent-secrets/config`, which `agent-secrets` reads). Its trade for its token was
+  // refused for want of a client, so it held no relay subject and the listener gave it no
+  // consumer, at every heartbeat for the process's life. The client is now read from the file,
+  // and a trade the factory refused is asked again at the next pass, so a session whose file
+  // comes after its start registers with its relay then, with no restart.
+  test(
+    "a session whose sign-in client is in the machine's settings file alone registers with its relay once the file is there, with no restart",
+    inRow(async () => {
+      const person = "ada@example.com";
+      const clientId = "example-device-client";
+      const issuer = await stubIssuer({ clientId, person });
+      try {
+        const tokenFile = join(configDirectory, "projected-token");
+        writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
+        const signins = join(configDirectory, "signins");
+        await writeSignIn(signins, await signedIn(person, { client_id: clientId }));
+        const secretFile = join(configDirectory, "client-secret");
+        writeFileSync(secretFile, `secret-${crypto.randomUUID()}\n`, { mode: 0o600 });
+        const home = join(configDirectory, "home");
+        const settings = join(home, ".config", "agent-secrets", "config");
+        process.env.HOME = home;
+        process.env.NATS_AUTH = "broker";
+        process.env.AGENT_SECRETS_URL = "http://broker.test";
+        process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+        process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
+        process.env.AGENT_SECRETS_SIGNIN_DIR = signins;
+        process.env.AGENT_SECRETS_SIGNIN_ISSUER = issuer.url;
+        const issuerHost = new URL(issuer.url).host;
+        const minted = new Map<string, string>();
+        globalThis.fetch = standInFetch(async (input, init) => {
+          const request = requestOf(input, init);
+          const { host } = new URL(request.url);
+          if (host === issuerHost) return originalFetch(request);
+          if (host !== "broker.test") return responseWithRegistration(input, init, []);
+          const token = fixtureSecret("nats");
+          minted.set(token, new URLSearchParams(await request.text()).get("session") ?? "");
+          return Response.json({
+            access_token: token,
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 900,
+          });
+        });
+        const session = "ses_signin_settings_file";
+        const relay = `notifications.envoy.deliver.${session}`;
+        const intervals: { callback: () => void; intervalMs: number }[] = [];
+        const { notifications, context: noticed } = noticeContext(session);
+        const context: SessionContext = {
+          ...noticed,
+          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+          // The retry a failed start arms is not run: the row reads the heartbeat's pass.
+          setTimeout: () => undefined,
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?signin-client-in-settings-file"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        await fixture.handlers.get("session_start")?.({}, context);
+
+        // Refused before the broker was asked, and the notice names why in words a person can act
+        // on: the person, the settings file and the two settings, where it said only
+        // "Error (message withheld)".
+        expect(minted.size).toBe(0);
+        expect(natsState.subscriptions.has(relay)).toBe(false);
+        const why = `${person} is signed in on this machine, and neither this process's environment nor ${settings} names a sign-in client to renew that sign-in with`;
+        expect(
+          notifications.some((message) => message.includes(why)),
+          notifications.join(" | ")
+        ).toBe(true);
+
+        mkdirSync(dirname(settings), { recursive: true });
+        writeFileSync(
+          settings,
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${clientId}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${secretFile}\n`,
+          { mode: 0o600 }
+        );
+        const heartbeat = intervals.at(-1);
+        if (heartbeat === undefined) throw new Error("the heartbeat interval was not registered");
+        heartbeat.callback();
+        await until(
+          "the heartbeat's pass to trade the person, open the relay subject and register the session",
+          rowProbe(
+            () =>
+              natsState.subscriptions.has(relay) &&
+              notifications.some((message) => message.includes("this session is registered"))
+          )
+        );
+        // The person's trade: the issuer renewed the sign-in, and the connection presented the
+        // token the broker minted for this session.
+        expect(issuer.requests.some((request) => request.path === "/token")).toBe(true);
+        expect(natsState.presented.map((token) => minted.get(token))).toEqual([session]);
+        await stop();
+      } finally {
+        issuer.stop();
+      }
+      // What can hang is the wait for the heartbeat's pass (`until`), whose trade reads the pod's
+      // token from disk and asks the stub issuer over loopback.
     })
   );
 
