@@ -14,7 +14,9 @@ body: |-
     lanes, the session consumer sweep and, on a listener with the GitHub webhook route, the CI
     summary loop run only on the pod that receives the durable. That pod is the lease holder, or a
     listener without a lease, which is a listener whose NATS user lacks the grant for
-    `envoy_listener`. A standby
+    `envoy_listener`. The session consumer sweep's `session consumer sweep pass` line names a pass
+    that read the list its receive term's start made with `term_list`, where it was `binding_list`.
+    A standby
     waits for as long as the active pod runs and never exits for it. A graceful
     stop now ends receiving first and then stops HTTP: the holder-only loops stop, the handler
     takes no more messages, the message in hand gets 3 s before its handling is cancelled, every

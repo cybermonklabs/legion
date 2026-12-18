@@ -132,9 +132,9 @@ type sessionConsumerSweep struct {
 	// owed is set from a term's start until the relays hand the list they make for it, so no pass
 	// lists while that list is on its way.
 	owed bool
-	// bound is the complete list of the last term's start (sessionRelays.listConsumers), until a
-	// pass reads it; nil otherwise. Nothing writes the map once the relays made it.
-	bound map[string]*jetstream.ConsumerInfo
+	// termList is the complete list of the last term's start (sessionRelays.listConsumers), until
+	// a pass reads it; nil otherwise. Nothing writes the map once the relays made it.
+	termList map[string]*jetstream.ConsumerInfo
 }
 
 // newSessionConsumerSweep is the sweep of a listener that runs its passes, every listener but an
@@ -203,7 +203,7 @@ func (s *sessionConsumerSweep) termGained() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.owed, s.bound = true, nil
+	s.owed, s.termList = true, nil
 }
 
 // termLost is the relays' word that this task's receive term ended: no list is owed, and one held
@@ -214,26 +214,34 @@ func (s *sessionConsumerSweep) termLost() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.owed, s.bound = false, nil
+	s.owed, s.termList = false, nil
 }
 
-// termListed hands the sweep the list the relays made when this task's receive term started
-// (sessionRelays.listConsumers), nil where that list failed. A complete list covers every cause
-// armed before it, and the next pass reads it in place of a list of its own; an incomplete or
-// failed list arms the next pass's own. It does nothing on a listener with no sweep.
-func (s *sessionConsumerSweep) termListed(listed map[string]*jetstream.ConsumerInfo, complete bool) {
+// termListed hands the sweep the complete list the relays made when this task's receive term
+// started (sessionRelays.listConsumers). It covers every cause armed before it, and the next pass
+// reads it in place of a list of its own. It does nothing on a listener with no sweep.
+func (s *sessionConsumerSweep) termListed(listed map[string]*jetstream.ConsumerInfo) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.owed = false
-	if !complete {
-		s.armLocked()
+	s.termList = listed
+	s.settleLocked(s.arms)
+}
+
+// termListFailed is the relays' word that the list they made when this task's receive term
+// started failed or came back incomplete: it arms the next pass's own list. It does nothing on a
+// listener with no sweep.
+func (s *sessionConsumerSweep) termListFailed() {
+	if s == nil {
 		return
 	}
-	s.bound = listed
-	s.settleLocked(s.arms)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owed = false
+	s.armLocked()
 }
 
 // pass deletes the consumer of every session the registry judges gone, trying at most
@@ -307,10 +315,10 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	trusted := s.trusted()
 	if !trusted || s.delivery.grantRefused() {
 		s.mu.Lock()
-		if !trusted || s.bound != nil {
+		if !trusted || s.termList != nil {
 			s.armLocked()
 		}
-		s.bound = nil
+		s.termList = nil
 		s.mu.Unlock()
 		return
 	}
@@ -321,8 +329,8 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	}
 	// In the fresh naming mode every trusted pass lists (the doc above), so it never reads the
 	// term's list, whose sets of consumers no relay keeps.
-	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
-	s.bound = nil
+	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.termList
+	s.termList = nil
 	s.mu.Unlock()
 	if !list && listed == nil {
 		return
@@ -403,9 +411,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	// fresh mode the line also counts the retired names the pass deleted (cleanRetired).
 	attrs := []slog.Attr{
 		slog.Int("listed", len(listed)),
-		// The key is the one earlier builds logged the start's list under, kept for the queries
-		// that read it.
-		slog.Bool("binding_list", fromTerm),
+		slog.Bool("term_list", fromTerm),
 		slog.Int("gone", gone),
 		slog.Int("deleted", deleted),
 		slog.Int("retried_by_name", retried),

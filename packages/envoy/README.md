@@ -140,7 +140,7 @@ A failed transaction is retried, not acknowledged.
 The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
-The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
+The browser event is `github_repository.invalidated`.
 
 
 ## Development
@@ -316,10 +316,12 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
   `/healthz` stays the pods' readiness probe: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`).
   Otherwise it answers `503 {"status":"starting"}` until the pod can serve and its interest copy has completed its first read, or in the fresh naming mode `503 {"status":"not_ready"}` in its place while the selection state refuses every call (`startingHealth`, `startingSelectionHealth`; `/healthz` under the consumer names below).
-  It also reads what `/v1` does not need, such as the active pod's durable consumer, so the balancer reads `/readyz` (a listener from before #2404 answers `/healthz` `200 {"status":"starting"}` from its first answer).
+  It also reads what `/v1` does not need, such as the active pod's durable consumer, so the balancer reads `/readyz` (a listener build without the delivery lease, whose `/healthz` carries no `role`, answers `/healthz` `200 {"status":"starting"}` from its first answer).
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
+  The proof's create waits at most the listener's route budget, 3.5 s (`spentProofCreateBound`): a create the bucket does not answer by then is that `503`, `Retry-After: 1`, `this access token could not be checked; try again in a minute`, logged as `listener: broker token rejected` with the reason `check_failed`, and the client sends the request again with a fresh proof.
+  The bucket handle alone would wait 10 s, past the 5 s the client gives each attempt; with the bound the listener answers inside that attempt wherever the broker's introspection, which runs first under a 5 s bound of its own, answered in the 1.5 s the attempt has left.
   On the edge, and on any listener for a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
   The balancer's retry is then served, and a proof presented again after a request it served is still refused as a replay.
   A `503` says the listener cannot tell whether it acted, and the body-less routes are idempotent, so the retry has the outcome the client's own retry with a fresh proof would have.
@@ -558,7 +560,7 @@ are in [`consumernames/README.md`](consumernames/README.md).
   - The healthy answer carries `consumer_names` (`fixed` or `fresh`). When the durable's read
     fails, it is `UNKNOWN`, with `consumer_names_unknown` naming the failed read and the
     configured mode.
-  - In the fresh mode, while the start has not bound its durable over a selection state that
+  - In the fresh mode, while the pod is still starting over a selection state that
     refuses every call, the answer is `503` `not_ready`, with `bucket` and `reason`: `missing` (no
     bucket), or, with `key` `envoy.bucket` too, `cutover not done` (with the sentinel's `cutover`,
     none or `rolled_back`), `absent`, `another family` or `malformed`. The start logs a sentinel's

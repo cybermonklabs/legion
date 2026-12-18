@@ -17,6 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A holder's graceful stop runs on the main client's connection: the term's subscription is on it
+// (durableReceiver.subscribeLocked) and the hand-back drains that subscription, so the main
+// client's drain, the last step of stopListener, ends a hand-back still running. Before that drain
+// the stop spends at most stopHTTPGrace, which the receive stop shares with the relays and the
+// HTTP stop, and then the role lane's stop on the lane's own connection, stopLaneGrace. A
+// worst-case hand-back (handBackMax) may use up the relays' and the HTTP stop's share of
+// stopHTTPGrace, as the stop's own docs state (stopHTTPGrace, stopListener), but it fits inside
+// those two budgets together. Their sum is a bound, not a floor: it is the most the stop spends
+// before the main client's drain, so the hand-back ends first whenever the steps before that drain
+// run to their bounds; a lane that drains sooner brings that drain sooner, and it ends the
+// hand-back with no mark written.
+func TestTheHandBackFitsTheStopBudgetBeforeTheMainClientsDrain(t *testing.T) {
+	t.Parallel()
+	if budget := stopHTTPGrace + stopLaneGrace; handBackMax >= budget {
+		t.Fatalf("a graceful stop's hand-back takes up to %s, want less than the %s the stop spends at most before the main client's drain (stopHTTPGrace and stopLaneGrace)", handBackMax, budget)
+	}
+}
+
 // A graceful stop gives the message in hand its grace and then cancels its handling, NAKs every
 // message it has not handled with the hand-back delay, in stream order, and marks the lease
 // released and unsettled, keeping its subscription until the standby receives: the standby takes
@@ -134,8 +152,8 @@ func TestAGracefulStopOverASlowLinkHandsBackWhatWasOnTheWire(t *testing.T) {
 		activeHandled.Add(1)
 		_ = msg.Ack()
 	}, handBackTiming(), testLeaseTiming())
-	active.lease.Start(context.Background())
-	active.receiver.Start()
+	active.lease.Start(context.Background(), nil)
+	active.receiver.Start(nil)
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
 	standby := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
@@ -401,14 +419,14 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 				busURI = relay.relayed
 			}
 			active := newReceiverRigVia(t, busURI, uri, row.machineID, "pod-a", handle, handBackTiming(), testLeaseTiming())
-			active.lease.Start(context.Background())
-			active.receiver.Start()
+			active.lease.Start(context.Background(), nil)
+			active.receiver.Start(nil)
 			active.awaitState(t, receiveActive, 10*time.Second)
 			if row.taker {
 				// A pod that runs a lease and no receive loop: it takes the released record and
 				// never subscribes.
 				mute := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-				mute.lease.Start(context.Background())
+				mute.lease.Start(context.Background(), nil)
 				waitFor(t, "pod-b to read pod-a's lease", func() bool {
 					return mute.lease.Status().ActiveInstance == "pod-a"
 				})
@@ -487,7 +505,7 @@ func TestAGracefulStopLingersToItsCapForATakerThatNeverReceives(t *testing.T) {
 	active.awaitState(t, receiveActive, 10*time.Second)
 	// pod-b runs a lease and no receive loop: it takes the released record and never subscribes.
 	mute := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-	mute.lease.Start(context.Background())
+	mute.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-b to read pod-a's lease", func() bool {
 		return mute.lease.Status().ActiveInstance == "pod-a"
 	})
@@ -581,7 +599,7 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	// either way, its cap being past, so once pod-a has stopped the row reads the take against the
 	// linger's end, as the two pods logged them, and fails as UNARRANGED on a take that missed it.
 	time.Sleep(time.Until(released.Add(850 * time.Millisecond)))
-	standby.lease.Start(context.Background())
+	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
 	if took := standby.lease.Status(); !took.HandBack {
 		t.Fatalf("pod-b took the record as %+v: the row needs a hand-back candidate, which only a mark could confirm", took)
@@ -600,7 +618,7 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	pushToALostBinding(t, uri, active.client, active.consumer, "lost", len(published)+1)
 
 	// pod-b subscribes after pod-a let go, as one whose prepare was slow does.
-	standby.receiver.Start()
+	standby.receiver.Start(nil)
 	subscribed := standby.awaitState(t, receiveActive, 10*time.Second)
 	if subscribed.Before(released) {
 		t.Fatalf("pod-b subscribed before the release at %s: the row needs it after pod-a let go", released)
@@ -655,8 +673,8 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	// A record left by a graceful stop: unsettled, owing nothing, no stale binding. Whether that
 	// stop's hand-over went through is the mark's to say, and no mark is written here.
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
-	standby.lease.Start(context.Background())
-	standby.receiver.Start()
+	standby.lease.Start(context.Background(), nil)
+	standby.receiver.Start(nil)
 
 	if acquired := standby.logRecord(t, "listener lease acquired", 15*time.Second); acquired["hand_back"] != true {
 		t.Fatalf("pod-b took the record %v, want it taken as a hand-back candidate: the row is about a candidate with no mark", acquired)

@@ -26,7 +26,7 @@ func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuf
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}
 	t.Cleanup(func() { l.bucket().Streams().Conn().Close() })
-	l.Start(t.Context())
+	l.Start(t.Context(), nil)
 	awaitLeaseLogged(t, instance+" to hold the lease", 10*time.Second, logs, l.Holding)
 	return l
 }
@@ -109,7 +109,7 @@ func TestALeaseWhoseConnectionClosesHoldsTheLeaseAgainAfterItsRedial(t *testing.
 // The machine's shared delivery ledger is on the lease's bucket (leaseLedger), and the durable lane
 // waits for the ledger's connection before it asks the ledger again after a failed call
 // (ledgerConnected). A lease whose connection closes for good dials it again and opens the bucket
-// on the new one (lease.SetReopen), so the ledger and that wait follow the handle the lease holds
+// on the new one (newLease's reopen), so the ledger and that wait follow the handle the lease holds
 // now (lease.bucket). A ledger kept on the handle of the closed connection would fail every
 // attempt with nats.ErrConnectionClosed, and a wait kept on that connection would read it down for
 // good, so the lane would NAK every message it took for as long as the pod ran. The row closes the
@@ -206,13 +206,12 @@ func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAga
 	electing := &electingKV{KeyValue: kv.Legacy()}
 	electing.electing.Store(true)
 	var logs lockedBuffer
-	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs))
 	var reopens atomic.Int32
-	l.SetReopen(func(context.Context) (bus.KeyValue, error) {
+	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs), func(context.Context) (bus.KeyValue, error) {
 		reopens.Add(1)
 		return kv, nil
 	})
-	l.Start(t.Context())
+	l.Start(t.Context(), nil)
 	t.Cleanup(func() { _ = l.Release(context.Background()) })
 
 	awaitLeaseLogged(t, "pod-electing to note its failed read", 5*time.Second, &logs, func() bool {
@@ -229,7 +228,7 @@ func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAga
 	})
 }
 
-// A reopen dials the lease's closed connection again under the lease's run (lease.SetReopen,
+// A reopen dials the lease's closed connection again under the lease's run (newLease's reopen,
 // dialLease), so a Release ends a redial that is still trying, and the reopen logs no failed try
 // for it. Here the server is down, so each try of the redial is refused. Before, the redial ran with
 // no context: bus.Dial's ten tries, a second apart and up to five seconds each, ran on for as long

@@ -18,8 +18,8 @@ const connectedAnswerWithin = 100 * time.Millisecond
 // follows it, up to the connect timeout each time, so a hub that accepts the connection and never
 // answers holds that lock for seconds on end. Connected must answer through it: cmd/listener's
 // delivery lease reads it from the loop that renews the machine's lease record and releases it
-// once the receive connection is down (lease.SetReceiveSignal), so a read that waits for the dial
-// stalls the renewals with it.
+// once the receive connection is down (lease.Start's receive signal), so a read that waits for
+// the dial stalls the renewals with it.
 func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// Not parallel: each Connected read must answer within connectedAnswerWithin (100 ms), a
 	// wall-clock bound.

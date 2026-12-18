@@ -234,8 +234,8 @@ func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) 
 
 // A reaper pass whose consumer delete comes after this pod's lease stepped down sends nothing,
 // so the session's consumer stands, the pod that holds the lease next being the one to act on
-// it. The reaper runs on the lease holder alone (holderLoops, main.go), under the context the
-// receive loop cancels once it hears the term has ended, and the lease ends the term a moment
+// it. The reaper runs on the lease holder alone (holderLoops, holder_loops.go), under the context
+// the receive loop cancels once it hears the term has ended, and the lease ends the term a moment
 // before that: here the step-down lands between the pass's delete of the record and its delete
 // of the consumer, with that context still live. The delete checks the term just before it is
 // sent (sessionDelivery.deleteConsumer, sessionRelays.termContext). The lease is on a fake clock

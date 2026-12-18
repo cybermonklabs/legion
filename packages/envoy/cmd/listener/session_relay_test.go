@@ -91,9 +91,9 @@ func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 // rig.relays.setOwned(endlessTerm()). A test can set the relay's clock and first nak delay before
 // that call. A test that must run the durable path before any relay orders them this way rather
 // than by timing.
-func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
+func newRelayRigUnowned(t *testing.T, first, max time.Duration) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
+	return newRelayRigUnownedAs(t, first, max, nil)
 }
 
 // newRelayRigUnownedWith is newRelayRigUnowned with options on the listener's client
@@ -106,10 +106,10 @@ func newRelayRigUnownedWith(t *testing.T, first, max time.Duration, options ...b
 // newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
 // as main starts it in edge mode (listenerDeliveryHandlerConfig.edge): its receipts arrive under
 // its machine's receipt family (natsgrant.EdgeRelayReplyPrefix, under bus.RelayReplyPrefix).
-func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
+func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
-	return newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, first, max, edge, sessionOptions...)
+	return newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, first, max, edge)
 }
 
 // newRelayRigUnownedAsWith is newRelayRigUnownedAs with options on the listener's client
@@ -151,9 +151,9 @@ func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, m
 
 // newRelayRigUnownedOnAs is newRelayRigUnownedOn whose relay is an edge listener's when edge is
 // set (newRelayRigUnownedAs).
-func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
+func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
-	return relayRigOver(t, newSessionConsumerRigOn(t, client, url, sessionOptions...), url, first, max, edge)
+	return relayRigOver(t, newSessionConsumerRigOn(t, client, url), url, first, max, edge)
 }
 
 // relayRigOver is the relay rig over rig, whose session-consumer connection goes to url: a test
@@ -1595,8 +1595,9 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// row, so the expiry timer, armed on that clock at the registration, does not fire while the
 	// row runs; only moving the clock past the age makes the lookup read the record gone.
 	clock := &stateClock{}
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax,
-		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	url := testnats.URL(t)
+	rig := relayRigOver(t, newSessionConsumerRigAt(t, relayRigClient(t, url), url, clock.Now, session.WithSessionTTL(2*session.GoneHorizon)),
+		url, relayPauseFirst, relayPauseMax, nil)
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 30 * time.Second
@@ -2436,7 +2437,8 @@ func TestARelayThatFindsTheTermEndedByItsOwnLookupSettlesItsFramesBeforeItHandsT
 	// Not parallel: it reads every goroutine's stack to see the run settle (relaySettling), and the
 	// relay of a row beside it could be settling too.
 	gate := &relayLoopGate{held: make(chan struct{}, 1)}
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, session.WithSessionClock(gate.now))
+	url := testnats.URL(t)
+	rig := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, url), url, session.WithSessionClock(gate.now)), url, relayPauseFirst, relayPauseMax, nil)
 	// Registered after the rig, so it runs before the rig's cleanup stops the relays, a stop that
 	// waits for the loop.
 	t.Cleanup(gate.open)
@@ -2596,16 +2598,17 @@ func relaySettling() bool {
 
 // relayInTermPoll reports whether a goroutine of the process is in a relay's term poll: the wait of
 // a run whose pull or frame publish is past its bound for the bound to come back or the term's end
-// to cancel it (relayNATS), which writes nothing while it waits. It is the one waitUnlessDone call
-// relayNATS makes, inside its function literal pastTerm, which a trace names relayNATS.func<n>. A
-// trace names each call on one line and the call's file on the next, so the caller's line is two
-// below the callee's; both are matched without the package, as relayMethodFrame matches.
+// to cancel it (relayNATS), which writes nothing while it waits. It is the one wall-clock sleep
+// relayNATS makes (clock.Real's Sleep), inside its function literal pastTerm, which a trace names
+// relayNATS.func<n>. A trace names each call on one line and the call's file on the next, so the
+// caller's line is two below the callee's; both are matched without the package, as
+// relayMethodFrame matches.
 func relayInTermPoll() bool {
 	caller := strings.TrimSuffix(relayMethodFrame("relayNATS"), "(") + ".func"
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
 		lines := strings.Split(trace, "\n")
 		for i := 0; i+2 < len(lines); i++ {
-			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], caller) {
+			if strings.Contains(lines[i], ".realClock.Sleep(") && strings.Contains(lines[i+2], caller) {
 				return true
 			}
 		}
@@ -3272,7 +3275,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 // fifth. The server refuses each of its dials, a refusal of the server's and not of the
 // listener's settings, so the listener stays up and not ready, /livez 204 and /healthz 503
 // "starting", and logs the failure at ERROR at each try, after a wait of 1 s and then 2 s
-// (nextRefusedWait). Once the test closes its two connections, a later try connects, the role
+// (refusedBackoff). Once the test closes its two connections, a later try connects, the role
 // lane after it, and the listener is ready. It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()

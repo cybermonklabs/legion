@@ -60,7 +60,15 @@ func leaseBucket(t *testing.T) bus.KeyValue {
 }
 
 func testLease(kv bus.KeyValue, instance string, cfg leaseConfig, now func() time.Time) *lease {
-	return newLease(kv, leaseTestMachine, instance, cfg, now, logging.NewWithWriter(leaseTestMachine, io.Discard))
+	return newLease(kv, leaseTestMachine, instance, cfg, now, logging.NewWithWriter(leaseTestMachine, io.Discard), nil)
+}
+
+// setReceiveSignal gives l the receiver's signal (up) that Start gives a running lease, for a row
+// that drives the lease's rounds itself (lease.step).
+func setReceiveSignal(l *lease, up func() bool) {
+	l.mu.Lock()
+	l.receiveUp = up
+	l.mu.Unlock()
 }
 
 // readLease reads the lease record as the bucket holds it.
@@ -77,10 +85,18 @@ func readLease(t *testing.T, kv bus.KeyValue) (leaseRecord, natsgo.KeyValueEntry
 	return record, entry
 }
 
-// putLease writes a lease record as another pod would have, and returns its revision.
+// putLease writes leaseTestMachine's lease record as another pod would have, and returns its
+// revision.
 func putLease(t *testing.T, kv bus.KeyValue, record string) uint64 {
 	t.Helper()
-	rev, err := kv.Put(leaseTestKey, []byte(record))
+	return putMachineLease(t, kv, leaseTestMachine, record)
+}
+
+// putMachineLease writes machineID's lease record into kv as another pod would have left it, and
+// returns its revision.
+func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) uint64 {
+	t.Helper()
+	rev, err := kv.Put(bus.ListenerLeaseKey(machineID), []byte(record))
 	if err != nil {
 		t.Fatalf("write the lease record: %v", err)
 	}
@@ -421,7 +437,7 @@ func TestALeaseReleaseSignalsTheChangeBeforeItsWrite(t *testing.T) {
 			} else {
 				// The round that first reads the connection down renews; the next, at the bound,
 				// releases, and that release's write is the one held.
-				a.SetReceiveSignal(func() bool { return false })
+				setReceiveSignal(a, func() bool { return false })
 				a.step()
 				clock.advance(leaseReceiveLost)
 				held.armed.Store(true)
@@ -620,7 +636,7 @@ func TestLeaseReleasedRecordIsTakenAtTheNextPollKeepingServiceSince(t *testing.T
 // stop can have overrun (durableReceiver.Stop, after the hand-back's own release timed out at
 // handBackReleaseWait), and a record left unreleased is taken only once its TTL runs out, with
 // the ack wait's cap - a graceful stop delivering like a hard one. The rule: a loop that has
-// already stopped is read again once ctx has ended (awaitDone's closedWithin selects over done
+// already stopped is read again once ctx has ended (closedWithin selects over done
 // and ctx, then reads done again), so a stop that did everything it owed writes the release
 // whatever its context says, where the select alone would leave it to Go's pick between two ready
 // channels.
@@ -633,7 +649,7 @@ func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T)
 	for run := range 50 {
 		l := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
 		ctx, stop := context.WithCancel(context.Background())
-		l.Start(ctx)
+		l.Start(ctx, nil)
 		awaitLease(t, "pod-a to hold the lease", 5*time.Second, l.Holding)
 		stop()
 		<-l.done
@@ -696,7 +712,7 @@ func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
 	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	a.Start(ctx)
+	a.Start(ctx, nil)
 	awaitLease(t, "pod-a to hold the lease", 5*time.Second, a.Holding)
 	// A term that settled and then handed its messages back on a graceful stop: unsettled, owing
 	// its successor nothing of its own.
@@ -755,7 +771,7 @@ func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testi
 	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	a.Start(ctx)
+	a.Start(ctx, nil)
 	awaitLease(t, "pod-a to hold the lease", 5*time.Second, a.Holding)
 
 	first := a.Status().Term
@@ -865,7 +881,7 @@ func TestALeaseHandsOverUntilAnotherPodMayActOnASessionsConsumer(t *testing.T) {
 		t.Parallel()
 		l, kv, clock, term := take(t)
 		var up atomic.Bool
-		l.SetReceiveSignal(up.Load)
+		setReceiveSignal(l, up.Load)
 		// The round that first reads the connection down renews and starts timing it; the round
 		// leaseReceiveLost later releases the record.
 		l.step()

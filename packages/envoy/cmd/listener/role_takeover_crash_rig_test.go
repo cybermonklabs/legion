@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -272,7 +271,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // seams, since a row's fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
+	cfg := newListenerDeliveryHarnessAt(rig.t, setupPublishTestClient(rig.t), rig.harness.sessionClock.Now, nil).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
@@ -644,9 +643,10 @@ func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, r
 	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
 }
 
-// crashRenew writes role's claim back with its renewal stamped now on the wall clock: the clock the
-// harness's registry stamps a claim's renewal with and weighs it by, since it is opened with no
-// store.WithClock.
+// crashRenew writes role's claim back with its renewal stamped now on the wall clock, which is at
+// or ahead of the still clock the harness's registry weighs a renewal by
+// (listenerDeliveryHarness.sessionClock), so the claim reads renewed there. The rows that call it
+// turn on the write's revision, not on the renewal's age.
 func crashRenew(bucket natsgo.KeyValue, role string) error {
 	entry, err := bucket.Get(role)
 	if err != nil {

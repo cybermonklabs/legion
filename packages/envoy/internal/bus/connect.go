@@ -302,7 +302,8 @@ func FinalTryRefused(err error) bool {
 // the first error of an error that wraps several (Unwrap() []error). In the form a start's last
 // error takes when it names an earlier refusal beside the error its last try failed with
 // (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
-// chain. FinalTryRefused reads it for a refusal of the credential, and cmd/listener's
+// chain. It is the one reading of "the connect's last try" the bus makes: FinalTryRefused reads it
+// for a refusal of the credential, LastTryError for the last try's error, and cmd/listener's
 // startCredentialRefused for an edge listener's read of the stream that failed at the last try.
 func FinalTryChain(err error) iter.Seq[error] {
 	return func(yield func(error) bool) {
@@ -591,7 +592,15 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if owner := clientOwning(nc); owner != nil {
+				if subject == sessionConsumerListSubject {
+					// The grant probe's list (SessionConsumers.ProbeConsumerCalls), or the sweep's,
+					// on a user that holds no session consumer calls: Dispatch's and every host's
+					// listener draws this refusal on purpose, and each caller reads it from its own
+					// answer (ErrConsumerNotGranted) and logs its episode once (cmd/listener's
+					// grantRefusal). This report restates it, so it is a DEBUG. Every other refused
+					// publish stays an ERROR, but for a tracked bucket's (below).
+					level = slog.LevelDebug
+				} else if owner := clientOwning(nc); owner != nil {
 					if key, tracked := owner.bucketSubjectKey(subject); tracked {
 						level = slog.LevelWarn
 						logError = owner.logBucketRefusal(key)

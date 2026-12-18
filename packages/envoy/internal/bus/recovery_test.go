@@ -207,8 +207,8 @@ func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, op
 	return client.Subscribe("", handler, subOpts...)
 }
 
-// TestSubOK_NoSubscription verifies SubOK is false when no subscription exists.
-func TestSubOK_NoSubscription(t *testing.T) {
+// TestSubOKForTest_NoSubscription verifies SubOKForTest is false when no subscription exists.
+func TestSubOKForTest_NoSubscription(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
@@ -217,8 +217,8 @@ func TestSubOK_NoSubscription(t *testing.T) {
 	}
 	defer client.Close()
 
-	if client.SubOK() {
-		t.Fatal("SubOK should be false without a subscription")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest should be false without a subscription")
 	}
 }
 
@@ -411,8 +411,8 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 		}
 		return received.Load() > 0
 	})
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
@@ -462,8 +462,8 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if conn := testwait.Receive(t, "the reconnect hook to run while the durable refuses the bind", hooked); conn != client.Conn {
 				t.Fatal("the reconnect hook ran on a connection the client no longer has")
 			}
-			if client.SubOK() {
-				t.Fatal("SubOK reports the durable bound while another connection holds it")
+			if client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 			}
 			// Recovery retries the refused restore once its first back-off has passed on the
 			// client's clock, and again once the next has: the row moves the clock to the end of
@@ -581,8 +581,8 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	if got, most := runs.Load(), mostAtOnce.Load(); got != 2 || most != 1 {
 		t.Fatalf("the hooks ran %d time(s) for two connection events between runs, at most %d at once; want 2 runs, one at a time", got, most)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
@@ -802,7 +802,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	// The recovery's attempt that found the bind in flight waits out its back-off, a second on the
 	// client's clock, and the next one binds the registration; one that began after the bind failed
 	// has bound it already.
-	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOK)
+	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOKForTest)
 	data, _ := json.Marshal(map[string]string{"test": "bind-in-flight"})
 	if _, err := client.JS().Publish(subject, data); err != nil {
 		t.Fatalf("publish: %v", err)
@@ -1004,8 +1004,8 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	})
 }
 
-// TestSubOK_AfterSubscribe verifies SubOK is true after subscribing.
-func TestSubOK_AfterSubscribe(t *testing.T) {
+// TestSubOKForTest_AfterSubscribe verifies SubOKForTest is true after subscribing.
+func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
@@ -1021,8 +1021,8 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 
-	if !client.SubOK() {
-		t.Fatal("SubOK should be true after Subscribe")
+	if !client.SubOKForTest() {
+		t.Fatal("SubOKForTest should be true after Subscribe")
 	}
 }
 
@@ -1048,8 +1048,8 @@ func TestRecovery_ClosedTriggersWithoutPublish(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 
-	if !client.SubOK() {
-		t.Fatal("SubOK should be true before disconnect")
+	if !client.SubOKForTest() {
+		t.Fatal("SubOKForTest should be true before disconnect")
 	}
 
 	// Force CLOSED state by closing the underlying connection directly.
@@ -1059,7 +1059,7 @@ func TestRecovery_ClosedTriggersWithoutPublish(t *testing.T) {
 	client.Conn.Close()
 
 	// Wait for recovery to complete (recover creates new connection + resubscribes).
-	waitFor(t, "SubOK to become true after recovery", client.SubOK)
+	waitFor(t, "SubOKForTest to become true after recovery", client.SubOKForTest)
 
 	// Publish a message through the recovered connection and verify delivery.
 	// This proves the subscription is functional after recovery — no Publish call
@@ -1108,11 +1108,11 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	// Trigger recovery by closing the underlying connection.
 	client.Conn.Close()
-	waitForRecovery(t, clock, "first recovery", client.SubOK)
+	waitForRecovery(t, clock, "first recovery", client.SubOKForTest)
 
 	// Trigger recovery again.
 	client.Conn.Close()
-	waitForRecovery(t, clock, "second recovery", client.SubOK)
+	waitForRecovery(t, clock, "second recovery", client.SubOKForTest)
 
 	// Reset counter and publish a single message.
 	received.Store(0)
@@ -1176,7 +1176,7 @@ func TestRecovery_ConcurrentRecoverySerializes(t *testing.T) {
 	// doesn't accumulate stale subscriptions or leak goroutines.
 	for range 3 {
 		client.Conn.Close()
-		waitForRecovery(t, clock, "recovery between rapid closes", client.SubOK)
+		waitForRecovery(t, clock, "recovery between rapid closes", client.SubOKForTest)
 	}
 
 	// After all recovery cycles, publish and verify single delivery.

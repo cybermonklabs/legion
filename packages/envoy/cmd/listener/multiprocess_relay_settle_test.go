@@ -42,21 +42,13 @@ type mpRelayRow struct {
 	release   func()
 }
 
-// mpStartRelayRow starts that opening. lanes puts pod-a behind an mpLaneRelay, for the one row
-// that cuts the pod's receive connection alone and leaves its others up.
-func mpStartRelayRow(t *testing.T, sessionID string, hold mpRelayHold, lanes bool) mpRelayRow {
+// mpStartRelayRow starts that opening. Each pod is behind a relay of its own, which can cut one of
+// its connections alone and leave its others up (listenerRelay.cutConnection).
+func mpStartRelayRow(t *testing.T, sessionID string, hold mpRelayHold) mpRelayRow {
 	t.Helper()
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	var a, b *mpPod
-	if lanes {
-		a = mpStartPodBehindLanes(t, binary, uri, "pod-a")
-		mpWaitActive(t, a, 30*time.Second)
-		b = mpStartPod(t, binary, uri, "pod-b")
-		mpWaitStandby(t, b, 30*time.Second)
-	} else {
-		a, b = mpStartPair(t, binary, uri)
-	}
+	a, b := mpStartPair(t, binary, uri)
 	serving := mpStartNATSSessions(t, uri)
 	a.registerNATS(t, serving, sessionID)
 	publisher := mpConnectPublisher(t, uri)
@@ -113,7 +105,7 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 	// one relayer, and the frame's repeat must reach the session within 10 s of the healed link.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
+	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
 	b := mpStartPod(t, binary, uri, "pod-b")
 	mpWaitStandby(t, b, 30*time.Second)
@@ -143,7 +135,7 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 	// The relay's restart at the ack floor after the drop below recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
-	healSessions := a.lanes.drop(mpSessionConsumerConnection)
+	healSessions := a.relay.dropConnection(mpSessionConsumerConnection)
 	t.Cleanup(healSessions)
 	disconnected := func(name string) bool {
 		return lineWith(a.Output.String(), "envoy nats disconnected", `name=`+name) != "" ||
@@ -194,7 +186,7 @@ func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor
 	// relay inside relaySettleGrace (750 ms) of the term's end, or the successor sends the frame
 	// again; and pod-b must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_term_end_once"
-	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
+	row := mpStartRelayRow(t, sessionID, mpHoldGated)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
@@ -229,7 +221,7 @@ func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMos
 	// must come after the stopping relay's settle bound, or no in-doubt line is written; and pod-b
 	// must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_past_settle_once"
-	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
+	row := mpStartRelayRow(t, sessionID, mpHoldGated)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
@@ -275,7 +267,7 @@ func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMos
 func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing.T) {
 	// Not parallel: the frame must reach its session within mpHardBound (15 s) of the kill.
 	const sessionID = "ses_mp_kill_frame_once"
-	row := mpStartRelayRow(t, sessionID, mpHoldNever, false)
+	row := mpStartRelayRow(t, sessionID, mpHoldNever)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m := row.warm, row.held
 
@@ -310,7 +302,7 @@ func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithIt
 	// must come after the stopping relay's settle grace, and pod-b must be active within
 	// mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_received_once"
-	row := mpStartRelayRow(t, sessionID, mpHoldReceived, false)
+	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
@@ -352,10 +344,10 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	// Not parallel: the session's done, 600 ms after pod-a's release, must come inside
 	// relaySettleGrace (750 ms) of it, and pod-b must take the lease within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_recvlost_grace_once"
-	row := mpStartRelayRow(t, sessionID, mpHoldReceived, true)
+	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
-	t.Cleanup(a.lanes.cut(mpReceiveConnection(a.instance)))
+	t.Cleanup(a.relay.cutConnection(mpReceiveConnection(a.instance)))
 	var releasedLine string
 	mpEventually(t, mpHardBound, a.instance+" to release the lease for its lost receive connection", func() bool {
 		releasedLine = lineWith(a.Output.String(), `"msg":"listener lease released: the receive connection is down"`)
@@ -422,7 +414,7 @@ func TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnc
 	// Not parallel: the session must register through pod-b inside relaySettleGrace (750 ms) of
 	// the SIGTERM, and pod-b must be active within mpHardBound (15 s).
 	const sessionID = "ses_mp_relay_move_in_settle"
-	row := mpStartRelayRow(t, sessionID, mpHoldReceived, false)
+	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 

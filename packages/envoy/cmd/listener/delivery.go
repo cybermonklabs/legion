@@ -139,7 +139,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards *roleForwarder
 	registry     *store.Registry
 	sessions     *session.SessionRegistry
-	// followedWakes is shared by this listener's handlers, including a durable rebind: the
+	// followedWakes is shared by this listener's handlers, across its receive terms: the
 	// followed-topic reports of the current interval, and the one read of each woken session's
 	// registry entry that interval's reports take their project from (followedWakeMemo.project).
 	followedWakes *followedWakeMemo
@@ -420,9 +420,9 @@ func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context)
 // user holds the session consumers' calls (listenerDeliveryHandlerConfig.consumerGrant). main.go
 // makes it inside the configuration's literal, which its role forwarder copies at once, and sets
 // the answer once the session delivery it reads from is open, before /v1 opens, before the sweep
-// starts and before the durable binds, which are its callers (passRecords, readsSessionConsumers).
-// A later set replaces the answer for every copy; a test rig uses that to put its own session
-// delivery's answer over the harness's.
+// starts and before the receive loop starts, which are its callers (passRecords,
+// readsSessionConsumers). A later set replaces the answer for every copy; a test rig uses that to
+// put its own session delivery's answer over the harness's.
 type consumerGrantAnswer struct {
 	answer atomic.Pointer[func(context.Context) bool]
 	// refused says whether the user's refusal of those calls is known (setRefused): main.go
@@ -470,7 +470,8 @@ type deliveryMessage struct {
 	// subject.
 	msg *nats.Msg
 	// ctx is a durable message's handling context (durableReceiver): the receiver cancels it when
-	// a shutdown's in-flight grace runs out, which aborts a delivery in flight. Nil on the core lanes.
+	// a shutdown's in-flight grace runs out (cancelled). The cancel stops no delivery call under
+	// way; it changes what the handler decides next. Nil on the core lanes.
 	ctx context.Context
 	// metadata is a durable message's JetStream metadata, read once by its handler: its stream
 	// sequence, which says which session consumers hold it (storedSeq) and keys the slot that a
@@ -1299,13 +1300,11 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	if message.cancelled() {
 		// The receiver cut this message's handling short on a shutdown: no wait to start and no
-		// report to make, but a retry for whichever pod holds the lease next. The attempt taken
-		// above is given up, so the pod that takes the lease decides the message rather than
-		// skipping it as one already on its way.
+		// report to make, but a retry, at once, for whichever pod holds the lease next
+		// (sendAgentMessageBack). The attempt taken above is given up, so the pod that takes the
+		// lease decides the message rather than skipping it as one already on its way.
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent delivery cancelled at shutdown", sessionID, item.Topic, item.EventID, "retry")
-		clearLedgerAttempt(cfg, item, attempt)
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		sendAgentMessageBack(cfg, message, item, sessionID, attempt)
 		return
 	}
 	if outcome == session.AgentNoRecord {

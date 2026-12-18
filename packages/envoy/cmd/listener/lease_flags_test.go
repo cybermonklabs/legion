@@ -428,7 +428,7 @@ func TestLeaseSetReceivingIsWrittenAtOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a := testLease(kv, "pod-a", productionLeaseConfig(), time.Now)
-	a.Start(ctx)
+	a.Start(ctx, nil)
 	defer func() { _ = a.Release(context.Background()) }()
 	awaitLease(t, "pod-a holds", 5*time.Second, a.Holding)
 	time.Sleep(100 * time.Millisecond) // past the acquisition's own renewal, a second from the next
@@ -667,7 +667,7 @@ func TestLeaseTimesAnAbsentRecordOnlyAcrossPollsThatEachFindItAbsent(t *testing.
 			clock := newFakeLeaseClock()
 			signal := newReceiveSignal()
 			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
-			b.SetReceiveSignal(signal.get)
+			setReceiveSignal(b, signal.get)
 			putLease(t, kv, `{"holder":"pod-gone","boot":"0011223344556677"}`)
 			b.step()
 			deleteLease(t, kv)

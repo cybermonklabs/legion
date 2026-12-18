@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -79,16 +80,16 @@ func openLastSeen(ctx context.Context, conn *nats.Conn, replicas int, age time.D
 	return kv, nil
 }
 
-// The lines the last-seen bucket's open logs (startLastSeenBucket), beside clusterStateLine,
-// which it logs for an answer of the cluster's state with the bucket.
+// The lines the last-seen bucket's open logs (startLastSeenBucket, lastSeenStep), beside
+// clusterStateLine, which it logs for an answer of the cluster's state with the bucket.
 const (
 	// lastSeenRefusedLine is the ERROR at each try the NATS grant refuses, with the bucket, the
 	// grant it lacks, the refused subject, the server's text and the wait before the next try
-	// (logGrantRefusal).
+	// (startStep.logFailure).
 	lastSeenRefusedLine = "last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying"
 	// lastSeenAccountStateLine is the ERROR at each try the account's JetStream limits or the
 	// server's own failure refuse, with the bucket, the code, the server's text and the wait before
-	// the next try (logAccountState).
+	// the next try (startStep.logFailure).
 	lastSeenAccountStateLine = "last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying"
 	// lastSeenOpenFailedLine is the WARN at each try that failed for any other reason, one no
 	// answer came to within lastSeenOpenBound included, with the bucket, the wait before the next
@@ -122,17 +123,17 @@ const (
 // which keeps last-seen times in process again until a try opens the bucket. A reconnect in place
 // keeps the connection, and the handle with it.
 //
-// It never ends the process. A try the NATS grant refuses (bus.ErrPublishDenied, which
-// openLastSeen returns as the refusal arrives) is tried again after the wait logGrantRefusal
-// returns, which logs lastSeenRefusedLine with grant, listenerGrant, the grant of every listener
-// that opens the bucket (an edge listener opens none); a try answered from the cluster's state
-// (bus.ClusterStateAnswer) after the wait logClusterState returns; a try the account's JetStream
-// limits or the server's own failure refuse (bus.AccountStateAnswer, where the bucket's byte
-// limit is the listener's code and no setting) after the wait logAccountState returns, which logs
-// lastSeenAccountStateLine; and any other failure, a try lastSeenOpenBound ended included, after
-// startRetry with one WARN, lastSeenOpenFailedLine. Each of the three refusals' waits starts at
-// durableBindPoll and doubles up to durableRefusedRetryCap, so a grant, a cluster or an account
-// that takes the bucket after the pod started is picked up within one wait and one try, with no
+// It never ends the process. Each failed try is judged by the start rule's classes and backoffs
+// (lastSeenStep, startStep.logFailure): a try the NATS grant refuses (bus.ErrPublishDenied, which
+// openLastSeen returns as the refusal arrives) logs lastSeenRefusedLine with grant, listenerGrant,
+// the grant of every listener that opens the bucket (an edge listener opens none); a try answered
+// from the cluster's state (bus.ClusterStateAnswer) logs clusterStateLine; a try the account's
+// JetStream limits or the server's own failure refuse (bus.BucketAccountStateAnswer, where the
+// bucket's byte limit is the listener's code and no setting) logs lastSeenAccountStateLine; and
+// any other failure, a try lastSeenOpenBound ended included, logs one WARN, lastSeenOpenFailedLine,
+// and is tried again after startRetry. Each of the three refusals' waits starts at
+// refusedRetryFirst and doubles up to refusedRetryCap, so a grant, a cluster or an account that
+// takes the bucket after the pod started is picked up within one wait and one try, with no
 // restart.
 //
 // Every try and every wait runs under ctx, which the shutdown ends (listenerParts.stopLastSeen):
@@ -152,12 +153,12 @@ func startLastSeenBucket(ctx context.Context, client *bus.Client, replicas int, 
 	})
 	go func() {
 		defer tried()
-		refusedWait, stateWait := durableBindPoll, durableBindPoll
-		clusterWait := clusterStateWait{next: durableBindPoll}
+		step := lastSeenStep(replicas, logger)
+		backoff := newStartBackoff()
 		// on is the connection the registry's handle is on, nil while the registry has none.
 		var on *nats.Conn
 		var wait time.Duration
-		for waitUnlessDone(ctx, wait) == nil {
+		for clock.Real().Sleep(ctx, wait) == nil {
 			conn := client.Connection()
 			if on != nil && conn == on {
 				select {
@@ -184,19 +185,33 @@ func startLastSeenBucket(ctx context.Context, client *bus.Client, replicas int, 
 				sessions.SetLastSeenBucket(bus.KeyValue{})
 				on = nil
 			}
-			bucket := slog.String("bucket", bus.LastSeenBucket)
-			if code, ok := bus.ClusterStateAnswer(err); ok {
-				wait = logClusterState(logger, &clusterWait, bucket, replicas, code, err)
-			} else if errors.Is(err, bus.ErrPublishDenied) {
-				wait = logGrantRefusal(logger, &refusedWait, lastSeenRefusedLine, err, bucket, slog.String("grant", listenerGrant))
-			} else if code, ok := bus.AccountStateAnswer(err, true); ok {
-				wait = logAccountState(logger, &stateWait, lastSeenAccountStateLine, code, err, bucket)
-			} else {
-				logger.Warn(lastSeenOpenFailedLine, bucket, slog.String("retry_in", startRetry.String()), slog.String("error", err.Error()))
-				wait = startRetry
-			}
+			wait = step.logFailure(backoff, err)
 			tried()
 		}
 	}()
 	return firstTry
+}
+
+// lastSeenStep is startLastSeenBucket's step: the last-seen bucket at replicas copies, whose open
+// the grant refuses as bus.ErrPublishDenied and whose byte limit is the listener's code
+// (bus.BucketAccountStateAnswer). Every failure no other class of it names, the ones that would end
+// a start among them, is tried again after startRetry with lastSeenOpenFailedLine: the open never
+// ends the process.
+func lastSeenStep(replicas int, logger *logging.Logger) startStep {
+	bucket := slog.String("bucket", bus.LastSeenBucket)
+	return startStep{
+		logger:   logger,
+		what:     []slog.Attr{bucket},
+		replicas: replicas,
+		grantRefusal: func(err error) (error, []slog.Attr) {
+			if !errors.Is(err, bus.ErrPublishDenied) {
+				return nil, nil
+			}
+			return err, []slog.Attr{bucket, slog.String("grant", listenerGrant)}
+		},
+		grantLine:    lastSeenRefusedLine,
+		unreachable:  startLine{msg: lastSeenOpenFailedLine, attrs: []slog.Attr{bucket}},
+		accountState: bus.BucketAccountStateAnswer,
+		accountLine:  lastSeenAccountStateLine,
+	}
 }

@@ -13,6 +13,7 @@ go_library(
         "apiauth.go",
         "body_limit.go",
         "brokerauth.go",
+        "ci_lane.go",
         "ci_verify.go",
         "claim_wiring.go",
         "confirmed.go",
@@ -28,6 +29,8 @@ go_library(
         "edge_repositories.go",
         "followed_topic.go",
         "followed_wake.go",
+        "healthz.go",
+        "holder_loops.go",
         "issuer_health.go",
         "last_seen_bucket.go",
         "lease.go",
@@ -76,6 +79,7 @@ go_library(
         "session_relay_settle.go",
         "session_successors.go",
         "shutdown_wait.go",
+        "start_rule.go",
         "starting_gate.go",
         "stored_copy.go",
         "unplaceable_delivery.go",
@@ -109,12 +113,14 @@ go_library(
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -302,6 +308,8 @@ go_test(
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
+        "ci_lane_start_test.go",
+        "ci_lane_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
@@ -678,6 +686,7 @@ go_test(
         "start_later_connects_test.go",
         "start_main_connection_limit_test.go",
         "start_mixed_refusal_test.go",
+        "start_rule_test.go",
         "start_server_connection_limit_test.go",
         "start_time_gauge_test.go",
         "starting_health_test.go",
@@ -732,6 +741,7 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
@@ -757,6 +767,10 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
@@ -780,6 +794,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fixtureenv",
@@ -930,4 +945,15 @@ go_test(
 go_srcs(
     name = "guards_go_srcs",
     deps = [":listener"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
 )

@@ -359,8 +359,8 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 			if row.marked {
 				putHandBackMark(t, rig.lease.kv, row.machineID, replaced)
 			}
-			rig.lease.Start(context.Background())
-			rig.receiver.Start()
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
 			subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 			if status := rig.lease.Status(); status.How != row.how || !status.Settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a record %s, settling", status, row.how)
@@ -412,8 +412,8 @@ func TestAMarkedHandBacksHoldEndsAtTheHandBackDelayAndNotBefore(t *testing.T) {
 	rig := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	replaced := putLeaseRecord(t, uri, machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true}`)
 	putHandBackMark(t, rig.lease.kv, machineID, replaced)
-	rig.lease.Start(context.Background())
-	rig.receiver.Start()
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
 	subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 	if status := rig.lease.Status(); !status.HandBack || status.Replaced != replaced {
 		t.Fatalf("pod-b's lease = %+v, want a hand-back candidate over revision %d", status, replaced)
@@ -523,7 +523,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	// pod-a has let go, so every redelivery during pod-a's linger reaches pod-a alone.
 	handle, received := recordingHandler()
 	next := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
-	next.lease.Start(context.Background())
+	next.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-b to read pod-a's lease", func() bool {
 		return next.lease.Status().ActiveInstance == "pod-a"
 	})
@@ -543,7 +543,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 		t.Fatalf("pod-a's hand-back ended %v, want the message handed back, its repeat handed back again rather than dropped, and the linger run to its cap", end)
 	}
 
-	next.receiver.Start()
+	next.receiver.Start(nil)
 	message := awaitReceived(t, received, 15*time.Second, "pod-b's message")
 	if after := message.at.Sub(stopped); message.data != "first" || after >= consumerAckWait {
 		t.Fatalf("pod-b delivered %q %s after pod-a's stop, want the repeat handed back again, before an ack wait", message.data, after.Round(time.Millisecond))
@@ -584,8 +584,8 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 			// The record is written once the rig is ready, as a standby takes a hand-back.
 			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
-			rig.lease.Start(context.Background())
-			rig.receiver.Start()
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
 			waitFor(t, "pod-b to take the released lease", rig.lease.Holding)
 			if status := rig.lease.Status(); status.How != leaseTakenReleased || status.Settle != row.settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a released record, settle %v", status, row.settle)

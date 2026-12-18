@@ -35,9 +35,9 @@ Every pod of a machine id, active or standby:
   what makes two pods saying it the same answer twice is what the daemon keeps of a report:
   the greatest time any report named (`RecordListenerReady`, `packages/daemon/internal/store/wake.go`), which one live reporter is enough to hold up.
 
-Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `main.go`):
+Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
 the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`, `keptSweepConfig`), the session consumer sweep (`startSessionConsumerSweep`), on a listener with the GitHub webhook route the CI summary loop and, on an edge listener, the edge repository loop (`runEdgeRepositories`).
-The one exception is a listener without a lease, whose NATS user lacks the grant for `envoy_listener` (`openDeliveryLease`, `main.go`):
+The one exception is a listener without a lease, whose NATS user lacks the grant for `envoy_listener` (`openDeliveryLease`, `start_rule.go`):
 it does all three with no lease, and receives while no other subscriber holds the durable, until a grant lets it open that bucket and it joins the lease ("Without the grant: no-lease mode" below).
 A standby runs none of them, never creates or updates the durable, and registers no JetStream subscription, so a NATS restart leaves it nothing to re-subscribe.
 
@@ -95,7 +95,7 @@ one received while it does not (the moment before an unsubscribe lands, or a sub
 
 Renewing is not the whole of holding.
 The lease renews on a NATS connection of its own (`envoy-listener-lease <instance>`), while the durable is received on the pod's main client (`envoy-listener <instance>`), so the one can be up while the other is down.
-The receive loop gives the lease one signal for that (`durableReceiver.receiveUp`, `lease.SetReceiveSignal`), the same state that makes `/healthz` 503 on the active pod:
+The receive loop gives the lease one signal for that as the lease starts (`durableReceiver.receiveUp`, `lease.Start`), the same state that makes `/healthz` 503 on the active pod:
 the main client has a connected connection, and a term that is receiving is subscribed on that very connection.
 A pod still preparing - reading the durable, waiting out a binding, settling before it has subscribed - counts as receiving, as `/healthz` counts it a standby rather than an inactive subscription.
 The lease judges that signal once a round, for the holder's release and the standby's take alike ("Take-over" below).
@@ -187,14 +187,14 @@ it fails with messages missing on v2.10.29.
   A mark that cannot be read leaves the ack wait's cap standing, so a bucket that does not answer costs 4 s of a hand-over and no message.
 
 - **A holder that cannot use the durable.**
-  A holder whose reads, creations, policy corrections or subscribes of the durable fail retries every second (`durableBindPoll`) and times the failures from the start of the first since its term began or an attempt last succeeded.
+  A holder whose reads, creations, policy corrections or subscribes of the durable fail retries every second (`durablePoll`) and times the failures from the start of the first since its term began or an attempt last succeeded.
   Once they have lasted 135 s (`durableTakeoverAlarmAfter`) it logs `lease holder cannot deliver from the durable` at ERROR, with the failure as `reason` and `waited_ms`, which the AWS `subscribe-exhausted` alarm matches, and gives the lease up:
   it releases the record, keeping `unsettled` and `ack_wait_owed` as its term left them, so the next holder settles as this one would have, and a standby takes the record at its next poll.
   The pod goes back to standby and does not take back the record it released for two standby polls (1 s), so every other standby has its chance first;
   a pod that runs alone takes it back after that and tries again, alarming again at the end of each stuck term.
   A listener without a lease has no one to give it to: it keeps retrying and logs the line again every 5 min (`durableTakeoverAlarmEvery`).
-  A read, create or policy correction of the durable that the NATS grant refuses is the one failure that gives no lease up: every pod of the machine connects as the same NATS user and would be refused the same way, and an exit, as #4343 had it, would send each pod in turn to the lease, to the refusal and into a crash loop whose backoff delays the recovery by minutes once the grant is fixed.
-  The holder keeps the lease and tries again, logging `durable consumer refused by the NATS grant; retrying` at ERROR at every try, with the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`durableRefusedRetryCap`);
+  A read, create or policy correction of the durable that the NATS grant refuses is the one failure that gives no lease up: every pod of the machine connects as the same NATS user and would be refused the same way, and an exit would send each pod in turn to the lease, to the refusal and into a crash loop whose backoff delays the recovery by minutes once the grant is fixed.
+  The holder keeps the lease and tries again, logging `durable consumer refused by the NATS grant; retrying` at ERROR at every try, with the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
   its alarm line comes again every 5 min while the refusal lasts, and `/healthz` answers 503 from the first refused try until a try succeeds.
 
 - **A holder whose receive connection is lost.**
@@ -238,8 +238,8 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, the handler takes no more messages, the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled (a cancelled handling is a retryable failure:
-   its ledger attempt is cleared and the message NAKed) and a second more (`inflightCancelWait`) for its handler to return, every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, the subscription stays until the next holder receives, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), then drains (2 s at most) and, when all of that went through, the clean-hand-back mark is written (one bucket call, 2 s at most):
-   11 s in all, and 12.25 s when the flush (1 s) and the release (2 s) both run to their bounds and leave that floor past the cap.
+   its ledger attempt is cleared, and the handler's next retry NAKs the message with no delay, while a delivery call already under way runs to its own time limit) and a second more (`inflightCancelWait`) for its handler to return, every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled`, the subscription stays until the next holder receives, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), then drains (2 s at most) and, when all of that went through, the clean-hand-back mark is written (one bucket call, 2 s at most):
+   11 s in all, and 12.25 s when the flush (1 s) and the release (2 s) both run to their bounds and leave that floor past the cap (`handBackMax`).
    The session relays are not in that sum: the term's end only cancels them, and the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget bounds none of those waits: it is how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
@@ -265,8 +265,11 @@ A lease left unreleased (the budget ran out) is taken by a standby once it expir
 
 ## Start: what ends it and what it waits out
 
-From `main` until `/v1` serves and the lease starts, each failure of the start falls in one of three groups, by what decides it (`main.go`).
+From `main` until `/v1` serves and the lease starts, each failure of the start falls in one of three groups, by what decides it (`start_rule.go`).
 This section is the one statement of that rule; the code and the other guides point here.
+A failure that fits more than one group is judged in one order at every step: a credential still refused at the connect's last try, an answer from the cluster's state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the server's state, then anything else (`startStep.classify`).
+Four checks that belong to one step each are asked before that order (`startHook`): at the NATS connect, an edge listener's stream the server does not hold yet; at the later connections, a nats-server release below the listener's floor; and at the listener state bucket, a grant that refuses the bucket, after which the listener delivers without a lease, and a refused credential, waited out under what is left of the start's wait.
+Each kind of refusal backs off on a wait of its own, so a refusal of one kind that follows another's waits from 1 s again.
 
 ### The listener's own configuration ends the start
 
@@ -294,7 +297,7 @@ This section is the one statement of that rule; the code and the other guides po
   A server answers some requests from its cluster's state and not from the request, even where the answer reads like a refused setting:
   no member can place the copies `ENVOY_NATS_REPLICAS` asks for (`no suitable peers for placement`, JetStream error code 10005; `replicas > 1 not supported in non-clustered mode`, 10074), JetStream is temporarily unavailable (the meta group has no leader, `JetStream system temporarily unavailable`, 10008; `insufficient resources`, 10023), or the member asked leads no longer (10009).
   A NATS rolling restart and a cluster that is still forming answer so, and the same start succeeds once the members are back, with no setting changed; the start reads the code, never the text (`bus.ClusterStateAnswer`).
-  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`) and the last-seen bucket (`startLastSeenBucket`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`logClusterState`, `nextRefusedWait`).
+  The start's opens of the stream (the NATS connect, `connectListener`), the spent-proof bucket (`openSpentProofBucket`), the store buckets (`openStartStore`), the listener state bucket (`openDeliveryLease`) and the last-seen bucket (`startLastSeenBucket`) each log `start refused by the NATS cluster's state; retrying` at every such try, with what was refused (`stream`, `bucket` or `buckets`), the `setting` it asked (`ENVOY_NATS_REPLICAS=<n>`), the answer's `code`, the server's text in `error` and `retry_in`, and try again after a wait that starts at 1 s and doubles up to 30 s (`refusedBackoff`).
   The line is an ERROR from the first try, except for 10008 and 10023, what a routine JetStream leader change answers until its election ends: those are a WARN until the step's first of them came 30 s before, and an ERROR at each try after (`clusterUnavailableWarnFor`).
   A NATS grant that refuses the stream's read or create at the reconcile, or an edge listener's read of it once the 180 s credential wait is over (`notification stream refused by the NATS grant; retrying`, with the `stream` and the `grant` it lacks, the edge's own on an edge listener), the durable (`durable consumer refused by the NATS grant; retrying`, "A holder that cannot use the durable" above), the spent-proof bucket (`spent-proof bucket refused by the NATS grant; retrying`), a store bucket after the copied-bucket preflight has passed (`KV bucket refused by the NATS grant; retrying`, with the `bucket` and the `grant` it lacks), the role lane in both its queue groups (`role lane refused by the NATS grant; retrying`) or the session relay's reply subscription (`session relay reply subscription refused by the NATS grant; retrying`) keeps the pod up and backs off the same way, each try logging its line at ERROR with the refused `subject`, the server's text in `error` and `retry_in`:
   every pod of the machine connects as the same NATS user and would be refused alike, and an exit would only send each pod into a crash loop whose backoff delays the recovery by minutes once the grant is fixed.
@@ -304,7 +307,7 @@ This section is the one statement of that rule; the code and the other guides po
   A server that refuses the role lane's or the session consumers' connection itself, as an account at its connection limit does, is named and backed off the same way (`role lane connection failed; retrying`, `session consumer connection failed; retrying` at ERROR): those connections take the settings the NATS connect already took, so no failure of theirs is the listener's configuration's (`openStartConnection`).
   The NATS connect itself that a connection limit refuses, the server's own or the account's (`nats: maximum connections exceeded`, as the server's own limit answers the connect's handshake, or `nats: server maximum connections exceeded` on a connection already connected; `nats: maximum account active connections exceeded`), is backed off the same way too, `NATS connect refused by a connection limit; retrying` at ERROR at each try (`connectListener`, `connectionLimitRefusal`): the limit is the account's or the server's state, which other connections change, and every pod of the machine connects as one NATS user.
   So is the delivery lease's own connection, `listener state bucket open failed; retrying` at ERROR at each try (`openDeliveryLease`).
-  An account at one of its JetStream limits is backed off the same way at the stream's create or update (`notification stream refused by the NATS account's limits or the server's state; retrying`, with the `stream`), the spent-proof bucket (`spent-proof bucket refused by the NATS account's limits or the server's state; retrying`, with the `bucket`), the listener state bucket (`listener state bucket refused by the NATS account's limits or the server's state; retrying`, with the `bucket`) and a store's buckets (`KV bucket refused by the NATS account's limits or the server's state; retrying`, with the `buckets`), each try logging its line at ERROR with the answer's `code`, the server's text in `error` and `retry_in` (`bus.AccountStateAnswer`, `waitOutAccountState`).
+  An account at one of its JetStream limits is backed off the same way at the stream's create or update (`notification stream refused by the NATS account's limits or the server's state; retrying`, with the `stream`), the spent-proof bucket (`spent-proof bucket refused by the NATS account's limits or the server's state; retrying`, with the `bucket`), the listener state bucket (`listener state bucket refused by the NATS account's limits or the server's state; retrying`, with the `bucket`) and a store's buckets (`KV bucket refused by the NATS account's limits or the server's state; retrying`, with the `buckets`), each try logging its line at ERROR with the answer's `code`, the server's text in `error` and `retry_in` (`bus.AccountStateAnswer`, `bus.BucketAccountStateAnswer`).
   Those limits are the account's resources (JetStream error code 10002), its consumers (10026, which the stream's compiled consumer cap of 24000 meets in an account whose `max_consumers` is lower), its streams (10027), its memory or storage (10028, 10047), and, at a bucket, whose byte limit is the listener's code and no setting, an account that requires every stream to set one (10113).
   Any other answer whose HTTP status is 500 or more, the server failing a request it took, is backed off the same way, a 503 that the third group below reads first waited out there instead, but for a configuration the server finds invalid (10052, which an `ENVOY_SESSION_MAX_AGE` below the session bucket's two-minute duplicate window draws), which ends the start.
   An operator who raises the account's limit or frees what it counts, or the server's recovery, lifts each with no change to the listener, and every pod of the machine shares the account.
@@ -324,11 +327,11 @@ Its open starts once the session registry is open, on the main client's connecti
 The start waits only for the loop's first try to end, whatever it came to, before `/v1` opens, and that try ends within 6 s (`lastSeenOpenBound`), so a healthy start has the bucket before its first registration.
 Each try that fails is tried again by the rule above:
 
-- a grant that refuses the bucket logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`logGrantRefusal`);
+- a grant that refuses the bucket logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
 
 - an answer of the cluster's state logs `start refused by the NATS cluster's state; retrying` as above, with the `bucket`;
 
-- an account at one of its JetStream limits, or a server that fails the request, logs `last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the answer's `code`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`logAccountState`);
+- an account at one of its JetStream limits, or a server that fails the request, logs `last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the answer's `code`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`refusedBackoff`);
 
 - any other failure, a try that drew no answer within its 6 s included, logs `last-seen bucket open failed; retrying` at WARN, with the `bucket`, `retry_in` 2 s and the `error`.
 
@@ -560,24 +563,24 @@ During a roll two builds run for one machine id, and each must deliver what the 
 - **Fields a build does not know are kept.**
   Session registrations, interests, role claims and the lease record keep every JSON field they carry across every read-modify-write, and a known-session record (`session.KnownSession`) across every rewrite this listener makes of its copy of it.
 
-A build from before INFRA-557 binds the durable with `nats.Bind` and knows no lease.
+A listener build without the delivery lease, whose `/healthz` carries no `role`, binds the durable with `nats.Bind`.
 Run one beside this build only during a roll from the old build to this one:
 this build's lease holder, finding the durable push-bound when it took an absent record it need not settle (it had known no record and seen no bucket lost) or a released one carrying neither `stale_binding` nor `unsettled`, waits (`/healthz` 200 standby, `receive` `waiting for another
 subscriber's push binding to end`) and subscribes within a second of that binding's end.
 Past 135 s it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
 
-An unreleased record stays in the bucket for the bucket's `MaxAge`, 20 minutes, where an earlier build of this release kept it 10:
-after every pod of this build died hard, a pod starting within 20 minutes finds that record, takes it as an expired one and counts a push binding it finds as the dead holder's rather than a pre-lease build's - the window in which that reading holds is now twice as long.
+An unreleased record stays in the bucket for the bucket's `MaxAge`, 20 minutes:
+after every pod of this build died hard, a pod starting within 20 minutes finds that record, takes it as an expired one and counts a push binding it finds as the dead holder's rather than a pre-lease build's.
 A pod starting later finds no record and waits such a binding out as a pre-lease build's, as it always has.
 
-Rolling back to a build before this release works: that build corrects the durable's filter to its own list and binds once this build's pods have stopped.
-But a hard stop of this build's lease holder while a build from before the release is up and polling to bind can deliver messages twice:
+Rolling back to a build without the lease works: that build corrects the durable's filter to its own list and binds once this build's pods have stopped.
+But a hard stop of this build's lease holder while a build without the lease is up and polling to bind can deliver messages twice:
 the old build binds as soon as the dead holder's connection is gone, and the standby that takes the expired lease counts that binding as the dead holder's and receives beside it.
 A rollback that stops every pod of this build before starting the old one carries no such risk.
 
 ## Without the grant: no-lease mode
 
-The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it from this release).
+The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
 That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*` and `delivery.listener-<machine id>.*.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives): it writes each of them and reads each by key, and its other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach, and what every listener user of the fleet can still do to the whole bucket is in `packages/envoy/infra/README.md` ("Permission sets").
 The same grants hold the `envoy_last_seen` bucket, every session's last-seen record: the bucket stream's info, create and update, and a write and a read by key of every session's `seen.*` record (`natsgrant.LastSeen`).
@@ -646,7 +649,7 @@ Its grant (`natsgrant.Edge`) holds no call of `envoy_listener`, so it opens no l
 It holds no call of `envoy_last_seen` either, so it opens no last-seen bucket, logs one INFO, `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process`, and keeps last-seen times in process.
 `/healthz` says `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"` as above.
 Run one edge pod per machine id, since a second one has no lease to stand by under:
-a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice, as an edge listener of a build before this release can.
+a second edge pod for one machine id, a rolling update's surge pod included, can deliver a message twice.
 So an edge Deployment runs one replica under the `Recreate` strategy.
 The relays of an edge listener acknowledge a frame they withhold (a GitHub event while no fresh repository answer stands, or a frame of no project the session's token lists, `edge_frames.go`), or give it back, with no check of the receive term (`acknowledgeWithheld`, `giveBackWithheld`, `session_relay.go`), because an edge listener holds no lease and runs one pod:
 an edge standby would need that withhold fenced by the lease, with the change to the edge's grant that its owner approves.

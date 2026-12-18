@@ -993,7 +993,7 @@ var errTakeoverTermOver = errors.New("this pod's receive term is over, or anothe
 // (handOverDirectFrame), or the record's own write. On a configuration that carries no term
 // (listenerDeliveryHandlerConfig.takeoverTerm nil: the claim route's passes, which run on whichever
 // pod serves the claim, as its handover of the lane does) it is ctx itself. On the kept lane's
-// sweep's, a loop of the lease holder alone (holderLoops, main.go), it is ctx bounded by the
+// sweep's, a loop of the lease holder alone (holderLoops, holder_loops.go), it is ctx bounded by the
 // receive term the sweep runs under and by the lease's loss deadline for it
 // (sessionRelays.termContext), as each delete of the session reaper and the session consumer sweep
 // is (sessionDelivery.deleteConsumer); once that term is over or that deadline has passed it is

@@ -369,7 +369,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	// and the redelivery the row waits for would never come.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
+	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
 	b := mpStartPod(t, binary, uri, "pod-b")
 	mpWaitStandby(t, b, 30*time.Second)
@@ -393,7 +393,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	lane := bus.ExceptionTopicPrefix + topic
 	exceptions := publisher.watchExceptions(t, topic)
 
-	t.Cleanup(a.lanes.dropRequests(mpReceiveConnection(a.instance), "$JS.ACK."))
+	t.Cleanup(a.relay.dropRequests(mpReceiveConnection(a.instance), "$JS.ACK."))
 	// The payload's delivery mode is one no session can be shown to advertise (payloadDeliveryMode).
 	const event = "evt-mp-refused"
 	item := contracts.Envelope{
@@ -680,7 +680,7 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 	// its session, within mpHardBound (15 s) of the cut of pod-a's receive connection.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	a := mpStartPodBehindLanes(t, binary, uri, "pod-a")
+	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
 	b := mpStartPod(t, binary, uri, "pod-b")
 	mpWaitStandby(t, b, 30*time.Second)
@@ -691,7 +691,7 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 
 	// Every acknowledgement the active pod's relays send is dropped, so the messages it delivers
 	// stay above its session consumer's ack floor and the standby's relay is given them again.
-	t.Cleanup(a.lanes.dropRequests(mpSessionConsumerConnection, "$JS.ACK."))
+	t.Cleanup(a.relay.dropRequests(mpSessionConsumerConnection, "$JS.ACK."))
 
 	var delivered []mpMessage
 	for range 3 {
@@ -702,7 +702,7 @@ func TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLost
 	// The standby's restart at the ack floor after the cut below recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 
-	heal := a.lanes.cut(mpReceiveConnection(a.instance))
+	heal := a.relay.cutConnection(mpReceiveConnection(a.instance))
 	cut := time.Now()
 	t.Cleanup(heal)
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)

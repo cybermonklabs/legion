@@ -101,28 +101,38 @@ const (
 // answer's JetStream API error code: the account at one of its JetStream limits, its resources
 // (jsAccountResourcesExceeded), its consumers (jsMaximumConsumersLimit), its streams
 // (jsMaximumStreamsLimit), or its memory or storage (jsMemoryResourcesExceeded,
-// jsStorageResourcesExceeded); an account that requires every stream to set a byte limit
-// (jsStreamMaxBytesRequired), when byteLimitIsCode is set; and any other answer whose HTTP status
-// is 500 or more, the server failing a request it took, but for the server's refusal of the
-// configuration asked for (nats.JSStreamInvalidConfig, 10052, status 500), which a setting can
-// make: SessionMaxAgeEnvVar below the session bucket's two-minute duplicate window is refused so
-// (server/stream.go:2026-2027, SetKeyValueMaxAge). An operator who raises the account's limit or
-// frees what it counts (a stream or a consumer deleted, stored messages gone) lifts each, as the
-// server's own recovery does, with nothing of the asker changed, so a start that ends on one only
-// crash-loops until then, and every program of a deployment shares the account and would be
-// refused alike.
+// jsStorageResourcesExceeded); and any other answer whose HTTP status is 500 or more, the server
+// failing a request it took, but for the server's refusal of the configuration asked for
+// (nats.JSStreamInvalidConfig, 10052, status 500), which a setting can make: SessionMaxAgeEnvVar
+// below the session bucket's two-minute duplicate window is refused so (server/stream.go:2026-2027,
+// SetKeyValueMaxAge). An operator who raises the account's limit or frees what it counts (a stream
+// or a consumer deleted, stored messages gone) lifts each, as the server's own recovery does, with
+// nothing of the asker changed, so a start that ends on one only crash-loops until then, and every
+// program of a deployment shares the account and would be refused alike.
 //
-// byteLimitIsCode says whether the byte limit of what the request creates is the asker's code and
-// no setting, as a KV bucket's is (EnsureKeyValue): where a setting chooses it, as
-// StreamMaxBytesEnvVar chooses the notification stream's, an account that requires one is answered
-// by that setting, and is not this. An answer ClusterStateAnswer reads is the cluster's, and not
-// this either. The answer is read by its code and its status alone, through the legacy package's
-// *nats.APIError or the jetstream package's *jetstream.APIError as ClusterStateAnswer reads them,
-// and never by its text. Any other error is (0, false), the account limits a setting of the
-// asker's answers among them: a stream byte limit above the account's
-// (JSStreamMaxStreamBytesExceeded, 10122, which StreamMaxBytesEnvVar sets) and no tier of the
-// account's limits at the copies asked for (JSNoLimitsErr, 10120, which ReplicasEnvVar sets).
-func AccountStateAnswer(err error, byteLimitIsCode bool) (code int, ok bool) {
+// It reads a request whose byte limit a setting chooses, as StreamMaxBytesEnvVar chooses the
+// notification stream's: an account that requires every stream to set one is answered by that
+// setting, and is not this (BucketAccountStateAnswer reads a bucket's). An answer
+// ClusterStateAnswer reads is the cluster's, and not this either. The answer is read by its code
+// and its status alone, through the legacy package's *nats.APIError or the jetstream package's
+// *jetstream.APIError as ClusterStateAnswer reads them, and never by its text. Any other error is
+// (0, false), the account limits a setting of the asker's answers among them: a stream byte limit
+// above the account's (JSStreamMaxStreamBytesExceeded, 10122, which StreamMaxBytesEnvVar sets) and
+// no tier of the account's limits at the copies asked for (JSNoLimitsErr, 10120, which
+// ReplicasEnvVar sets).
+func AccountStateAnswer(err error) (code int, ok bool) {
+	return accountStateAnswer(err, false)
+}
+
+// BucketAccountStateAnswer is AccountStateAnswer for a request that creates a KV bucket, whose byte
+// limit is the asker's code and no setting (EnsureKeyValue): there an account that requires every
+// stream to set a byte limit (jsStreamMaxBytesRequired) is the account's state too.
+func BucketAccountStateAnswer(err error) (code int, ok bool) {
+	return accountStateAnswer(err, true)
+}
+
+// accountStateAnswer is AccountStateAnswer, and BucketAccountStateAnswer where bucket is set.
+func accountStateAnswer(err error, bucket bool) (code int, ok bool) {
 	if _, cluster := ClusterStateAnswer(err); cluster {
 		return 0, false
 	}
@@ -133,7 +143,7 @@ func AccountStateAnswer(err error, byteLimitIsCode bool) (code int, ok bool) {
 	switch {
 	case code == jsAccountResourcesExceeded, code == jsMaximumConsumersLimit, code == jsMaximumStreamsLimit,
 		code == jsMemoryResourcesExceeded, code == jsStorageResourcesExceeded,
-		code == jsStreamMaxBytesRequired && byteLimitIsCode,
+		code == jsStreamMaxBytesRequired && bucket,
 		status >= 500 && code != int(nats.JSStreamInvalidConfig):
 		return code, true
 	}

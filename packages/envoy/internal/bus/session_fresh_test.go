@@ -111,7 +111,7 @@ func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing
 				positions[i] = p
 			}
 			_, uri := testnats.StartConfig(t, "", nil, true)
-			asked := serveConsumerList(t, uri, shapes, len(positions), positions)
+			asked := serveConsumerList(t, uri, shapes, false, func(int) (int, []listPosition) { return len(positions), positions })
 			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, append(answered(t), WithConsumerNames(mode))...)
 			if err != nil {
 				t.Fatal(err)
@@ -139,7 +139,7 @@ func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing
 					t.Errorf("the listings lost the usable record of %s at position %d", sessionID, i)
 				}
 			}
-			if got, want := asked(), []int{0, 256, 0, 256}; !slices.Equal(got, want) {
+			if got, want := asked(), []int{0, 255, 0, 255}; !slices.Equal(got, want) {
 				t.Fatalf("the listings asked for offsets %v, want %v", got, want)
 			}
 		})

@@ -49,8 +49,8 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 	rig := newReceiverRig(t, uri, machineID, instance, handle, testReceiveTiming(), leaseTiming)
 	relays := &sessionRelays{logger: logging.New("relay-ownership " + instance)}
 	rig.receiver.relays = relays
-	rig.lease.Start(context.Background())
-	rig.receiver.Start()
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
 	return rig, relays
 }
 
@@ -168,7 +168,7 @@ func TestATermEndedBetweenPrepareAndBeginStartsNoRelayRun(t *testing.T) {
 	handle, _ := recordingHandler()
 	pod := newReceiverRig(t, relayRig.url, leaseTestMachine, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	clock := newFakeLeaseClock()
-	held := newLease(pod.lease.kv, leaseTestMachine, "pod-a", productionLeaseConfig(), clock.now, logging.NewWithWriter(leaseTestMachine, pod.logs))
+	held := newLease(pod.lease.kv, leaseTestMachine, "pod-a", productionLeaseConfig(), clock.now, logging.NewWithWriter(leaseTestMachine, pod.logs), nil)
 	pod.receiver.lease.Store(held)
 	pod.receiver.relays = relayRig.relays
 	held.step()

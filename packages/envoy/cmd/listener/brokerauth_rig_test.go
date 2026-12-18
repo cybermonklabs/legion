@@ -869,7 +869,7 @@ func (r *spentProofRefusedListener) refusals() []map[string]any {
 // take broker access tokens whose NATS grant does not carry the bucket stays up and not ready,
 // /livez 204 and /healthz 503 "starting", and tries the open again (openSpentProofBucket), naming
 // the refusal at ERROR at each try with the refused subject and the server's text, after a wait of
-// 1 s and then 2 s (nextRefusedWait). It catches a start that exits 1 at the refusal.
+// 1 s and then 2 s (refusedBackoff). It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready(t *testing.T) {
 	t.Parallel()
 	rig := startSpentProofRefusedListener(t, "box-dpop-refused", "ses_dpop_refused", "access-token-the-refused-listener-never-sees")

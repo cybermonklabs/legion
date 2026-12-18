@@ -60,7 +60,7 @@ func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	// The pod that takes the lease reads the old build's push binding again every durableBindPoll
+	// The pod that takes the lease reads the old build's push binding again every durablePoll
 	// while it waits (durableReceiver.awaitUnbound), so it receives within that of the old task's
 	// exit below; the row waits for the receive it reads, never for a span.
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
@@ -258,7 +258,7 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 // placement" (JSClusterNoPeersErrF, 10005), an answer of the cluster's state and not of the
 // listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
 // each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
-// (nextRefusedWait), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
+// (refusedBackoff), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
 // server joins, the fixture provisions the copied buckets at three copies, a later try creates
 // the notification stream at three copies, and the listener is ready.
 func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
@@ -369,7 +369,7 @@ func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, wh
 // ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and create. The listener stays up and not
 // ready, /livez 204 and /healthz 503 "starting", and connects again (connectListener), naming the
 // refusal at ERROR at each try (streamRefusedLine) with the stream, the grant that lacks it, the
-// refused read and the server's text, after a wait of 1 s and then 2 s (nextRefusedWait). Every pod
+// refused read and the server's text, after a wait of 1 s and then 2 s (refusedBackoff). Every pod
 // of a machine connects as the same NATS user, so each would be refused alike. Once the server
 // restarts with a grant that has them, a later try creates the stream and the listener is ready.
 func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
@@ -448,7 +448,7 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 // nothing meanwhile. A relay (startGate) reports the server as nats-server 2.10.29, a release
 // that can skip a message on a session consumer's filters: the listener logs
 // natsReleaseRefusedLine at ERROR at each try, naming the release and the floor
-// (natsversion.FixedReleases), after a wait of 1 s and then 2 s (nextRefusedWait), while /livez
+// (natsversion.FixedReleases), after a wait of 1 s and then 2 s (refusedBackoff), while /livez
 // answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
 // subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
 // or a session's, so nothing is delivered. Once the relay reports the server's own release, a later

@@ -172,11 +172,11 @@ func TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange(t *testing.T)
 		client:   client,
 		consumer: bus.ListenerDurable("starting-sentinel-" + id.New()),
 		logger:   logging.NewWithWriter("test", &log),
-		timing:   receiveConfig{bindPoll: 20 * time.Millisecond, alarmAfter: time.Hour, alarmEvery: time.Hour},
+		timing:   receiveConfig{durablePoll: 20 * time.Millisecond, alarmAfter: time.Hour, alarmEvery: time.Hour},
 	}}
 	done := make(chan error, 1)
 	go func() {
-		_, err := receiver.prepare(context.Background(), true)
+		_, err := receiver.prepare(context.Background(), durableReceivable)
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"

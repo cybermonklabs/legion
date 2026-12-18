@@ -615,7 +615,7 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 // the listener stays up and not ready, /livez 204 and /healthz 503 "starting", and opens the
 // session consumers' connection and the subscription again (openStartConnection), naming the
 // refusal at ERROR at each try (relayRepliesRefusedLine) with the refused subject and the
-// server's text, after a wait of 1 s and then 2 s (nextRefusedWait); once the subscription is let
+// server's text, after a wait of 1 s and then 2 s (refusedBackoff); once the subscription is let
 // through, a later try opens and the listener is ready. No grant of a real server refuses that
 // subscription and keeps _INBOX.<id>.*, the one every request's replies come on, since the server
 // matches a subscription's > as a token any * of the grant takes; so a relay (startGate) answers

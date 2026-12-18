@@ -40,8 +40,8 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 		granted, denied := consumerInfoUnansweredNATS(t, "box-stuck-alone")
 		handle, _ := recordingHandler()
 		rig := newReceiverRigVia(t, denied, granted, "box-stuck-alone", "pod-a", handle, timing, testLeaseTiming())
-		rig.lease.Start(context.Background())
-		rig.receiver.Start()
+		rig.lease.Start(context.Background(), nil)
+		rig.receiver.Start(nil)
 		waitFor(t, "pod-a to give its lease up and take it again", func() bool {
 			status := rig.lease.Status()
 			return status.Term >= 2 && status.Holding
@@ -69,7 +69,7 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 			logger:   logging.NewWithWriter("box-stuck-unleased", logs),
 			timing:   timing,
 		})
-		receiver.Start()
+		receiver.Start(nil)
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -284,8 +284,8 @@ func TestAListenerWithoutTheLeaseGrantDeliversWithoutALease(t *testing.T) {
 	status, answer := callListener(t, listener.port, http.MethodGet, "/healthz", "")
 	var health map[string]any
 	_ = json.Unmarshal([]byte(answer), &health)
-	if status != http.StatusOK || health["role"] != "active" || health["lease"] != listenerLeaseUnavailable {
-		t.Fatalf("/healthz without the grant = %d %v, want 200, role active, lease %q", status, health, listenerLeaseUnavailable)
+	if status != http.StatusOK || health["role"] != "active" || health["lease"] != listenerwire.LeaseUnavailable {
+		t.Fatalf("/healthz without the grant = %d %v, want 200, role active, lease %q", status, health, listenerwire.LeaseUnavailable)
 	}
 
 	topic := "notifications.github.acme.ungranted.pr.1"
@@ -329,8 +329,8 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 	// nothing but the lease ends the term.
 	leaseLink := startListenerRelay(t, uri)
 	active := newReceiverRigVia(t, uri, leaseLink.relayed, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
-	active.lease.Start(context.Background())
-	active.receiver.Start()
+	active.lease.Start(context.Background(), nil)
+	active.receiver.Start(nil)
 	active.awaitState(t, receiveActive, 10*time.Second)
 	get := healthzFor(t, active.client, active.receiver)
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {

@@ -97,7 +97,8 @@
     ],
     "deny": [
       "notifications.dispatch.>",
-      "notifications.github.>"
+      "notifications.github.>",
+      "notifications.ci.>"
     ]
   },
   "subscribe": {
@@ -107,6 +108,9 @@
       "notifications.role.> envoy-roles",
       "notifications.>",
       "agentstream.*.control"
+    ],
+    "deny": [
+      "notifications.ci.>"
     ]
   }
 }

@@ -136,11 +136,11 @@ func credentialWaitEnded(bound time.Duration, refusal error) error {
 // withLastRefusal is err, the error of the last of connectTries tries in a row that failed other
 // than by a refusal, or of a try that ended the start at once (endsStart), naming refusal, the last
 // refusal of the credential before it, when there was one. It wraps both, err first: errors.Is
-// still finds the refusal (AuthorizationRefused), and a judge of the start's last try reads err
-// alone (FinalTryRefused, which follows only the first error of an error that wraps several;
-// LastTryError, which answers err), so cmd/listener's later connects try err again by the start
-// rule rather than end on the refusal, and its main connect does not try again as a grant's
-// refusal an error that a setting alone decides.
+// still finds the refusal (AuthorizationRefused), and a judge of the start's last try reads the
+// chain of err alone (FinalTryChain, which follows only the first error of an error that wraps
+// several), so cmd/listener's later connects try err again by the start rule rather than end on
+// the refusal, and its main connect does not try again as a grant's refusal an error that a
+// setting alone decides.
 func withLastRefusal(err, refusal error) error {
 	if refusal == nil {
 		return err
@@ -159,15 +159,16 @@ func (e lastRefusalError) Error() string {
 func (e lastRefusalError) Unwrap() []error { return []error{e.err, e.refusal} }
 
 // LastTryError is err, the error a connect ended with, without the earlier refusal it names beside
-// the error its last try failed with (withLastRefusal): that error alone. A start that waited out
-// a refusal and then failed by another error is judged by that error, which says what the
-// listener does next (cmd/listener's connectListener), and the refusal stays in the error the
-// listener logs, for the operator who reads why the start waited. An error that names no earlier
-// refusal is returned as it is.
+// the error its last try failed with (withLastRefusal): that error alone, found along the
+// connect's last try's chain (FinalTryChain). A start that waited out a refusal and then failed by
+// another error is judged by that error, which says what the listener does next (cmd/listener's
+// startStep.classify), and the refusal stays in the error the listener logs, for the operator who
+// reads why the start waited. An error that names no earlier refusal is returned as it is.
 func LastTryError(err error) error {
-	var named lastRefusalError
-	if errors.As(err, &named) {
-		return named.err
+	for link := range FinalTryChain(err) {
+		if named, ok := link.(lastRefusalError); ok {
+			return named.err
+		}
 	}
 	return err
 }

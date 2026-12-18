@@ -167,9 +167,8 @@ func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 		t.Fatalf("open the bucket under the grant: %v", err)
 	}
 	var logs lockedBuffer
-	l := newLease(kv, leaseTestMachine, "pod-refused", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs))
 	first := conn
-	l.SetReopen(func(ctx context.Context) (bus.KeyValue, error) {
+	l := newLease(kv, leaseTestMachine, "pod-refused", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs), func(ctx context.Context) (bus.KeyValue, error) {
 		if conn.IsClosed() {
 			redialled, err := dial()
 			if err != nil {
@@ -179,7 +178,7 @@ func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 		}
 		return openListenerState(ctx, conn, 1, listenerStateRequestWait)
 	})
-	l.Start(t.Context())
+	l.Start(t.Context(), nil)
 	awaitLeaseLogged(t, "pod-refused to hold the lease", 10*time.Second, &logs, l.Holding)
 
 	grant.Grant(t, "_INBOX.>", "$JS.API.INFO")

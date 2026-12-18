@@ -10,7 +10,7 @@
 //
 // Four callers reach the delete. Each gives it the consumer's info when it holds one, and those
 // that run on the pod holding the machine's lease alone give it the relay set whose receive term
-// holds their delete (holderLoops, main.go):
+// holds their delete (holderLoops, holder_loops.go):
 //   - the deregistration, through deleteAfterAnswer, off the goroutine that answered the client
 //     (deleteSessionHandler, api.go), holding no info and no term;
 //   - the sweep's pass over the stream's consumer list, which holds the info its own list answered
@@ -255,7 +255,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // deleteReaped is the delete the session reaper makes of the consumer of each record a pass
 // deleted (session.SessionReaper.DeleteConsumer), as main wires it: deleteConsumer over the
 // listener's stores d, held to the receive term of relays, since the reaper runs on the pod
-// holding the machine's lease alone (holderLoops, main.go).
+// holding the machine's lease alone (holderLoops, holder_loops.go).
 func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) func(context.Context, string) {
 	return func(ctx context.Context, sessionID string) {
 		m.deleteConsumer(ctx, d, sessionID, nil, relays)
@@ -340,7 +340,7 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) f
 // the outage.
 //
 // term is the relay set whose receive term holds a delete made by a loop that runs on the pod
-// holding the machine's lease alone (holderLoops, main.go): the sweep's pass, the session
+// holding the machine's lease alone (holderLoops, holder_loops.go): the sweep's pass, the session
 // reaper's and the retry by name's. The deregistration's is nil, since every pod answers one and
 // no term elects it, and so is the edge listener's retry by name (retryFailedDeletes). Just
 // before the delete the term is checked, as a relay's restart checks it just before its

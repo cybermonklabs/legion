@@ -81,10 +81,10 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
 }
 
-// keptSweepConfig is cfg as the kept lane's sweep runs on the lease holder (holderLoops, main.go):
-// each write of the takeover passes it runs is held to the receive term relays serve and to the
-// lease's loss deadline for it (takeoverTerm, sessionRelays.termContext), so none is sent once the
-// term is over or another pod may hold the lease.
+// keptSweepConfig is cfg as the kept lane's sweep runs on the lease holder (holderLoops,
+// holder_loops.go): each write of the takeover passes it runs is held to the receive term relays
+// serve and to the lease's loss deadline for it (takeoverTerm, sessionRelays.termContext), so none
+// is sent once the term is over or another pod may hold the lease.
 func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
 	cfg.takeoverTerm = relays.termContext
 	return cfg

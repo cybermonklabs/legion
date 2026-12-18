@@ -155,9 +155,11 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
-  refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
-  deliveries and its CI settlements alike.
+  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
+  create the `ENVOY_CI_EVENTS` stream. Every other set denies GitHub's lane, and every other set
+  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
+  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
+  its CI-lane publishes alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -952,6 +954,14 @@ settlements alike, until the input is set. The auth service answers a connection
 sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
 lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
 webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
+`ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
+`HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
+`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open (see
+[Permission sets](../README.md#permission-sets)). That changes the rendered users of every hub with
+a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
+VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -1913,11 +1923,11 @@ seconds of it.
 
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
 pod. One pod runs it, as its `machineId`, and no input changes that count.
-Two copies would contend for the one durable `listener-<machine id>`: with a listener from
-before cybermonklabs/legion#2404 the second waits 135 seconds for it (`cmd/listener/durable.go`,
-`durableBindDeadline`), then exits, and is restarted again and again. With one that carries that
-change's delivery lease, which this release's listener does, the second stands by and takes the
-durable over within seconds of the first pod's stop.
+Two copies share the one durable `listener-<machine id>`: the second stands by and
+takes the durable over within seconds of the first pod's stop (the delivery lease,
+`cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
+carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
+restarted again and again.
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
 
@@ -2006,8 +2016,8 @@ It answers 200 to the active pod and to a standby; and 503 while its NATS is dow
 pod out of the Service without restarting it.
 Only the first read gates: a later read of the copy, after a reconnect, keeps a pod that has been
 ready in the Service while `GET /v1/interests/` answers its own 503 `refilling`.
-A listener from before cybermonklabs/legion#2404 answers `/healthz` 200 `starting` from its first
-answer, before its `/v1` opens, so its pod is Ready before it serves.
+A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
+its first answer, before its `/v1` opens, so its pod is Ready before it serves.
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
 Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
 pod and its container.

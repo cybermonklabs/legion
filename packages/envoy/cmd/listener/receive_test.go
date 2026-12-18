@@ -13,7 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// /healthz's lease field names the bucket the grant lacks, the listener state bucket: the wire
+// package spells it out, since it imports no bus.
+func TestTheLeaseUnavailableAnswerNamesTheListenerStateBucket(t *testing.T) {
+	t.Parallel()
+	if want := "unavailable: missing NATS grant for KV bucket " + bus.ListenerStateBucket; listenerwire.LeaseUnavailable != want {
+		t.Fatalf("listenerwire.LeaseUnavailable = %q, want %q", listenerwire.LeaseUnavailable, want)
+	}
+}
 
 // receiveTestSubject is a subject the stream stores, so a publish on it reaches the durable.
 const receiveTestSubject = "notifications.github.acme.widgets.push.branch.main"
@@ -30,7 +40,7 @@ func testReceiveTiming() receiveConfig {
 		settlePoll:        50 * time.Millisecond,
 		settleCap:         production.settleCap,
 		handBackSettleCap: production.handBackSettleCap,
-		bindPoll:          50 * time.Millisecond,
+		durablePoll:       50 * time.Millisecond,
 		alarmAfter:        time.Hour,
 		alarmEvery:        time.Hour,
 		inProgressEvery:   inProgressEvery,
@@ -136,7 +146,7 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 	logger := logging.NewWithWriter(machineID, logs)
 	rig := &receiverRig{
 		client:   client,
-		lease:    newLease(kv, machineID, instance, leaseTiming, time.Now, logger),
+		lease:    newLease(kv, machineID, instance, leaseTiming, time.Now, logger, nil),
 		logs:     logs,
 		consumer: bus.ListenerDurable(machineID),
 	}
@@ -174,8 +184,8 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 func startReceiverRig(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig, options ...bus.ConnectOption) *receiverRig {
 	t.Helper()
 	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming, options...)
-	rig.lease.Start(context.Background())
-	rig.receiver.Start()
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
 	return rig
 }
 
@@ -268,11 +278,7 @@ func putLeaseRecord(t *testing.T, uri, machineID, record string) uint64 {
 	if err != nil {
 		t.Fatalf("open the listener state bucket: %v", err)
 	}
-	rev, err := kv.Put("lease."+bus.ListenerDurable(machineID), []byte(record))
-	if err != nil {
-		t.Fatalf("write the lease record: %v", err)
-	}
-	return rev
+	return putMachineLease(t, kv, machineID, record)
 }
 
 // A pod that is subscribed to the durable's deliver subject without holding the lease (the

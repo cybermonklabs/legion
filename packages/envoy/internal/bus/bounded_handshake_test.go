@@ -269,8 +269,9 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 
 // A read of the client's connection state holds no lock of the client's while it waits for
 // nats.go's connection lock, so a bounded send made beside it during a reconnect's handshake
-// answers at its bound. SubOK and a recovery's subscriptionsHealthy each read the connection's
-// status, which waits for nats.go's lock, and neither holds the client's lock across that read.
+// answers at its bound. SubOKForTest and a recovery's subscriptionsHealthy each read the
+// connection's status, which waits for nats.go's lock, and neither holds the client's lock across
+// that read.
 // Client.Connected waits on neither lock: it reads the flag the connection's events keep
 // (connected_test.go). Every send takes the client's lock to read its connection
 // (ensureConnWithContext, Connection). A read that held the client's lock across the status read
@@ -301,7 +302,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "SubOK", read: client.SubOK},
+		{what: "SubOKForTest", read: client.SubOKForTest},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))

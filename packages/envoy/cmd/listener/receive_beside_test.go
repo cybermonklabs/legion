@@ -35,7 +35,7 @@ func startBesideRig(t *testing.T, machineID string) *besideRig {
 	relaysA := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	// The receipt wait is longer than the row, so no relay pauses, and so forgets its frame.
 	relaysA.relays.receiptWait = 10 * time.Minute
-	a := startJoiningReceiverRig(t, relaysA.url, machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+	a := startJoiningReceiverRig(t, relaysA.url, machineID, func(_ *receiverRig, options *joiningOptions) {
 		options.relays = relaysA.relays
 	})
 	a.awaitState(t, receiveActive, 10*time.Second)
@@ -76,7 +76,7 @@ func (rig *besideRig) startWaitingPod(t *testing.T, machineID string) (*receiver
 	options := c.receiver.durableReceiverOptions
 	options.relays = relaysC.relays
 	c.receiver = newDurableReceiver(options)
-	c.receiver.Start()
+	c.receiver.Start(nil)
 	c.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 	return c, relaysC
 }
@@ -85,8 +85,8 @@ func (rig *besideRig) startWaitingPod(t *testing.T, machineID string) (*receiver
 // receives beside pod-a's binding.
 func (rig *besideRig) startHolder(t *testing.T) time.Time {
 	t.Helper()
-	rig.b.lease.Start(context.Background())
-	rig.b.receiver.Start()
+	rig.b.lease.Start(context.Background(), nil)
+	rig.b.receiver.Start(nil)
 	if receiving := rig.b.logRecord(t, "durable receiving", 10*time.Second); receiving["settle"] != true {
 		t.Fatalf("pod-b receives the durable %v, want a term that must settle", receiving)
 	}

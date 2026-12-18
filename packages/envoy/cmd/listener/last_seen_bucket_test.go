@@ -336,7 +336,7 @@ func (r lastSeenRow) requireLastSeenKeptInProcess(t *testing.T, sessionID string
 // once is the one that opens the bucket.
 func (r lastSeenRow) awaitOpened(t *testing.T, sessionID, while string) {
 	t.Helper()
-	testwait.WithinPolling(t, durableRefusedRetryCap+lastSeenOpenBound+10*time.Second, 200*time.Millisecond, "the listener to open the last-seen bucket once "+while, func() bool {
+	testwait.WithinPolling(t, refusedRetryCap+lastSeenOpenBound+10*time.Second, 200*time.Millisecond, "the listener to open the last-seen bucket once "+while, func() bool {
 		r.requireServing(t, "it waited to open the last-seen bucket once "+while)
 		return len(linesIn(r.listener.Output.String(), lastSeenOpenedLine, map[string]any{"level": "INFO", "bucket": bus.LastSeenBucket})) == 1
 	})
@@ -424,8 +424,8 @@ func TestAPodWhoseGrantLacksBothStateBucketsServesAndOpensBothOnceAGrantCarriesT
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
-	if health := listener.health(t); health["lease"] != listenerLeaseUnavailable {
-		t.Fatalf("/healthz without either bucket = %v, want lease %q", health, listenerLeaseUnavailable)
+	if health := listener.health(t); health["lease"] != listenerwire.LeaseUnavailable {
+		t.Fatalf("/healthz without either bucket = %v, want lease %q", health, listenerwire.LeaseUnavailable)
 	}
 
 	standIn := startSessionStandIn(t, granted.AdminURL, delivered, answerDone)
@@ -451,7 +451,7 @@ func TestAPodWhoseGrantLacksBothStateBucketsServesAndOpensBothOnceAGrantCarriesT
 	row.requireLastSeenKeptInProcess(t, "ses_last_seen_neither_lapsed")
 
 	granted.Regrant(t, testnats.GrantedUser{Public: public, Grant: whole})
-	testwait.WithinPolling(t, durableRefusedRetryCap+leaseJoinTry+10*time.Second, 200*time.Millisecond, "the listener to join its lease once a grant carried both buckets", func() bool {
+	testwait.WithinPolling(t, refusedRetryCap+leaseJoinTry+10*time.Second, 200*time.Millisecond, "the listener to join its lease once a grant carried both buckets", func() bool {
 		health := listener.health(t)
 		_, named := health["lease"]
 		return health["status"] == "healthy" && health["role"] == "active" && !named
@@ -596,7 +596,7 @@ func TestTheLastSeenBucketsOpenWaitsOutTheClustersStateAndOpensOnceItTakesTheBuc
 
 	cluster.Servers[2].Start(t)
 	cluster.AwaitReady(t)
-	testwait.WithinPolling(t, durableRefusedRetryCap+lastSeenOpenBound+10*time.Second, 200*time.Millisecond, "the open to create the bucket once the third server joined", func() bool {
+	testwait.WithinPolling(t, refusedRetryCap+lastSeenOpenBound+10*time.Second, 200*time.Millisecond, "the open to create the bucket once the third server joined", func() bool {
 		return len(linesIn(logs.String(), lastSeenOpenedLine, map[string]any{"bucket": bus.LastSeenBucket})) == 1
 	})
 	testnats.AwaitStreamCopies(t, js, "KV_"+bus.LastSeenBucket, 3)

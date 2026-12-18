@@ -312,7 +312,7 @@ type sessionDelivery struct {
 	// refusal episode (keepObserved). The next interval deletes each by that name with no list
 	// (failedDeletes, retryFailedDeletes, session_consumer_delete.go).
 	failed failedDeletes
-	// grantMu guards the refusal episode below, and grantProbe's first build (grantTurn).
+	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for
 	// want of it; zero while no refusal episode runs. noGrantLogged is set once the episode's one
@@ -325,8 +325,8 @@ type sessionDelivery struct {
 	// grantProbe is the one slot a caller of holdsConsumerGrant holds from before its read of
 	// grantKnown through its probe, so one probe of the grant runs at a time and callers that ask
 	// together, a sweep and the handovers of claims granted at once, send one read between them. A
-	// caller that waits for the slot leaves when its own context ends. grantTurn builds it on first
-	// use, so a delivery built without it has one too.
+	// caller that waits for the slot leaves when its own context ends. connectSessionDelivery, the
+	// one constructor of a delivery with a consumer connection, builds it.
 	grantProbe chan struct{}
 }
 
@@ -422,7 +422,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantProbe: make(chan struct{}, 1)}, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -480,16 +480,17 @@ func (m *sessionDelivery) clk() clock.Clock {
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
 //
-// One gap is left open on purpose. nats-server v2.15.1 can refuse the create of a one-copy
-// consumer that the delete of a same-name consumer just preceded, with code 500 and err_code
-// 10012: a late state write of the deleted consumer's flusher renames away the o.dat.tmp that the
-// create wrote (testnats.AwaitConsumerStored). repairRegistered, which this call and
-// deleteConsumer both run, does not retry that create. The registration is answered 200 whatever
-// the repair did. The session's relay pauses until the session's next heartbeat creates the
-// consumer again, which comes within one heartbeat interval (contracts.SessionHeartbeat, 90 s,
-// unless the client's ENVOY_HEARTBEAT_MS sets another). This build does not handle the server
-// race or its other outcome, a create that succeeds with the old consumer's state; a fresh
-// consumer name for each creation would remove the same-name create.
+// In the fixed naming mode, where a consumer is created again under the name it was deleted
+// under, one gap stays open. nats-server v2.15.1 can refuse the create of a one-copy consumer that
+// the delete of a same-name consumer just preceded, with code 500 and err_code 10012: a late state
+// write of the deleted consumer's flusher renames away the o.dat.tmp that the create wrote
+// (testnats.AwaitConsumerStored). The same race can also let the create succeed with the old
+// consumer's state. repairRegistered, which this call and deleteConsumer both run, does not retry
+// that create. The registration is answered 200 whatever the repair did. The session's relay
+// pauses until the session's next heartbeat creates the consumer again, which comes within one
+// heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
+// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
+// the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -1269,17 +1270,6 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 	return false, false
 }
 
-// grantTurn is grantProbe, built under grantMu on the first call, so every sessionDelivery,
-// whichever way it was built, hands its callers the same one slot.
-func (m *sessionDelivery) grantTurn() chan struct{} {
-	m.grantMu.Lock()
-	defer m.grantMu.Unlock()
-	if m.grantProbe == nil {
-		m.grantProbe = make(chan struct{}, 1)
-	}
-	return m.grantProbe
-}
-
 // holdsConsumerGrant reports whether this listener's NATS user may make the session consumers'
 // calls, which a takeover pass needs, and the durable's hold of a message for a session's consumer
 // and its read of that consumer (readsSessionConsumers), and which Dispatch's user and every
@@ -1289,7 +1279,7 @@ func (m *sessionDelivery) grantTurn() chan struct{} {
 // A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
 // that list once per episode, and an answer counts as a call that succeeded. A read that did not
 // answer is no, and the caller's next pass asks again. One probe runs at a time: a caller takes
-// grantProbe's one slot (grantTurn) before it reads grantKnown and holds it through its probe, so
+// grantProbe's one slot before it reads grantKnown and holds it through its probe, so
 // a caller that gets the slot after a probe that drew an answer takes that answer with no read of
 // its own, and callers that ask together take the one probe's answer. A caller whose context ends
 // while it waits for the slot answers no, as a probe that did not answer does, and the probe it
@@ -1299,13 +1289,12 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 	if m == nil || m.consumers == nil {
 		return false
 	}
-	turn := m.grantTurn()
 	select {
-	case turn <- struct{}{}:
+	case m.grantProbe <- struct{}{}:
 	case <-ctx.Done():
 		return false
 	}
-	defer func() { <-turn }()
+	defer func() { <-m.grantProbe }()
 	if holds, known := m.grantKnown(); known {
 		return holds
 	}
