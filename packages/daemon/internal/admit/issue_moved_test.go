@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -670,7 +671,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		// start's settle applies its core event in (corerun.Runner.ApplyIn).
 		started := resent.Add(time.Minute)
 		now = started
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 			fact := engine.OpenFact(ctx)
 			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
 			if err != nil {

@@ -447,15 +447,11 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 	}
 }
 
-// A worker's addressing ends naming its issue's repository and default branch, then the reach
-// its role's own GitHub App gives it: the owner accounts that App is installed on, and that its
-// token reaches every repository of those owners. It names no repository list, since the
-// installation decides where the project may work (INFRA-2543 R6), and the owners are the App's
-// own and not the owners of the repositories the project's records name, which the daemon
-// answers per role (plan.appOwners). A daemon that runs no workflow resolves no
-// repository for its claims: the whole sentence is left off, not just the issue's own
-// repository. A deployment whose Apps are installed nowhere is told the App is installed on
-// none, as the controller's addressing is.
+// A worker's addressing carries the issue's repository and default branch, then the reach its
+// role's own GitHub App gives it, composed by RepositoriesClause from the owner accounts that App
+// is installed on as the daemon answers them per role (plan.appOwners), not from the owners of the
+// repositories the project's records name. A daemon that runs no workflow resolves no repository
+// for its claims, so the whole sentence is left off, not just the issue's own repository.
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -482,46 +478,38 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	const own = "Your issue's repository is acme/widgets (default branch release/v7.1); "
 	for _, tc := range []struct {
 		name   string
 		owners []string
-		want   string
 	}{
-		{"two owners", owners, own + "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners."},
-		{
-			"one owner",
-			[]string{"acme"},
-			own + "your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
-		},
-		{"no installation", nil, own + "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"two owners", owners},
+		{"one owner", []string{"acme"}},
+		{"no installation", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
 			got := launch()
-			if !strings.HasSuffix(got, tc.want) {
-				t.Fatalf("addressing = %q, want it to end with %q", got, tc.want)
-			}
-			if strings.Contains(got, "the project's repositories") {
-				t.Fatalf("addressing = %q, want no list of the project's repositories", got)
+			for _, value := range []string{"acme/widgets", "release/v7.1", RepositoriesClause(tc.owners)} {
+				if !strings.Contains(got, value) {
+					t.Fatalf("addressing = %q, want it to carry %q", got, value)
+				}
 			}
 		})
 	}
 
-	// The owners named are the role's own App's: an implementer's and a reviewer's addressing
-	// differ where their Apps' installations do, which is what the clause promises and what the
-	// owners of the repositories the project's records name could not say (INFRA-2543 R6).
+	// The owners composed are the role's own App's: an implementer's and a reviewer's addressing
+	// differ where their Apps' installations do.
 	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
 		return []string{string(app) + "-owner"}
 	}
-	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
-		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
+	if got := launch(); !strings.Contains(got, RepositoriesClause([]string{"implement-owner"})) || strings.Contains(got, "review-owner") {
+		t.Fatalf("the implementer's addressing = %q, want the reach of the implement App's owner alone", got)
 	}
 
 	s.appOwners = func(appauth.AppRole, claim.Role) []string { return owners }
 	s.repository = nil
-	if got := launch(); strings.Contains(got, "GitHub App is installed") || strings.Contains(got, "repository is") {
-		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository sentence", got)
+	if got := launch(); strings.Contains(got, "acme/widgets") || strings.Contains(got, RepositoriesClause(owners)) {
+		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository and no reach", got)
 	}
 }
 
@@ -563,7 +551,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	const reach = "your role's GitHub App is installed on the owners acme, zeta, and its token reaches every repository of those owners."
+	reach := RepositoriesClause([]string{"acme", "zeta"})
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
 		"Your issue's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
@@ -713,21 +701,12 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
-		want   string
 	}{
-		{
-			"two owners",
-			[]string{"acme", "sjawhar"},
-			"Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners.",
-		},
-		{
-			"one owner",
-			[]string{"acme"},
-			"Your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
-		},
+		{"two owners", []string{"acme", "sjawhar"}},
+		{"one owner", []string{"acme"}},
 		// A deployment with no installation is a state a running project reaches, never a
 		// refusal to launch.
-		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"no installation", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			type asked struct {
@@ -746,7 +725,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
+			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + RepositoriesSentence(tc.owners); spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
 			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {

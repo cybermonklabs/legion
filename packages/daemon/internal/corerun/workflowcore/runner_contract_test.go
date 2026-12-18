@@ -514,11 +514,11 @@ func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *ru
 // built afresh as a daemon started again builds it.
 func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDaemon {
 	if f == nil || f.change == nil {
-		return r.daemonOf(workflowcore.Runner(r.pool, r.adapter()), project, clock)
+		return r.daemonOf(workflowcore.Runner(r.facts, r.adapter()), project, clock)
 	}
 	c := &changedCore{ComposedCore: workflowcore.Composed(r.adapter())}
 	f.change(r, c)
-	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.pool, c, c), project, clock)
+	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c, c), project, clock)
 }
 
 // changedCore is the production runner's adapter (workflowcore.Composed) with what a control

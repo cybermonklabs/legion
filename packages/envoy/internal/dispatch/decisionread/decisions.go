@@ -275,9 +275,10 @@ type heldNode struct {
 // (pmdoc.WaitingTypes). The block's texts are every
 // text the block index recorded of it (document_block_texts), newest first, each beside its
 // version's created_at; the document's indexed versions are document_indexed_versions', newest
-// first; and the document owes its block index where document_block_versions holds no version.
-func nodesRead() string {
-	return `
+// first; and the document owes its block index where document_block_versions holds no version. It
+// is a variable, not a function, so the keyed-write guard (api's keyed_write_guard_test.go) reads
+// its text where readNodes sends it.
+var nodesRead = `
 	select w.n, g.kind, g.id, g.supertag, g.state,
 	       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 	       coalesce(doc.kind, ''), doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
@@ -314,7 +315,6 @@ func nodesRead() string {
 		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id
 	) place on doc.id is not null
 	order by w.n`
-}
 
 // storedText is one text the block index recorded of a block: the version it stands from, the
 // block's text (nil where that version deleted the block), and when that version was written.
@@ -326,7 +326,7 @@ type storedText struct {
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
 func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
-	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	rows, err := q.Query(ctx, nodesRead, kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
 	}

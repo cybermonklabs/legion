@@ -24,6 +24,14 @@ const issue = process.env.LEGION_ISSUE;
 if (issue === undefined || issue === "") {
   refuse("LEGION_ISSUE names the issue whose record is read, and it is not set");
 }
+// Every record read presents a credential of the daemon (daemon API contract entry
+// 20261130025255). The claims this program is run for are seeded as retained, with no
+// registration secret, so it reads as the operator: the operator's bearer with no claim named.
+const tokenFile = process.env.LEGION_E2E_DAEMON_TOKEN_FILE;
+if (tokenFile === undefined || tokenFile === "") {
+  refuse("LEGION_E2E_DAEMON_TOKEN_FILE names the daemon's operator_token_file, and it is not set");
+}
+const operator = { claimToken: "", secret: readFileSync(tokenFile, "utf8").trim() };
 
 const daemon = createLegionDaemonClient(base, {
   pluginContract: daemonContract(manifest, resolve(import.meta.dir, "../../packages/pi-legion")),
@@ -31,7 +39,7 @@ const daemon = createLegionDaemonClient(base, {
 const report = paneHandoffReport(process.env);
 
 try {
-  const record = await daemon.record(issue, { claim });
+  const record = await daemon.record(issue, { reader: operator, claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   console.log(
     JSON.stringify(

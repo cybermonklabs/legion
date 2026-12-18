@@ -36,10 +36,11 @@ import (
 )
 
 // The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi, in a file with
-// no build tag so that CI's daemon-go job runs their tests: the runtime that routes each launch by
-// its claim (rigRuntime), the intercept control's proxy (interceptReport), the request and its
-// files (decodeRigDaemonRequest, rigDaemonLiveFiles), the world's file (readRigWorld) and the
-// passes the world's head needs before a pane launches (passAtHead).
+// no build tag so that CI runs their tests in //packages/daemon/internal/daemon:daemon_test: the
+// runtime that routes each launch by its claim (rigRuntime), the intercept control's proxy
+// (interceptReport), the request and its files (decodeRigDaemonRequest, rigDaemonLiveFiles), the
+// world's file (readRigWorld) and the passes the world's head needs before a pane launches
+// (passAtHead).
 
 // rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
 // claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and

@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The doors below are the engine's writes and reads the workflow core's adapter
@@ -389,7 +389,7 @@ func (e *Engine) ReadMergeStateOnCommit(ctx context.Context, repo string, number
 		return
 	}
 	read := PullRequestKey{Repo: repo, Number: number}
-	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+	pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 }
 
 // LinkedPullRequests is each open linked pull request issue's roles work beside own, its own pull

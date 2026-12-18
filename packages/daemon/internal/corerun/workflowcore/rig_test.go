@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -39,8 +40,12 @@ const issueKey = "LEGION-208"
 var epoch = time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)
 
 type rig struct {
-	t     *testing.T
-	pool  *pgxpool.Pool
+	t    *testing.T
+	pool *pgxpool.Pool
+	// facts is pool through the daemon's counted hand-out (testpg.Counted): a fact's lock needs a
+	// connection counted in facts (#9158), so each runner and each transaction that applies a fact
+	// takes it. Seeding and the outbox's own writes take no fact lock and read pool itself.
+	facts store.TxPool
 	clock *clocktest.Fake
 	// reads is each pull request whose merge state the rig's engines asked GitHub for.
 	reads chan engine.PullRequestKey
@@ -55,7 +60,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: testpg.Counted(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).
@@ -115,7 +120,7 @@ func (r *rig) adapter() workflowcore.Core {
 
 // runner is a new runner of a new adapter on the rig's clock.
 func (r *rig) runner() *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	return workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
+	return workflowcore.Runner(r.facts, r.adapter()).WithClock(r.clock)
 }
 
 func (r *rig) apply(key string, e workflow.Event) corerun.Result[composed.WorkflowEffect] {

@@ -310,7 +310,10 @@ func (r *layoutCaptureRun) boot(name, image string) {
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
-				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
+				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, nil,
+
+					opts.Log)
+
 			})
 			return rt, err
 		},

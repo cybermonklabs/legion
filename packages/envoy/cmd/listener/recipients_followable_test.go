@@ -116,7 +116,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 						t.Fatalf("open JetStream: %v", err)
 					}
 					bustest.NarrowStream(t, js, func(subject string) bool { return subject != "notifications.team.>" })
-					bustest.AwaitDeployedCapture(t, client, row.subject, false, 15*time.Second)
+					bustest.AwaitDeployedCapture(t, client, row.subject, false)
 					for _, topic := range row.topics {
 						if client.DeployedStreamCaptures(topic) {
 							t.Fatalf("UNKNOWN: the narrowed stream still captures %s as the listener's client read it", topic)
