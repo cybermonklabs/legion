@@ -3,14 +3,15 @@ package access
 import "slices"
 
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
-// credential's person sees (Resolve of that person at a browser). The write checks in
-// internal/dispatch/api build a Credential with Listed, and one of them, api's
-// withinProjectScope, is the one place that sets Restricted, for a results token alone, since
-// CredentialCovers reads no person's limit. Listed is the credential's list of projects,
-// Person whether it acts for a person, Browser whether it is the person's own cookie, and
-// Restricted whether its list narrows every project it reaches or only the private ones
-// (CredentialCovers): a restricted member's list narrows every one, and so does a results token's
-// one project, the project of the CI run it was minted for (api's withinProjectScope).
+// credential's person sees (Resolve of that person at a browser). The checks in
+// internal/dispatch/api build a Credential with Listed and Restricted, its person's member kind
+// from the request's one read of what it sees (api's listedCredential), since CredentialCovers
+// reads no person's limit; api's withinProjectScope also sets Restricted for a results token.
+// Listed is the credential's list of projects, Person whether it acts for a person, Browser
+// whether it is the person's own cookie, and Restricted whether its list narrows every project it
+// reaches or only the private ones (CredentialCovers): a restricted member's list narrows every
+// one, and so does a results token's one project, the project of the CI run it was minted for
+// (api's withinProjectScope).
 type Credential struct {
 	Listed, PersonSees          []string
 	Person, Browser, Restricted bool
