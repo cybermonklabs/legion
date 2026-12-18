@@ -4093,7 +4093,7 @@ missing data not breaching) and sends the OK transition there too, so the channe
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
 delivery NATS can never take, answered 422; also a held CI refusal, a run or suite that names no
 pull request refused by a record of its commit that it would take past its bound, logged and
-counted the same way but answered 200 and not redelivered),
+counted the same way, though the refusal alone does not fail the delivery),
 `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
@@ -4113,9 +4113,11 @@ That WARN raises the alarm for one five-minute period; it clears even while the 
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal is answered 200 and never
-redelivered, so it is counted once; a later delivery that the same record refuses is a new
-delivery, counted again. Each description names `logGroupName` as the log
+pages once per task, and again after a restart. A held CI refusal alone does not fail its
+delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
+envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
+is logged with the `redelivery` prefix and not counted. A later delivery that the same record
+refuses is a new delivery, counted again. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
 deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
 and that Slack retries an event three times.
