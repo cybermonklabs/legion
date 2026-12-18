@@ -4,23 +4,23 @@
 | --- | --- |
 | Any pull request | `skill://legion-pr-state` |
 
-- **For a pull request whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
+- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
   When the read fails, or the rules match both cases or neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
-  A pull request into any other branch, such as a task's pull request into its tree's join branch, takes your role's steps as they stand, whatever `main`'s rules hold.
+  A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
-  Enqueue an approved pull request at the back of the queue once each required check of its head has passed, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
-  GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.
+  Enqueue an approved pull request at the back of the queue, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
+  GitHub refuses to enqueue a head whose required check has not passed, and step 3 says what to do then; under the pull-request test gate an approval is what starts the head's tests.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
 - **While the rules require the check `merge-bot` (a `required_status_checks` rule that names the context `merge-bot`), Dispatch's merge bot merges every pull request whose trunk is `main`: take no queue step and merge nothing into `main`.**
   The bot tests ready pull requests in groups and merges each pull request of a passed group itself.
-  On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
-  The bot takes no head whose required check other than `merge-bot` failed, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
-  A failed required check other than `merge-bot` goes to step 6.
+  On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
+  The bot takes no head whose required check other than `merge-bot` failed or whose required review is missing, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
+  A failed required check other than `merge-bot` goes to step 6, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
   A departure of this head for a failed test, for a staging that held only it and failed, or for an unknown cause that holds it until a new head goes to step 6, with the run that the comment names.
   A departure of this head for a conflict goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect, with the comment.
   A departure of this head because it does not include its current lower layer gets a merge of that layer, its base, into it, as step 4 says.
