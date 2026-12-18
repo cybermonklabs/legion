@@ -1190,6 +1190,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	forcedStart(t, "fr629-colocate")
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
@@ -1502,6 +1503,16 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// Nothing between this call and the one above it stops a server, so one pass is the ordinary
 	// cost here, three /jsz reads and one StreamInfo; the call is here so the co-location holds at
 	// the instant of the kill rather than seconds before it.
+	if metaNow, err := agreedMetaLeader(servers); err != nil {
+		forcedLine("fr629-colocate", "no follower stopped: the servers agree on no meta leader: %v", err)
+	} else {
+		for _, s := range servers {
+			if s.name != metaNow {
+				forcedStop("fr629-colocate", "the follower "+s.name, 10*time.Second, s.proc.Cmd.Process.Pid)
+				break
+			}
+		}
+	}
 	meta := forceCoLocated("the JetStream meta leader still leads " + r3 + " at the kill")
 	leader, err := streamLeader()
 	require.NoError(t, err)
