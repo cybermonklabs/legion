@@ -87,10 +87,10 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	// again once the second broker gives the outage back.
 	//
 	// Each margin the processes must meet in real time is a number of units: a renewal reaches the
-	// broker within 20 units of the one before it, or that broker ends the lease while it serves,
-	// and the cadence band below leaves 2.5 units for two renewals' round trips. A loaded runner
-	// can leave a process unscheduled for seconds, so the unit is 200 ms: 4 s for a renewal and
-	// 500 ms of band.
+	// broker within 20 units of when it is due (a third of a lease after the one before it), or
+	// that broker ends the lease while it serves, and the cadence band below leaves 2.5 units for
+	// two renewals' round trips. A loaded runner can leave a process unscheduled for seconds, so the
+	// unit is 200 ms: 4 s for a renewal and 500 ms of band.
 	unit := 200 * time.Millisecond
 	model := leasetime.Production().Scale(unit)
 	sweep := unit
