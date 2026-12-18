@@ -243,12 +243,21 @@ interface LogFields {
   entry: Record<string, unknown> | undefined;
 }
 
+// The access line is one JSON object (logging.NewCloudHandler) whose message is its `message`
+// member. slog's text line, which a build before it wrote and a rollback writes again, and the
+// listener's JSON records name their message `msg`, which every projection reads.
+function messageAsMsg(fields: Record<string, unknown>): Record<string, unknown> {
+  return fields.msg === undefined && typeof fields.message === "string"
+    ? { ...fields, msg: fields.message }
+    : fields;
+}
+
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  const fields =
-    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
-  return { fields, entry };
+  if (typeof line === "string") return { fields: slogFields(line.trim()), entry };
+  const json = record(entry?.jsonPayload) ?? entry;
+  return { fields: json === undefined ? undefined : messageAsMsg(json), entry };
 }
 
 // Only a Cloud Logging envelope names the pod that wrote a line; a bare slog line names none.

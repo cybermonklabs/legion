@@ -365,6 +365,14 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
 		},
 		{
+			name:   "an artifact id that holds 53300, in the JSON request line the server writes now",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/artifacts/{id}/text","path":"/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text","caller_kind":"user","caller":"alice","status":200}`,
+		},
+		{
+			name:   "a port and a count that hold 53300, in the JSON request line the server writes now",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues/{key}","host":"127.0.0.1:53300","status":200,"elapsed_ms":86,"bytes":1533004}`,
+		},
+		{
 			name:   "pgx's refused connect when every slot is taken",
 			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\"",
 			out:    true,

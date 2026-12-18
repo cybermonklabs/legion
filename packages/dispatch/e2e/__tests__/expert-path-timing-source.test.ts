@@ -32,6 +32,7 @@ import {
   pressRanks,
   pressServerBase,
   readFlags,
+  requestJSON,
   requestText,
   required,
   scopeFlags,
@@ -64,25 +65,38 @@ test(
       textPayload,
       timestamp: stamp(window.from + 100 + i),
     }));
+    // The same lines as the server writes them now, one JSON object each: on its own stderr, and as
+    // the entries Logging makes of them, the severity the entry's own and the rest its jsonPayload.
+    const jsonText = lines.map(requestJSON).join("\n");
+    const jsonEntries = entries.map(({ textPayload, ...entry }) => {
+      const { severity, ...jsonPayload } = JSON.parse(requestJSON(textPayload));
+      return { ...entry, severity, jsonPayload };
+    });
     const local = join(directory, "requests.log");
     const jsonLines = join(directory, "requests.jsonl");
     const cloud = join(directory, "logging.json");
+    const jsonLocal = join(directory, "requests-json.log");
+    const jsonCloud = join(directory, "logging-json.json");
     const offline = join(stubDirs(), "no-external-io.js");
     await Promise.all([
       Bun.write(offline, NO_EXTERNAL_IO),
       Bun.write(local, lines.join("\n")),
       Bun.write(cloud, `\n${JSON.stringify(entries, null, 2)}\n`),
+      Bun.write(jsonLocal, jsonText),
+      Bun.write(jsonCloud, JSON.stringify(jsonEntries, null, 2)),
     ]);
     const serialized = entries.map((entry, i) =>
       JSON.stringify(i === 0 ? { ...entry, ignored: "secret-exampleé".repeat(70_000) } : entry)
     );
     await Bun.write(jsonLines, `\uFEFF\r\n  ${serialized.join("\r\n\r\n  ")}`);
-    const [slogRun, arrayRun, lineRun] = await Promise.all([
+    const [slogRun, arrayRun, lineRun, jsonRun, jsonArrayRun] = await Promise.all([
       cli([...readFlags, "--log-file", local], undefined, offline),
       cli([...readFlags, "--log-file", cloud], undefined, offline),
       cli([...readFlags, "--log-file", jsonLines], undefined, offline),
+      cli([...readFlags, "--log-file", jsonLocal], undefined, offline),
+      cli([...readFlags, "--log-file", jsonCloud], undefined, offline),
     ]);
-    for (const run of [slogRun, arrayRun, lineRun]) {
+    for (const run of [slogRun, arrayRun, lineRun, jsonRun, jsonArrayRun]) {
       expect(run.status).toBe(0);
       expect(run.stderr).toBe("");
       const part = `Server GET ${ROUTES.inbox}`;
@@ -94,7 +108,7 @@ test(
       );
       expect(all).toContain("| 22 | 10.5 | 18 | 30 | Request log:");
       expect(all).toContain("Database time present in 20 of 22. Pool wait present in 2 of 22.");
-      if (run === slogRun) {
+      if (run === slogRun || run === jsonRun) {
         const fallback = `Ranked sample: request:GET:${ROUTES.inbox}@${stamp(window.from + 18)}`;
         expect(configured).toContain(fallback);
         expect(all).toContain(fallback);
@@ -109,10 +123,15 @@ test(
       checkRecord(run.stdout);
     }
     expect(lineRun.stdout).toBe(arrayRun.stdout);
+    expect(jsonArrayRun.stdout).toBe(arrayRun.stdout);
+    expect(jsonRun.stdout).toBe(slogRun.stdout);
     // The handler exit time in the Go line, not ingestion time, also survives the envelope.
-    expect(logsFromFile(await Bun.file(cloud).text()).requests.map(({ at }) => at)).toEqual(
-      logsFromFile(await Bun.file(local).text()).requests.map(({ at }) => at)
-    );
+    const handlerTimes = logsFromFile(await Bun.file(local).text()).requests.map(({ at }) => at);
+    for (const file of [cloud, jsonLocal, jsonCloud]) {
+      expect(logsFromFile(await Bun.file(file).text()).requests.map(({ at }) => at)).toEqual(
+        handlerTimes
+      );
+    }
     const report = makeReport({
       ...logsFromFile(lines.join("\n")),
       window,
@@ -133,7 +152,7 @@ test(
     const structured = projectRequest({
       timestamp: stamp(window.from + 29),
       jsonPayload: {
-        msg: "dispatch: request",
+        message: "dispatch: request",
         method: "GET",
         route: ROUTES.issue,
         path: `/api/v1/issues/${issues[1]}`,
@@ -152,7 +171,7 @@ test(
     });
     expect(JSON.stringify(structured)).not.toContain("secret-example");
   },
-  rowLimit({ atOnce: ["short", "short", "short"] })
+  rowLimit({ atOnce: ["short", "short", "short", "short", "short"] })
 );
 
 test(
