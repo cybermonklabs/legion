@@ -370,8 +370,8 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): 
 /** What a reject of `comment` holds its suggestion to: the block its anchor names, at the token
  *  the document's blocks read (`artifactBlocksQuery`, the read the document's own view keeps)
  *  gives it, the nearest this view comes to the text the reader was shown. Undefined, and the
- *  reject held to nothing as before, where the anchor names no block - a suggestion across
- *  top-level blocks - or that read holds no token for it. */
+ *  reject held to nothing, where the anchor names no block - a suggestion across top-level
+ *  blocks - or that read holds no token for it. */
 function rejectPrecondition(
   comment: Comment | undefined,
   blocks: readonly ArtifactBlock[] | undefined
@@ -734,11 +734,11 @@ export function useMarginItems(
       return;
     }
     const comment = comments.data?.find((candidate) => candidate.id === input.id);
-    const document = comment?.anchor?.artifact_id;
+    const artifactId = comment?.anchor?.artifact_id;
     const blocks =
-      document === undefined
+      artifactId === undefined
         ? undefined
-        : queryClient.getQueryData(artifactBlocksQuery(document).queryKey);
+        : queryClient.getQueryData(artifactBlocksQuery(artifactId).queryKey);
     const precondition = rejectPrecondition(comment, blocks);
     pressAction(precondition === undefined ? input : { ...input, precondition });
   };

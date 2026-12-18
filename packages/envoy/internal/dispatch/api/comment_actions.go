@@ -806,9 +806,8 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// document's settlement would (docs.SettleVersion), after every document write it makes. That
 	// capture checks the kept text the reject's update wrote again against every browser change
 	// the room took since the reject read it: a change that removed that text refuses the reject
-	// 409 EDIT_LOST_TO_CONCURRENT_CHANGE with nothing written. It is the version the settlement
-	// would write, which then finds nothing to version. A reject with no precondition leaves the
-	// version to that settlement, as it always has.
+	// 409 EDIT_LOST_TO_CONCURRENT_CHANGE with nothing written. The settlement then finds nothing
+	// left to version. A reject with no precondition leaves the version to that settlement.
 	var settled *docs.VersionResult
 	if action == "reject" && precondition != nil && comment.Anchor != nil {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)

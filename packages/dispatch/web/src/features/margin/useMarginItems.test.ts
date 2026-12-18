@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AcceptSuggestionResponse } from "@legion/contracts";
-import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
@@ -985,7 +985,17 @@ const shownBlocks: ArtifactBlock[] = [
   },
 ];
 
-function renderRejectButtons() {
+/** The spec's blocks read, watched as the document's own view watches it (`ProofDocument`), so a
+ *  read marked stale is read again. */
+function BlocksWatched() {
+  useQuery(artifactBlocksQuery(artifact.id));
+  return null;
+}
+
+function renderRejectButtons({
+  blocks = shownBlocks,
+  watchBlocks = false,
+}: { blocks?: ArtifactBlock[]; watchBlocks?: boolean } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -1000,13 +1010,18 @@ function renderRejectButtons() {
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(["comments", "CORE-1"], comments);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, shownBlocks);
+  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, blocks);
   const listComments = spyOn(api, "listComments").mockResolvedValue(comments);
   const view = render(
     createElement(
       MemoryRouter,
       { initialEntries: ["/issues/CORE-1/spec"] },
-      createElement(QueryClientProvider, { client: queryClient }, createElement(RejectButtons))
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RejectButtons),
+        watchBlocks ? createElement(BlocksWatched) : null
+      )
     )
   );
   return { listComments, queryClient, unmount: view.unmount };
@@ -1041,32 +1056,57 @@ test("a reject from the margin carries the token its view read of the block its 
 
 // A reject Dispatch refused because the block it was held to changed after the view read it shows
 // Dispatch's reason as every refused action does, with no Retry, since a Retry sends the tokens
-// just refused, and it reads the document's blocks again for the reader's next press. Controls:
-// PRECONDITION_FAILED left out of the queue's `permanentRefusals` fails at the `retryable: false`
-// expectation; the margin's onError without its blocks invalidation fails at the blocks-read
-// expectation, which counts none.
-test("a reject refused for a block that changed since shows its reason with no Retry, and reads the document's blocks again", async () => {
+// just refused. Control: PRECONDITION_FAILED left out of the queue's `permanentRefusals` fails at
+// the `retryable: false` expectation.
+test("a reject refused for a block that changed since shows its reason with no Retry", async () => {
   const user = userEvent.setup();
   const refusal = 'document edit precondition failed: block "block-1" changed';
   const rejectComment = spyOn(api, "rejectComment").mockRejectedValue(
     new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
   );
-  const { listComments, queryClient, unmount } = renderRejectButtons();
-  const invalidate = spyOn(queryClient, "invalidateQueries");
-  const blocksKey = JSON.stringify(artifactBlocksQuery(artifact.id).queryKey);
-  const blocksReads = () =>
-    invalidate.mock.calls.filter(
-      ([filters]) => JSON.stringify(filters?.queryKey) === blocksKey
-    ).length;
+  const { listComments, unmount } = renderRejectButtons();
   try {
     await user.click(screen.getByRole("button", { name: "Reject S" }));
     await waitFor(() =>
       expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
     );
-    expect(blocksReads()).toBe(1);
   } finally {
     unmount();
-    invalidate.mockRestore();
+    rejectComment.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// After a reject Dispatch refused because the block it was held to changed, the margin reads the
+// document's blocks again, so the reader's next press is held to the token the block carries now
+// and not to the one just refused. The harness watches the blocks read as the document's own view
+// does (`BlocksWatched`). Control: the margin's onError without its blocks invalidation fails at
+// the wait for the blocks to be read again, since nothing reads them and the next press would
+// send the refused token.
+test("after a reject refused for a block that changed, the next press is held to the token the block carries now", async () => {
+  const user = userEvent.setup();
+  const refusal = 'document edit precondition failed: block "block-1" changed';
+  const rejectComment = spyOn(api, "rejectComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal }))
+    .mockResolvedValueOnce({} as never);
+  const [shown] = shownBlocks;
+  const read = shown === undefined ? [] : [{ ...shown, token: "sha256:read" }];
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(
+    shown === undefined ? [] : [{ ...shown, token: "sha256:now" }]
+  );
+  const { listComments, unmount } = renderRejectButtons({ blocks: read, watchBlocks: true });
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(actionFailureShown()?.message).toBe(refusal));
+    await waitFor(() => expect(getArtifactBlocks).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(2));
+    expect(rejectComment.mock.calls[1]?.[2]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:now" }],
+    });
+  } finally {
+    unmount();
+    getArtifactBlocks.mockRestore();
     rejectComment.mockRestore();
     listComments.mockRestore();
   }

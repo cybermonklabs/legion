@@ -43,9 +43,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: shapedComment{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			// A reject held to tokens the live document no longer meets (docs.ErrPreconditionFailed),
-			// and an accept, or a reject held to tokens, whose text a concurrent change removed
-			// first (docs.ErrEditLost).
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: editPreconditionError{}},
 				{Status: http.StatusConflict, Body: editLostError{}},
@@ -55,12 +52,11 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's
-		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out, held
-		// to the precondition it sends (docs.RejectSuggestion).
+		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal, documentPreconditionRefusal,
-			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
+			editPreconditionMalformedRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

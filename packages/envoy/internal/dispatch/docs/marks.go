@@ -360,8 +360,7 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 }
 
 // applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark
-// recorded (suggestionKind). precondition is the reject's, nil for every other caller
-// (RejectSuggestion).
+// recorded (suggestionKind).
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool, precondition *model.EditPrecondition) (string, error) {
 	var kind string
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {

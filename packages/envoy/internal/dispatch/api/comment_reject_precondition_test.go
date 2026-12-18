@@ -18,7 +18,7 @@ const rejectedWords = "zarquonrejected"
 // suggestionToReject is a pending insert suggestion on a browser's insert mark around
 // rejectedWords, in the first paragraph of a spec of two, with the id of the paragraph it stands
 // in and the token that paragraph carried once the suggestion was made, as a reader's view read
-// them before it rejects, and the id of the other paragraph.
+// them before it rejects.
 type suggestionToReject struct {
 	documentService *docs.Service
 	handler         http.Handler
@@ -27,7 +27,6 @@ type suggestionToReject struct {
 	comment         model.Comment
 	spanned         string
 	token           string
-	other           string
 }
 
 func newSuggestionToReject(t *testing.T) suggestionToReject {
@@ -52,20 +51,26 @@ func newSuggestionToReject(t *testing.T) suggestionToReject {
 		documentService: documentService, handler: handler, database: database,
 		artifactID: issue.PrimaryArtifactID, comment: comment, spanned: *comment.Anchor.BlockID,
 	}
-	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(
-		t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := listedBlocks(t, handler, issue.PrimaryArtifactID)
+	other := ""
 	for _, block := range blocks {
 		switch {
 		case block.ID == fixture.spanned:
 			fixture.token = block.Token
 		case block.Type == "paragraph":
-			fixture.other = block.ID
+			other = block.ID
 		}
 	}
-	if fixture.token == "" || fixture.other == "" {
+	if fixture.token == "" || other == "" {
 		t.Fatalf("the spec's blocks = %#v, want the suggestion's paragraph %s with its token, and another paragraph", blocks, fixture.spanned)
 	}
 	return fixture
+}
+
+// heldToRead is the precondition that holds a reject to the suggestion's paragraph at the token
+// the reader's view read.
+func (f suggestionToReject) heldToRead() *model.EditPrecondition {
+	return &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: f.spanned, Token: f.token}}}
 }
 
 // edit applies a replace of find with with to the spec, as another writer's edit does after the
@@ -143,9 +148,7 @@ func TestARejectIsHeldToTheTokenOfTheBlockItsSuggestionStandsIn(t *testing.T) {
 				f.edit(t, "fox", "dog")
 				before := latestVersion(t, f.database, f.artifactID).Number
 
-				response := route.reject(t, f.handler, f.comment.ID, &model.EditPrecondition{
-					Blocks: []model.EditBlockPrecondition{{ID: f.spanned, Token: f.token}},
-				})
+				response := route.reject(t, f.handler, f.comment.ID, f.heldToRead())
 
 				if response.Code != http.StatusConflict {
 					t.Fatalf("the reject after a change in its paragraph: status=%d body=%s, want 409 PRECONDITION_FAILED", response.Code, response.Body.String())
@@ -173,9 +176,7 @@ func TestARejectIsHeldToTheTokenOfTheBlockItsSuggestionStandsIn(t *testing.T) {
 				f.edit(t, "second", "other")
 				before := latestVersion(t, f.database, f.artifactID).Number
 
-				response := route.reject(t, f.handler, f.comment.ID, &model.EditPrecondition{
-					Blocks: []model.EditBlockPrecondition{{ID: f.spanned, Token: f.token}},
-				})
+				response := route.reject(t, f.handler, f.comment.ID, f.heldToRead())
 
 				if response.Code != http.StatusOK {
 					t.Fatalf("the reject after a change in the other paragraph: status=%d body=%s, want 200", response.Code, response.Body.String())

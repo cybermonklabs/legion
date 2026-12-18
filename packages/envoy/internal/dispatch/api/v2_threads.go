@@ -158,8 +158,7 @@ type commentStateInput struct {
 // commentStateInput, and the precondition that holds the reject to the tokens of the document its
 // caller read, as POST /api/v1/comments/{id}/reject's body holds it (rejectCommentInput).
 type rejectCommentStateInput struct {
-	State        string                  `json:"state"`
-	Actor        *model.Actor            `json:"actor,omitempty"`
+	commentStateInput
 	Precondition *model.EditPrecondition `json:"precondition,omitempty"`
 }
 
