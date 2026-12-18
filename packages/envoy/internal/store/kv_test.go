@@ -3391,10 +3391,8 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	putInterest(t, recreated, Interest{SessionID: "ses_b", MachineID: "m1", Topics: []string{"notifications.b"}}, reg.now)
 	var swept []string
 	completion := held.holdCompletion(t, func() { swept = cachedIDs(reg) })
-	if err := reg.Rewatch(context.Background(), conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	testwait.Receive(t, "the new bucket's read to deliver every record", completion.reached)
+	rewatch := rewatchBeside(reg, conn)
+	testwait.Receive(t, "a read of the new bucket to deliver every record", completion.reached)
 	if got := reg.Match("m1", "notifications.ghost"); len(got) != 1 {
 		t.Fatalf("during the read the cache dropped ses_ghost before the read completed: %v", got)
 	}
@@ -3409,6 +3407,7 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	}
 
 	completion.open()
+	rewatched(t, rewatch)
 	testwait.Receive(t, "the read's sweep", completion.done)
 	if want := []string{"ses_a", "ses_b"}; !slices.Equal(swept, want) {
 		t.Fatalf("cached right after the sweep = %v, want the new bucket's %v", swept, want)

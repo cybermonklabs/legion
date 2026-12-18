@@ -524,10 +524,8 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		t.Fatalf("the new bucket's architect claim is at revision %d, the old one's at %d; the test needs the new one lower", newArchitect, oldArchitect)
 	}
 	putRoleClaim(t, recreated, "reviewer", "ses_holder", reg.now)
-	if err := reg.Rewatch(context.Background(), conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	testwait.Receive(t, "the refill to reach the holder's claim", held)
+	rewatch := rewatchBeside(reg, conn)
+	testwait.Receive(t, "a refill of the recreated bucket to reach the holder's claim", held)
 	// The copy keeps every holder through the read and removes what the read found no evidence of
 	// only once it completes (roleCache), so a read of it while the refill is short of the
 	// holder's claim answers the copy the view had, never a part of the new bucket.
@@ -535,6 +533,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		t.Fatalf("with the refill short of the holder's claim, ses_holder holds %v, want the copy it had, [planner reviewer]", got)
 	}
 	release()
+	rewatched(t, rewatch)
 	kvwatchtest.AwaitFollowing(t, "the refill of the recreated bucket to complete", reg.roleWatcher)
 	if got := heldRoles(t, reg, "ses_holder"); !slices.Equal(got, []string{"reviewer"}) {
 		t.Fatalf("after the refill ses_holder holds %v, want [reviewer]: a claim only the old bucket had outlived the reset", got)
