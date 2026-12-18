@@ -42,6 +42,13 @@ storetest_made counts the databases named dispatch_test_* that a CREATE DATABASE
 a copy of template1), the names Dispatch's storetest gives each test's database, for the
 cross-check with its "storetest clones" line.
 
+read_only counts each test database a binary cloned from a template (the clone's execute phase) and,
+of those, the ones in which no statement of the test's own work (test or ambiguous) was a write: an
+INSERT, UPDATE, DELETE, MERGE, COPY, DDL, GRANT, REVOKE, LOCK, CALL, DO, a maintenance statement,
+a SELECT ... FOR UPDATE or SHARE, nextval or setval, failed ones included. Seed statements are the
+fill, not the test's writes. A write through a function a plain SELECT calls is not seen, so the
+count is an upper bound of the tests that only read. Their clone, drop and seed seconds are summed.
+
 A checkpoint whose logged cause holds neither time, wal, shutdown nor end-of-recovery is requested.
 It is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution window, its log
 time less its duration with 1 ms of slack each side, covers the checkpoint's start; a checkpoint
@@ -76,6 +83,10 @@ CLONE_NAMES = re.compile(r"\s*create\s+database\s+\"?([A-Za-z0-9_]+)\"?.*?\btemp
 CREATE = re.compile(r"\s*create\s+database\b", re.I)
 DROP = re.compile(r"\s*drop\s+database\b", re.I)
 CHECKPOINT_STMT = re.compile(r"\s*checkpoint\b", re.I)
+DROP_NAME = re.compile(r'\s*drop\s+database\s+(?:if\s+exists\s+)?"?([A-Za-z0-9_]+)', re.I)
+WRITE = re.compile(r"\s*(?:with\b.*?\b(?:insert|update|delete|merge)\b|insert|update|delete|merge|copy|create|alter|drop"
+                   r"|truncate|grant|revoke|comment\s+on|refresh|reindex|vacuum|analyze|cluster|lock|call|do\b"
+                   r"|select\b.*\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b|select\s+(?:nextval|setval)\b)", re.I | re.S)
 VERSION_WRITE = re.compile(r'\b(insert\s+into|update|delete\s+from)\s+(?:"?public"?\.)?"?(schema_migrations|schema_version)\b', re.I)
 UNREQUESTED = {"time", "wal", "shutdown", "end-of-recovery"}
 CLONE_LINE = re.compile(r"storetest clones: n=(\d+) wait_s=([\d.]+) wait_max_s=([\d.]+) create_s=([\d.]+) create_max_s=([\d.]+) open_s=([\d.]+) in_progress_s=([\d.]+) tests_s=([\d.]+)")
@@ -202,6 +213,7 @@ class Row:
         self.failed = collections.defaultdict(lambda: [0, 0.0, 0])  # bucket -> [count, timed seconds, untimed count]
         self.seed_helpers = None
         self.storetest_made = [0, 0.0]
+        self.read_only = {"databases": 0, "read_only": 0, "clone_s": 0.0, "drop_s": 0.0, "seed_s": 0.0}
 
     def add(self, start, end, bucket, phase, ms):
         b = self.buckets[bucket]
@@ -218,6 +230,7 @@ class Row:
             "tests": self.tests,
             "storetest_clones_line": self.clones_line,
             "storetest_made": {"count": self.storetest_made[0], "seconds": round(self.storetest_made[1], 3)},
+            "read_only": {k: round(v, 3) if isinstance(v, float) else v for k, v in self.read_only.items()},
             "clones": {k: {"count": n, "seconds": round(self.clone_seconds[k], 3)} for k, n in self.clones.items()},
             "buckets": {k: {"entries": v[0], "statements": v[1], "seconds": round(v[2], 3)} for k, v in sorted(self.buckets.items())},
             "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
@@ -335,6 +348,7 @@ def read_log(path, resolver, shapes, shape_all):
     levels = collections.Counter()
     unattributed = collections.Counter()
     seen = {}
+    dbs = {}  # test database -> [row, clone s, drop s, seed s, wrote]
     for e in durations(path):
         if e[0] == "other":
             levels[e[1]] += 1
@@ -348,6 +362,8 @@ def read_log(path, resolver, shapes, shape_all):
             bucket = bucket_of(db, text, per_db[db], pid, last_write)
             if bucket == "test" and row is not None:
                 bucket = seed_bucket(row, text)
+            if db in dbs and bucket in ("test", "ambiguous") and WRITE.match(text):
+                dbs[db][4] = True
             if row is None:
                 unattributed[(app, db.split("_")[0], "failed " + bucket, shape(text))] += 1
                 continue
@@ -375,6 +391,15 @@ def read_log(path, resolver, shapes, shape_all):
             continue
         row.add(start, end, bucket, phase, ms)
         seen[id(row)] = row
+        if db in dbs:
+            if bucket == "seed":
+                dbs[db][3] += ms / 1000
+            elif bucket in ("test", "ambiguous") and phase in STATEMENT_PHASES and WRITE.match(text):
+                dbs[db][4] = True
+        if bucket == "drop":
+            dropped = DROP_NAME.match(text)
+            if dropped and dropped.group(1) in dbs:
+                dbs[dropped.group(1)][2] += ms / 1000
         if bucket in ("clone", "create") and phase in STATEMENT_PHASES:
             made = re.match(r'\s*create\s+database\s+"?([A-Za-z0-9_]+)', text, re.I)
             if made and made.group(1).startswith("dispatch_test_"):
@@ -387,6 +412,8 @@ def read_log(path, resolver, shapes, shape_all):
                     + (" from " + source if source in ("template0", "template1") else " from a template"))
             row.clones[kind] += 1
             row.clone_seconds[kind] += ms / 1000
+            if kind.startswith("into test database"):
+                dbs.setdefault(into, [row, 0.0, 0.0, 0.0, False])[1] += ms / 1000
         if phase in STATEMENT_PHASES and (shape_all or bucket not in ("test", "seed", "ambiguous")):
             shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
         if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
@@ -399,6 +426,14 @@ def read_log(path, resolver, shapes, shape_all):
                "unattributed_statements": [list(k) + [n] for k, n in unattributed.most_common()]}
     for row in seen.values():
         row.servers.append(path.name)
+    for row, clone_s, drop_s, seed_s, wrote in dbs.values():
+        r = row.read_only
+        r["databases"] += 1
+        if not wrote:
+            r["read_only"] += 1
+            r["clone_s"] += clone_s
+            r["drop_s"] += drop_s
+            r["seed_s"] += seed_s
     requested = []
     for t, flags in checkpoints:
         cause = set(flags) & UNREQUESTED
