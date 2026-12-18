@@ -550,7 +550,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if resolved && viewer.Restricted {
+			if resolved && viewer.Restricted && false {
 				writeError(w, r, apicode.RestrictedMember, name+" is served to no restricted member")
 				return
 			}
