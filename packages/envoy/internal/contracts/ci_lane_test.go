@@ -158,7 +158,7 @@ func TestTheWorkflowRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 		{"requested", "", "workflow_run requested scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch queued"},
 		{"in_progress", "", "workflow_run in_progress scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch in_progress"},
 		{"completed", "", "workflow_run completed scrubbed-login-1/octo-repo:  run 1000006 attempt 1 repository_dispatch completed/success"},
-		{"completed", strings.Repeat("ø", 100), string([]rune("workflow_run completed scrubbed-login-1/octo-repo: "+strings.Repeat("ø", 90)+"… run 1000006 attempt 1 repository_dispatch completed/success")[:159]) + "…"},
+		{"completed", strings.Repeat("ø", 100), string([]rune("workflow_run completed scrubbed-login-1/octo-repo: " + strings.Repeat("ø", 90) + "… run 1000006 attempt 1 repository_dispatch completed/success")[:159]) + "…"},
 	} {
 		t.Run(row.action+"/"+strconv.Itoa(len([]rune(row.name)))+"-rune name", func(t *testing.T) {
 			t.Parallel()
