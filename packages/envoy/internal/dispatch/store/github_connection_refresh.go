@@ -185,7 +185,10 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 // The transaction ends before writeRefresh returns, so no connection is held while GitHub is asked
 // to revoke. The pair is no part of the request that found the token expired, so its transaction
 // carries no attempt (WithoutAttempt): it marks no Idempotency-Key and makes no work of the
-// request's attempt durable.
+// request's attempt durable. A new attempt after a COMMIT whose answer was lost repeats no write:
+// commitRefresh settles that outcome first (refreshStands); where the write stands, the next
+// attempt reads the refreshed row and refreshes nothing, and where it does not, the new pair was
+// revoked and the claim ended, as after any write that did not land.
 func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConnection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
 	tx, err := s.pool.Begin(WithoutAttempt(ctx))
 	if err != nil {

@@ -23,14 +23,17 @@ func TestTheBookkeepingTablesKeepTheirRules(t *testing.T) {
 	if n != len(tables) {
 		t.Fatalf("migrated database holds %d of the bookkeeping tables %q", n, tables)
 	}
+	// A trigger may rewrite the row it fires for: one whose function the generated list does not
+	// class as writing (writingSQLFunctions) writes no other table, so the write stays bookkeeping.
 	rows, err := db.Pool.Query(ctx, `
-		select format('%s has trigger %I', tgrelid::regclass, tgname)
+		select format('%s has trigger %I running %s', tgrelid::regclass, tgname, tgfoid::regproc), proname
 		from pg_trigger
 		join pg_class on pg_class.oid = tgrelid
+		join pg_proc on pg_proc.oid = tgfoid
 		where not tgisinternal and relnamespace = 'public'::regnamespace and relname = any($1)
 		union all
 		select format('%s has a foreign key %I from %s which writes rows on update or delete',
-		              confrelid::regclass, conname, conrelid::regclass)
+		              confrelid::regclass, conname, conrelid::regclass), null
 		from pg_constraint
 		join pg_class as referenced on referenced.oid = confrelid
 		join pg_class as referencing on referencing.oid = conrelid
@@ -42,11 +45,20 @@ func TestTheBookkeepingTablesKeepTheirRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	offences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type rule struct {
+		Offence  string
+		Function *string
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[rule])
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, offence := range offences {
-		t.Error(offence)
+	for _, row := range found {
+		if row.Function != nil {
+			if _, writes := writingSQLFunctions[*row.Function]; !writes {
+				continue
+			}
+		}
+		t.Error(row.Offence)
 	}
 }

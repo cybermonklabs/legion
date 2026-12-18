@@ -213,6 +213,11 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // answer, for a create that was refused and made nothing; unmarked, the repeat runs the gate again
 // and is answered as the gate answers then. A create's row follows the create's own commit, which
 // has marked the key already.
+//
+// A COMMIT that got no answer (store.CommitHadNoAnswer) may have landed the row. Each attempt of a
+// create chooses a new row id, so a later attempt's create would leave such a refused row beside
+// its issue: that COMMIT makes the request's attempt durable, though its transaction carries no
+// attempt. A write that failed before its COMMIT landed nothing, and the attempt may run again.
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
 	tx, err := s.deps.Store.Pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
@@ -222,7 +227,11 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if store.CommitHadNoAnswer(err) {
+		store.AttemptFrom(ctx).RecordDurable("the near-copy check's row may have landed: its COMMIT had no answer")
+	}
+	return err
 }
 
 // recordNearCopyRefusal writes the row of a refusal, check, in a transaction of its own

@@ -233,9 +233,14 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unconfirmed bare near-copy record", func(t *testing.T) {
+	// A refusal's row whose write timed out before its COMMIT landed nothing, so the create's own
+	// conflict runs it again, and the second attempt's refusal is the one row the gate keeps. The
+	// row's COMMIT without an answer, which makes the attempt durable, is
+	// TestNearCopyChecksARefusalRowWhoseCommitHadNoAnswerMakesTheAttemptDurable's.
+	t.Run("near-copy refusal record that failed before its commit", func(t *testing.T) {
 		fake := clocktest.New(fakeClockEpoch)
-		handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake, duplicateBound: nearCopyVerdictBound(t)})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake, duplicateBound: nearCopyVerdictBound(t)})
+		served.writeAttemptDelay = func() time.Duration { return 0 }
 		createDuplicateTestProject(t, handler, "TEST")
 		body := map[string]any{"project": "TEST", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe}
 		requireCreatedIssue(t, createIssueRequest(t, handler, body))
@@ -256,11 +261,23 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 		fake.AwaitArmedAt(t, "the near-copy recorder's timeout", end)
 		fake.Set(end)
 		awaitNearCopyInsertCancelled(t, database, pid)
-		response := testwait.Receive(t, "the conflicted write after the bare write timed out", answered)
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		response := testwait.Receive(t, "the create's second attempt after its refusal record timed out", answered)
 		trace := readTestAttempts(t, handler, http.MethodPost, path)[before:]
-		if response.Code != 500 || len(trace) != 1 || trace[0].CaseID != id || len(trace[0].Launches) != 0 ||
-			!slices.ContainsFunc(trace[0].DurableReasons, func(s string) bool { return strings.Contains(s, "bare") }) {
-			t.Fatalf("the timed-out bare write must stop retry: %d %s, trace %+v", response.Code, response.Body.String(), trace)
+		if response.Code != http.StatusConflict || len(trace) != 2 || trace[0].CaseID != id || trace[0].SQLState != "40001" ||
+			len(trace[0].DurableReasons) != 0 || trace[1].Attempt != 2 {
+			t.Fatalf("a refusal record that landed nothing must leave the conflict to run again: %d %s, trace %+v",
+				response.Code, response.Body.String(), trace)
+		}
+		var refused int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) from near_copy_checks where project_key = 'TEST' and outcome = 'refused'`).Scan(&refused); err != nil {
+			t.Fatal(err)
+		}
+		if refused != 1 {
+			t.Fatalf("near_copy_checks holds %d refused rows, want the second attempt's one", refused)
 		}
 	})
 }

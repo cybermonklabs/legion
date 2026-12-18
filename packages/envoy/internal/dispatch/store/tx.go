@@ -258,15 +258,22 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	err := t.inner.Commit(ctx)
 	if s.attempt != nil {
 		s.attempt.refused(err, AtCommit)
-		var pg *pgconn.PgError
 		switch {
 		case err == nil && wrote:
 			s.attempt.recordDurable("writing transaction committed")
-		case err != nil && !errors.As(err, &pg) && !errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed):
+		case CommitHadNoAnswer(err):
 			s.attempt.recordDurable("commit has no answer")
 		}
 	}
 	return err
+}
+
+// CommitHadNoAnswer reports whether err, a transaction's Commit error, carries no answer of
+// PostgreSQL's to the COMMIT, so the transaction may have committed: a refusal PostgreSQL sent, a
+// commit pgx turned into a rollback and a transaction already closed each say it did not.
+func CommitHadNoAnswer(err error) bool {
+	var pg *pgconn.PgError
+	return err != nil && !errors.As(err, &pg) && !errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed)
 }
 
 func hasQueryRewriter(args []any) bool {
