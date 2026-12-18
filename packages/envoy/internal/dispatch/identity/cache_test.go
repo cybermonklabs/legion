@@ -199,6 +199,49 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	}
 }
 
+// A browser suite's reset puts a login's session generation back to 0, which a cookie the next row
+// signs in with then carries; an entry kept from before the reset holds a later generation, and
+// refuses that cookie as older. ForgetAll drops every entry, a cookie's, a person's record and a
+// personal token's, so the next cookie reads the generation again and resolves; a read that began
+// before the drop keeps nothing, since it may have read the database from before the reset.
+func TestForgetAllDropsEveryEntry(t *testing.T) {
+	const email = "a.b+c@d.example"
+	sessions := &testSessionStore{generations: map[string]int64{email: 3}}
+	cookies := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: NewCache(clocktest.New(cacheStart))}
+	if _, err := cookies.Login(cookieRequest(t, email, 3)); err != nil {
+		t.Fatalf("the cookie of generation 3 before the reset: %v", err)
+	}
+	cache := cookies.Cache
+	token, answer := keptToken("dsp_kept")
+	read := cache.startRead()
+	cache.KeepRecorded("bob@d.example", read)
+	cache.KeepToken(token, answer, read, IdentityCacheTTL)
+
+	sessions.generations[email] = 1
+	if _, err := cookies.Login(cookieRequest(t, email, 1)); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("the cookie of generation 1 with the entry of generation 3 kept: %v, want ErrNoIdentity", err)
+	}
+	before := cache.startRead()
+	cache.ForgetAll()
+	if cache.Recorded("bob@d.example") {
+		t.Error("ForgetAll left a person's record")
+	}
+	if _, held := cache.Token(token); held {
+		t.Error("ForgetAll left a token's entry")
+	}
+	reads := sessions.currentGenerationCalls
+	if got, err := cookies.Login(cookieRequest(t, email, 1)); err != nil || got != email {
+		t.Fatalf("the cookie of generation 1 after ForgetAll: %q, %v, want %s", got, err, email)
+	}
+	if sessions.currentGenerationCalls != reads+1 {
+		t.Fatalf("the cookie after ForgetAll read the generation %d times, want once", sessions.currentGenerationCalls-reads)
+	}
+	cache.KeepToken(token, answer, before, IdentityCacheTTL)
+	if _, held := cache.Token(token); held {
+		t.Error("a read that began before ForgetAll was kept")
+	}
+}
+
 // The cookie rules of CookieIdentity on a cache: a cookie of the entry's generation resolves from
 // the entry with no statement; a cookie of a newer generation, which a sign-in after a sign-out on
 // another process carries, reads through and replaces the entry, and the cookie of the entry's old
