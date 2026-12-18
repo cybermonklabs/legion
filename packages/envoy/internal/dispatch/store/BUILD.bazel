@@ -120,6 +120,7 @@ go_test(
         "document_search_migrations_test.go",
         "dpop_proofs_test.go",
         "drop_default_branch_commits_migration_test.go",
+        "drop_user_threads_readthrough_bak_migration_test.go",
         "dsn_refusal_test.go",
         "embedded_migrations_test.go",
         "embedding_project_key_fill_test.go",

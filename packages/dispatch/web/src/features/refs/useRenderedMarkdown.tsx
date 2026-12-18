@@ -25,6 +25,7 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
+import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
@@ -333,6 +334,9 @@ export type RenderedMarkdownOptions = {
    *  Omit it to keep draft Dispatch text references inert and skip their cards. Complete
    *  Dispatch pictures still render from the serializer's placeholders. */
   references?: ReferenceLinking;
+  /** Whether a literal source paint is a whole text, read past its byte order mark. Parsed
+   *  text nodes remain pieces of their document. */
+  wholeText?: boolean;
   /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
    *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
    *  cut out of one. A caller hands the same value while the cut is the same, since a new one
@@ -424,11 +428,12 @@ function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
   references: ReferenceLinking | undefined,
-  host: ReferenceHost
+  host: ReferenceHost,
+  extent?: TextExtent
 ): PortalAnchors {
   let found: readonly ReferenceAnchor[] = NO_ANCHORS;
   if (references !== undefined) {
-    linkifyDispatchRefs(element, references);
+    linkifyDispatchRefs(element, references, extent);
     found = collectReferenceAnchors(element);
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
@@ -933,6 +938,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    wholeText = false,
     tracksDrawnReferences = false,
     taskComments,
   }: RenderedMarkdownOptions
@@ -1083,7 +1089,10 @@ export function useRenderedMarkdown(
       if (inboxOpenTiming !== undefined) source.setAttribute("elementtiming", inboxOpenTiming);
       source.textContent = markdown;
       draft.append(source);
-      const shown = { asks: NO_ASK_HOSTS, ...portalAnchors(draft, decorate, references, host) };
+      const shown = {
+        asks: NO_ASK_HOSTS,
+        ...portalAnchors(draft, decorate, references, host, { wholeText }),
+      };
       stage(shown);
       element.replaceChildren(...draft.childNodes);
       land(shown);
@@ -1423,6 +1432,7 @@ export function useRenderedMarkdown(
     softBreaks,
     taskComments,
     tree,
+    wholeText,
   ]);
 
   // A caller can start asking with no new paint: a margin card keeps its body when its ask moves

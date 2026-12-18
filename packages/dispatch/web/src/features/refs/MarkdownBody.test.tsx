@@ -1931,6 +1931,16 @@ function looseText(container: HTMLElement): string {
     .join("");
 }
 
+/** The first node of a body's literal source, which stands in the element of its own the body
+ *  writes it into (`data-markdown-source`) as the body's first child; null where the body starts
+ *  with anything else. */
+function sourceHead(container: HTMLElement): ChildNode | null {
+  const first = markdownElement(container).firstChild;
+  return first instanceof Element && first.hasAttribute("data-markdown-source")
+    ? first.firstChild
+    : null;
+}
+
 /** The next task, so a row reads what one slice of a paint left in the element: the task that
  *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
  *
@@ -2022,6 +2032,50 @@ describe("A long body parsed in the worker", () => {
   });
 
   afterEach(restoreParseWorker);
+
+  test("a pending body reads the extent of its literal markdown, not a different reference text", async () => {
+    const worker = installFakeParseWorker();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+    const markdown = `\ufeffCORE-1 cites CORE-1 ${"pending ".repeat(400)}`;
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} wholeText />);
+    const element = markdownElement(view.container);
+    try {
+      await act(() => worker.waitForRequests(1));
+      await waitFor(() => {
+        expect(pendingMark(view.container)).toBe("true");
+        expect(sourceHead(view.container)?.textContent).toBe("\ufeff");
+        expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+          2
+        );
+      });
+      expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={markdown}
+          referenceText={`Opening.\n\n${markdown}`}
+          wholeText
+        />
+      );
+      await waitFor(() => {
+        expect(pendingMark(view.container)).toBe("true");
+        expect(sourceHead(view.container)?.textContent).toBe("\ufeffCORE-1 cites ");
+        expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+          1
+        );
+        expect(element.querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+      });
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
 
   test("paints its text at once, marked pending, then its formatted body", async () => {
     const worker = installFakeParseWorker();
@@ -2665,6 +2719,75 @@ describe("A long body parsed in the worker", () => {
       summary.mockRestore();
     }
   });
+
+  for (const wholeText of [true, false]) {
+    test(`a failed reconciliation of a ${wholeText ? "whole text links a key past its byte order mark" : "piece keeps a key right after its byte order mark as text and links a later one"}`, async () => {
+      const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="See CORE-1." preservePaintedNodes />
+      );
+      try {
+        await within(markdownElement(view.container)).findByRole("link", {
+          name: "CORE-1, In progress, Core one",
+        });
+        const lines = [
+          wholeText ? "\ufeffCORE-1 failed." : "\ufeffCORE-1 cites CORE-1 after failure.",
+          ...Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`),
+        ];
+        const markdown = lines.join("\n\n");
+        const clock = stepPageTasks();
+        try {
+          view.rerender(
+            <MarkdownBody
+              taskComments={WHOLE_TEXT}
+              markdown={markdown}
+              preservePaintedNodes
+              tree={{
+                type: "doc",
+                content: lines.map((text) => ({
+                  type: "paragraph",
+                  content: [{ type: "text", text }],
+                })),
+              }}
+              wholeText={wholeText}
+            />
+          );
+          clock.stepUntil(() => topParagraphs(view.container).length > 250);
+          expect(topParagraphs(view.container).length).toBeLessThan(lines.length);
+          const element = markdownElement(view.container);
+          const failure = new Error("The byte order mark frame could not reconcile");
+          const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+            throw failure;
+          });
+          try {
+            expect(clock.stepUntilError()).toBe(failure);
+          } finally {
+            insert.mockRestore();
+          }
+          expect(fallbackMark(view.container)).toBe("true");
+          expect(pendingMark(view.container)).toBeNull();
+          expect(element.textContent?.startsWith("\ufeff")).toBe(true);
+          expect(element.querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+            "href",
+            "/issues/CORE-1"
+          );
+          expect(element.querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+            1
+          );
+          expect(sourceHead(view.container)?.textContent).toBe(
+            wholeText ? "\ufeff" : "\ufeffCORE-1 cites "
+          );
+          expect(topParagraphs(view.container)).toHaveLength(0);
+          expect(clock.pending()).toBe(0);
+        } finally {
+          clock.restore();
+        }
+      } finally {
+        view.unmount();
+        getIssueSummary.mockRestore();
+      }
+    });
+  }
 
   test("shows the failed frame's source while a newer worker frame is owed", async () => {
     const worker = installFakeParseWorker();
