@@ -62,7 +62,17 @@ type farmMeasurement struct {
 func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	t.Helper()
 	url := os.Getenv(benchtime.DatabaseURLEnv)
-	plans := benchtime.Open(t, url)
+	return openFarmMeasurementOn(t, url, benchtime.Open(t, url))
+}
+
+// openFarmMeasurementOn is openFarmMeasurement with the plan runner given, nil for a measurement
+// that explains no statement and so needs none of the subjects a runner binds (benchtime.Open),
+// as one that reads pg_stat_statements alone (TestTheWarmPassReadsOnTheSeededDatabase).
+func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *farmMeasurement {
+	t.Helper()
+	if url == "" {
+		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
+	}
 	database := benchtime.OpenStore(t, url)
 	var project string
 	var now time.Time

@@ -4,12 +4,14 @@ package legionfacts
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -66,12 +68,18 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 	}
 	defer rows.Close()
 	costs := map[string]statementCost{}
+	type statement struct {
+		query string
+		cost  statementCost
+	}
+	var every []statement
 	for rows.Next() {
 		var query string
 		var cost statementCost
 		if err := rows.Scan(&query, &cost.calls, &cost.rows, &cost.buffers); err != nil {
 			t.Fatal(err)
 		}
+		every = append(every, statement{query, cost})
 		total := costs[passTotal]
 		total.calls, total.rows, total.buffers = total.calls+cost.calls, total.rows+cost.rows, total.buffers+cost.buffers
 		costs[passTotal] = total
@@ -91,11 +99,15 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 		cost := costs[read.name]
 		t.Logf("%s | %s | calls=%d rows=%d buffers=%d", name, read.name, cost.calls, cost.rows, cost.buffers)
 	}
+	slices.SortFunc(every, func(a, b statement) int { return int(b.cost.buffers - a.cost.buffers) })
+	for _, one := range every[:min(len(every), 6)] {
+		t.Logf("%s | costliest | calls=%d rows=%d buffers=%d | %.140s", name, one.cost.calls, one.cost.rows, one.cost.buffers, one.query)
+	}
 	return costs
 }
 
 // TestTheWarmPassReadsOnTheSeededDatabase measures, on the database cmd/dispatch-seed --scale 1
-// wrote, the buffers and rows of each statement this change touches over four passes of one
+// wrote, the buffers and rows of each statement this change touches over five passes of one
 // process, in pg_stat_statements: the same requests, with the same data, parameters and settings,
 // on main's build and on this change's (the file runs unchanged on both). It takes the seed's
 // largest tree by stored rows and its issue with the most observations:
@@ -104,13 +116,16 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 //     no input, so the pass reads the tree as a process that has just started does;
 //   - the warm claim pass: the same claim moves back, with the tree's inputs held;
 //   - the warm event pass: the issue's implementer writes a status event, which names the issue;
-//   - the warm admission pass: the project's admission block moves, which states every open row.
+//   - the first admission pass: the project's admission block moves, which states every open row
+//     with its tree, most of which no pass of this process has read yet;
+//   - the second admission pass: the block moves back, with every one of those trees held.
 //
-// Each line it logs is one class of statement of one pass, which the pull request's table holds.
+// Each line it logs is one class of statement of one pass, which the pull request's table holds,
+// and the six statements of the pass that read the most buffers.
 func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 	// Not parallel: it reads and resets pg_stat_statements, which every statement of the instance
 	// writes, and mutates one disposable seed.
-	m := openFarmMeasurement(t)
+	m := openFarmMeasurementOn(t, os.Getenv(benchtime.DatabaseURLEnv), nil)
 	pool := m.run.database.Pool
 	if _, err := pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
 		t.Fatalf("create pg_stat_statements on the seed: %v", err)
@@ -150,7 +165,8 @@ func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
 			m.run.writeEventAs(t, issue, fmt.Sprintf(`{"kind":"session","id":"farm-warm-implementer","origin":{"session_title":"Legion implementer · %s"}}`, issue),
 				"issue.updated", `{"status":"in_progress"}`, m.run.at.Add(-time.Second))
 		}},
-		{"the warm admission pass", func() { m.moveAdmission(t) }},
+		{"the first admission pass", func() { m.moveAdmission(t) }},
+		{"the second admission pass", func() { m.moveAdmission(t) }},
 	} {
 		m.run.at = m.run.at.Add(time.Second)
 		step.write()

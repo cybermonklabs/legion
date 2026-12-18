@@ -3,10 +3,12 @@
 package legionfacts
 
 import (
+	"os"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -17,7 +19,7 @@ import (
 // metrics' TestTheKeptInputsCostWhatTheBudgetSays.
 func TestTheKeptInputsOfTheSeedsLargestTree(t *testing.T) {
 	// Not parallel: it reads the process's heap, and mutates one disposable seed.
-	m := openFarmMeasurement(t)
+	m := openFarmMeasurementOn(t, os.Getenv(benchtime.DatabaseURLEnv), nil)
 	pool := m.run.database.Pool
 	m.measuredPass(t, "untimed seed settling pass", 0)
 	m.catchUp(t)
