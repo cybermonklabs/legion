@@ -1,5 +1,5 @@
 import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -2636,14 +2636,17 @@ test("score.ts runs --run refuses the name of no run on disk as scoredRunRow doe
   });
 });
 
-// Catches: a batch that prints the rows of the runs it can score before it refuses the name of no
-// run, so a caller reads a row for a run of a batch the command refused.
-test("score.ts runs --run refuses a batch that names a run not on disk, after a scored run: nothing on stdout, the reason on stderr, exit 2", () => {
+// Catches: a batch that scores or prints the runs it can score before it refuses the name of no
+// run, so a caller reads a row, or finds a run's row.json, score.json or model.txt, for a batch the
+// command refused.
+test("score.ts runs --run refuses a batch that names a run not on disk, after a scored run: nothing on stdout, the reason on stderr, exit 2, and nothing written", () => {
   const run = plantCli();
   const runs = path.join(fresh(), "runs");
   mkdirSync(runs);
   const name = "controller-p0-claude-head-1";
+  const planted = readdirSync(run.file("")).sort();
   const command = scoreCommand([run, { runs, name }]);
+  expect(readdirSync(run.file("")).sort()).toEqual(planted);
   let refusal: unknown;
   try {
     scoredRunRow(runs, name);
