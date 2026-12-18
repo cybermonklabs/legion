@@ -630,7 +630,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
-// review round (reaskRound). It records nothing for a push whose After is record.NoCommit: that is
+// review round (reaskRound). It records nothing for a push whose After is no commit (record.IsNoCommit): that is
 // GitHub's deletion of the branch, which names no code. intake's decodePush makes no fact of a
 // deletion, and this test holds for a Push from any other source too. It records nothing for a
 // push to a pull request recorded merged either, since the merge has landed: a push after it is
@@ -647,7 +647,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
-	if fact.After == record.NoCommit {
+	if record.IsNoCommit(fact.After) {
 		return intake.Result{}, nil
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)

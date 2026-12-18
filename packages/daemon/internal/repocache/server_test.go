@@ -1089,6 +1089,10 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 			report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 				Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
 				Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
+				Init: func(_ context.Context, format string) error {
+					git(t, filepath.Dir(gitDir), "init", "--quiet", "--bare", "--object-format="+format, gitDir)
+					return nil
+				},
 			}, gitDir)
 			if err != nil {
 				t.Fatalf("StreamCache from the cache: %v", err)
@@ -1178,6 +1182,10 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
+			Init: func(_ context.Context, format string) error {
+				git(t, filepath.Dir(gitDir), "init", "--quiet", "--bare", "--object-format="+format, gitDir)
+				return nil
+			},
 		}, gitDir)
 		return report, gitDir, err
 	}

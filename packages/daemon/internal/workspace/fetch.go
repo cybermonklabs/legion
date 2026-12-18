@@ -96,10 +96,9 @@ type CacheStream struct {
 	Bound time.Duration
 	Steps Steps
 	Start procgroup.Starter
-	// Init, when set, makes gitDir's repository once the cache is ready, in format, the object
-	// format the cache's head is named in (sha1 or sha256), since git fetches into no repository of
-	// another format than its remote's: an issue pod's fill makes its clone there (issuePodClone).
-	// Where it is nil, StreamCache makes a bare repository in that format at a gitDir that is absent.
+	// Init makes gitDir's repository once the cache is ready, in format, the object format the
+	// cache's head is named in (sha1 or sha256), since git fetches into no repository of another
+	// format than its remote's: an issue pod's fill makes its clone there (issuePodClone).
 	Init func(ctx context.Context, format string) error
 	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of that record, zero outside one:
 	// its Client is always legion, its Start always Start, and its Stderr, where unset, the
@@ -147,10 +146,8 @@ func (r FetchRequest) bound() time.Duration {
 // GitHub: from the cache's bucket where the cache serves GET /packs and everything the bucket gave
 // verifies (fromBucket), and otherwise from the cache's /tar, once whatever the bucket's attempt
 // wrote is gone (fromCache). Once the cache is ready, the stream's Init makes gitDir's repository in
-// the object format the cache's head is named in; with no Init, StreamCache makes a bare repository
-// in that format at a gitDir that is absent, the one a cache test or caller needs, and fills one
-// that is there as it is. Either source leaves gitDir as /tar does: the cache's refs and its packs,
-// each with its index, and nothing else of the cache's.
+// the object format the cache's head is named in. Either source leaves gitDir as /tar does: the
+// cache's refs and its packs, each with its index, and nothing else of the cache's.
 //
 // A cache that is not ready within CacheWaitTimeout, that refuses the pod's token or names another
 // repository (its /packs or its /tar), fails with ErrOutsideVolume, and so does a /tar the cache
@@ -172,22 +169,17 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	if stream.Clock == nil {
 		return StreamReport{}, errors.New("workspace repository cache clock is required")
 	}
+	if stream.Init == nil {
+		return StreamReport{}, errors.New("workspace repository cache init is required")
+	}
 	stream.Steps = StepsOf(stream.Steps)
 	stream.Steps.Begin("cache-wait")
 	format, err := waitForCache(ctx, stream)
 	if err != nil {
 		return StreamReport{}, OutsideVolume(err)
 	}
-	if stream.Init != nil {
-		if err := stream.Init(ctx, format); err != nil {
-			return StreamReport{}, err
-		}
-	} else if exists, err := pathExists(gitDir); err != nil {
+	if err := stream.Init(ctx, format); err != nil {
 		return StreamReport{}, err
-	} else if !exists {
-		if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=" + format, gitDir}), isolatedGitConfig, filepath.Dir(gitDir)); err != nil {
-			return StreamReport{}, err
-		}
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {

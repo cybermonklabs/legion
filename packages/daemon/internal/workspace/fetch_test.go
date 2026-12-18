@@ -2096,8 +2096,20 @@ func (c *fakeCache) serve(t *testing.T) string {
 
 // cacheStream is an issue pod's stream of acme/widgets from the repository cache at url, with
 // testCacheToken, on clock and log.
-func cacheStream(url string, clock Clock, log func(string)) CacheStream {
-	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
+func cacheStream(url string, clock Clock, log func(string), run Runner, gitDir string) CacheStream {
+	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock, Init: bareInit(run, gitDir)}
+}
+
+// bareInit is a stream's Init that makes a bare repository at gitDir, where none is, in the object
+// format the cache names.
+func bareInit(run Runner, gitDir string) func(context.Context, string) error {
+	return func(ctx context.Context, format string) error {
+		if exists, err := pathExists(gitDir); err != nil || exists {
+			return err
+		}
+		_, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=" + format, gitDir}), isolatedGitConfig, filepath.Dir(gitDir))
+		return err
+	}
 }
 
 // assertNoGitHubTransfer fails when run reached GitHub: a clone, a fetch or a read of GitHub's refs.
@@ -2126,7 +2138,7 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	var logged []string
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
 
-	report, err := StreamCache(context.Background(), run, cacheStream(url, clock, func(line string) { logged = append(logged, line) }), gitDir)
+	report, err := StreamCache(context.Background(), run, cacheStream(url, clock, func(line string) { logged = append(logged, line) }, run, gitDir), gitDir)
 	if err != nil {
 		t.Fatalf("StreamCache: %v", err)
 	}
@@ -2177,7 +2189,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 			run := newLocalRunner(t)
 			url := tc.url(t)
 			gitDir := filepath.Join(t.TempDir(), "widgets.git")
-			_, err := StreamCache(context.Background(), run, cacheStream(url, newTestClock(), func(string) {}), gitDir)
+			_, err := StreamCache(context.Background(), run, cacheStream(url, newTestClock(), func(string) {}, run, gitDir), gitDir)
 			if err == nil || !strings.Contains(err.Error(), "the repository cache "+url+" was not ready within "+CacheWaitTimeout.String()) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("StreamCache = %v, want the wait's failure naming %q", err, tc.says)
 			}
@@ -2285,9 +2297,9 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			tc.cache.body = cacheTar(t, cacheOf(t, run.remote))
 			url := tc.cache.serve(t)
 			clock := newTestClock()
-			stream := cacheStream(url, clock, func(string) {})
-			stream.Token = tc.token
 			gitDir := filepath.Join(t.TempDir(), "widgets.git")
+			stream := cacheStream(url, clock, func(string) {}, run, gitDir)
+			stream.Token = tc.token
 
 			_, err := StreamCache(context.Background(), run, stream, gitDir)
 			if err == nil || !strings.Contains(err.Error(), url) || !strings.Contains(err.Error(), tc.says) {
@@ -2307,9 +2319,10 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 
 	served := &fakeCache{}
-	stream := cacheStream(served.serve(t), newTestClock(), func(string) {})
+	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	stream := cacheStream(served.serve(t), newTestClock(), func(string) {}, newLocalRunner(t), gitDir)
 	stream.Token = ""
-	_, err := StreamCache(context.Background(), newLocalRunner(t), stream, filepath.Join(t.TempDir(), "widgets.git"))
+	_, err := StreamCache(context.Background(), newLocalRunner(t), stream, gitDir)
 	if err == nil || err.Error() != "workspace repository cache token is required" {
 		t.Fatalf("StreamCache with a cache and no token = %v", err)
 	}
@@ -2348,7 +2361,7 @@ func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
 					}
 					body := tc.body(t, run.remote)
 					gitDir := filepath.Join(root, "widgets.git")
-					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}), gitDir)
+					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}, run, gitDir), gitDir)
 					if err == nil || !strings.Contains(err.Error(), tc.says) {
 						t.Fatalf("StreamCache = %v, want %q", err, tc.says)
 					}
@@ -2375,7 +2388,7 @@ func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 				runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
 			}
 			gitDir := filepath.Join(root, "widgets.git")
-			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
+			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}, run, gitDir), gitDir); err != nil {
 				t.Fatalf("StreamCache: %v", err)
 			}
 			indexed := 0

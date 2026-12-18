@@ -217,7 +217,8 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 	}
 }
 
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so it
+// A push to no commit (record.IsNoCommit: all zeros, 40 in a SHA-1 repository and 64 in a SHA-256
+// one) is GitHub's deletion of the branch. It names no code, so it
 // is never on its way (CodeOnItsWay), whether the record holds the pull request open or merged, and
 // the path does not run through it to a push that makes the branch again. A release before the
 // deletion guard stored the deletion as it stored any push. With nothing else on its way, an
@@ -228,8 +229,10 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 // stands, and none is set aside, since the push's new head decides the round.
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	const head, other = "h2", "h1"
-	deletion := record.ClassifiedPush{SHA: record.NoCommit, Before: head, Sender: "author"}
-	madeAgain := record.ClassifiedPush{SHA: "h4", Before: record.NoCommit, Sender: "author"}
+	const sha1None, sha256None = "0000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000000"
+	deletion := record.ClassifiedPush{SHA: sha1None, Before: head, Sender: "author"}
+	deletion256 := record.ClassifiedPush{SHA: sha256None, Before: head, Sender: "author"}
+	madeAgain := record.ClassifiedPush{SHA: "h4", Before: sha1None, Sender: "author"}
 	push := record.ClassifiedPush{SHA: "h3", Before: head, Sender: "author"}
 	for _, tc := range []struct {
 		name     string
@@ -239,6 +242,7 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	}{
 		{"an open pull request holding the deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{deletion}, false},
 		{"a merged pull request holding the deletion of its branch", record.PullRequestMerged, []record.ClassifiedPush{deletion}, false},
+		{"an open pull request of a SHA-256 repository holding the deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{deletion256}, false},
 		{"a merged pull request holding its branch's deletion and the branch made again", record.PullRequestMerged,
 			[]record.ClassifiedPush{deletion, madeAgain}, false},
 		{"an open pull request holding a push from its head", record.PullRequestOpen, []record.ClassifiedPush{push}, true},

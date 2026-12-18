@@ -28,7 +28,7 @@ The fetch writes nothing into the clone, and the guard fetches no parent tag tip
 The guard removes that repository after the read, and one is left behind only where its removal fails or a SIGKILL, an out-of-memory kill among them, stops the guard first.
 
 A failed read of the parent refuses nothing: the guard writes one `legion leak-check:` line on standard error, which names what failed, and reads the push without it.
-Where the clone is not SHA-1, or the lookup, the listing or the check of which parent tips the clone has fails, only the destination's tips count.
+Where the clone's object format is neither SHA-1 nor SHA-256, or the lookup, the listing or the check of which parent tips the clone has fails, only the destination's tips count.
 Where the scratch repository's setup, the fetch or the check of the fetched tips fails, the parent tips the clone has still count.
 Where listing the push's commits with the parent's tips fails, the guard lists every update again with the destination's tips alone.
 

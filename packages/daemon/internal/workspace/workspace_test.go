@@ -1441,41 +1441,48 @@ func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 
 // A workspace whose working copy has no real parent commit yet -- its @- is the root commit, which
 // has no git tree -- restores with jj's own unborn ref and an empty index instead of failing at
-// `git read-tree HEAD` ("failed to unpack tree object HEAD").
+// `git read-tree HEAD` ("failed to unpack tree object HEAD"). jj names the root by all zeros of
+// the repository's id length: 40 in a SHA-1 repository, 64 in a SHA-256 one.
 func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 	t.Parallel()
-	clone := t.TempDir()
-	runSetup(t, clone, fixturegit.JJInit(".", true)...)
-	other := filepath.Join(t.TempDir(), "other")
-	runSetup(t, clone, "jj", "workspace", "add", other, "-R", clone)
-	admin := gitWorktreeAdmin(t, other)
-	if err := os.RemoveAll(admin); err != nil {
-		t.Fatal(err)
-	}
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			clone := t.TempDir()
+			runSetup(t, clone, "git", "init", "--quiet", "--object-format="+format, ".")
+			runSetup(t, clone, fixturegit.JJInit(".", true)...)
+			other := filepath.Join(t.TempDir(), "other")
+			runSetup(t, clone, "jj", "workspace", "add", other, "-R", clone)
+			admin := gitWorktreeAdmin(t, other)
+			if err := os.RemoveAll(admin); err != nil {
+				t.Fatal(err)
+			}
 
-	run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
-	var logged []string
-	err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
-		logged = append(logged, line)
-	})
-	if err != nil {
-		t.Fatalf("restore a workspace with no real parent commit: %v", err)
-	}
-	if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
-		t.Errorf("git in the restored workspace answers %q, want %q", got, other)
-	}
-	headContent, err := os.ReadFile(filepath.Join(admin, "HEAD"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(headContent)) != rootHeadRef {
-		t.Errorf("HEAD = %q, want %q", headContent, rootHeadRef)
-	}
-	if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-		t.Errorf("git status in the restored workspace = %q, want empty", got)
-	}
-	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-		t.Errorf("provisioning logged no restoration: %q", logged)
+			run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
+			var logged []string
+			err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
+				logged = append(logged, line)
+			})
+			if err != nil {
+				t.Fatalf("restore a workspace with no real parent commit: %v", err)
+			}
+			if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
+				t.Errorf("git in the restored workspace answers %q, want %q", got, other)
+			}
+			headContent, err := os.ReadFile(filepath.Join(admin, "HEAD"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(headContent)) != rootHeadRef {
+				t.Errorf("HEAD = %q, want %q", headContent, rootHeadRef)
+			}
+			if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
+				t.Errorf("git status in the restored workspace = %q, want empty", got)
+			}
+			if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
+				t.Errorf("provisioning logged no restoration: %q", logged)
+			}
+		})
 	}
 }
 

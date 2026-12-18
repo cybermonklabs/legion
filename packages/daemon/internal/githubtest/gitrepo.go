@@ -126,7 +126,8 @@ func (g *GitRepo) TryCommit(branch string, files map[string]string, message stri
 	if err != nil {
 		return "", fmt.Errorf("make a commit on %s: %w", branch, err)
 	}
-	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, orZero(old)); err != nil {
+	// An empty old value is update-ref's "the ref must not exist yet", in either object format.
+	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, old); err != nil {
 		return "", fmt.Errorf("move %s to its new commit: %w", branch, err)
 	}
 	return commit, nil
@@ -347,7 +348,7 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Object does not exist")
 		return
 	}
-	if _, err := g.git("update-ref", "--end-of-options", ref, sha, orZero("")); err != nil {
+	if _, err := g.git("update-ref", "--end-of-options", ref, sha, ""); err != nil {
 		g.failed(w, "create "+ref, err)
 		return
 	}
@@ -833,15 +834,6 @@ func refAnswer(ref, sha string) map[string]any {
 	return map[string]any{"ref": ref, "object": map[string]string{"sha": sha, "type": "commit"}}
 }
 
-// orZero is old, the value a ref must hold for update-ref to move it, or git's id of no object
-// where the ref must not exist yet.
-func orZero(old string) string {
-	if old == "" {
-		return strings.Repeat("0", 40)
-	}
-	return old
-}
-
 // firstLine is the first line of out.
 func firstLine(out string) string {
 	line, _, _ := strings.Cut(out, "\n")
@@ -857,8 +849,9 @@ func firstLine(out string) string {
 // matches: HEAD, and a name with a component that ends with `.lock` (lockOrHead).
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
 
-// commitPattern matches a full commit id as GitHub writes one: 40 lower-case hex digits.
-var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitPattern matches a full commit id as GitHub writes one: 40 lower-case hex digits in a
+// repository whose objects it names in SHA-1, 64 in one it names in SHA-256.
+var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // lockOrHead says whether name, which branchPattern matches, is still no branch name git takes:
 // HEAD, or a name one of whose components ends with `.lock`.

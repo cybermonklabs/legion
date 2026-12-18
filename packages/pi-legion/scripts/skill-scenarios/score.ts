@@ -334,7 +334,7 @@ const TEST_HANDOFF_KEYS = {
 };
 /** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
  * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * 40 lower-case hexadecimal characters (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
+ * 40 lower-case hexadecimal characters, or 64 in a SHA-256 repository (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the

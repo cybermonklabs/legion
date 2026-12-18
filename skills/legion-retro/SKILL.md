@@ -20,7 +20,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 
 1. **Read:** issue, agreed spec, PR, reviews, threads, each plan task thread, `dispatch results`, `dispatch steps`, `dispatch handoff-read` if a tester step.
    Use each command's `--help`.
-   Keep `<head>` as the full 40-character id the last worker step passed, not the merge commit.
+   Keep `<head>` as the full id the last worker step passed (40 characters, or 64 in a SHA-256 repository), not the merge commit.
    Never refresh it, even from the PR.
    - A pass must stand at the last step's head for each `before_merge` check.
    - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled`, and a job held back without its label are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
