@@ -111,6 +111,7 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -439,6 +440,7 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -670,6 +672,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		CIStamps:                 input.CIStamps,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -1974,8 +1977,9 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
 // legion-status, which a Legion daemon's own broker token holds and holds alone, proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders
-// (isIssueDaemon). It is not a grant an act carries, so such a credential's act records no scope.
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (isIssueDaemon). It is not a grant an act
+// carries, so such a credential's act records no scope.
 // No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
 func actScopes(credential *model.Credential) []string {
