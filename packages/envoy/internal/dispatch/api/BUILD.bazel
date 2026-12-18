@@ -910,7 +910,6 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",

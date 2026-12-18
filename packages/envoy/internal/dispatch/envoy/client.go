@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -148,10 +149,10 @@ func (e noSessionError) Error() string { return e.text }
 
 func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
 
-// ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
-// copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
-// followed it for longer than its stale bound (cmd/listener writeListRefilling). It is not
-// ErrUnavailable: the listener answered, and said exactly that a list from it now could be
+// ErrRefilling reports a list read (Sessions, SessionsByID, ListInterests) the listener refused
+// because its copy of the bucket cannot be served yet: it has not completed a read of the bucket,
+// or has not followed it for longer than its stale bound (cmd/listener writeListRefilling). It is
+// not ErrUnavailable: the listener answered, and said exactly that a list from it now could be
 // missing a live agent, so a caller says "refilling" rather than "unreachable", and never reads
 // it as an empty list. Every *RefillingError matches it under errors.Is; errors.As reaches the
 // RefillingError for the Retry-After the listener sent.
@@ -752,19 +753,9 @@ func closeBody(response *http.Response) {
 // membership of the list: a list without the unresponsive rows reads every stalled session as
 // ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
-	const route = "/v1/sessions"
-	response, err := c.get(ctx, route, includeUnresponsive)
+	rows, err := c.listSessions(ctx, includeUnresponsive)
 	if err != nil {
 		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, listFailure(response, "GET "+route)
-	}
-
-	var rows []listenerwire.SessionInfo
-	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
-		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	// Each row's topics are left behind: Dispatch keeps every row of this answer in its route
 	// roster row (api/issue_route_status.go) and serves it from GET /api/v1/agents, and neither
@@ -776,9 +767,63 @@ func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	return sessions, nil
 }
 
+// SessionsByID returns the sessions of ids the listener holds a registration for, live and
+// unresponsive alike, each carrying its own State, read with GET /v1/sessions?ids= in groups of
+// at most listenerwire.MaxSessionQueryIDs ids, the most one read of the listener takes, in the
+// order each answer lists them. It asks nothing for no ids. A listener that ignores ids= answers
+// its whole list, sessions the read did not ask for among them: such an answer is refused as
+// ErrUnavailable, logged at Error naming the route, the first session not asked for and how many
+// the read asked for, so no caller takes a session it did not ask about for one it did. Its other
+// failures are Sessions'.
+func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, error) {
+	const route = "GET /v1/sessions"
+	sessions := make([]Session, 0, len(ids))
+	for group := range slices.Chunk(ids, listenerwire.MaxSessionQueryIDs) {
+		rows, err := c.listSessions(ctx, "?ids="+url.QueryEscape(strings.Join(group, ","))+"&"+strings.TrimPrefix(includeUnresponsive, "?"))
+		if err != nil {
+			return nil, err
+		}
+		asked := make(map[string]struct{}, len(group))
+		for _, id := range group {
+			asked[id] = struct{}{}
+		}
+		for _, row := range rows {
+			if _, ok := asked[row.SessionID]; !ok {
+				c.logger.Error("dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused",
+					"route", route, "session", row.SessionID, "asked", len(group))
+				return nil, fmt.Errorf("%w: %s answered session %s, which the read did not ask for among its %d ids",
+					ErrUnavailable, route, row.SessionID, len(group))
+			}
+			sessions = append(sessions, sessionOf(row, row.SessionID))
+		}
+	}
+	return sessions, nil
+}
+
+// listSessions reads GET /v1/sessions under query, the selector the read sends, and answers its
+// rows; ErrRefilling (a *RefillingError) while the listener refuses the list as refilling, or
+// ErrUnavailable.
+func (c *Client) listSessions(ctx context.Context, query string) ([]listenerwire.SessionInfo, error) {
+	const route = "/v1/sessions"
+	response, err := c.get(ctx, route, query)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, listFailure(response, "GET "+route)
+	}
+	var rows []listenerwire.SessionInfo
+	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
+		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	return rows, nil
+}
+
 // ListInterests returns persisted topic subscriptions, live or not. An empty subject asks for
-// every row. A non-empty subject asks the listener for matching rows, but older listeners return
-// every row. Its failures are Sessions'.
+// every row. A non-empty subject asks the listener for the rows with a topic that delivers a
+// message published on subject, each narrowed to those topics, but older listeners return every
+// row whole. Its failures are Sessions'.
 func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	const route = "/v1/interests/"
 	query := ""
@@ -814,10 +859,17 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it, so a removal left pending on one completes once the interest is gone.
-func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.InterestRow, error) {
+// purges it, so a removal left pending on one completes once the interest is gone. A non-empty
+// subject asks for the record's topics that deliver a message published on subject, by the rule
+// of ListInterests, and the record then answers no topic where none does; an older listener
+// answers every topic whole.
+func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
 	route := "/v1/interests/" + url.PathEscape(sessionID)
-	response, err := c.get(ctx, route, "")
+	query := ""
+	if subject != "" {
+		query = "?subject=" + url.QueryEscape(subject)
+	}
+	response, err := c.get(ctx, route, query)
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}

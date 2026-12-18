@@ -376,9 +376,7 @@ func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 // MatchingTopics returns the topics that match the subject as given, in their stored spelling
 // and order. It leaves the input untouched and returns an empty slice when none match.
 // This is the rule of live delivery: subjectIndex indexes each topic under each of its forms,
-// and Registry.Match looks up only the published subject. Dispatch's matchingTopics in
-// internal/dispatch/api/subscribers.go applies the same rule, so narrowing and then matching
-// again in deployed Dispatch leaves the matching topics unchanged.
+// and Registry.Match looks up only the published subject.
 func MatchingTopics(topics []string, subject string) []string {
 	matched := []string{}
 	if len(topics) == 0 {

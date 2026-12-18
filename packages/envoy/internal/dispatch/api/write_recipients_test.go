@@ -66,10 +66,15 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			}
 			subject := r.URL.Query().Get("subject")
 			f.subjects = append(f.subjects, subject)
+			// The listener's rule (store.MatchingTopics): each row narrowed to its topics a form of
+			// which matches the subject, and a row with none left out.
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
-				if slices.ContainsFunc(topics, func(topic string) bool { return routing.Match(topic, subject) }) {
-					rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
+				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+				})
+				if len(matched) > 0 {
+					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)

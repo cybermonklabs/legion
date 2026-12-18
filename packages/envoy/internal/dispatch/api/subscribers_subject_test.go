@@ -1,85 +1,79 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Dispatch asks the listener for matching rows but still filters the answer itself. The stopped
-// session has a persisted interest and no session registration, so it is listed as not live.
-func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *testing.T) {
+// A listener that narrows the interest read by subject= but ignores the session read's ids=, as
+// the listeners before ids= do, answers the session read with its whole list, which holds a
+// session no interest row named. The subscriber list refuses that answer 503 ENVOY_UNAVAILABLE,
+// lists nobody, and the listener client logs its Error line naming that session, rather than list
+// a session the read did not ask about. Nothing here opens a database.
+func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
-		legacyTopic   = "notifications.dispatch.issue.TEST-1.>"
-		projectTopic  = "notifications.dispatch.issue.TEST.TEST-1.>"
-		otherTopic    = "notifications.dispatch.issue.TEST.TEST-2.>"
-		wantSubject   = "notifications.dispatch.issue.TEST-1.marker"
-		wantProject   = "notifications.dispatch.issue.TEST.TEST-1.marker"
-		liveHeartbeat = 1800000000000
-		stoppedSeen   = 1700000100000
+		legacyTopic  = "notifications.dispatch.issue.TEST-1.>"
+		projectTopic = "notifications.dispatch.issue.TEST.TEST-1.>"
+		wantSubject  = "notifications.dispatch.issue.TEST-1.marker"
+		wantProject  = "notifications.dispatch.issue.TEST.TEST-1.marker"
 	)
-	interests := []listenerwire.InterestRow{
-		{Interest: listenerwire.Interest{SessionID: "stopped", Stopped: true, Topics: []string{legacyTopic, otherTopic}}, LastSeen: stoppedSeen},
-		{Interest: listenerwire.Interest{SessionID: "live", MachineID: "test-machine", Topics: []string{projectTopic}}},
-		{Interest: listenerwire.Interest{SessionID: "other", MachineID: "test-machine", Topics: []string{otherTopic}}},
-	}
-	read := func(filters bool) []subscriber {
-		t.Helper()
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.Method + " " + r.URL.Path {
-			case "GET /v1/interests/":
-				rows := interests
-				if filters {
-					if got := r.URL.Query().Get("subject"); got != wantSubject && got != wantProject {
-						t.Errorf("listener received subject %q, want %q or %q", got, wantSubject, wantProject)
-					} else {
-						rows = interests[:2]
-					}
-				}
-				WriteJSON(w, http.StatusOK, rows)
-			case "GET /v1/sessions":
-				WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{{SessionID: "live", Title: "planner", LastSeen: liveHeartbeat}})
-			default:
-				t.Errorf("unexpected listener request %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/interests/":
+			rows := []listenerwire.InterestRow{
+				{Interest: listenerwire.Interest{SessionID: "stopped", Stopped: true, Topics: []string{legacyTopic}}, LastSeen: 1700000100000},
 			}
-		})
-		socket, err := testport.ListenLoopback()
-		if err != nil {
-			t.Fatalf("listen for fake Envoy: %v", err)
+			switch subject := r.URL.Query().Get("subject"); subject {
+			case wantSubject:
+			case wantProject:
+				rows = append(rows, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "live", MachineID: "test-machine", Topics: []string{projectTopic}}})
+			default:
+				t.Errorf("listener received subject %q, want %q or %q", subject, wantSubject, wantProject)
+			}
+			WriteJSON(w, http.StatusOK, rows)
+		case "GET /v1/sessions":
+			WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
+				{SessionID: "live", Title: "planner", LastSeen: 1800000000000},
+				{SessionID: "elsewhere", Title: "another issue's follower", LastSeen: 1800000000001},
+			})
+		default:
+			t.Errorf("unexpected listener request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 		}
-		listener := httptest.NewUnstartedServer(handler)
-		_ = listener.Listener.Close()
-		listener.Listener = socket
-		listener.Start()
-		testcleanup.Add(t, listener.Close)
+	})
+	socket, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for fake Envoy: %v", err)
+	}
+	listener := httptest.NewUnstartedServer(handler)
+	_ = listener.Listener.Close()
+	listener.Listener = socket
+	listener.Start()
+	testcleanup.Add(t, listener.Close)
 
-		s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
-		response := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-		rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
-		if !ok {
-			t.Fatalf("subscribersOf: status %d: %s", response.Code, response.Body.String())
-		}
-		return rows
+	var logs logtest.Buffer
+	s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))}}
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
+	rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
+	if ok || rows != nil {
+		t.Fatalf("subscribersOf of a listener that ignores ids = %+v, %v, want no list", rows, ok)
 	}
-
-	whole, filtered := read(false), read(true)
-	if !reflect.DeepEqual(filtered, whole) {
-		t.Fatalf("filtered listener gives %+v, whole-list listener gives %+v", filtered, whole)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
+		t.Fatalf("status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
 	}
-	want := []subscriber{
-		{SessionID: "live", Title: "planner", Live: true, State: envoy.StateLive, LastSeen: liveHeartbeat, Topics: []string{projectTopic}, Removable: true},
-		{SessionID: "stopped", Live: false, LastSeen: stoppedSeen, Topics: []string{legacyTopic}, Removable: true},
-	}
-	if !reflect.DeepEqual(whole, want) {
-		t.Fatalf("subscribers = %+v, want %+v", whole, want)
+	if _, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
+		return line["level"] == "ERROR" && line["route"] == "GET /v1/sessions" && line["session"] == "elsewhere"
+	}); !found {
+		t.Fatalf("the listener client logged no Error line naming the session it did not ask for:\n%s", logs.String())
 	}
 }

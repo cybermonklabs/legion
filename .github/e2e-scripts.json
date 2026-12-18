@@ -145,6 +145,17 @@
       "jj": false
     },
     {
+      "script": "dispatch-subscriber-reads.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "DISPATCH_SUBSCRIBER_READS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "LEGION_TEST_PG_DSN names the job's loopback PostgreSQL service, on which the run creates and drops a database of its own with psql; it builds the listener, envoy-dispatch and fixturebuckets with go, fetches the nats-server release .github/ci-tools.yaml pins, runs its recording proxy with bun, and starts no container. Its pod run took 31 s with its own builds on a warm Go cache; the 25m limit is dispatch-claimant-delivery.sh's, whose builds with no Go cache are of the same size",
+      "jj": false
+    },
+    {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["postgresql-client"],
