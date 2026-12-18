@@ -53,6 +53,13 @@ var ErrNoHolder = errors.New("no live session holds the role")
 // again rather than acting on a death: the session answers for itself once its heartbeats land.
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
+// ErrAnswerLost is a kept publish (PublishKept) whose answer was lost: the request may have reached
+// the listener, and its connection closed before any answer, or the answer was cut off before its
+// end. The listener may have taken the message and kept it for the role's next session, so the
+// daemon's notice core reads it as held, never as a failure it publishes again. A publish that
+// asked to keep nothing loses no message the listener keeps, and is a plain failure.
+var ErrAnswerLost = errors.New("the listener's answer to a kept publish was lost")
+
 // ReasonHolderLapsed is the listener's 404 reason for a role whose holder is past its live window,
 // and StateUnresponsive the `holder_state` it carries while that holder is inside the gone horizon
 // (writeRoleHolderError, packages/envoy/cmd/listener/api.go). A 404 that names no `holder_state` is
@@ -304,7 +311,11 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	response, err := p.client.Do(httpRequest)
 	if err != nil {
-		return Delivery{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		err = fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		if keep {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusOK {
@@ -316,8 +327,13 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
-		return Delivery{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		// is unknown, so it is the failure a request that never got its answer is, and for a kept
+		// publish a lost answer (ErrAnswerLost).
+		err := unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		if keep {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
 	return Delivery{}, publishRefusal(response.StatusCode, answered, refusal)

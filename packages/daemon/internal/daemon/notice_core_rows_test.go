@@ -31,14 +31,16 @@ import (
 // core decides for that situation; C3 is admission's half, in internal/admit.
 
 // coreListener is the Envoy listener the rows publish to: a topic answers each publish with its
-// refusal where the row set one (refuse); where no session holds the topic (unhold), a publish
-// that names a keep time is kept and every other is refused for no holder, as the listener refuses
-// a keep that names no source session and no keep time; and every other publish is delivered to
-// the topic's session. It records every publish, refused or not.
+// refusal where the row set one (refuse), or its first n publishes with a failure (failFirst);
+// where no session holds the topic (unhold), a publish that names a keep time is kept and every
+// other is refused for no holder, as the listener refuses a keep that names no source session and
+// no keep time; and every other publish is delivered to the topic's session. It records every
+// publish, refused or not.
 type coreListener struct {
 	fakeRoleListener
 	mu       sync.Mutex
 	refusals map[string]error
+	failures map[string]int
 	unheld   map[string]bool
 	attempts []outboxPublish
 }
@@ -50,6 +52,16 @@ func (l *coreListener) refuse(topic string, err error) {
 		l.refusals = map[string]error{}
 	}
 	l.refusals[topic] = err
+}
+
+// failFirst has topic's next n publishes fail as a bus that did not answer.
+func (l *coreListener) failFirst(topic string, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failures == nil {
+		l.failures = map[string]int{}
+	}
+	l.failures[topic] = n
 }
 
 func (l *coreListener) unhold(topic string) {
@@ -68,6 +80,10 @@ func (l *coreListener) answer(published outboxPublish, keepFor time.Duration) (h
 	l.attempts = append(l.attempts, published)
 	if err := l.refusals[published.topic]; err != nil {
 		return "", false, err
+	}
+	if l.failures[published.topic] > 0 {
+		l.failures[published.topic]--
+		return "", false, fmt.Errorf(`publish notice to %s: listener returned 503 Service Unavailable: {"error":"envoy: the message bus did not answer"}`, published.topic)
 	}
 	if l.unheld[published.topic] {
 		if published.keep && keepFor > 0 {
