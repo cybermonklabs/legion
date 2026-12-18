@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // meInboxAnswer is GET /api/v2/me/inbox's body with each entry's item kept as its bytes.
@@ -294,6 +295,50 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 		if got, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || got != code {
 			t.Fatalf("GET %s: status=%d code=%q body=%s, want 400 %s", target, response.Code, got, response.Body.String(), code)
 		}
+	}
+}
+
+// TestMeInboxWritesWhatWriteJSONWrites holds writeMeInbox to WriteJSON's bytes for an answer of
+// several chunks whose texts need escaping, to a 304 for a re-read naming its tag, and to another
+// tag once one byte of one chunk changes.
+func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
+	t.Parallel()
+	total := 3*meInboxChunkEntries + 5
+	body := meInbox{Counts: meInboxCounts{AsksWaiting: 1, ThreadsUnread: 2, NeedsYou: 3, ByType: map[string]int{"thread": 2, "question": 1}}, Total: &total}
+	for index := range total {
+		body.Items = append(body.Items, meInboxEntry{
+			Kind: "thread", Type: "thread", At: "2026-12-18T00:00:00Z",
+			Thread:       &displaymodel.MyReplyRow{ThreadID: strconv.Itoa(index), Subject: "a <b> & \"c\" \u2028 " + strconv.Itoa(index)},
+			PriorityRank: map[bool]*meInboxPriorityRank{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
+		})
+	}
+	write := func(body meInbox, ifNoneMatch string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/me/inbox", nil)
+		if ifNoneMatch != "" {
+			request.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		response := httptest.NewRecorder()
+		withAPIVersion(apiV2, func(w http.ResponseWriter, r *http.Request) { (&server{}).writeMeInbox(w, r, body) })(response, request)
+		return response
+	}
+	want := httptest.NewRecorder()
+	WriteJSON(want, http.StatusOK, body)
+	first := write(body, "")
+	tag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || first.Body.String() != want.Body.String() || !strongETag(tag) {
+		t.Fatalf("writeMeInbox answered %d with ETag %q and %d bytes, want 200, a strong tag and WriteJSON's %d bytes:\n%s\nwant\n%s",
+			first.Code, tag, first.Body.Len(), want.Body.Len(), first.Body.String(), want.Body.String())
+	}
+	if again := write(body, tag); again.Code != http.StatusNotModified || again.Body.Len() != 0 || again.Header().Get("ETag") != tag {
+		t.Fatalf("a re-read naming %s answered %d with %d bytes and ETag %q, want 304, no body and the same tag", tag, again.Code, again.Body.Len(), again.Header().Get("ETag"))
+	}
+	changed := body
+	changed.Items = slices.Clone(body.Items)
+	thread := *changed.Items[2*meInboxChunkEntries+1].Thread
+	thread.Subject += "!"
+	changed.Items[2*meInboxChunkEntries+1].Thread = &thread
+	if moved := write(changed, tag); moved.Code != http.StatusOK || moved.Header().Get("ETag") == tag {
+		t.Fatalf("an answer with one byte more, read naming the tag before it, answered %d with ETag %q, want 200 and another tag", moved.Code, moved.Header().Get("ETag"))
 	}
 }
 

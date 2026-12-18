@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -138,8 +141,79 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
 		leaveOut(ctx, page.Absent...)
+		WriteJSON(w, http.StatusOK, body)
+		return
 	}
-	WriteJSON(w, http.StatusOK, body)
+	s.writeMeInbox(w, r, body)
+}
+
+// meInboxChunkEntries is how many entries one worker of writeMeInbox encodes and hashes. It is
+// fixed, not a share of the processors, so one answer is cut into the same chunks, and so has the
+// same tag, on every server.
+const meInboxChunkEntries = 32
+
+// writeMeInbox writes body as WriteJSON writes it, byte for byte, under an ETag of its own: its
+// entries are encoded in chunks of meInboxChunkEntries side by side, each chunk hashed by the
+// worker that encoded it, and the tag is the SHA-256 of the hashes of the answer's pieces in their
+// order. The answer of a heavy reader is over a megabyte, which one encoder takes milliseconds to
+// encode and the conditional-read layer (tagAnswers) would then copy and hash again on its own; a
+// route that sets its tag passes that layer as written. Like the layer's tag, this one changes
+// whenever a byte of the answer does, so a re-read that names it is answered 304 while the
+// reader's answer is unchanged, and it is one tag for every content coding, as a route's own tag is.
+func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInbox) {
+	// The answer with no entry opens with the items' brackets; the entries go between them.
+	empty, err := json.Marshal(meInbox{Items: []meInboxEntry{}, Counts: body.Counts, Total: body.Total})
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("encode the inbox answer: %w", err))
+		return
+	}
+	const opening = `{"items":[`
+	if !bytes.HasPrefix(empty, []byte(opening+"]")) {
+		s.writeHandlerError(w, r, fmt.Errorf("encode the inbox answer: it opens %.20q, not with its items", empty))
+		return
+	}
+	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
+	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
+	sums := make([][sha256.Size]byte, len(chunks))
+	var group errgroup.Group
+	group.SetLimit(runtime.GOMAXPROCS(0))
+	for index := range chunks {
+		group.Go(func() error {
+			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
+			encoded, err := json.Marshal(entries)
+			if err != nil {
+				return fmt.Errorf("encode the inbox answer: %w", err)
+			}
+			chunks[index] = encoded[1 : len(encoded)-1]
+			sums[index] = sha256.Sum256(chunks[index])
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tag := sha256.New()
+	for _, piece := range [][]byte{head, tail} {
+		sum := sha256.Sum256(piece)
+		tag.Write(sum[:])
+	}
+	for index := range sums {
+		tag.Write(sums[index][:])
+	}
+	if answerNotModified(w, r, quotedTag(tag.Sum(nil))) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(head)
+	for index, chunk := range chunks {
+		if index > 0 {
+			_, _ = w.Write([]byte{','})
+		}
+		_, _ = w.Write(chunk)
+	}
+	_, _ = w.Write(tail)
 }
 
 // shapeMeInbox decodes page and shapes its entries in the read's order. The ask entries and the
