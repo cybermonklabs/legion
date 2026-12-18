@@ -36,12 +36,13 @@ func isGuardedLanding(origin any) bool {
 }
 
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load.
+// queue and apply check therefore never see that load. The apply check is the membership check,
+// then the answered asks a page apply must keep (keptAnswersCheck).
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, s.pageCheckJudged))
+	doc.SetApplyCheck(s.keptAnswersCheck(fragment, insertedMembershipCheck(fragment, s.pageCheckJudged)))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 }
 

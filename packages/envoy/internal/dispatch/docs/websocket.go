@@ -1016,6 +1016,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
+// The answered asks an update from a socket whose writes are not a person's own must keep are
+// read before the apply, which the room's apply check then holds it to (keptAnswersOf,
+// keptAnswersCheck), and an update the check refuses closes its socket (refuseDroppedAnswers).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1023,15 +1026,22 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
-	// applies the update once, and reads the peer's next frame only after the hook returns. The
-	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
-	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
-	// the process.
-	s.pageApplies.Store(info.Origin, struct{}{})
+	kept, err := s.keptAnswersOf(info)
+	if err != nil {
+		return err
+	}
+	// The origin is visible to the document's judged-origin predicate for this apply alone, with
+	// the answered asks the apply must keep (keptAnswersCheck): ygo applies the update once, and
+	// reads the peer's next frame only after the hook returns. The delete is deferred so that an
+	// apply check's panic, which ygo raises again once the commit is done, does not leave the
+	// origin, a peer with its connection, in pageApplies for the life of the process.
+	s.pageApplies.Store(info.Origin, kept)
 	defer s.pageApplies.Delete(info.Origin)
-	err := apply()
+	err = apply()
 	s.storeParked(info.Room)
+	if refusal := s.refuseDroppedAnswers(info, err); refusal != nil {
+		return refusal
+	}
 	return s.refusePageUpdate(info, err)
 }
 

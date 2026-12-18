@@ -1,0 +1,363 @@
+package docs
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// kept_answers_test.go holds the room's keeping of an answered ask's block from a socket whose
+// writes are not a person's own (kept_answers.go). Each row runs on DOC-1's spec (newRestoreIssue),
+// whose ask of block q-own alice answers before the socket opens.
+
+const (
+	keptAnswersHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	keptAnswersTail = "The corpus is read nightly.\n\nThe readers are agents.\n"
+	// keptAnswersCallout holds q-own inside a callout, c1.
+	keptAnswersCallout = "::::callout{#c1 kind=\"note\" title=\"Held\"}\n" +
+		":::ask{#q-own urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n::::\n\n"
+)
+
+// keptAnswersSpec is the spec most rows run on: a heading, a requirement, q-own, and two
+// paragraphs after it.
+var keptAnswersSpec = keptAnswersHead + removedRestoreAsk("q-own", "Which store holds the corpus?") + keptAnswersTail
+
+// agentTokenSession is tokenSession for a broker-issued token, naming session, whose credential
+// does not hold the person scope: its act names no scope, and the api package hands it
+// PersonScoped false. Each row names a session of its own.
+func agentTokenSession(session string) model.Actor {
+	actor := tokenSession()
+	actor.ID = session
+	actor.Act.Session, actor.Act.Scopes = session, nil
+	return actor
+}
+
+// answeredAskSocket is DOC-1's spec holding markdown, whose ask of block q-own alice answers, and
+// a socket the api package hands caller to it (socketOn). It answers the issue, the ask's id and
+// the socket.
+func answeredAskSocket(t *testing.T, markdown string, caller SocketCaller) (*restoreIssue, string, *docstest.Peer) {
+	t.Helper()
+	issue := newRestoreIssue(t, markdown)
+	ask := issue.answer(issue.spec, "q-own", "The database we run.")
+	return issue, ask, socketOn(t, issue, caller)
+}
+
+// socketOn opens a socket the api package hands caller to issue's spec (handedCallerServer),
+// admitted read-write and holding the room's text.
+func socketOn(t *testing.T, issue *restoreIssue, caller SocketCaller) *docstest.Peer {
+	t.Helper()
+	server := handedCallerServer(t, issue.service, caller)
+	return connectWithScope(t, server.URL, issue.spec, "bob", "read-write", roomRendered(t, issue.service, issue.spec))
+}
+
+// roomRendered is the room's tree rendered as peerMarkdown renders a peer's copy.
+func roomRendered(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	rendered, err := pmdoc.Render(liveTree(t, service, artifactID))
+	if err != nil {
+		t.Fatalf("render the room's tree: %v", err)
+	}
+	return rendered
+}
+
+// rewrite is a transaction of a document copy that rewrites fragment to what change makes of its
+// tree, as an editor's keystroke writes the tree it changed.
+func rewrite(t *testing.T, fragment *crdt.YXmlFragment, change func(*pmdoc.Node) *pmdoc.Node) func(*crdt.Transaction) {
+	return func(txn *crdt.Transaction) {
+		current, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			t.Errorf("read the copy's tree: %v", err)
+			return
+		}
+		if err := pmdoc.Update(txn, fragment, change(current)); err != nil {
+			t.Errorf("rewrite the copy's tree: %v", err)
+		}
+	}
+}
+
+// sendTreeAs sends the room the update that rewrites peer's copy of the document (rewrite) and
+// answers that update, with a channel closed once the room's update observer has run for it
+// (observeBrowserUpdate) and what removes that observer.
+func sendTreeAs(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, change func(*pmdoc.Node) *pmdoc.Node) ([]byte, <-chan struct{}, func()) {
+	t.Helper()
+	// This takes the copy's lock itself, so it is read before the transaction that holds it.
+	fragment := peer.Doc.GetXmlFragment(fragmentName)
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, peer)
+	update, err := peer.Send(rewrite(t, fragment, change))
+	if err != nil {
+		unsubscribe()
+		t.Fatalf("send the socket's edit: %v", err)
+	}
+	return update, recorded, unsubscribe
+}
+
+// withoutBlockByID is the tree with the block of id taken out, wherever it stands.
+func withoutBlockByID(id string) func(*pmdoc.Node) *pmdoc.Node {
+	var cut func(*pmdoc.Node) *pmdoc.Node
+	cut = func(node *pmdoc.Node) *pmdoc.Node {
+		out := *node
+		var children []*pmdoc.Node
+		for _, child := range node.Children {
+			if child.ID() != id {
+				children = append(children, cut(child))
+			}
+		}
+		out.Children = children
+		return &out
+	}
+	return cut
+}
+
+// withBlockRetyped is the tree whose top-level block of id is a paragraph under the same id,
+// holding that block's first paragraph's words.
+func withBlockRetyped(id string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		out := *tree
+		out.Children = slices.Clone(tree.Children)
+		for index, child := range out.Children {
+			if child.ID() == id && len(child.Children) > 0 {
+				paragraph := *child.Children[0]
+				paragraph.Attrs.BlockID = child.Attrs.BlockID
+				out.Children[index] = &paragraph
+			}
+		}
+		return &out
+	}
+}
+
+// withBlockLast is the tree with its top-level block of id moved to the end.
+func withBlockLast(id string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		out := *tree
+		out.Children = nil
+		var moved []*pmdoc.Node
+		for _, child := range tree.Children {
+			if child.ID() == id {
+				moved = append(moved, child)
+				continue
+			}
+			out.Children = append(out.Children, child)
+		}
+		out.Children = append(out.Children, moved...)
+		return &out
+	}
+}
+
+// withBlockAppended is the tree with block added at its end.
+func withBlockAppended(block *pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		out := *tree
+		out.Children = append(slices.Clone(tree.Children), block)
+		return &out
+	}
+}
+
+// requireAnsweredAskKeptClose fails unless the room closed peer's socket with the answered-ask
+// refusal: DocumentTooLargeCloseCode and DocumentAnsweredAskKeptCloseReason.
+func requireAnsweredAskKeptClose(t *testing.T, peer *docstest.Peer) {
+	t.Helper()
+	requireEnds(t, peer, "its update took an answered ask's block out")
+	_, readErr := peer.DroppedWithoutCloseFrame()
+	var closed *gws.CloseError
+	if !errors.As(readErr, &closed) || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentAnsweredAskKeptCloseReason {
+		t.Fatalf("the socket ended with %v, want the close %d %q", readErr, contracts.DocumentTooLargeCloseCode, contracts.DocumentAnsweredAskKeptCloseReason)
+	}
+}
+
+// requireAnswerKept fails unless issue's room still holds q-own as an ask block, the version a
+// settlement then writes holds it, and ask holds no removal.
+func requireAnswerKept(t *testing.T, issue *restoreIssue, ask string) {
+	t.Helper()
+	if askBlockIn(liveTree(t, issue.service, issue.spec), "q-own") == nil {
+		t.Fatal("the room holds no ask block q-own after the refused update")
+	}
+	settleCurrentGeneration(t, issue.service, issue.spec)
+	if latest := issue.latest(issue.spec); !strings.Contains(latest, "#q-own ") {
+		t.Fatalf("the spec's newest version holds no q-own after the refused update:\n%s", latest)
+	}
+	if held := heldRemovalsOf(t, issue, ask); len(held) != 0 {
+		t.Fatalf("the ask %s holds the removals %+v, want none: no update took its block out", ask, held)
+	}
+}
+
+// A socket whose writes are not a person's own - a broker-issued token's whose credential does not
+// hold the person scope (SocketCaller.PersonScoped false) - may not take an answered ask's block
+// out of the document or retype it, as the edits route refuses the same token's write with 409
+// ANSWERED_ASK_KEPT (refuseDroppedAnsweredAsks). Alice answers q-own; the socket's update removes
+// its block, retypes it to a paragraph under the same id, or removes the callout that holds it.
+// Each is refused whole: the room closes the socket with DocumentTooLargeCloseCode and
+// DocumentAnsweredAskKeptCloseReason, still holds the block, settles a version that holds it, and
+// records no removal of the ask.
+//
+// Controls: an apply check that keeps no answer (keptAnswersCheck answering check alone) takes
+// each update: the socket stays open and the version leaves q-own out. A check that asks only
+// whether the block's id is still in the tree, whatever its type, takes the retype. A rule read
+// off the update's top-level blocks alone takes the callout's removal.
+func TestASocketWhoseWritesAreNotAPersonsOwnKeepsAnAnsweredAsksBlock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		markdown string
+		change   func(*pmdoc.Node) *pmdoc.Node
+	}{
+		{"removing the block", keptAnswersSpec, withoutBlockByID("q-own")},
+		{"retyping it to a paragraph", keptAnswersSpec, withBlockRetyped("q-own")},
+		{"removing the callout that holds it", keptAnswersHead + keptAnswersCallout + keptAnswersTail, withoutBlockByID("c1")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue, ask, peer := answeredAskSocket(t, row.markdown, SocketCaller{Actor: agentTokenSession("session-keeps-the-answer"), MayWrite: true})
+			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, row.change)
+			defer unsubscribe()
+			requireAnsweredAskKeptClose(t, peer)
+			requireAnswerKept(t, issue, ask)
+		})
+	}
+}
+
+// A move of an answered ask's block keeps it, so the room takes it from a socket whose writes are
+// not a person's own: the update takes q-own's block from between the requirement and the two
+// paragraphs to the end of the document, and its delete set is not empty - the editor moves a
+// block by removing its element and inserting one under the same id - and the block stays an ask
+// block under its id. The socket stays open, the settled version holds q-own after the last
+// paragraph, and the ask holds no removal.
+//
+// Control: a check that refuses every update of such a socket that deletes anything while the
+// room holds an answered ask's block, rather than one that leaves no block under its id, refuses
+// the move and closes the socket.
+func TestASocketWhoseWritesAreNotAPersonsOwnMovesAnAnsweredAsksBlock(t *testing.T) {
+	t.Parallel()
+	issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, SocketCaller{Actor: agentTokenSession("session-moves-the-answer"), MayWrite: true})
+	update, recorded, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withBlockLast("q-own"))
+	defer unsubscribe()
+	if ids, err := crdt.ContentIDsFromUpdateV1(update); err != nil || ids.Deletes == nil || ids.Deletes.IsEmpty() {
+		t.Fatalf("the move's update deletes nothing (%v): the row would not reach the room's judgement of a deletion", err)
+	}
+	testwait.Receive(t, "the room to take the move", recorded)
+	settleCurrentGeneration(t, issue.service, issue.spec)
+	latest := issue.latest(issue.spec)
+	if at, last := strings.Index(latest, "#q-own "), strings.Index(latest, "The readers are agents."); at < 0 || last < 0 || at < last {
+		t.Fatalf("the settled version holds q-own at %d and the last paragraph at %d, want q-own after it:\n%s", at, last, latest)
+	}
+	if held := heldRemovalsOf(t, issue, ask); len(held) != 0 {
+		t.Fatalf("the ask %s holds the removals %+v, want none: the move kept its block", ask, held)
+	}
+	select {
+	case <-peer.Ended:
+		t.Fatalf("the room closed the socket that moved the block: %s", peer.Ending())
+	default:
+	}
+}
+
+// A socket whose writes are a person's own takes an answered ask's block out, as the edits route
+// takes that person's write, and the settled version records the removal as that person's
+// (holdRoomRemovals, versionPerson): a broker-issued token's socket whose credential holds the
+// person scope (SocketCaller.PersonScoped), whose edits name its owner, and a person's sign-in.
+//
+// Controls: keptAnswersOf reading the actor alone (personsOwnWrite with personScoped false)
+// refuses the token's removal and closes its socket. A check that refuses every socket's removal
+// refuses both.
+func TestASocketWhoseWritesAreAPersonsOwnRemovesAnAnsweredAsksBlockAsThatPerson(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller SocketCaller
+		person string
+	}{
+		{"a token whose credential holds the person scope", SocketCaller{Actor: tokenSession(), MayWrite: true, PersonScoped: true}, "alice@example.com"},
+		{"a person's sign-in", PersonCaller("carol"), "carol"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, row.caller)
+			_, recorded, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
+			defer unsubscribe()
+			testwait.Receive(t, "the room to take the removal", recorded)
+			settleCurrentGeneration(t, issue.service, issue.spec)
+			if latest := issue.latest(issue.spec); strings.Contains(latest, "#q-own ") {
+				t.Fatalf("the settled version still holds q-own, which the socket removed:\n%s", latest)
+			}
+			if held := heldRemovalsOf(t, issue, ask); len(held) != 1 || !held[0].Asserted || held[0].ToID != row.person {
+				t.Fatalf("the ask %s holds the removals %+v, want one asserted to %s", ask, held, row.person)
+			}
+		})
+	}
+}
+
+// A person's browser connected beside a refused socket is recorded as no remover: carol's browser
+// adds a paragraph to the spec, and a socket whose writes are not a person's own then sends an
+// update that takes q-own's block out. The room refuses it, and the version the settlement writes,
+// which holds carol's paragraph and so names her among its authors, holds q-own and records no
+// removal of the ask, neither as carol's nor as anyone's.
+//
+// Control: an apply check that keeps no answer takes the socket's removal, and the settlement
+// records it as carol's (versionPerson), the one person the version's authors name.
+func TestAPersonsBrowserBesideARefusedSocketIsRecordedAsNoRemover(t *testing.T) {
+	t.Parallel()
+	issue, ask, carol := answeredAskSocket(t, keptAnswersSpec, PersonCaller("carol"))
+	agent := socketOn(t, issue, SocketCaller{Actor: agentTokenSession("session-beside-a-browser"), MayWrite: true})
+	const note = "Carol's note on the corpus."
+	_, typed, unsubscribe := sendTreeAs(t, issue.service, issue.spec, carol, withBlockAppended(parsedBlock(t, note+"\n")))
+	defer unsubscribe()
+	testwait.Receive(t, "the room to take carol's paragraph", typed)
+	if err := agent.AwaitText(t, peerMarkdown, roomRendered(t, issue.service, issue.spec)); err != nil {
+		t.Fatalf("the agent's socket: %v", err)
+	}
+	_, _, unsubscribeAgent := sendTreeAs(t, issue.service, issue.spec, agent, withoutBlockByID("q-own"))
+	defer unsubscribeAgent()
+	requireAnsweredAskKeptClose(t, agent)
+	requireAnswerKept(t, issue, ask)
+	if latest := issue.latest(issue.spec); !strings.Contains(latest, note) {
+		t.Fatalf("the settled version holds no paragraph of carol's, so the row proves nothing of her authorship:\n%s", latest)
+	}
+}
+
+// An update of a socket whose writes are not a person's own that takes q-own's block out and also
+// carries a paragraph inserted after one the room has never received is refused whole, though
+// that paragraph would park: the block's deletion lands in the update's own apply, since the room
+// holds the block, the check refuses it, and nothing of the update stays behind - the room's
+// guarded queue holds no struct of it - so no later landing of the paragraph's predecessor brings
+// the deletion in with it.
+//
+// Control: an apply check that passes an update one of whose structs parks takes the deletion, and
+// the version leaves q-own out.
+func TestAParkingUpdateThatTakesAnAnsweredAsksBlockOutIsRefusedWhole(t *testing.T) {
+	t.Parallel()
+	issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, SocketCaller{Actor: agentTokenSession("session-parks-a-removal"), MayWrite: true})
+	room := issue.service.srv.GetDoc(issue.spec)
+	if room == nil {
+		t.Fatal("the room is not resident while its socket is open")
+	}
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(room, nil), 841)
+	fragment := writer.GetXmlFragment(fragmentName)
+	if docspeer.Transact(writer, rewrite(t, fragment, withBlockAppended(parsedBlock(t, "A paragraph the room never receives.\n")))) == nil {
+		t.Fatal("the unsent paragraph made no update")
+	}
+	removed := withoutBlockByID("q-own")
+	parked := docspeer.Transact(writer, rewrite(t, fragment, func(tree *pmdoc.Node) *pmdoc.Node {
+		return withBlockAppended(parsedBlock(t, "A paragraph after it.\n"))(removed(tree))
+	}))
+	if parked == nil {
+		t.Fatal("the removal made no update")
+	}
+	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
+		t.Fatalf("send the parking update: %v", err)
+	}
+	requireAnsweredAskKeptClose(t, peer)
+	if guarded := room.PendingStats().Guarded; guarded != 0 {
+		t.Fatalf("the room's guarded queue holds %d structs of the refused update, want none", guarded)
+	}
+	requireAnswerKept(t, issue, ask)
+}

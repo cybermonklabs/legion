@@ -1276,6 +1276,7 @@ go_test(
         "document_search_test.go",
         "document_search_trigger_test.go",
         "document_size_test.go",
+        "document_socket_answered_ask_test.go",
         "document_socket_door_test.go",
         "document_socket_heartbeat_test.go",
         "document_socket_private_test.go",

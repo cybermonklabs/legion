@@ -1276,11 +1276,17 @@ func WithPersonScope(ctx context.Context) context.Context {
 // holds no person scope, and may not take an answered ask's block out of a document
 // (refuseDroppedAnsweredAsks).
 func writtenByPerson(ctx context.Context, actor model.Actor) bool {
-	if actor.Kind == "user" {
-		return true
-	}
 	marked, _ := ctx.Value(personScopeKey{}).(bool)
-	return marked
+	return personsOwnWrite(actor, marked)
+}
+
+// personsOwnWrite is the rule writtenByPerson reads, for a writer whose credential the caller has
+// read already: actor's write is a person's own where actor is a person (kind user), or where its
+// credential holds the person scope (personScoped), which only the route holding the credential
+// can say (api's personScoped). An HTTP write's route marks it on the write's context
+// (WithPersonScope); a document socket's caller carries it (SocketCaller.PersonScoped).
+func personsOwnWrite(actor model.Actor, personScoped bool) bool {
+	return actor.Kind == "user" || personScoped
 }
 
 // refuseDroppedAskBlocks refuses a write whose result holds no block for an open ask of the
@@ -1491,6 +1497,17 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 	if len(kept) == 0 {
 		return nil
 	}
+	retyped := retypedTo(after, blockIDs)
+	for index, blockID := range blockIDs {
+		kept[index].RetypedTo = retyped[blockID]
+	}
+	return &ErrAnsweredAskKept{Asks: kept}
+}
+
+// retypedTo is, for each of blockIDs, the type of the first block after holds under that id that
+// is not an ask type, "" where it holds none: a write that leaves such a block retyped the ask's
+// block, and one that leaves none removed it.
+func retypedTo(after *pmdoc.Node, blockIDs []string) map[string]string {
 	retyped := make(map[string]string, len(blockIDs))
 	for _, blockID := range blockIDs {
 		retyped[blockID] = ""
@@ -1502,10 +1519,7 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 		}
 		return true
 	})
-	for index, blockID := range blockIDs {
-		kept[index].RetypedTo = retyped[blockID]
-	}
-	return &ErrAnsweredAskKept{Asks: kept}
+	return retyped
 }
 
 // droppedAskBlocks is each ask block before held that after does not, which is what a batch owes

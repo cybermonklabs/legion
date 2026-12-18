@@ -241,6 +241,12 @@ type SocketCaller struct {
 	// leaves the decision to the document service's own conditions, the issue open and the live
 	// fleet admitting the page (authorize).
 	MayWrite bool
+	// PersonScoped is whether the credential that admitted the connection holds the person scope,
+	// so its writes are the person's own (personsOwnWrite), as WithPersonScope marks an HTTP
+	// write's. A connection whose writes are not the person's own may not take an answered ask's
+	// block out of the document or retype it (keptAnswersCheck). A person's sign-in needs no mark:
+	// its actor is the person.
+	PersonScoped bool
 }
 
 type socketCallerContextKey struct{}
