@@ -43,10 +43,11 @@
 #                        and install.log go there, and the driver's results under witness/.
 #   every other argument goes to structural-witness-job.sh unchanged, in its order. --commit is this
 #   script's own, the serving commit, and is refused. So are --grep, which narrows the rows, and a
-#   --sides other than head,base, which runs one side alone: neither run is a check run. The driver
-#   refuses a serving commit without --base, since that commit is on the default branch: name the
-#   merge base of the pull request. With --dry-run the driver renders and validates its manifests
-#   and creates nothing.
+#   --sides other than head,base, which runs one side alone: neither run is a check run. So are
+#   --cache and --cache-pin: c-production runs once, at the serving commit, so its Jobs fetch every
+#   dependency themselves and read nothing another run wrote. The driver refuses a serving commit
+#   without --base, since that commit is on the default branch: name the merge base of the pull
+#   request. With --dry-run the driver renders and validates its manifests and creates nothing.
 #
 # What --out holds once the run ends: production.json, once the health route has been read: the
 # verdict and exit status, why, the health read (its URL, its time, its HTTP status and its body
@@ -75,12 +76,12 @@
 #      the serving commit and its blob of the driver and says check_run true; or a dry run the
 #      driver passed.
 #   1  the driver exited 1 in a check run, or its summary.json names another commit or driver bytes.
-#   2  the check could not run: a usage error, --grep or a --sides other than head,base, this file
-#      not committed at its checkout's HEAD or changed, a health read that failed or named no
-#      commit, a fetch that failed, a merge commit not on the default branch, a serving commit not
-#      on the default branch, this file not the serving commit's blob, a failed install, a driver
-#      that wrote no summary.json, a summary.json that does not say check_run true, or the driver's
-#      own 2. Nothing is proved either way.
+#   2  the check could not run: a usage error, --grep, --cache, --cache-pin or a --sides other than
+#      head,base, this file not committed at its checkout's HEAD or changed, a health read that
+#      failed or named no commit, a fetch that failed, a merge commit not on the default branch, a
+#      serving commit not on the default branch, this file not the serving commit's blob, a failed
+#      install, a driver that wrote no summary.json, a summary.json that does not say check_run
+#      true, or the driver's own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict inside its deadline.
 #   4  pending: the serving commit does not hold the merge commit, so nothing ran.
 #
@@ -103,7 +104,8 @@ structural_production_usage() {
   cat << 'USAGE'
 usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <40 hex>
          --out <directory> [--dry-run]
-         <every other structural-witness-job.sh argument but --commit, --grep and --sides>
+         <every other structural-witness-job.sh argument but --commit, --grep, --sides, --cache
+          and --cache-pin>
 
   --health-url  production Dispatch's health route, http(s)://<host>[/<path>]/healthz; the one
                 request this script makes to production is a GET of it.
@@ -115,7 +117,8 @@ usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <
 Every other argument goes to structural-witness-job.sh unchanged; the driver runs with --commit set
 to the serving commit, so --commit is refused here. Name the pull request's merge base with --base.
 --grep and a --sides other than head,base are refused: a run of fewer rows or of one side is no
-check run.
+check run. --cache and --cache-pin are refused: c-production runs once, at the serving commit, and
+its Jobs fetch every dependency themselves.
 
 exit statuses: 0 the serving commit holds the merge and the driver passed a check run; 1 the driver
 failed, or its record names another commit; 2 the check could not run and nothing is proved, or the
@@ -150,6 +153,7 @@ while [ $# -gt 0 ]; do
         structural_production_refuse "--sides $value is not head,base: c-production runs the commit and its merge base, and a run of one side is no check run; leave --sides out"
       passthrough+=("$option" "$value")
       ;;
+    --cache | --cache-pin) structural_production_refuse "$option: c-production runs once, at the serving commit, so its Jobs fetch every dependency themselves and read nothing another run wrote; leave it out" ;;
     *) passthrough+=("$option" "$value") ;;
   esac
 done

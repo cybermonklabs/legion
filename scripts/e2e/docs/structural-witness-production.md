@@ -63,6 +63,7 @@ A record that does not say so proves nothing, whatever the driver exited: the ch
 - Every other argument goes to the driver, which names what each needs.
   `--commit` is the script's own, the serving commit, and is refused.
   So are `--grep`, which narrows the rows, and a `--sides` other than `head,base`, which runs one side alone: neither run is a check run.
+  So are `--cache` and `--cache-pin`: `c-production` runs once, at the serving commit, so its Jobs fetch every dependency themselves and read nothing another run wrote.
   The driver refuses a serving commit without `--base`, since that commit is on the default branch: name the merge base of the pull request.
   With `--dry-run` the driver renders and validates its manifests and creates nothing.
 
@@ -100,7 +101,7 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
 - 1: the driver exited 1 in a check run, or its `summary.json` names another commit or other driver bytes.
 
-- 2: the check could not run, and nothing is proved either way: a usage error, `--grep` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, a `summary.json` that does not say `check_run` true, or the driver's own 2.
+- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, a `summary.json` that does not say `check_run` true, or the driver's own 2.
 
 - 3: the driver's 3: a Job reached no verdict inside its deadline.
 
