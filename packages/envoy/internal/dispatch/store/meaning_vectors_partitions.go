@@ -89,7 +89,7 @@ const meaningVectorProjectHasPartition = `exists (
 // first drains the default partition (drainMeaningVectorsDefault), and attaches nothing in a pass
 // whose drain stopped past its read of the partition's size.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	if drained, err := s.drainMeaningVectorsDefault(ctx); err != nil || !drained {
+	if _, err := s.drainMeaningVectorsDefault(ctx); err != nil {
 		return err
 	}
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
