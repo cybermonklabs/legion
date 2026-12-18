@@ -40,10 +40,15 @@ const discardReasonRunes = storetext.FarSideErrorRunes
 // (kept.go). Records built by hand hold no index, and a replay through them decodes as one of a
 // project whose issues link no pull request; with no stream time, a replayed message's position
 // orders before every message of the stream.
+//
+// Held, where set, says whether admission holds a newer Dispatch row of an issue for the Dispatch
+// consumer to catch up (admit's HoldsIssue): a replay of a Dispatch event of such an issue waits
+// for the release (ReplayHeldError). The daemon sets it; Consumers.Records leaves it nil.
 type Records struct {
 	Pool         store.TxPool
 	Spec         ConsumerSpec
 	Repositories func() []ghrepo.Repository
+	Held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
 }
@@ -56,6 +61,7 @@ type GiveUps struct {
 	pool         store.TxPool
 	spec         ConsumerSpec
 	repositories func() []ghrepo.Repository
+	held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
 	handlers     []Handler
@@ -74,8 +80,21 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, created: records.created,
-		handlers: handlers}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
+		created: records.created, handlers: handlers}, nil
+}
+
+// ReplayHeldError is the error of a replay of a Dispatch event of an issue admission holds a newer
+// row of for the Dispatch consumer to catch up (Records.Held). The hold waits for the events the
+// stream delivers, which apply in their order before the row; a replayed event comes from outside
+// that order, and above the record's sequence, which the held row has not yet moved, it would apply
+// a move Dispatch has already superseded. So the replay leaves the give-up open with this error,
+// answered failed, and a replay after the release finds the record at the row's sequence, which
+// fences the event if the row superseded it.
+type ReplayHeldError struct{ Issue string }
+
+func (e *ReplayHeldError) Error() string {
+	return fmt.Sprintf("admission holds a newer Dispatch row of %s until the Dispatch consumer catches up; replay this give-up after that", e.Issue)
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -174,6 +193,9 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	}
 	if decoded.Fact == nil {
 		return g.noFact(ctx, replayed, caller)
+	}
+	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
+		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
 	}
 	log := func(level slog.Level, line string, attributes ...any) {
 		g.spec.Logger.Log(context.Background(), level, line,

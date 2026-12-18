@@ -504,8 +504,9 @@ func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 
 // A give-up's wake reads only the issue whose event was given up: with both issues' moves dropped,
 // the wake for the running root repairs it and leaves the waiting root's record as it stood, and
-// the gap's wake, which owes every issue, repairs the waiting root with one listing. The boot's own
-// listing covers a gap its consumers' open found: after it, nothing is owed.
+// the gap's wake, which owes every issue, repairs the waiting root with one listing and one read of
+// the row of each record that listing has run past, the waiting root's. The boot's own listing
+// covers a gap its consumers' open found: after it, nothing is owed.
 func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
@@ -522,8 +523,9 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	rig.w.wakeIssueRelist()
 	testwait.Eventually(t, "the gap's repair of "+reconcileWaiting, func() bool { return rig.repaired(t, reconcileWaiting, "label") })
 	stop()
-	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, and %s's row once, the give-up's", listings, rows, reconcileRunning)
+	if listings, rows, _ := rig.client.reads(); listings != 1 || !maps.Equal(rows, map[string]int{reconcileRunning: 1, reconcileWaiting: 1}) {
+		t.Fatalf("the passes read %d listings and the rows %v, want one listing, the gap's, %s's row once, the give-up's, and %s's row once, the gap's",
+			listings, rows, reconcileRunning, reconcileWaiting)
 	}
 
 	rig.w.wakeIssueRelist()
@@ -574,7 +576,8 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 // lost shows that same testing at both ends, and the reconcile still takes it, as the boot's listing
 // does (TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange): the record's own done
 // differs from the Dispatch status it saw, so the listing's preparation reads the log, whose two
-// moves prove the person's testing.
+// moves prove the person's testing. A gap's pass reads the row of each record its listing has run
+// past, so the stand-in answers the child's row as the listing shows it.
 func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	t.Parallel()
 	w, client, _ := writeBoard(t, noIdentity, uuid.NewString(), "testing", 4,
@@ -582,6 +585,9 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	closed := closedWriteChild()
 	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
 	putOutboxIssue(t, w.pool, w.records, closed)
+	listed := client.listed[1]
+	client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, Project: "CAPTURE", Title: listed.Title, Status: listed.Status,
+		Parent: listed.Parent, Rank: listed.Rank, LastSeq: listed.LastSeq, ResolvedRepo: listed.ResolvedRepo}}
 
 	w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 

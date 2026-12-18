@@ -217,11 +217,12 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 //
 // Each record the reading has run past (record.Issue.Behind) that shows Dispatch's status, label
 // and parent already is level, not stale, and is applied through the same listing: admission
-// applies it at once, never holding it for the Dispatch consumer (admit's summaryLevel), and records
-// the reading's sequence and its title, rank and priority on it (admit's applyListed). A level
-// record left at its old sequence would let an older event of the issue, delivered after the read
-// or replayed from its give-up (`legion intake replay`), apply above that sequence and move the
-// record back to a status Dispatch has left.
+// records the reading's sequence and its title, rank and priority on it at once (admit's
+// applyListed), also while it holds the key for the Dispatch consumer to catch up (admit's
+// summaryLevel). A level record left at its old sequence would let an older event of the issue,
+// delivered after the read or replayed from its give-up (`legion intake replay`), apply above that
+// sequence and move the record back to a status Dispatch has left. A replay of an issue admission
+// holds waits for the release (intake.ReplayHeldError).
 //
 // The read's sequence fences the events it passed, so the record takes from the row what those
 // events carry past their sequence fence and the listing does not (workflow.Engine.TakeRead): the

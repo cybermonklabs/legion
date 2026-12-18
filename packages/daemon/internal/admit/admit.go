@@ -1755,11 +1755,16 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // With hold set — Reconcile's call while the consumer has not reached its target — a summary the
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
-// so before it could be held, since no fact the stream still delivers makes it any less stale. A
-// summary that leaves its recorded issue level is never held (summaryLevel): it carries no move
-// whose author a later event must decide, and held, it would leave the record at its old sequence,
-// so an older event of the issue delivered or replayed meanwhile would move the record back to a
-// status Dispatch has left.
+// so before it could be held, since no fact the stream still delivers makes it any less stale.
+//
+// A summary that leaves its recorded issue level (summaryLevel) is applied at once and still
+// answered held. It carries no move whose author a later event must decide, so the record takes
+// its sequence, title, rank and priority now: held unapplied, it would leave the record at its old
+// sequence, and an older event of the issue the stream still delivers, or a replay of one, would
+// move the record back to a status Dispatch has left. The key stays held all the same, so what
+// waits for the consumer to reach the listing's position — its promotion, a re-admitted root's
+// members, a queued root's adoption, a replay of its give-ups — still waits, and the release
+// applies the summary again, which finds the record level.
 //
 // A summary that carries the links of the row it was read from (intake.DispatchIssue.LinksKnown,
 // the issue reconcile's reads) has the engine take them once it applies, at once or at the release
@@ -1780,8 +1785,12 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
-	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq) && !summaryLevel(*stored, summary)) {
-		return summaryHeld, nil
+	outcome := summaryApplied
+	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
+		if stored == nil || !summaryLevel(*stored, summary) {
+			return summaryHeld, nil
+		}
+		outcome = summaryHeld
 	}
 	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
 		return summaryApplied, err
@@ -1791,7 +1800,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
 		}
 	}
-	return summaryApplied, nil
+	return outcome, nil
 }
 
 // summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
@@ -4226,6 +4235,17 @@ func (a *Admission) Held() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.pending) > 0
+}
+
+// HoldsIssue reports whether a summary of key waits on the Dispatch consumer: a row of the issue
+// newer than its record that admission applies at the release. The give-up replay asks it, and a
+// replay of an event of such an issue waits for the release (intake.ReplayHeldError), since that
+// event comes from outside the stream order the hold waits for.
+func (a *Admission) HoldsIssue(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, held := a.pending[key]
+	return held
 }
 
 // Target is the notification stream position Held's hold is waiting for: the highest target any
