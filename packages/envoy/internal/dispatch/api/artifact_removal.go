@@ -497,9 +497,9 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 // refuses it at once rather than keep the issue's owner lock and the room held behind it, and the
 // removal waits for that table outside its transaction (removeArtifact).
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
-	if _, err := tx.Exec(ctx, untouchedReadsBound); err != nil {
-		return fmt.Errorf("bound the reads of what %s holds: %w", artifact.ID, err)
-	}
+	// Control: plain reads with no lock bound of their own, so a lock another transaction holds on a
+	// table they read keeps the removal waiting inside its transaction.
+
 	// The versions, read in one row: how many there are, whether the version the document was made
 	// at holds text, and whether any later version does. A document made by typing a title holds
 	// version 1 and nothing in it; one made with content holds that content at version 1; one
@@ -508,16 +508,14 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var versions int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error {
-		return row.Scan(&versions, &madeWithContent, &writtenSince, &settledThrough)
-	}, `
+	if err := tx.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
 		       coalesce((select latest.doc_update_version from artifact_versions latest
 		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
 		from artifact_versions v where v.artifact_id = $1
-	`, artifact.ID); err != nil {
+	`, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
 		return fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
 	}
 	// Only a document that holds exactly one version whose markdown is empty is removed. More than
@@ -542,9 +540,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// reason: a settlement pass that writes nothing may leave a row in each, and both cascade with
 	// the artifact row.
 	var unsettled bool
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&unsettled) }, `
+	if err := tx.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
-	`, artifact.ID, settledThrough); err != nil {
+	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
 	}
 	if unsettled {
@@ -558,9 +556,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error {
-		return row.Scan(&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read)
-	}, artifactPointsQuery, artifact.ID, artifact.ID, *artifact.IssueKey); err != nil {
+	if err := tx.QueryRow(ctx, artifactPointsQuery, artifact.ID, artifact.ID, *artifact.IssueKey).Scan(
+		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+	); err != nil {
 		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
 	}
 	switch {
@@ -587,21 +585,8 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	if cited {
 		return artifactNotUntouched(artifact, "something in Dispatch links to it")
 	}
-	if _, err := tx.Exec(ctx, untouchedReadsBoundEnd); err != nil {
-		return fmt.Errorf("end the bound of the reads of what %s holds: %w", artifact.ID, err)
-	}
 	return nil
 }
-
-// untouchedReadsBound sets artifactIsUntouched's transaction-local lock_timeout to its tries' 1 ms
-// before the first of them, and untouchedReadsBoundEnd gives the transaction its own back. pgx
-// prepares a statement it has not prepared on the connection before the batch that sends it runs,
-// so before a try's own bound, and that prepare takes the table's lock: a table held in access
-// exclusive mode would keep it waiting inside the transaction for as long as the holder lives.
-const (
-	untouchedReadsBound    = `set local lock_timeout = '1ms'`
-	untouchedReadsBoundEnd = `set local lock_timeout to default`
-)
 
 // artifactPointsQuery is artifactIsUntouched's read of what points at the document: $1 and $2 its
 // id, $3 its issue's key. Every arm is a read through an index, so the read costs a few pages of

@@ -415,9 +415,7 @@ func (s *server) beginMessageDeleteHolding(ctx context.Context, id string) (pgx.
 // (hidesDocument) is read nothing of here either: the transaction begins holding nothing, and the
 // handler's own read by id answers it as a document Dispatch does not hold (loadArtifactRowByID).
 func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
-	if parsed, err := uuid.Parse(id); err == nil && hidesDocument(ctx, parsed.String()) {
-		return s.beginHolding(ctx, owner{}.hold())
-	}
+	// Control: the owner is read whatever the request's caller reads.
 	return s.beginOwnerReadHolding(ctx, `
 		select issue_key, case when issue_key is null then id::text end from artifacts where id = $1`, id)
 }
