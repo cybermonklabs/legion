@@ -218,6 +218,7 @@ A lease left unreleased (the budget ran out) is taken by a standby once it expir
 From `main` until `/v1` serves and the lease starts, each failure of the start falls in one of three groups, by what decides it (`start_rule.go`).
 This section is the one statement of that rule; the code and the other guides point here.
 A failure that fits more than one group is judged in one order at every step: a credential still refused at the connect's last try, an answer from the cluster's state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the server's state, then anything else (`startStep.classify`).
+Four checks that belong to one step each are asked before that order (`startHook`): at the NATS connect, an edge listener's stream the server does not hold yet; at the later connections, a nats-server release below the listener's floor; and at the listener state bucket, a grant that refuses the bucket, after which the listener delivers without a lease, and a refused credential, waited out under what is left of the start's wait.
 Each kind of refusal backs off on a wait of its own, so a refusal of one kind that follows another's waits from 1 s again.
 
 ### The listener's own configuration ends the start

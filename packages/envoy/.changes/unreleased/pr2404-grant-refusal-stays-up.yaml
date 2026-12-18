@@ -49,8 +49,12 @@ body: |-
     failed`). A failure that fits more than one of these is judged in one order at every step of
     the start: a credential still refused at the connect's last try, an answer from the cluster's
     state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the
-    server's state. Each kind of refusal backs off on a wait of its own, so a refusal of one kind
-    that follows another's waits from 1 s again.
+    server's state. Four checks that belong to one step each are asked before that order: at the
+    NATS connect, an edge listener's stream the server does not hold yet; at the later connections,
+    a nats-server release below the listener's floor; and at the listener state bucket, a grant that
+    refuses the bucket, after which the listener delivers without a lease, and a refused
+    credential, waited out under what is left of the start's wait. Each kind of refusal backs off
+    on a wait of its own, so a refusal of one kind that follows another's waits from 1 s again.
 time: 2026-11-18T22:01:04.000000000Z
 custom:
     Issue: pr2404
