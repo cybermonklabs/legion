@@ -1,0 +1,20 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+index d186ddc2b70..3d0bf0b57e8 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -808,7 +808,6 @@ export function conversationStageDifferences(
+     differences(0, drawn.turns.length, `${path}.drawn.turns.length`, out);
+     return out;
+   }
+-  differences(true, drawn.selected, `${path}.drawn.selected`, out);
+   differences(false, drawn.pending, `${path}.drawn.pending`, out);
+   if (read.status !== 200) {
+     differences(true, drawn.unavailable, `${path}.drawn.unavailable`, out);
+@@ -2054,7 +2053,6 @@ export function reversePinDifferences(entry: ReversePinStage, root: string): str
+   // The build before ignores `root` and answers its window: an omission there is no absence.
+   if (entry.upstream === "b" && entry.answer?.holdsRoot === false) {
+     differences(true, entry.release, `${path}.release`, out);
+-    differences(true, entry.stage.drawn.selected, `${path}.drawn.selected`, out);
+     differences(false, entry.stage.drawn.pending, `${path}.drawn.pending`, out);
+     differences(0, entry.stage.drawn.turns.length, `${path}.drawn.turns.length`, out);
+     return out;

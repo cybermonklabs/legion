@@ -1,0 +1,6 @@
+head-w7	HEAD	pass	bun run test:harness e2e/__tests__/inbox-thread-parity.test.ts -t "a changed list window, a lost draft, focus and selection, and a deselected conversation each fail"
+ctl-W7-window-check-removed	.controls/W7-window-check-removed.patch	fail	bun run test:harness e2e/__tests__/inbox-thread-parity.test.ts -t "a changed list window, a lost draft, focus and selection, and a deselected conversation each fail"
+ctl-W7-interaction-checks-removed	.controls/W7-interaction-checks-removed.patch	fail	bun run test:harness e2e/__tests__/inbox-thread-parity.test.ts -t "a changed list window, a lost draft, focus and selection, and a deselected conversation each fail"
+ctl-W7-selected-check-removed	.controls/W7-selected-check-removed.patch	fail	bun run test:harness e2e/__tests__/inbox-thread-parity.test.ts -t "a changed list window, a lost draft, focus and selection, and a deselected conversation each fail"
+head-w46r	HEAD	pass	bun run test:harness e2e/__tests__/expert-path-timing-inbox-open.test.ts -t "support is independent of observation|an estimate.s support class comes from its page"
+ctl-W46-reader-supported-only	.controls/W46-reader-supported-only.patch	fail	bun run test:harness e2e/__tests__/expert-path-timing-inbox-open.test.ts -t "support is independent of observation|an estimate.s support class comes from its page"

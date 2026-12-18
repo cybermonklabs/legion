@@ -1,0 +1,26 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+index d186ddc2b70..32b30b51a92 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1968,7 +1968,6 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
+       out.push(`${path}: old-list did not preserve the selected root and pre-mark unread state`);
+     if (JSON.stringify(stale.old.turns) === JSON.stringify(stale.current.turns))
+       out.push(`${path}: old and new states are indistinguishable`);
+-    differences(stale.before, stale.after, `${path}.interaction`, out);
+     differences(stale.expectedParent, stale.actualParent, `${path}.delivery-target`, out);
+     const observations = stale.observations.filter(
+       (observation) => observation.at >= stale.releasedAt && observation.at <= stale.finishedAt
+@@ -1985,13 +1984,6 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
+         proof.root
+       );
+       if (failures.length > 0) out.push(`${path}: stale overwrite: ${failures.join("; ")}`);
+-      if (observation.interaction !== undefined)
+-        differences(
+-          stale.before,
+-          observation.interaction,
+-          `${path}.interaction-after-delivery`,
+-          out
+-        );
+     }
+   }
+   return out;
