@@ -1139,6 +1139,11 @@ func (s *Service) storeParked(room string) {
 	}
 }
 
+// errUnobservedCommit fails a room whose update log handed its drain a commit ygo called no
+// observer for (crdt.LoggedUpdate.Unobserved, classifyDrained): the live document holds what that
+// commit changed, and no store will.
+var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+
 // classifyDrained records the class of logged, the update room's log handed over at commit
 // position seq in instance, given whether it changed the room's rendered markdown and, when it
 // did, the ask blocks it left: the drain's own copy of its commit note's set, nil where the note
@@ -1157,7 +1162,8 @@ func (s *Service) storeParked(room string) {
 // transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
 // origin's bytes are queued. A commit that only parked
 // is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
-// persistence call will ever take a class for it: none is queued.
+// persistence call will ever take a class for it: none is queued. A commit ygo logs unobserved
+// (crdt.LoggedUpdate.Unobserved) queues no class and no parked bytes: it fails the room.
 //
 // The cursor is the instance's, taken here rather than looked up when the update reaches the
 // store: a room evicted and reloaded in between is a different instance, which did not take this
@@ -1167,6 +1173,22 @@ func (s *Service) storeParked(room string) {
 // (roomInstance.unstored) as it is classified, so a room query of another process can answer with
 // it (unstoredShare).
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
+	if logged.Unobserved {
+		// ygo could not build this commit's observer events, so it called no observer for it,
+		// OnUpdate included: the room's persistence is never handed its update, so nothing stores
+		// it. A class queued for it would wait for a store that never comes, and the room would
+		// never settle or go idle. The live document holds content the store lacks, and under
+		// AnswerOnceStored ygo answers every later frame of this room instance 0 until the room is
+		// loaded again. Loading from the store is the one state the room and the store agree on, so
+		// the commit queues nothing, parked bytes included, and the room fails: its eviction closes
+		// its sockets, each browser reconnects and sends what it holds, and the room that replaces
+		// this one loads from the store. failRoom takes the room state's lock, as the queues below
+		// do under deliver, and then the suppression slots' lock, and starts the eviction on a
+		// goroutine of its own, so this drain waits neither for ygo's close of the room nor for the
+		// document's advisory lock a settlement's drain can hold (readPoint).
+		s.failRoom(room, errUnobservedCommit)
+		return false, false, false
+	}
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
