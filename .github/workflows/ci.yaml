@@ -428,7 +428,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -659,8 +659,6 @@ jobs:
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
-      # The evidence, its upload and the verdict run after a failed test step, but not once the
-      # run is cancelled, so a run a newer push replaced ends in about a minute.
       # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
@@ -675,12 +673,8 @@ jobs:
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
-      # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
-      # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
-      # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
-      # run keeps its artifact. It keeps 90 days, as the selection does, so a group run's
-      # evidence stays readable after the week ends.
+      # overwrite: upload-artifact refuses the name a failed-only re-run's earlier attempt left. 90
+      # days, as the selection keeps, so a group run's evidence stays readable after the week ends.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
@@ -714,10 +708,7 @@ jobs:
           job: ${{ github.job }}
           leg: ${{ matrix.leg }}
           check-run-id: ${{ job.check_run_id }}
-      # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
-      # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
-      # Bazel the checks run here (and so does a leg 1 whose restores step failed).
+      # An empty leg 1, or one whose restores step failed, skipped the setup above.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
         if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
@@ -743,7 +734,7 @@ jobs:
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -937,7 +928,7 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -988,16 +979,13 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
-  # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
-  # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
-  # still post ci-ok's failure.
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
     needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1013,6 +1001,12 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
+          exit 1
+      # A re-run of failed jobs runs no targets, whose route step refuses this attempt.
+      - name: Refuse an attempt of the train that another actor started
+        if: ${{ startsWith(github.ref, 'refs/heads/force-march/') && github.triggering_actor != 'sjawhar' && github.triggering_actor != 'sjawhar-agent[bot]' }}
+        run: |
+          echo "::error::ci-ok fails: $GITHUB_TRIGGERING_ACTOR started this attempt of $GITHUB_ACTOR's train, which only sjawhar and sjawhar-agent[bot] start"
           exit 1
       - *checkout
       - uses: ./.github/actions/setup-bun

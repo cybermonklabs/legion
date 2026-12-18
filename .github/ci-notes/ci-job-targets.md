@@ -9,19 +9,21 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
 Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
-Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
+Every job's `if:` reads the event alone (the event, the ref, the actors and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
 ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
 
 ```
 github.event_name != 'workflow_dispatch'
 || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
 || (startsWith(github.ref, 'refs/heads/force-march/')
-    && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+    && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))
 || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
     && inputs.two-builds-previous == ''
     && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
         || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
 ```
+
+Each test job's train term also needs `github.triggering_actor`, who started the attempt, to be one of the two ([routes and events](#routes-and-events)).
 
 The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
 The latter placement reads the validator's route step output, not another event selector, and changes no population.
@@ -66,6 +68,9 @@ The daily schedule tests main's tip, including tests no recent change reached, a
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
+The train is a dispatch of a `force-march/` ref whose actor, `github.actor`, which a re-run keeps, is `sjawhar` or `sjawhar-agent[bot]`; a dispatch there by any other actor is a manual run like any other branch's, and so are its re-runs.
+Either of the two may start an attempt of the train, and ci-route.sh refuses one that another actor started, naming that actor.
+A re-run of failed jobs runs no `targets`, so ci-route.sh cannot refuse such an attempt: each test job's own `if:` skips it, and ci-ok fails it ([the verdict](#the-selection-and-the-verdict)).
 The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a UUID), naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
 ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
@@ -354,6 +359,7 @@ Over the day above, 89 cancelled runs ran such a `ci-ok`, 101 billed minutes (ea
 The count is every first-attempt `ci-ok` of a cancelled ci.yaml run that started and ended neither `skipped` nor `cancelled`: `ci-ok` needs every other job, so in a run that ended `cancelled` such a `ci-ok` can only have started after the cancel, since one that started before it is cancelled with the run.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+Its second step fails an attempt of the train that another actor started, naming that actor: without it, the judge would pass the test jobs that attempt skipped.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.

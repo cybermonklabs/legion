@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # ci-route: the one validator of a run of .github/workflows/ci.yaml. The first step of its
-# `targets` job runs it, before any other work. It reads the event, the ref, the actor who started
-# the run and the dispatch's inputs; it prints the run's route and refuses the runs no route
-# admits. It decides nothing any other job reads: every job of ci.yaml reads the same event fields
-# directly in its `if:`, and every work job needs `targets`, so a refusal here, which fails the step and
-# with it `targets`, starts no work job whatever those conditions say. ci-route.test.sh holds the
-# two in agreement: one case per route and per refusal, each run through this script and through
-# every job's `if:` with .github/scripts/workflow_expressions.py.
+# `targets` job runs it, before any other work. It reads the event, the ref, who started the run,
+# who started this attempt of it and the dispatch's inputs; it prints the run's route and refuses
+# the runs no route admits. It decides nothing any other job reads: every job of ci.yaml reads the
+# same event fields directly in its `if:`, and every work job needs `targets`, so a refusal here,
+# which fails the step and with it `targets`, starts no work job whatever those conditions say.
+# ci-route.test.sh holds the two in agreement: one case per route and per refusal, each run through
+# this script and through every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
-#   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
-#                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
+#   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref whose
+#                 actor, who started the run and stays its actor on each re-run, is sjawhar or
+#                 sjawhar-agent[bot] (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
 #                 merge-bot-staging and names neither a job nor
@@ -40,14 +41,16 @@
 #     scope step refused them, merge-bot-intent beside anything but merge-bot-staging true or not
 #     a UUID, and merge-bot-staging true with no migration-base;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
+#   * an attempt of the train that any other actor started, as a re-run: a re-run of failed jobs
+#     runs no `targets`, so ci-ok refuses that one;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
-# The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
+# The ref and the actors are compared exactly, where GitHub's expressions ignore case: a dispatch of
 # refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
 # as main or as the train. Such a run starts nothing, since every work job needs `targets`.
 #
 # Inputs, from the runner and from the step's env:
-#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
+#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
 #   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere;
 #   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
@@ -61,7 +64,8 @@ set -euo pipefail
 
 # The jobs of ci.yaml a dispatch may name: the test jobs.
 WORK_JOBS=(test-arm64 test-x86_64 test-browser)
-# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
+# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route), and who
+# alone start its attempts.
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
 # The refs the merge bot dispatches ci.yaml on: a staging's numbered push, and a merge group's
@@ -70,7 +74,8 @@ MERGE_BOT_PREFIXES=(refs/heads/automation/merge-bot/ refs/heads/gh-readonly-queu
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
-actor=${GITHUB_TRIGGERING_ACTOR:-}
+actor=${GITHUB_ACTOR:-}
+triggering=${GITHUB_TRIGGERING_ACTOR:-}
 job=${CI_JOB:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 staging=${MERGE_BOT_STAGING:-}
@@ -101,9 +106,13 @@ train=
 forced=
 if [[ $ref == "$TRAIN_PREFIX"* ]]; then
   forced=true
+  driven=
   for allowed in "${TRAIN_ACTORS[@]}"; do
     if [ "$actor" = "$allowed" ]; then train=true; fi
+    if [ "$triggering" = "$allowed" ]; then driven=true; fi
   done
+  [ -z "$train" ] || [ -n "$driven" ] ||
+    refuse "this attempt of $actor's train, $ref, was started by '$triggering', who does not drive the train"
 fi
 
 # The merge bot's dispatch: a staging (merge-bot-staging) or the intent a check of the bot binds a
