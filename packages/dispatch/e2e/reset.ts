@@ -10,6 +10,7 @@ import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
+import { scopedTablesSql, writeBacksSql } from "./reset-write-backs";
 import { sqlLiteral } from "./seed";
 
 // The reset accounts for every table of the schema in one of five groups: it empties each table
@@ -329,7 +330,7 @@ const tablesIfPresent = [
   "merge_bot_stagings",
 ];
 
-// `tables`, `rowLocked` and `kept` also cover older server builds. A version in
+// `tables`, `rowLocked`, `kept` and the write-backs also cover older server builds. A version in
 // public.schema_migrations promises its table; a later version alone does not, since migrations
 // can merge out of order. Without a unique creator, a missing table remains mandatory rather than
 // hiding a scan's gap.
@@ -400,28 +401,15 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts, or a state of the rows it empties.
-// The suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and
-// a pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where
-// an earlier scenario moved it, it would pass over every event of the next one below that id. Its
-// pass needs the row, so it is written back rather than deleted. Search upkeep's one state row
-// (migration 20261218065012_search_upkeep_tables) says whether the base counts, the issue classes
-// and the windows' write times the reset empties (`tables`) were filled: left activated, it would
-// let the worker add the next scenario's marks to counts and classes that hold none of the rows
-// they stand for, so its marking and its activation go back to a fresh migration's, marking on and
-// no activation, and the holder activates again from the emptied tables (internal/dispatch/upkeep,
-// activate.go). Each row is locked beside the tables the reset empties, so a pass or a batch
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [
-  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
-  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
-];
-
-// The tables the reset touches beside the closure: the store's two and the write-backs. The reset
-// locks them (`resetDatabaseOnce`), and the schema check counts them as covered
-// (`tablesTheResetMisses`).
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+// The tables the reset touches beside the closure: the store's two and the write-backs
+// (`e2e/reset-write-backs.ts`). The reset locks them (`resetDatabaseOnce`), and the schema check
+// counts them as covered (`tablesTheResetMisses`).
+function scopedTables(): string {
+  return scopedTablesSql(
+    storeDeletes.map((entry) => entry.table),
+    recordedTables
+  );
+}
 
 // The partitioned tables the reset empties under ROW EXCLUSIVE rather than ACCESS EXCLUSIVE, each
 // with every partition it holds: meaning_vectors (migration 20261212052520), whose DELETE empties
@@ -676,7 +664,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
         -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
         -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ${scopedTables()};
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -785,12 +773,10 @@ ${storeDeletes
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
-${rewrites
-  .map(
-    (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
-  )
-  .join("\n")}
+${writeBacksSql(
+  (table) =>
+    `        RAISE LOG 'reset: ${table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+)}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
         -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
         -- them where they stood, and the next insert would then collide with a row a trigger
@@ -896,8 +882,9 @@ export async function resetDatabase(): Promise<void> {
  * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
  * its partitions, which the server attaches under names it makes at run time
  * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Direct store and write-back targets
- * stay mandatory even on an older server, since the reset touches them without a migration guard.
+ * matter: an empty table is one the next scenario can write. Direct store targets stay mandatory
+ * even on an older server, since the reset deletes from them without a migration guard; a
+ * write-back target follows the rule of the other lists (`e2e/reset-write-backs.ts`).
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
@@ -907,7 +894,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
+            AND c.oid <> ALL ((${scopedTables()}
               || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
