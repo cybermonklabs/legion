@@ -115,13 +115,18 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 
 `GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
 The keyword legs of issues, comments, messages and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
-For the documents selected by [the past-time document arms](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), the document leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
+For the documents selected by [the past-time document keyword leg](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), that leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
-The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded at or before the cut with the query's model.
+Only issues, asks and messages have meaning legs at a cut.
+Those legs use an item's window only when the item did not change after the cut.
+The window must have been embedded at or before the cut with the query's model.
+Comments and documents keep their keyword legs, with no own-window meaning score or `block_id` on their hits.
+A search at a cut of only comments, documents or both runs its keyword statement alone.
+It takes no meaning slot and makes no embedding call, and its answer has no degraded marker even with no configured embedder.
 The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.
-They read displayed anchors and ask blocks for the result page, and every meaning leg but the issue leg reads the issue of the windows it keeps after its walk, once for each issue.
+They read displayed anchors and ask blocks for the result page, and the ask and message meaning legs read the issue of the windows they keep after their walk, once for each issue.
 The ask and message legs test each post once for all of its windows, and a search of one project tests that project's posts alone.
-Every meaning leg but the document leg tests whether the reader may see a window's item before it reads the item.
+Every meaning leg tests whether the reader may see a window's item before it reads the item.
 Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.
 If a wording restore [left no event](#fields-left-out-at-a-cut), the keyword leg finds the ask by the wording of its newest event at the cut.
@@ -183,4 +188,5 @@ A query of excluded words alone at the copy's newest event, which matches nearly
 On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
+Those synthetic-corpus times searched every kind with the document and comment meaning arms that a search at a cut no longer runs.
 

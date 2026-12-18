@@ -79,9 +79,19 @@ A candidate whose visible windows do not fit in what earlier candidates of its k
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm would give it, wherever that arm kept its nearest window and the reader may see every block of it.
 The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search without `keywords_only` whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement with no embedding call, unmarked when all keyword indexes are built and marked `degraded: indexes_building` otherwise, where any other such search waits for a slot (below).
-On a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`.
-A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
+A search of the present without `keywords_only` whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement with no embedding call, unmarked when all keyword indexes are built and marked `degraded: indexes_building` otherwise, where any other such search waits for a slot (below).
+On a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`, save a search at a past time of comments and documents alone (below).
+
+**A search at a past time finds comments and documents by their words alone.**
+At a cut (`as_of`), their keyword legs remain unchanged and their meaning arms do not run.
+Their hits have no own-window meaning score and no `block_id`.
+A historical search whose `kind` names only comments, documents or both runs through `runKeywordsOnly`, which sends `searchAsOfKeywordQuery` with its query inlined (`with q as not materialized`), so the planner costs the query's words, as the meaning statement such a search ran before inlined them.
+With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as every other keyword statement at a cut does; the two texts differ only in that opening, so they carry different statement hashes in Query Insights and `pg_stat_statements`.
+It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
+Issues, asks and messages still match by words and meaning.
+
+This build keeps `embeddings_cosine`, the graph over every kind's vectors, valid and maintained, comment and document vectors included.
+An earlier build that serves beside this one during a roll still runs the past-time comment and document meaning arms, whose distance-ordered scans can walk that graph.
 
 **A search that finds every meaning slot held waits up to 2 s for one, and searches by keywords alone where none comes free.**
 A process runs at most four query embeddings and meaning statements at once, each under one of its four meaning slots (`meaningSearchSlots`), and a search with `keywords_only` takes none.
@@ -162,7 +172,7 @@ its read and its count test each post's own `deleted_at` by its primary key for 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
 Bedrock with no AWS region logs `dispatch: meaning search unavailable` and leaves meaning search off;
-then, and whenever the query's embedding fails, a search answers by keyword alone with `degraded: embedder_unavailable`.
+then, and whenever the query's embedding fails, a search that needs meaning answers by keyword alone with `degraded: embedder_unavailable`.
 A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
@@ -171,7 +181,8 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 Other embedded content uses windows of its blocks.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
-A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within each kind's window budget (above).
+At a past time, this build reads ask and message windows by meaning, not comment or document windows.
+Until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within each kind's window budget (above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 A new spec version schedules embedding work again.
