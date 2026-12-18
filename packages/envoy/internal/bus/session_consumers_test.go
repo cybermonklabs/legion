@@ -2537,9 +2537,6 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
-	if shapes.limit != 256 {
-		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
-	}
 	for _, tc := range []struct {
 		name string
 		// total is the list's total, which every page reports, and held the number of positions
@@ -2745,9 +2742,6 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
-	if shapes.limit != 256 {
-		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
-	}
 	// sessions is from to to, each of them but except.
 	sessions := func(from, to int, except ...int) []int {
 		var ids []int

@@ -3,10 +3,9 @@
 - `role-prompt-rule.sh`
 
   every role composition runs in a real Oh My Pi process.
-  The driver reads each process's `/proc/<pid>/cmdline` and the prompt file it names, then measures its composed role text.
+  The driver reads each process's `/proc/<pid>/cmdline` and the prompt file it names.
   The daemon launches eight compositions with the current roles.
   `legion controller start` launches the operator's controller at a pseudo-terminal.
-  The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
   Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later, loopback PostgreSQL and `/dev/ptmx`; no model route, cluster, Claude Code or tmux.
 
@@ -27,19 +26,16 @@ No Docker, cluster, kube context, Claude Code, tmux or model route is used.
 The driver, `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive`, boots the whole daemon through `run`.
 The root architect, planner, child architect, implementer, tester, reviewer, merger and daemon controller run under real `legion worker-shim` processes.
 The operator controller runs through `legion controller start` at the driver's pseudo-terminal.
-No production path starts a task sub-owner at this head: the driver starts those five Oh My Pi processes directly and prints a `departure:` line for each.
-Those starts prove composition size, not daemon launch support for sub-owners.
 The proof starts its own JetStream broker on a loopback address of the run's own.
 
 For each process, the driver reads its own `/proc/<pid>/cmdline`, not the shim's arguments, and opens the file named by `--append-system-prompt`.
 It compares that file with an independent composition snapshot plus the launch's repository, addressing and deployment parts.
 It sends tasks through the daemon and checks each workflow role's address in the model request.
 It also checks that the child architect's address names the root architect.
-The final step prints a `composed size:` row for every composition that ran: process, file bytes, composed bytes and launch path.
 
 The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, placeholder App credentials and model stand-ins.
 The controller's project lookup returns no default repository.
 Seeded worker start tasks must finish delivery before the proof sends its own tasks.
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker and daemon logs, and driver output.
 Work directories and compiled binaries use `TMPDIR`.
-The entry script prints `role prompt rule e2e: PASS` only after all nine steps pass.
+The entry script prints `role prompt rule e2e: PASS` only after all seven steps pass.

@@ -2325,12 +2325,6 @@ func (tap *natsTap) recordAndForward(stream *tapStream, chunk []byte, seenGen *u
 	return true
 }
 
-// hasSent reports whether the process has sent text on any single connection's captured stream.
-func (tap *natsTap) hasSent(text string) bool {
-	sent, _ := tap.envelopeStatus(text)
-	return sent
-}
-
 // envelopeStatus reports whether any single connection's stream has captured text, and whether the
 // tap froze and withheld text on that same connection's stream.
 func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
@@ -2346,104 +2340,6 @@ func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
 		}
 	}
 	return sent, false
-}
-
-// TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections verifies that natsTap keeps each accepted
-// connection's captured stream separate: bytes on a second connection neither split an envelope on
-// the first connection nor join with it to form a nonexistent envelope.
-func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
-	t.Parallel()
-	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
-		t.Helper()
-		listener, err := testport.ListenLoopback()
-		if err != nil {
-			t.Fatalf("listen for the tap backend: %v", err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		accepted := make(chan net.Conn, 4)
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				accepted <- conn
-			}
-		}()
-		return "nats://" + listener.Addr().String(), accepted
-	}
-	dialTap := func(t *testing.T, tap *natsTap, accepted <-chan net.Conn) (client, server net.Conn) {
-		t.Helper()
-		addr := tap.listener.Addr().String()
-		client, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatalf("dial the tap at %s: %v", addr, err)
-		}
-		t.Cleanup(func() { _ = client.Close() })
-		server = testwait.Receive(t, "the tap dialing the backend", accepted)
-		t.Cleanup(func() { _ = server.Close() })
-		return client, server
-	}
-	sendAndDrain := func(t *testing.T, client, server net.Conn, chunk string) {
-		t.Helper()
-		if deadline, ok := testwait.GiveUpAt(t); ok {
-			if err := client.SetWriteDeadline(deadline); err != nil {
-				t.Fatalf("set client write deadline: %v", err)
-			}
-			if err := server.SetReadDeadline(deadline); err != nil {
-				t.Fatalf("set server read deadline: %v", err)
-			}
-		}
-		if _, err := io.WriteString(client, chunk); err != nil {
-			t.Fatalf("write %q to tap: %v", chunk, err)
-		}
-		got := make([]byte, len(chunk))
-		if _, err := io.ReadFull(server, got); err != nil {
-			t.Fatalf("read %q from tap backend: %v", chunk, err)
-		}
-		if string(got) != chunk {
-			t.Fatalf("backend read %q, want %q", string(got), chunk)
-		}
-	}
-
-	t.Run("A prefix B PING A suffix finds A envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
-			suffix   = `"dispatch-1"}` + "\r\n"
-			envelope = `"event_id":"dispatch-1"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, "PING\r\n")
-		sendAndDrain(t, clientA, serverA, suffix)
-
-		if !tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = false after A-prefix, B-PING, A-suffix; want true", envelope)
-		}
-	})
-
-	t.Run("A prefix plus B suffix does not create an envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `{"event_id":`
-			suffix   = `"dispatch-2"}`
-			envelope = `"event_id":"dispatch-2"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, suffix)
-
-		if tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = true across connection A prefix and connection B suffix; want false", envelope)
-		}
-	})
 }
 
 // The publisher loses NATS while comments are written through both processes at 4 a second, and

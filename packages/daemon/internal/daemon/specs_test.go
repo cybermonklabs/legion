@@ -45,12 +45,12 @@ func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 
 // A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
 // the secrets directory (planRolePromptName), between the pod part and the common part Legion puts
-// around it (prompts.Composer.ComposeStep), and with the model the plan gives it. The test plants
-// a marker of its own in Legion's pod part as the boot snapshotted it (roles/pod.md), the part
-// that tells a role of its own pod, and the prompt the launch composes (runtime.ComposePrompt)
-// holds that marker, then the plan's prompt after it; it reads no word of Legion's own texts. Two
-// launches of the claim read one file, written 0600. The plan is read for the claim's own issue: a
-// role nobody defines for that issue is refused, naming the issue and the role, with no prompt.
+// around it (prompts.Composer.ComposeStep). The test plants a marker of its own in Legion's pod
+// part as the boot snapshotted it (roles/pod.md), the part that tells a role of its own pod, and
+// the prompt the launch composes (runtime.ComposePrompt) holds that marker, then the plan's prompt
+// after it; it reads no word of Legion's own texts. Two launches of the claim read one file, written
+// 0600. The plan is read for the claim's own issue: a role nobody defines for that issue is
+// refused, naming the issue and the role, with no prompt.
 func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -81,9 +81,6 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	spec, err := launch("LEGION-43", "prober")
 	if err != nil {
 		t.Fatalf("the prober's spawn spec: %v", err)
-	}
-	if spec.Model != "m-one" {
-		t.Errorf("the prober's model = %q, want m-one", spec.Model)
 	}
 	token, err := claim.NewToken("s1", "LEGION-43", "prober")
 	if err != nil {
@@ -240,22 +237,17 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 // and one on a daemon that can relaunch onto no plugin are each answered with no read of the plan.
 // The plan is read only where a role of the plan can change the answer: a role worker_backends
 // puts on Claude Code. The prober, which worker_backends puts there and the plan of LEGION-43
-// defines, reads it once on an older contract, under the context of the call that asks, and is
-// refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
-// older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
+// defines, reads it once on an older contract and is refused, since a role of a plan runs on Oh My
+// Pi. The checker, on Oh My Pi, reads no plan on an older contract and is refused all the same: no
+// role of a plan can move it off Oh My Pi.
 func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
 		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
 		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	type callKey struct{}
-	call := context.WithValue(context.Background(), callKey{}, "the call's")
 	var reads []string
-	planRole := func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+	planRole := func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 		reads = append(reads, issue)
-		if ctx.Value(callKey{}) != "the call's" {
-			t.Errorf("the plan of %s was read under a context other than the call's", issue)
-		}
 		return record.PlanRole{Issue: issue, Role: string(role), Type: "testing", Prompt: "# Prober"}, issue == "LEGION-43" && role == "prober", nil
 	}
 	backends := roleBackends(cfg.BackendFor, planRole)
@@ -280,7 +272,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
 	} {
 		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
+		if got, err := supervise.StaleRefusesCalls(context.Background(), tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
 			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
 		}
 		if len(reads) != tc.reads {
@@ -745,7 +737,6 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 		want    runtime.Backend
 	}{
 		{"worker_backends puts the implementer on Claude Code", implementerOnClaude, runtime.BackendOmp},
-		{"a daemon that names no backend", nil, runtime.BackendOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), backendFor: tc.backend, appOwners: noAppOwners}

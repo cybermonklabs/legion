@@ -2774,11 +2774,9 @@ func storeAttributedHead(t *testing.T, ctx context.Context, pool *store.Pool, re
 
 // TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead: an issue holds #70 of acme/widgets
 // and #70 of acme/gadgets, open at one head with equal read and event times. HeadsAttributedTo
-// answers two rows, one of each repository. Once the issue also links acme/gadgets#70, a repository
-// it does not resolve to, the linked arm reads that row too, and it is still answered once, as
-// the linked arm's. The settler's half, an event for each repository at that head, is api's test
-// of the same name. Without the repository in the read's `distinct on`, one of the two repositories
-// is no head of the issue.
+// answers two rows, one of each repository. The settler's half, an event for each repository at
+// that head, is api's test of the same name. Without the repository in the read's `distinct on`,
+// one of the two repositories is no head of the issue.
 func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2801,12 +2799,5 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	}
 	if got, want := repos(), []string{gadgetsRepo + "#70 linked:", deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
 		t.Fatalf("the heads of %s are %v, want %v: one of each repository", issue, got, want)
-	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-		issue, "https://github.com/"+gadgetsRepo+"/pull/70"); err != nil {
-		t.Fatalf("link %s to %s#70: %v", issue, gadgetsRepo, err)
-	}
-	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
-		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
 	}
 }

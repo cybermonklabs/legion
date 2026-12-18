@@ -85,6 +85,14 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
+// The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
+// completion, and a turn that ended in a provider error.
+const (
+	fakePromptNoTurn   = "fake: no turn"
+	fakePromptTurnRuns = "fake: the turn runs"
+	fakePromptTurnErrs = "fake: the turn errs"
+)
+
 // fakeOMP answers a prompt with OMP's own sequence — the ack, then the turn — records every line
 // it reads, and reports on its stdout what the tests need to see from inside the child: that it
 // started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A prompt's message picks

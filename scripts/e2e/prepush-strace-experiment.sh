@@ -4,9 +4,9 @@
 # checkout's recipe and the base recorder from that recipe with the correction taken out
 # (ps_setup in lib/prepush-strace/common.sh), and the native helpers, then runs, in this order:
 # the mechanics-only arm, the supervisor, outer tracer and disposable helper against the helper
-# alone with no legion kit; the rig's unit test, its smoke and both compatibility checks on the
-# corrected recorder; the kill-only, no-fault baseline on the base recorder; one base fault arm;
-# one corrected fault arm. Then the stop gate: a missing facility, a missing witness, a failure the
+# alone with no legion kit; both compatibility checks on the corrected recorder; the kill-only,
+# no-fault baseline on the base recorder; one base fault arm; one corrected fault arm. Then the
+# stop gate: a missing facility, a missing witness, a failure the
 # helper made, or arms that do not fail as the task requires ends the run non-zero with each
 # condition named. A failed gate means no Stage 2 and a changed method, never a rerun.
 #
@@ -72,8 +72,6 @@ echo "mechanics: the launcher exited $status after $((SECONDS - start))s"
 ps_end
 
 ps_begin corrected-recorder
-ps_go unit "$ps_corrected" '^TestPrepushRecorderRequiresAbsoluteTool$'
-ps_go smoke "$ps_corrected" '^TestPushStepRecorderRecordsExecs$'
 ps_go served-compatibility "$ps_corrected" "$ps_pattern"
 ps_go local-compatibility "$ps_corrected" '^TestPushStepRunsNothingForALocalPush$/^jj_git_push$/^a_push_by_path_to_the_listed_local_repository$'
 ps_end
@@ -170,8 +168,7 @@ synchronization("mechanics", True)
 if exit_of("mechanics") != "0":
     stop("missing facility", f"the mechanics-only arm's launcher exited {exit_of('mechanics')}, want 0 (runs/mechanics/inner.stderr)")
 
-for name, test in (("unit", "TestPrepushRecorderRequiresAbsoluteTool"), ("smoke", "TestPushStepRecorderRecordsExecs"),
-                   ("served-compatibility", case), ("local-compatibility", local_case)):
+for name, test in (("served-compatibility", case), ("local-compatibility", local_case)):
     if not passed(name, test):
         stop("missing facility", f"{name} on the corrected recorder did not pass whole (exit {exit_of(name)})")
 

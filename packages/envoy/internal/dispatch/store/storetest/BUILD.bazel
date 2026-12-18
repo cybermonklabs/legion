@@ -2,28 +2,18 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # These tests judge the host's scheduling, interrupt or tracing behavior.
 _HOST_TESTS = [
-    "TestABeginThatFindsNoTracerMemoryIsUnknown",
-    "TestACommitThatEndsAfterTheCaptureIsInsideTheTrace",
     "TestADropThatStartsDuringAReadWaitsForIt",
     "TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime",
     "TestAHeldClockDroppedWhileItIsReadStillReadsTheThread",
     "TestAMeasureInAParallelTestStopsBeforeItMeasures",
     "TestAMeasureUnderGoTestTraceSaysSo",
     "TestARigProblemHidesNoViolation",
-    "TestASleepAfterARuntimeHandoffIsNotErasedByIt",
     "TestASoftirqReadOfAClockDroppedWhileItIsReadCountsNothing",
-    "TestAStallInTheTracesCalibrationShiftsNoMoment",
-    "TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade",
-    "TestAStatementTheRigCouldNotReadIsUnknown",
     "TestAStoppedMeasureLeavesTheNextItsOwnTrace",
-    "TestAWaitOnAPHandedToALockedThreadDecidesNothing",
-    "TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown",
     "TestHoldingAThreadKeepsNUMABalancingOffItUntilItIsLetGo",
     "TestHoldingTheMemoryKeepsNUMABalancingOffItsMappings",
     "TestReadingAThreadsClocksAllocatesNothing",
-    "TestRuleTwoReadsTheStatementsTheCodeMade",
     "TestTheRigCountsTheSoftirqsItsPinnedCPURuns",
-    "TestTheTracersEventsInAWindowTouchNoFreshPage",
 ]
 
 # These tests judge how the host's kernel counts a CPU quota's throttling

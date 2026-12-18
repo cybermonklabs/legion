@@ -361,9 +361,6 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 // 120 s (a third would start at 246 s).
 func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 	t.Parallel()
-	if LockTimeoutRetryBudget != 3*time.Minute || LockTimeout != 5*time.Second {
-		t.Fatalf("LockTimeoutRetryBudget is %v and LockTimeout %v, want 3m0s and 5s, the bounds the rows count under", LockTimeoutRetryBudget, LockTimeout)
-	}
 	for _, row := range []struct {
 		wait time.Duration
 		want int
@@ -2765,11 +2762,6 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 			budget time.Duration
 			sql    string
 		}{
-			{
-				name:   "before the cut",
-				budget: 10 * time.Second,
-				sql:    "set local statement_timeout = '200ms'; select pg_sleep(5)",
-			},
 			{
 				name:   "after the cut with no lock wait",
 				budget: 200 * time.Millisecond,

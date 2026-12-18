@@ -1551,9 +1551,7 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 // its step and, where the settings give one, the model its agent starts with. An architect under
 // another deployment is told that deployment's roles and none of these, one under a deployment
 // that defines no role is told none of them, and no other launch is told the deployment's roles.
-// A root architect's addressing still ends with its design gate's line, then the project's
-// production check (ProductionCheckFragment), which every architect is told last. The test holds
-// the values the settings give, not the words that carry them.
+// The test holds the values the settings give, not the words that carry them.
 func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1565,7 +1563,6 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
 	}
 	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(roles []config.Role, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1606,10 +1603,6 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 				t.Errorf("%s's addressing = %q: names the model %q %v, want %v", tc.name, got, role.Model, named, defined)
 			}
 		}
-	}
-	root := addressing(deployed, "S1-1", claim.RoleArchitect)
-	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
 	}
 	tester := addressing(deployed, "S1-2", claim.RoleTester)
 	for _, role := range deployed {

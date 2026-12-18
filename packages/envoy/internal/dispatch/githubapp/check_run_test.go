@@ -159,10 +159,6 @@ func TestCheckRunWritesRefused(t *testing.T) {
 	}
 }
 
-func TestCreateCheckRunPostsCompletedWhenNoStatusIsGiven(t *testing.T) {
-	TestCheckRunWritesSendTheRunAndItsOutput(t)
-}
-
 func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
 	var body map[string]any
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {

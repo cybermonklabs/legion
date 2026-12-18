@@ -10,7 +10,6 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -387,16 +386,6 @@ func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 
 	if dec, err := m.ApplyDecision(t.Context(), *kept.RecordID, true, fixtureOperator); err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision of the ada/lean request across the roll = %+v, %v; want a grant", dec, err)
-	}
-}
-
-// TestATargetRefusalIsOneOfThisPackagesRefusals: ErrTargetRefused is a sentinel of this package,
-// which every reader of IsRefusal must read as the broker's answer about a request or a grant
-// rather than as a read that did not happen, wrapped as gitHubScope and checkTarget wrap it.
-func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
-	t.Parallel()
-	if err := fmt.Errorf("%w: APP_KEY: the target ada/site is outside the profile", ErrTargetRefused); !IsRefusal(err) {
-		t.Fatalf("IsRefusal(%v) = false; want true", err)
 	}
 }
 

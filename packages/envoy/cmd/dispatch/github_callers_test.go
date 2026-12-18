@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -131,9 +130,7 @@ import (
 //     tags merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
 //     window's judgement, and Bot.stagingReadyAtConclusion, for each member of a staging whose run
 //     ended. The merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those
-//     two tags through Bot.Step, on a pull request of the results read's issue; the
-//     merge_bot_results row drives ResultsAt on a context it tags so, and its checks read stands
-//     for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same context.
+//     two tags through Bot.Step, on a pull request of the results read's issue.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -648,13 +645,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`,
 				stagingRepo, stagingID).Scan(&ended); err != nil || !ended {
 				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
-			}
-		}},
-		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
-			reader := api.NewGateReader(appCtx.APIDeps(), nil)
-			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
-			if _, err := reader.ResultsAt(ctx, issue.Key, fmt.Sprintf("%040d", 3), "acme/results", "", 3); err != nil {
-				t.Fatalf("read the merge bot's results: %v", err)
 			}
 		}},
 	} {

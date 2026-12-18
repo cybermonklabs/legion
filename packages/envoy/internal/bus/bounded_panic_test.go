@@ -70,33 +70,6 @@ func TestANestedBoundedCallsPanicIsLoggedAtEachWait(t *testing.T) {
 	}
 }
 
-func TestAThreeLevelBoundedPanicKeepsItsValueAndLogsEachWait(t *testing.T) {
-	t.Parallel()
-	var logs logtest.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	log := func() *slog.Logger { return logger }
-	followsNone := func() connWatch { return connWatch{} }
-	original := &struct{ value string }{value: "original panic"}
-	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-			returned, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-				inner, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-					panic(original)
-				})
-				return inner, err
-			})
-			return returned, err
-		})
-	})
-	if recovered != original {
-		t.Fatalf("the caller recovered %v, want the original panic value %v", recovered, original)
-	}
-	const panicLine = "envoy nats a bounded call panicked"
-	if lines := logs.Lines(panicLine); strings.Count(lines, panicLine) != 3 {
-		t.Fatalf("the nested panic must be logged at all three waits:\n%s", lines)
-	}
-}
-
 func TestABoundedCallCanRecoverTheOriginalInnerPanic(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer

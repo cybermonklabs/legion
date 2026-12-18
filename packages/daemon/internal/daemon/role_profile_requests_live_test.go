@@ -32,13 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
-// roleProfileModel is the model id every role's Oh My Pi is routed to, and roleProfileControlModel
-// the one the controls' sessions are (role_profile_live_test.go's controls): the stand-in tells a
-// control's request from a role's by it.
-const (
-	roleProfileModel        = "role-profile-model"
-	roleProfileControlModel = "role-profile-control"
-)
+// roleProfileModel is the model id every role's Oh My Pi is routed to.
+const roleProfileModel = "role-profile-model"
 
 // roleProfileAnswer is the text the stand-in ends every turn it does not script with.
 const roleProfileAnswer = "Role profile proof: the request is recorded."
@@ -56,10 +51,8 @@ type roleProfileRequest struct {
 	kind string
 	body []byte
 	req  roleProfileMessages
-	// claim is the launch the request's system prompt names, nil for none; control the control
-	// session it came from ("" for none).
-	claim   *roleProfileClaim
-	control string
+	// claim is the launch the request's system prompt names, nil for none.
+	claim *roleProfileClaim
 	// personaFor is the ordinary role whose generic subagent received this assignment.
 	// It is deliberately not attributed as another daemon-role turn.
 	personaFor *roleProfileClaim

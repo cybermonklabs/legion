@@ -342,6 +342,10 @@ func TestLiveSetupControlErrorIsRedactedInEveryLocale(t *testing.T) {
 	}
 }
 
+// pathField is a setup marker's path field as the setup script writes it: the path's length in
+// bytes, a ':', and the path.
+func pathField(name, path string) string { return name + "=" + strconv.Itoa(len(path)) + ":" + path }
+
 // setupMarkerLeak finds a JWT in any field of a record but its two paths: in the control's error
 // and in a field no program's text should reach, with its header as compact JSON or with
 // whitespace. It is quiet on CI's record, whose git_from, a name mktemp drew at random, holds eyJ,

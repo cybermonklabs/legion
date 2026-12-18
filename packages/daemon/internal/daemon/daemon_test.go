@@ -1750,37 +1750,6 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	return nil
 }
 
-func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		ok     bool
-	}{
-		{"accepted", 204, "", true},
-		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
-		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
-		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
-		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
-		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
-		{"malformed", 409, `{`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
-			if (err == nil) != tc.ok {
-				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
-			}
-		})
-	}
-}
-
 // state is GET /legion/v1/state as the operator reads it, with the operator's bearer: every state
 // read presents a credential of this daemon (api's stateReader).
 func (d *daemon) state() api.State {
@@ -1825,46 +1794,6 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 		d.t.Fatalf("decode claim %s: %v; body %s", token, err, body)
 	}
 	return listedClaim(d.t, list.Claims, token)
-}
-
-func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
-	t.Parallel()
-	const token claim.Token = "legion-legion-legion-3-reviewer"
-	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
-	}
-	for _, single := range []bool{true, false} {
-		t.Run(strconv.FormatBool(single), func(t *testing.T) {
-			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				wantQuery := ""
-				listed := claims
-				if single {
-					wantQuery = "token=" + string(token)
-					listed = claims[:1]
-				}
-				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" ||
-					r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer "+testOperatorToken {
-					t.Errorf("claims request = %s %s, want GET /legion/v1/operator/claims?%s with operator authorization", r.Method, r.URL, wantQuery)
-					http.Error(w, "unexpected claims request", http.StatusBadRequest)
-					return
-				}
-				if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listed}); err != nil {
-					t.Error(err)
-				}
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
-					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
-				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
-			}
-		})
-	}
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is

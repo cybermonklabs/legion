@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,9 +78,28 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// ownAccountServer starts an account server of the test's own, declaring accounts accounts, which
-// is shut down and removed when the test ends.
-func ownAccountServer(t *testing.T, accounts int) *accountServer {
+// accountsConfig declares accounts T1 to Tn, each with JetStream and one user, tn, whose password
+// is its name.
+func accountsConfig(n int) string {
+	var config strings.Builder
+	config.WriteString("accounts {\n")
+	for account := 1; account <= n; account++ {
+		fmt.Fprintf(&config, "  T%d: { jetstream: enabled, users: [ { user: t%d, password: t%d } ] }\n", account, account, account)
+	}
+	config.WriteString("}\n")
+	return config.String()
+}
+
+// accountsServer starts a server of the test's own whose configuration declares accounts accounts
+// (accountsConfig), and returns it with the URL of each account's user, T1's first.
+func accountsServer(t *testing.T, accounts int) (*Server, []string) {
 	t.Helper()
-	return startAccountServer(t)
+	server, uri := StartConfig(t, accountsConfig(accounts), []string{"-js"}, false)
+	host := strings.TrimPrefix(uri, "nats://")
+	users := make([]string, accounts)
+	for n := range users {
+		user := fmt.Sprintf("t%d", n+1)
+		users[n] = fmt.Sprintf("nats://%s:%s@%s", user, user, host)
+	}
+	return server, users
 }

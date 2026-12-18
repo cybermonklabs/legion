@@ -1944,10 +1944,6 @@
       "uncached_seconds": 2.3,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/testnatsstream:testnatsstream_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy:edited_migrations": {
       "uncached_seconds": 3.1,
       "uncached_runs": ["49384059347"]
