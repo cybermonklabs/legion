@@ -126,7 +126,7 @@ type ownDismissRow struct {
 
 const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
-	settleSite         = "asks/settle.go#Queue update asks.answer"
+	settleSite         = "asks/settle.go#Queue set asks.answer"
 	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
 	commentSite        = "api/comment_create.go#writeComment queueCommentRow"

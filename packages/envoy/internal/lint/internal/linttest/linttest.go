@@ -1,8 +1,9 @@
 // Package linttest holds what the code-rule analyzers' tests share: a recorder that takes
 // analysistest's complaints in place of a *testing.T, the run of a rule judged in a package's test
 // pass alone, the run that answers the diagnostics a root reports in a file analysistest cannot
-// match to a // want row, the run of a tree that holds no // want row, and the checks that each
-// package a rule reads is a package of the module and each file a census names is a file of it.
+// match to a // want row, the run of a tree that holds no // want row, the checks that each
+// package a rule reads is a package of the module and each file a census names is a file of it,
+// and the path in the module of a file a census names less internal/dispatch/.
 package linttest
 
 import (
@@ -271,4 +272,15 @@ func RequireFiles(t *testing.T, census string, paths ...string) {
 			t.Errorf("%s names %s, which is no file of the module: %v", census, path, err)
 		}
 	}
+}
+
+// DispatchOrModule is the path in the module, packages/envoy, of a file or directory a census
+// names less internal/dispatch/ where it is under it, as indexwriters and storewriters key a site:
+// its path under internal/dispatch where that is one of the module, and name otherwise.
+func DispatchOrModule(name string) string {
+	under := "internal/dispatch/" + name
+	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(under))); err == nil {
+		return under
+	}
+	return name
 }

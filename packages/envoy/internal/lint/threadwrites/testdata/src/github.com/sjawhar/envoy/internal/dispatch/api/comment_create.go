@@ -21,7 +21,7 @@ func seedReplies(t tx) {
 
 // settleAnswer sets an ask's answer, with no entry.
 func settleAnswer(t tx) {
-	t.Exec("update asks set state = 'answered', answer = $2 where id = $1", "a", "Yes") // want `^threadwrites: api/comment_create\.go#settleAnswer update asks\.answer writes into a thread, and`
+	t.Exec("update asks set state = 'answered', answer = $2 where id = $1", "a", "Yes") // want `^threadwrites: api/comment_create\.go#settleAnswer set asks\.answer writes into a thread, and`
 }
 
 // readComments reads comments and writes rows that hold no thread.

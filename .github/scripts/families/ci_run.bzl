@@ -111,8 +111,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",

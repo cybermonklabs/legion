@@ -1,6 +1,7 @@
 package storewriters_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
@@ -49,16 +51,6 @@ func TestADriverIsReadAsABuildWithNoTagSelectsIt(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/outbox")
 }
 
-// moduleFile is a file or a directory a site or a driver names, as the register names it: under
-// internal/dispatch where it is there, and from the module otherwise.
-func moduleFile(name string) string {
-	under := filepath.Join("..", "..", "dispatch", filepath.FromSlash(name))
-	if _, err := os.Stat(under); err == nil {
-		return under
-	}
-	return filepath.Join("..", "..", "..", filepath.FromSlash(name))
-}
-
 // Each site storewriters.CallSites lists names a file of the module, and each driver a directory
 // of the module that holds a _test.go file, so an entry whose file or package was moved or deleted
 // fails here rather than in the pass of a package that is gone. It reads names, never content.
@@ -66,14 +58,12 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for site, driver := range storewriters.CallSites {
 		file, _, _ := strings.Cut(site, "#")
-		if _, err := os.Stat(moduleFile(file)); err != nil {
-			t.Errorf("storewriters.CallSites lists %s, whose file is no file of the module: %v", site, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the site %q of storewriters.CallSites", site), linttest.DispatchOrModule(file))
 		directory, _, ok := strings.Cut(driver, "#")
 		if !ok {
 			continue
 		}
-		entries, err := os.ReadDir(moduleFile(directory))
+		entries, err := os.ReadDir(filepath.Join("..", "..", "..", filepath.FromSlash(linttest.DispatchOrModule(directory))))
 		if err != nil {
 			t.Errorf("storewriters.CallSites names %s beside %s, whose directory is no directory of the module: %v", driver, site, err)
 			continue

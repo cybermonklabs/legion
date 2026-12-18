@@ -46,7 +46,7 @@ var Analyzer = newAnalyzer(Allowed)
 func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchlabel",
-		Doc:      "reports, in a non-test file, a statement that updates a column that decides the project label of an item of search_items (searchlabel.Columns) outside searchlabel.Allowed and a set(...) call naming such a column, and an entry of searchlabel.Allowed that writes none",
+		Doc:      "reports, in a non-test file, a statement that updates a column that decides the project label of an item of search_items (searchlabel.Columns) outside searchlabel.Allowed and a set(...) call whose first argument names such a column, and an entry of searchlabel.Allowed that writes none",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, allowed) },
 	}

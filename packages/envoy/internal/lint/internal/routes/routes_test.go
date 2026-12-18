@@ -62,8 +62,8 @@ var probe = &analysis.Analyzer{
 // its JSON, upload and union bodies, a row of the INFRA-979 tree, a pattern a constant names,
 // scopes a variable holds; the mounts, keyed and bound to /api/v2 as keyedMethod and v2Bound
 // decide; and each form the reader does not know, whole or one field, reported rather than passed
-// over, a routeRow function with a second return or one that returns a variable among them. A
-// test file's declaration is not read.
+// over, among them a routeRow function with a second return, a defer or a declaration inside it,
+// and one that returns a variable. A test file's declaration is not read.
 func TestTheReaderReadsEachDeclarationAndListsWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), probe, routes.APIPackage)

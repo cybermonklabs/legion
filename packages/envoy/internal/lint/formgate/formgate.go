@@ -47,7 +47,7 @@ import (
 // Analyzer reports each place where the code and the form gate's censuses part.
 var Analyzer = &analysis.Analyzer{
 	Name:     "formgate",
-	Doc:      "reports a writer that opens an ask, a builder of a change that can leave an ask open, a caller of the form gate's calls and a setter of the form gate in a non-test file that the censuses of internal/lint/formgate do not name, and an entry the code no longer answers",
+	Doc:      "reports, in a non-test file, a writer that opens an ask, a builder of a change that can leave an ask open, a caller of the form gate's calls and a setter of the form gate that the censuses of internal/lint/formgate do not name, and an entry the code no longer answers",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }

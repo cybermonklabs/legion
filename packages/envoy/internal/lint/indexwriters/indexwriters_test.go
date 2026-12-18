@@ -1,14 +1,14 @@
 package indexwriters_test
 
 import (
-	"os"
-	"path/filepath"
+	"fmt"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/indexwriters"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A function that writes a projected table or the store and that IndexPasses does not name is
@@ -32,16 +32,6 @@ func TestAnUnlistedIndexPassIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/other")
 }
 
-// moduleFile is the file a key names: under internal/dispatch where it is there, and from the
-// module otherwise.
-func moduleFile(name string) string {
-	under := filepath.Join("..", "..", "dispatch", filepath.FromSlash(name))
-	if _, err := os.Stat(under); err == nil {
-		return under
-	}
-	return filepath.Join("..", "..", "..", filepath.FromSlash(name))
-}
-
 // Each key of indexwriters.IndexPasses names a file of the module, so a key whose file was moved
 // or deleted fails here rather than in the pass of a package that is gone. It reads names, never
 // content.
@@ -49,8 +39,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for key := range indexwriters.IndexPasses {
 		file, _, _ := strings.Cut(key, "#")
-		if _, err := os.Stat(moduleFile(file)); err != nil {
-			t.Errorf("indexwriters.IndexPasses names %s, whose file is no file of the module: %v", key, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the key %q of indexwriters.IndexPasses", key), linttest.DispatchOrModule(file))
 	}
 }

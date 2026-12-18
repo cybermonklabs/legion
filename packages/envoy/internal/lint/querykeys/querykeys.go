@@ -25,12 +25,11 @@
 // holds url.Values (a parameter of a function declared url.Values, or a name assigned the call),
 // an index of either, and FormValue and PostFormValue on any request. FormValue reads the URL's
 // query as well as the body, so a key it reads is a key a caller may send as ?key=; PostFormValue
-// reads the body alone, so a key it reads is a field of the body, which the emitted OpenAPI
-// document must declare too. A key that is a string literal is read as it is; a key that is a name
-// ranged over a string slice of the file, or over a literal of one, is each element of each such
-// slice; any other name is a read the walk cannot resolve. It reads the routes as package routes
-// reads them; a declaration whose handler or parameters it cannot read is reported, never passed
-// over.
+// reads the body alone, so a key it reads is a field of the body. A key that is a string literal is
+// read as it is; a key that is a name ranged over a string slice of the file, or over a literal of
+// one, is each element of each such slice; any other name is a read the walk cannot resolve. It
+// reads the routes as package routes reads them; a declaration whose handler or parameters it
+// cannot read is reported, never passed over.
 package querykeys
 
 import (
@@ -55,7 +54,7 @@ import (
 // ReadsThroughAHelper does not pin, or pins and no longer finds.
 var Analyzer = &analysis.Analyzer{
 	Name:     "querykeys",
-	Doc:      "reports a query key a non-test file of internal/dispatch/api reads that no parameters struct of the routes it serves names",
+	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names (for FormValue and PostFormValue, nor the body of a multipart route it serves)",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }

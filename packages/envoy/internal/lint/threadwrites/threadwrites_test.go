@@ -24,7 +24,7 @@ var testSites = []string{
 	"api/comment_create.go#writeComment queueCommentRow",
 	"api/messages.go#createStoredMessage insert messages",
 	"api/messages.go#postIssueMessage createStoredMessage",
-	"asks/settle.go#Queue update asks.answer",
+	"asks/settle.go#Queue set asks.answer",
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
 	"store/storetest/send_request_key_column.go#(package level) insert messages",
 }

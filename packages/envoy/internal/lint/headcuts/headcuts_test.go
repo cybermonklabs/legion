@@ -1,14 +1,14 @@
 package headcuts_test
 
 import (
-	"os"
-	"path/filepath"
+	"fmt"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A plain cut at a site Exempt
@@ -32,8 +32,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for key := range headcuts.Exempt {
 		file, _, _ := strings.Cut(key, " ")
-		if _, err := os.Stat(filepath.Join("..", "..", "dispatch", filepath.FromSlash(file))); err != nil {
-			t.Errorf("headcuts.Exempt names %s, which is no file of the module under internal/dispatch: %v", key, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of headcuts.Exempt", key), "internal/dispatch/"+file)
 	}
 }

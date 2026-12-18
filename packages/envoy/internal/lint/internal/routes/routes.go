@@ -2,13 +2,13 @@
 // (internal/dispatch/api) from its route files' declarations, as the code rules about routes read
 // it: each `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
-// function's last statement returns, its only return, whatever statements come before it
-// (routes_table.go, routes_versions.go). Of each it reads the method (a constant of net/http), the
-// pattern (a literal or a constant, through go/types), the handler (a method of the package), the
-// scopes, the versions, the test-hook and INFRA-979 marks, and the query and body types. The
-// routes the server mounts with its test hooks in, which of them register keys, and which the
-// rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
-// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// function's last statement returns, its only return, whatever statements but a defer come
+// before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
+// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
+// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
+// body types. The routes the server mounts with its test hooks in, which of them register keys,
+// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
+// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -384,7 +384,7 @@ type reader struct {
 // declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
 // declaration names.
 const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
-	"the function's last statement its only return, each literal's fields named"
+	"the function's last statement its only return and no statement of it a defer, each literal's fields named"
 
 // table reads every declaration of the pass's non-test files.
 func (r *reader) table() {
@@ -450,7 +450,9 @@ func (r *reader) table() {
 			default:
 				r.declaration(r.pass.Fset.File(file.Pos()).Name(), call, kind == "declareRow")
 			}
-			return false
+			// A call inside this one's argument, such as one in a row's function, is no
+			// package-level variable's value, and the walk goes on to list it.
+			return true
 		})
 	}
 	// Each Declared points at its own entry of the table, which is whole once every declaration
@@ -481,8 +483,7 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 			return nil
 		}
 		returned, ok := function.Body.List[len(function.Body.List)-1].(*ast.ReturnStmt)
-		// Another return would declare a row the reader never reads whenever the function takes it.
-		if !ok || len(returned.Results) != 1 || returnsElsewhere(function.Body, returned) {
+		if !ok || len(returned.Results) != 1 || !returnsOnly(function.Body, returned) {
 			return nil
 		}
 		argument = ast.Unparen(returned.Results[0])
@@ -501,20 +502,25 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	return literal
 }
 
-// returnsElsewhere reports whether body holds a return statement other than last, leaving out the
-// function literals body holds, whose returns end those functions alone.
-func returnsElsewhere(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
-	elsewhere := false
+// returnsOnly reports whether last gives the row body's function returns: body holds no other
+// return and no defer, leaving out the function literals body holds, whose returns and defers end
+// those functions alone. Another return would declare a row the reader never reads whenever the
+// function takes it, and a deferred call runs after last, where it can change a named result or
+// recover a panic into a zero row.
+func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
+	only := true
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			elsewhere = elsewhere || node != last
+			only = only && node == last
+		case *ast.DeferStmt:
+			only = false
 		}
-		return !elsewhere
+		return only
 	})
-	return elsewhere
+	return only
 }
 
 // declaration reads the declaration call makes in file.

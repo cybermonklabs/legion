@@ -1,13 +1,14 @@
 package querykeys_test
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 )
 
@@ -40,9 +41,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, entry := range querykeys.ReadsThroughAHelper {
 		file, _, _ := strings.Cut(entry, ": ")
-		path := filepath.Join("..", "..", "dispatch", "api", file)
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("querykeys.ReadsThroughAHelper's entry %q names %s, which is no file of package api: %v", entry, path, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of querykeys.ReadsThroughAHelper", entry), "internal/dispatch/api/"+file)
 	}
 }
