@@ -29,7 +29,7 @@ def s0 : State :=
 theorem s0_contract : HoldContract s0 :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- The control: the copy's fact starts `w` and leaves no obsolete hold. -/
 theorem control : NoObsoleteHold (fact1 step s0 (NewSettle 100)) ∧

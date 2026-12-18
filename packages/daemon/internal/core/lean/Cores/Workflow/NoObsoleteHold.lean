@@ -179,7 +179,11 @@ theorem NoObsoleteHold.except {s : State} (h : NoObsoleteHold s) : NoObsoleteHol
 - `waits`: a running task waits for nothing, its agent, its join or its attestation;
 - `backed`: a running task that waits for its agent has its held start, the core's own of the current generation at
   its place, not stale (a record wait row and its open `start` obligation are written and cleared together,
-  `keepAgentWait`; README, "The input's contracts");
+  `keepAgentWait`; README, "The input's contracts"). The record can hold a retro's legacy wait that the loader reads at
+  place 0, at no step (`workflow/effects_starts.go:325-331`, `record/plan.go:814-819`, `corerun/workflowcore/
+  line.go:76-90` on `3e5132c7`), so this part, like `waitsAtSteps`, holds after the boot event
+  (`infra-6532/legacy-agent-waits`: `adopt_clears` clears such a wait, `adopt_backs` backs every other), not of the raw
+  record;
 - `joins`: a running task that waits for its join stands at a step of its line (the core asks a join only there:
   `rejoinAttester`, `joinCarried`);
 - `stands`: a running task that waits for its attestation stands at a step of its line whose work stands
@@ -225,7 +229,11 @@ theorem NoObsoleteHold.except {s : State} (h : NoObsoleteHold s) : NoObsoleteHol
 - `sorted`: the rows come strictly in order of their key (task, place, role), the order `putRow` keeps. The loader sorts
   them so (`corerun/workflowcore/load.go:439-441`, `cmp.Or` over task, place and role, byte order on strings), and the
   record's key holds one row per role and step (`record/store_phases.go:46`, the `phases` key), so no two rows share a
-  key. -/
+  key;
+- `waitsAtSteps`: a running task that waits for its agent stands at a step of its line. `backed` carries it (a held start
+  that is not stale is wanted by the task's step at its place, `staleWait`), and the proofs lean on it there; it is named
+  apart because it is no loader contract: like `backed`, it holds after the boot event (`adopt_clears`, `adopt_backs`,
+  above), and every fact keeps it. -/
 structure HoldContract (s : State) : Prop where
   ids : (s.tasks.map (·.id)).Nodup
   states : ∀ t ∈ s.tasks,
@@ -251,6 +259,7 @@ structure HoldContract (s : State) : Prop where
   completed : ∀ r ∈ s.rows, (r.commit ≠ "" ∨ r.record ≠ "") → r.completed ≠ 0
   sorted : s.rows.Pairwise (fun a b =>
     ((compare a.task b.task).then ((compare a.place b.place).then (compare a.role b.role))) = .lt)
+  waitsAtSteps : ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → (stepAt t t.«at»).2 = true
 
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 

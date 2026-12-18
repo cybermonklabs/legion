@@ -41,7 +41,7 @@ def s0 : State :=
 theorem s0_contract : HoldContract s0 :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- The control: in `s0`, `w` is held with its reason (`b` runs `ann`); the copy's fact makes `b` done and starts `w`,
 and leaves no obsolete hold. -/

@@ -192,6 +192,11 @@ theorem CK.contract {x : Stepping} (h : CK x) (hpos : ∀ f ∈ x.effects, 0 < f
   occupants := h.occupants
   completed := h.completed
   sorted := h.sorted
+  waitsAtSteps := fun u hu hr hw => by
+    obtain ⟨w, -, hf⟩ := h.backed u hu hr hw
+    obtain ⟨-, -, hp, hW, -⟩ := hf
+    rw [← hp]
+    exact hW
 
 /-! ## Lists of tasks written in place -/
 
