@@ -63,7 +63,6 @@ func openRigRoom(t *testing.T, server *httptest.Server, room string, header http
 	return peer
 }
 
-// requireRoomOpen fails t where peer's socket has ended, naming what it is.
 func requireRoomOpen(t *testing.T, what string, peer *docstest.Peer) {
 	t.Helper()
 	select {
@@ -194,7 +193,6 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		t.Helper()
 		return openRigRoom(t, server, document, presentingAt(t, rig.caller, document, token), who)
 	}
-	// socket is an open socket of the room and what it is.
 	type socket struct {
 		what string
 		peer *docstest.Peer

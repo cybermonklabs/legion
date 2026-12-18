@@ -93,8 +93,6 @@ func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie
 	return door
 }
 
-// presenting is what caller sends door with token under the DPoP scheme, as presentingAt builds it
-// for the door's room.
 func (door socketDoor) presenting(t *testing.T, caller *brokerCaller, token string) http.Header {
 	t.Helper()
 	return presentingAt(t, caller, door.room, token)

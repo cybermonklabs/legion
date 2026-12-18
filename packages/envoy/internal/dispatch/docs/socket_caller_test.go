@@ -36,7 +36,12 @@ func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *ht
 // the session the token names, with the owner, Proven and Act an API write with the same token
 // records (bearerSessionActor in internal/dispatch/api).
 func tokenSession() model.Actor {
-	const session = "session-0123456789abcdef"
+	return tokenSessionOf("session-0123456789abcdef")
+}
+
+// tokenSessionOf is tokenSession for the session named session: a row opens its sockets as
+// sessions no other row names, so each row's negative control can be limited to its own fixture.
+func tokenSessionOf(session string) model.Actor {
 	return model.Actor{
 		Kind:   "session",
 		ID:     session,
@@ -46,7 +51,6 @@ func tokenSession() model.Actor {
 	}
 }
 
-// countedLogins is a service's identity that counts the lookups it is asked for.
 type countedLogins struct {
 	identity.Identity
 	lookups atomic.Int64
@@ -160,7 +164,7 @@ func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 		closed bool
 		scope  string
 	}{
-		{name: "a session on an open issue's document", caller: SocketCaller{Actor: tokenSession()}, scope: "readonly"},
+		{name: "a session on an open issue's document", caller: SocketCaller{Actor: tokenSessionOf("session-00000000000000a1")}, scope: "readonly"},
 		{name: "a person on a closed issue's document", caller: PersonCaller("carol"), closed: true, scope: "readonly"},
 		{name: "a person on an open issue's document", caller: PersonCaller("carol"), scope: "read-write"},
 	} {
@@ -330,7 +334,7 @@ func TestAReadOnlyConnectionIsNoEditsAuthor(t *testing.T) {
 		if rows := editNoticeRows(t, service.store, artifactID, false); rows != 0 {
 			t.Fatalf("the seed left %d edit notice rows, want none before carol edits", rows)
 		}
-		session := tokenSession()
+		session := tokenSessionOf("session-00000000000000c1")
 		before := latestVersionNumber(t, service, artifactID)
 		person := sessionBesidePerson(t, service, artifactID, session, "First.\n\nSecond.\n")
 		editAsBrowser(t, service, artifactID, person, readOnlyBesideAsk)
@@ -364,7 +368,7 @@ func TestAReadOnlyConnectionIsNoEditsAuthor(t *testing.T) {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("warm the room: %v", err)
 		}
-		service.addReadOnlyConnection(artifactID, 9, model.Actor{Kind: "user", ID: "dave", Proven: true})
+		service.addReadOnlyConnection(artifactID, 9, model.Actor{Kind: "user", ID: "dave-reads-only", Proven: true})
 		editAsConnectedPeer(t, service, artifactID, 1, carol, appendBlocks(t, ":::ask{#carol-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n"))
 		waitForLandedAppends(t, service, artifactID)
 		requireCarolSoleSender(t, service, artifactID)

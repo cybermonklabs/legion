@@ -34,8 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedServiceVerifier is a service-account token verifier (Deps.OIDC) that counts the tokens
-// it is asked to verify.
 type countedServiceVerifier struct {
 	ServiceTokenVerifier
 	calls atomic.Int64
@@ -86,23 +84,18 @@ func presentingAt(t *testing.T, caller *brokerCaller, room, token string) http.H
 // tokenMessageScope sends peer's room the token message the dashboard's editor sends once its
 // socket opens, and answers the scope the room grants it: read-write or readonly. docstest's
 // Authenticate waits under a bound of its own, so it is handed one no run reaches, and the answer
-// is waited for here instead, whose one bound is the test binary's deadline (testwait.Receive).
+// is waited for here instead, whose one bound is the test binary's deadline (testwait.Returns).
 func tokenMessageScope(t *testing.T, peer *syncedPeer) string {
 	t.Helper()
-	type answer struct {
-		scope string
-		err   error
+	var scope string
+	var err error
+	testwait.Returns(t, "the room's answer to the socket's token message", func() {
+		scope, err = peer.connection().Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), math.MaxInt64)
+	})
+	if err != nil {
+		t.Fatalf("the socket's token message: %v", err)
 	}
-	answered := make(chan answer, 1)
-	go func() {
-		scope, err := peer.connection().Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), math.MaxInt64)
-		answered <- answer{scope, err}
-	}()
-	reply := testwait.Receive(t, "the room's answer to the socket's token message", answered)
-	if reply.err != nil {
-		t.Fatalf("the socket's token message: %v", reply.err)
-	}
-	return reply.scope
+	return scope
 }
 
 // requireEditStored types text into peer's document, as a keystroke does, and waits until the
@@ -475,7 +468,10 @@ func TestATokensDocumentSocketTakesNoEdit(t *testing.T) {
 	rig.createSpec(t)
 	caller := newBrokerCaller(t)
 	const token = "a-person-scoped-token-whose-socket-writes-nothing"
-	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	answer := personScopedTokenAnswer(caller.jkt)
+	// A session no other row's token names, so this row's negative control can be limited to it.
+	answer.Session = "ses_takesnoedit"
+	rig.broker.Says(token, answer)
 
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
 	t.Logf("the room answered the token's socket %q", tokenMessageScope(t, peer))

@@ -6,22 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// otherTokenSession is the session a second broker-issued token names, of another person, as the
-// api package hands it (tokenSession).
-func otherTokenSession() model.Actor {
-	const session = "session-fedcba9876543210"
-	return model.Actor{
-		Kind:   "session",
-		ID:     session,
-		Owner:  new("bob@example.com"),
-		Proven: true,
-		Act:    &model.ActorAct{Session: session, SessionProven: true, Scopes: []string{model.ScopePerson}},
-	}
-}
 
 // requireTokenKeystrokeDropped types over the first paragraph in peer's token connection and fails
 // if service's room took it or the store moved past head. The room answers peer's messages in
@@ -65,8 +51,8 @@ func TestTwoTokenDocumentSocketsSeeEachOthersPresence(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	first := connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: tokenSession()}).URL, artifactID, "alice", "readonly", "before\n")
-	second := connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: otherTokenSession()}).URL, artifactID, "bob", "readonly", "before\n")
+	first := connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: tokenSessionOf("session-00000000000000e1")}).URL, artifactID, "alice", "readonly", "before\n")
+	second := connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: tokenSessionOf("session-00000000000000e2")}).URL, artifactID, "bob", "readonly", "before\n")
 
 	setAwareness(t, first, aliceClient, cursorOf("alice", 1))
 	requireAwareness(t, second, holdsAwareness(aliceClient, cursorOf("alice", 1)), "the first token connection's cursor reaching the second")
