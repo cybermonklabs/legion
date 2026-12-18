@@ -394,11 +394,16 @@ func (r *markLive) boot(t *testing.T) {
 	if len(ids) != 1 || len(lines) != 1 {
 		t.Fatalf("the daemon logged boots %v and %d lines of the boot's gateway-class step, want one of each", ids, len(lines))
 	}
-	if _, recorded := r.state(t).Issues[key]; !recorded {
-		t.Fatalf("the state does not show %s, the P1 root of %s the store recorded before the boot, at the daemon's first /readyz 200", key, gatewayClassKindRepository)
+	// A root the boot released (done) is no live record, so the controller's first pod would hold
+	// no gh directory of its owner and be replaced at case 2's first issue: the boot fails here
+	// instead, naming why.
+	root, recorded := r.state(t).Issues[key]
+	if !recorded || root.Phase != phase.Implementing || root.Slot == nil {
+		t.Fatalf("the state shows %s, the P1 root of %s the store recorded before the boot, recorded %t at phase %q with a slot %t at the daemon's first /readyz 200, want it at %s in a slot",
+			key, gatewayClassKindRepository, recorded, root.Phase, root.Slot != nil, phase.Implementing)
 	}
-	r.observe("boot=%d readyz_200=%s gateway_class_step_rows=%v step_at=%s boot_root=%s repo=%s", ids[0], stamp(ready), lines[0].fields["rows"], stamp(lines[0].at),
-		key, gatewayClassKindRepository)
+	r.observe("boot=%d readyz_200=%s gateway_class_step_rows=%v step_at=%s boot_root=%s phase=%s repo=%s", ids[0], stamp(ready), lines[0].fields["rows"], stamp(lines[0].at),
+		key, root.Phase, gatewayClassKindRepository)
 }
 
 // seedBootRoot records the boot's root (issueBoot) before the daemon boots: a P1 root of the run's
@@ -430,7 +435,7 @@ func (r *markLive) seedBootRoot(t *testing.T) string {
 	}); err != nil {
 		t.Fatalf("record %s, the boot's root: %v", key, err)
 	}
-	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.cfg.Project, key, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s, the boot's root: %v", key, err)
 	}
 	r.board.place(key, "in_progress", "", true)
