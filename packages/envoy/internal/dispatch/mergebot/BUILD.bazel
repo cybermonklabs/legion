@@ -88,6 +88,7 @@ go_test(
         "land_guard_test.go",
         "landing_export_test.go",
         "landing_log_test.go",
+        "landing_merges_test.go",
         "landing_stops_test.go",
         "landing_test.go",
         "lease_deadline_test.go",

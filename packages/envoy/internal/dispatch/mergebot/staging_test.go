@@ -309,6 +309,12 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
+	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
+	// start a staging only from a group of their own mode.
+	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
+		r.group.Mode = mode
+		r.recordGroup(t)
+	}
 	r.readiness.Evaluation.Judgement = r.group.Judgement
 	r.readiness.Evaluation.PassAt = r.group.PassAt
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)

@@ -129,7 +129,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok {
+	// A group another mode recorded is built at that mode's size and, from stage, holds stacks
+	// whatever their route: the window's next pass records this mode's group.
+	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -204,15 +205,26 @@ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Mem
 			break
 		}
 	}
+	numbers, commits := make([]int, len(unit)), make([]string, len(unit))
 	for i, m := range unit {
-		commit, err := l.reads.Commit(ctx, l.s.Repo, pulls[i].MergeCommit)
+		numbers[i], commits[i] = m.Number, pulls[i].MergeCommit
+	}
+	return chainedOn(ctx, l.reads, l.s.Repo, parent, numbers, commits)
+}
+
+// chainedOn is whether commits, the squash commits of the pull requests numbers bottom first, are
+// each one commit on the one before it, the first on parent, as the bot's merge of a unit makes
+// them. reason says which is not.
+func chainedOn(ctx context.Context, reads LandReads, repo, parent string, numbers []int, commits []string) (bool, string, error) {
+	for i, number := range numbers {
+		commit, err := reads.Commit(ctx, repo, commits[i])
 		if err != nil {
 			return false, "", err
 		}
 		if len(commit.Parents) != 1 || commit.Parents[0] != parent {
-			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", m.Number, pulls[i].MergeCommit, parent), nil
+			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commits[i], parent), nil
 		}
-		parent = pulls[i].MergeCommit
+		parent = commits[i]
 	}
 	return true, "", nil
 }
@@ -243,6 +255,13 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
+	}
+	top := unit[len(unit)-1]
+	stack := len(unit) > 1 || prs[top.Number].Stack != nil
+	// A staging another mode started, or a group built before the setting changed, can hold a stack
+	// whose route this repository has not proven.
+	if stack && !l.b.Stacks[l.s.Repo] {
+		return false, "", l.failFor(ctx, unit[0], fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo))
 	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
@@ -300,22 +319,31 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		// A sweep's later read of this head must not take it as clear on what it read before.
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
-			return false, "", l.revokeAfter(ctx, id, err)
+			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
-		return false, "", l.revokeAfter(ctx, id, err)
+		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
-	top := unit[len(unit)-1]
-	if len(unit) > 1 || prs[top.Number].Stack != nil {
+	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt)
 	}
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
+	// GitHub squashes onto main as it stands at the call, so a push after the bot's read puts the
+	// bot's merge on a tree no staging tested. An unread parent leaves the row unconfirmed, for the
+	// next step to judge (landed).
+	onMain, reason, err := chainedOn(ctx, l.reads, l.s.Repo, mainAt, []int{top.Number}, []string{commit})
+	if err != nil {
+		return false, "", err
+	}
 	if err := l.store.ConfirmMerge(ctx, id, []string{commit}, false); err != nil {
 		return false, "", err
+	}
+	if !onMain {
+		return false, "", l.fail(ctx, fmt.Sprintf("main moved under the merge of #%d: %s", top.Number, reason))
 	}
 	return true, commit, nil
 }
@@ -366,7 +394,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	defer cancel()
 	var refusal *MergeRefusal
 	if !errors.As(err, &refusal) {
-		return false, "", l.revokeAfter(ctx, id, err)
+		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if readErr != nil {
@@ -383,18 +411,18 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if recordErr := l.store.RefuseMerge(ctx, id, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
 	}
-	if revokeErr := l.revokeAfter(ctx, id, nil); revokeErr != nil {
+	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
 	}
 	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
 }
 
 // revokeAfter sets merge-bot back to failure on each head of journal row id whose pull request did
-// not merge at it, after cause stopped its merge, and answers cause, or the first error of the
-// reset. A head whose pull request merged at it keeps its success: a merge whose answer was lost is
-// the landing's to judge. It runs on its own context (unitContext): the cause may be the end of
-// ctx.
-func (l *landing) revokeAfter(ctx context.Context, id int64, cause error) error {
+// not merge at it, saying reason, after cause stopped its merge, and answers cause, or the first
+// error of the reset. A head whose pull request merged at it keeps its success: a merge whose
+// answer was lost is the landing's to judge. It runs on its own context (unitContext): the cause
+// may be the end of ctx.
+func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -410,7 +438,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, cause error) error 
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], commits, unmerged, "the merge did not complete"); err != nil {
+		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], commits, unmerged, reason); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -459,8 +487,10 @@ func (l *landing) settle(ctx context.Context) (settlement, error) {
 
 // settleMerges is settle over merges, rows of repo's journal. A head whose pull request merged at
 // it keeps its success, as GitHub's auto-merge or another token may merge it once merge-bot passes.
-// Where judge is false, no landing will judge a unit every layer of which merged, so its row is
-// confirmed with the merges' commits.
+// Where judge is false, no landing will judge a unit every layer of which merged: its row is
+// confirmed with the merges' commits where they chain from the commit the bot read before its post
+// (MergeAction.Main), as the bot's merge lands a unit, and otherwise records the merge as none of
+// the bot's, refused and with its failure posted, and so never confirmed.
 func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, merges []MergeAction, judge bool) (settlement, error) {
 	found := settlement{merged: map[string]bool{}}
 	requests := map[string]StackMerge{}
@@ -493,20 +523,39 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			return settlement{}, err
 		}
 		if len(unmerged) == 0 {
-			if !judge && !slices.Contains(commits, "") {
+			if judge {
+				continue
+			}
+			numbers := make([]int, len(a.Layers))
+			for i, layer := range a.Layers {
+				numbers[i] = layer.Number
+			}
+			own, reason, err := chainedOn(ctx, reads, repo, a.Main, numbers, commits)
+			if err != nil {
+				return settlement{}, err
+			}
+			if own {
 				if err := store.ConfirmMerge(ctx, a.ID, commits, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
+				continue
+			}
+			if err := store.RefuseMerge(ctx, a.ID, "merged outside the landing: "+reason); err != nil {
+				return settlement{}, err
+			}
+			if err := store.PostedFailure(ctx, a.ID, commits); err != nil {
+				return settlement{}, err
 			}
 			continue
 		}
+		reason := "the merge bot stopped before the merge"
 		if failed != "" {
 			if err := store.RefuseMerge(ctx, a.ID, failed); err != nil {
 				return settlement{}, err
 			}
-			found.failed = failed
+			found.failed, reason = failed, failed
 		}
-		if err := failUnmerged(ctx, store, writes, repo, a, commits, unmerged, "the merge did not complete"); err != nil {
+		if err := failUnmerged(ctx, store, writes, repo, a, commits, unmerged, reason); err != nil {
 			return settlement{}, err
 		}
 	}
@@ -546,15 +595,22 @@ func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo 
 }
 
 // mergeBotPost is the merge-bot check run the landing posts on head for journal row id: success
-// right before its merge, failure where it did not merge.
+// right before its merge, failure, saying reason, where it did not merge.
 func mergeBotPost(id int64, head string, success bool, reason string) githubapp.CheckRunPost {
-	post := githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: head, ExternalID: "merge-bot-merge-" + strconv.FormatInt(id, 10),
-		Conclusion: "success", Title: "tested in its group; the merge bot merges it now"}
+	externalID := "merge-bot-merge-" + strconv.FormatInt(id, 10)
 	if !success {
-		post.Conclusion, post.Title = "failure", "not merged: "+reason
+		return notMergedPost(head, externalID, reason)
 	}
-	post.Summary = post.Title
-	return post
+	title := "tested in its group; the merge bot merges it now"
+	return githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: head, ExternalID: externalID, Conclusion: "success", Title: title, Summary: title}
+}
+
+// notMergedPost is merge-bot failure on head, which says why its pull request did not merge and
+// what it waits for.
+func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
+	title := "not merged: " + strings.TrimSuffix(reason, ".")
+	return githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: head, ExternalID: externalID, Conclusion: "failure", Title: title,
+		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 
 // finish ends a landing whose every unit merged. Main must stand at mainAt, the commit of the
@@ -824,9 +880,7 @@ func (b *Bot) sweepHeads(ctx context.Context, reads LandReads, writes LandWrites
 			progress[h.Head] = headClear
 			continue
 		}
-		post := githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: h.Head, ExternalID: "merge-bot-sweep-" + strconv.Itoa(h.Number),
-			Conclusion: "failure", Title: "not merged: no merge of the merge bot holds this success"}
-		post.Summary = post.Title
+		post := notMergedPost(h.Head, "merge-bot-sweep-"+strconv.Itoa(h.Number), "no merge of the merge bot holds this success")
 		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post); err != nil {
 			return false, err
 		}
