@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -213,6 +215,8 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the boot reconcile's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the boot reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -220,8 +224,8 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 	records := record.NewStore()
 	running := record.Issue{Key: tree, Tree: tree, Project: "CAPTURE", Title: tree, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "A",
 		HandedOver: true, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, running); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, running, running.Phase); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: tree, Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -311,7 +315,7 @@ func TestATodoHeldUnderAnUnreleasedChildQueuesOnceItsParentLeavesTheLiveTree(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, recordedOn(tree, tree, "in_progress"))
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: tree, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -387,7 +391,7 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 	for _, issue := range recorded {
 		putOutboxIssue(t, pool, records, issue)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: tree, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -597,7 +601,7 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	t.Parallel()
 	const tree, other, member, parent, child = "LEGION-168", "LEGION-190", "LEGION-170", "LEGION-169", "LEGION-214"
 	line := newAncestryLine(t, tree, parkedIn(member, tree), recordedOn(other, other, "in_progress"))
-	if err := store.Transact(context.Background(), line.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), line.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := line.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -677,7 +681,7 @@ func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *
 		running.Phase, running.Parent, running.HandedOver = phase.Implementing, record.ParentOf(tree), false
 		line := newAncestryLine(t, tree, running, recordedOn(full, full, "in_progress"))
 		// A second live tree holds the second slot, so the root queued below waits in the line.
-		if err := store.Transact(context.Background(), line.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), line.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := line.records.PutSlot(ctx, tx, record.Slot{Issue: full, Index: 1, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}

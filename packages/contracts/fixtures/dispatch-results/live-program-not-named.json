@@ -26,7 +26,7 @@
           "check_artifact_id": "00000000-0000-4000-8000-000000000001",
           "check_block_id": "live",
           "check_issue_key": "ACME-1",
-          "check_sha256": "3af34a111abf9622527a3c38139b153344804e1a0329d821ea7a1b207c84f93e",
+          "check_sha256": "fdd60cfdcee63b34d286b76dc842df70c3b5c062af4624b261c9295803291365",
           "check_version": 1,
           "check_words_moved": false,
           "commit_sha": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
@@ -57,7 +57,7 @@
         }
       ],
       "run": "",
-      "sha256": "3af34a111abf9622527a3c38139b153344804e1a0329d821ea7a1b207c84f93e",
+      "sha256": "fdd60cfdcee63b34d286b76dc842df70c3b5c062af4624b261c9295803291365",
       "subject": "production",
       "surface": "",
       "text": "The running program answers.",

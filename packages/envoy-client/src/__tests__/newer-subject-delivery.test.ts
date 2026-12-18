@@ -27,8 +27,10 @@ import { createEnvoyClient } from "../transport";
  * consumer read (`createConsumerDelivery`). Nothing here fakes a listener call.
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`,
- * the command CI's envoy-session-stall job runs, whose `--timeout` is the file's one guard, so the
- * file sets none of its own. Link natsd and the listener first and set `LEGION_ENVOY_STACK_BIN` as
+ * the command of the target bun_test_newer_subject_delivery, which the test-arm64 leg runs after
+ * its prepare step has built natsd, fixturebuckets and the listener once and set
+ * `LEGION_ENVOY_STACK_BIN`; its `--timeout` is the file's one guard, so the file sets none of its
+ * own. Link natsd, fixturebuckets and the listener first and set `LEGION_ENVOY_STACK_BIN` as
  * packages/envoy-client/README.md says, since a start that builds them itself can take longer
  * under load than the guard leaves it. Without the gate it is skipped.
  */
@@ -97,7 +99,6 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           },
           gap: (notice) => failures.push(notice.message),
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
-          onTaskValue: () => undefined,
         },
         publish: (reply, body) => nats.publish(reply, codec.encode(body)),
         persist: () => true,

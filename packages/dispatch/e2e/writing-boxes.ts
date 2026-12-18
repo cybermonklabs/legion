@@ -73,6 +73,8 @@ export const OFF_ISSUE_PERSON = "bob";
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
 export const ANCHOR = "The anchor paragraph sits here.";
 
+const HOST_TITLE = "Where a person writes";
+
 /** The session the picker lists, which also writes on the host so its Agents row is in the open
  *  list rather than behind the quiet fold. It holds no role, so the picker draws no Roles row
  *  and the three rows below are the whole list. */
@@ -139,7 +141,7 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
   const host = await createIssue({
     project: "CORE",
     spec: `${ANCHOR}\n`,
-    title: "Where a person writes",
+    title: HOST_TITLE,
   });
   const target = await createIssue({ project: "CORE", title: "Zephyr rollout" });
   const document = await createIssueArtifact(
@@ -226,6 +228,13 @@ export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "[[": ["Documents: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
   "@": [`Agents: ${SESSION.title}`],
   "#": ["Issues: Zephyr rollout"],
+};
+
+/** The complete, ordered host tail a spec can find once autosave stores the typed query. */
+export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
+  "[[": [`Issues: ${HOST_TITLE}`, "Documents: spec.md"],
+  "@": [],
+  "#": [`Issues: ${HOST_TITLE}`],
 };
 
 /** The covered rows of one box, in the list's own order. */

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's server waits, backs off, reloads and counts its background work through one helper
+  each. Every wait for a time that a context can end calls `clock.Clock.Sleep`; every capped
+  doubling is one `retry.Backoff`, and each caller keeps its base, cap and jitter; the settings
+  cache and the schema installer reload through `duty.RunWoken`; and one `duty.Work` counts the
+  background work of the server, the architecture importer, the live sockets, the delivery hub,
+  the event relay, the mention sender, the awareness relay, the document service and the keyed
+  runner, and refuses work once each one's close begins. One schedule changes: the task-progress
+  pass retries a failed or short batch after 200, 400, 800, 1000 and 1000 ms, where it waited
+  200, 400, 600, 800 and 1000 ms. A woken loop now always runs its boot pass before it takes a
+  wake, so a wake that waited at boot earns one more pass after it.
+time: 2026-12-02T09:21:04Z
+custom:
+    Issue: INFRA-7395

@@ -17,6 +17,8 @@
 -- PullRequestRecorded. pull_requests_lower_repo_branch serves PullRequestByBranch, the read of the
 -- pull request a push's branch names. 0004's unique pull_requests_repo_branch stays: it is the
 -- table's uniqueness rule, one row per repository and branch, not a read's index.
+--
+-- It carries no way back.
 drop index pull_requests_repo_number;
 create index pull_requests_lower_repo_number on pull_requests (lower(repo), number);
 create index pull_requests_lower_repo_branch on pull_requests (lower(repo), branch);
