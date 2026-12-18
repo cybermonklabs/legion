@@ -444,16 +444,38 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // execution: 0.9 to 1.6 ms of planning against 0.3 ms to run, over the read-cost corpus, for a node
 // that missed that list by the luck of the sample (check c-read-cost).
 func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
+	return readStoredExcerpts(ctx, q, storedExcerptsStatement(""), toKind, toID, VisibilityArg(who))
+}
+
+// StoredExcerptsOf is StoredExcerpts restricted to the citing documents whose uuids documents
+// names. No documents reads nothing and sends no statement, so a caller that holds none of a
+// page's documents never reads every excerpt of the node.
+func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	if len(documents) == 0 {
+		return map[string]model.GraphExcerpt{}, nil
+	}
+	return readStoredExcerpts(ctx, q, storedExcerptsStatement("\n\t\t  and r.from_id = any($4)"), toKind, toID, VisibilityArg(who), documents)
+}
+
+// storedExcerptsStatement is StoredExcerpts' statement, with restriction, SQL over the mention r,
+// beside its test of the citing kind: "" for every document that mentions the node.
+func storedExcerptsStatement(restriction string) string {
+	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'` + restriction + `
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and `+citingDocumentNotOwedWhole+`
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
+}
+
+// readStoredExcerpts runs statement, StoredExcerpts' own or its restriction's, and answers each
+// excerpt by its citing document's uuid.
+func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, args ...any) (map[string]model.GraphExcerpt, error) {
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
@@ -471,6 +493,56 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+// SetDocumentMentionExcerpts replaces the excerpt of every mention written by a document among
+// edges, the in read of query's node, with the excerpt stored when the mention was indexed
+// (RecordExcerpts), read for who through q, of those documents alone (StoredExcerptsOf): the
+// block holding the mention, its id a #b-<id> jump target, and its markdown. A mention whose
+// excerpt is not stored, is owed a fresh one, or lies in no block keeps the document's name, and
+// so does one whose document or block who may not see. Each excerpt it replaces is cut from a
+// text the read does not hold, so it replaces the edge's source with none in the same call
+// (Edge.ReplaceExcerpt): the stored cut carries no proof of the text it was cut from, which an
+// earlier build's reconciliation could cut from live text no version held. Where edges holds no
+// document's mention, it reads nothing.
+func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
+	var documents []string
+	held := map[string]bool{}
+	for _, edge := range edges {
+		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
+			held[edge.Node.ID] = true
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	if len(documents) == 0 {
+		return nil
+	}
+	stored, err := StoredExcerptsOf(ctx, q, who, query.Kind, query.ID, documents)
+	if err != nil {
+		return err
+	}
+	applyStoredExcerpts(edges, stored)
+	return nil
+}
+
+// isDocumentMention is whether edge is a document's own mention, whose excerpt a stored one
+// replaces.
+func isDocumentMention(edge model.GraphEdge) bool {
+	return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
+}
+
+// applyStoredExcerpts replaces the excerpt of every document's own mention in edges with the
+// excerpt stored holds for that document's uuid, with no source (SetDocumentMentionExcerpts).
+func applyStoredExcerpts(edges []Edge, stored map[string]model.GraphExcerpt) {
+	for index := range edges {
+		edge := &edges[index]
+		if !isDocumentMention(edge.GraphEdge) {
+			continue
+		}
+		if excerpt, found := stored[edge.Node.ID]; found {
+			edge.ReplaceExcerpt(&excerpt, ExcerptSource{})
+		}
+	}
 }
 
 // citingDocumentNotOwedWhole is StoredExcerpts' test that the citing document a, a row of

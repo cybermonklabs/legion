@@ -26,7 +26,7 @@ import (
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold. The held list is this test's own rule. Each of this change's migrations
 // has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The two
+// selected set without an edit to this test and is held to the held-list check. The three
 // restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
 // because a sample of the production database's locks found graph_edges with no holder in 66.5% of
 // samples, with gaps up to 9.2 s.
@@ -98,10 +98,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
 	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
-	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
-	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
-	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// event waits on, and the concurrent builds of check_results_id_text and block_refs_node_link
+	// hold check_results and block_refs to the same lock. The last three hold issues to SHARE UPDATE
+	// EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the concurrent
+	// build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -126,8 +126,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20261126050007_graph_edges_store_class_last": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
 		lastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
+		},
+		"20261218220000_block_refs_node_link": {
+			"block_refs": {"ShareUpdateExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},
 		"20261206140100_refs_forms_store_relay_trigger": {

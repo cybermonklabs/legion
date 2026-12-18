@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +54,25 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
+	// onlyEdges, counted and viewer restrict the read for the paged Referenced by list
+	// (referenced_by.go), the one caller that sets them; unset, the statement and its arguments
+	// are the read's own, byte for byte (edgeRowsStatement).
+	//
+	// onlyEdges keeps the edges it names, each by its kind and its other end's kind and id as the
+	// read answers them (inEdgeKey).
+	onlyEdges []inEdgeKey
+	// counted makes the statement count the rows its condition keeps (countedRows) in place of
+	// answering them.
+	counted *countedRows
+	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
+	// that reads every project (All) restricts nothing.
+	viewer *model.Viewer
+}
+
+// inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
+// kind and the kind and id of its other end, the source of an inbound edge.
+type inEdgeKey struct {
+	kind, fromKind, fromID string
 }
 
 // AskBacklinkExclusions is what "referenced by" never means for an ask: its own clarification
@@ -299,7 +317,7 @@ const (
 					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
 )
 
-// keyedTupleArm is graph_edges' tuple arm (migration 20261126050007, which restates
+// keyedTupleArm is graph_edges' tuple arm (migration 20261218220100, which restates
 // 20261125163554's arm with the store's own class beside it, keyedStoreArm) for the edges that
 // end at the block k.node_id, of storage kind blockKind: its class block_ref, the links of the
 // block_refs rows that name their node, read by the row's target through block_refs_to_source as
@@ -324,7 +342,7 @@ func keyedTupleArm(blockKind string) string {
 					where live.kind = b.node_kind and live.id = b.node_address and live.state <> '` + graphstore.StateGone + `')`
 }
 
-// keyedStoreArm is graph_edges' two arms of the store alone (migration 20261126050007) for the
+// keyedStoreArm is graph_edges' two arms of the store alone (migration 20261218220100) for the
 // edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
 // the relations the view answers from the tuples with no projection row behind them, and the arm
 // beside it that answers the same relations out of a finding of a lens, as lens_block. A lens
@@ -356,7 +374,7 @@ func keyedStoreArm(blockKind string) string {
 // storeArmPointers are the relations keyedStoreArm reads out of a node of any kind: each pointer
 // graphstore.PointerKinds lists, read once, and changed_by_run. changed_by_run is listed because
 // the view's store class answers it from the tuples alone, out of any node, as it answers each
-// pointer (migration 20261126050007), and TupleKinds (backlink_counts.go) reads the store's own
+// pointer (migration 20261218220100), and TupleKinds (backlink_counts.go) reads the store's own
 // kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
 // changed_by_run out of each node it created or changed to the run's interaction (graphstore's
 // changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
@@ -538,10 +556,10 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 }
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
-// ask's parts among them (see Query) — and every inbound read lists an item's mention from the
-// block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// narrow (edgeRowsStatement). A document's, comment's, message's or ask's read adds the edges at
+// its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
+// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
+// item instead, an ask citing the document from a part included (asksCitingTheDocument).
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -597,123 +615,11 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
-	kind := `'` + query.Kind + `'`
-	args := []any{query.ID}
-	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
-	// by, for the reads that need it.
-	id, blocks := "$1", "$2"
-	document := query.Kind == "artifact"
-	item, itemBlocks := itemRead(query)
-	if itemBlocks || (query.Direction == "out" && document) {
-		args = append(args, query.ID)
+	statement, args, err := edgeRowsStatement(who, query)
+	if err != nil {
+		return nil, err
 	}
-	// The acting credential, bound once and named by every predicate this read renders.
-	seen := "$" + strconv.Itoa(len(args)+1)
-	args = append(args, VisibilityArg(who))
-	var arms string
-	switch {
-	case query.Direction == "in":
-		source := `not ` + heldByABlock("g")
-		if document && query.WholeDocuments {
-			// The document's citers, each by its own edges: a document's, an ask's, a comment's
-			// or a message's blocks are listed by their item.
-			source = `g.from_kind not in ` + blockNodeKinds
-		}
-		// The citer is the far end of an inbound edge, and the from side of an edge names an
-		// artifact by its uuid (edgeFrom).
-		from := edgeFrom("g")
-		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
-		own := source
-		if itemBlocks {
-			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
-		}
-		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
-		switch {
-		case document:
-			arms += `
-			union all
-			` + keyedBlockArm("block", documentBlockIDs(id), source+` and `+gatedKind("block", "g.to_id", seen))
-			if query.WholeDocuments {
-				// An ask's row holds its question's links alone, so the only edge from an ask
-				// that cites the document in an option or in its answer is that part's.
-				arms += `
-			union all
-			` + asksCitingTheDocument(id, seen)
-			}
-		case itemBlocks:
-			arms += `
-			union all
-			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
-		}
-	case query.Direction == "out" && document:
-		// The document's own edges name it by its uuid, but the one the store states out of it
-		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
-		// that ref_key.
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
-			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
-			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
-			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
-	case query.Direction == "out" && itemBlocks:
-		tables, _ := item.tables()
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
-			union all
-			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
-			from ` + itemBlockLinks(item) + `
-			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent +
-			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
-	case query.Direction == "out":
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
-			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
-	default:
-		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
-	}
-	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
-	if len(query.Kinds) > 0 {
-		args = append(args, query.Kinds)
-		sql.WriteString(" and kind = any($" + strconv.Itoa(len(args)) + ")")
-	}
-	if len(query.ExcludeKinds) > 0 {
-		args = append(args, query.ExcludeKinds)
-		sql.WriteString(" and not (kind = any($" + strconv.Itoa(len(args)) + "))")
-	}
-	if foldsAnswers(query) {
-		if query.Direction == "in" {
-			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = " + id)
-			if itemBlocks {
-				sql.WriteString(" or c.replies_to_block in " + itemBlockIDs(ItemComment, blocks))
-			}
-			sql.WriteString(")))")
-		} else {
-			sql.WriteString(` and not (kind = 'answers' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (c.reply_to::text = other_id or exists (
-					select 1 from comment_blocks b where b.node_id = c.replies_to_block
-					and b.comment_id::text = other_id and b.position is not null))))`)
-		}
-	}
-	if query.Since != nil {
-		args = append(args, *query.Since)
-		sql.WriteString(" and source_seq > $" + strconv.Itoa(len(args)))
-	}
-	if query.Through != nil {
-		args = append(args, *query.Through)
-		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
-	}
-	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read graph edges: %w", err)
 	}

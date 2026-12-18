@@ -17,7 +17,7 @@ import (
 // one that restates the view last, with every change of the restatements before it.
 const (
 	storeClassRestatement = "20261126050002_graph_edges_asks_and_store_class"
-	lastRestatement       = "20261126050007_graph_edges_store_class_last"
+	lastRestatement       = "20261218220100_graph_edges_node_link_probe"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -45,7 +45,7 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-// The last restatement of graph_edges (20261126050007) answers every row 20261126050002's view
+// The last restatement of graph_edges (20261218220100) answers every row 20261126050002's view
 // answered, and no other. The fixture gives every arm of the migrated view at least one row. It
 // holds a tuple of each kind of the class `store` (changed_by_run, has_kind, triggered_by,
 // constrained_by and prevented_by, and the part_of and authored_by of a lens, a risk, a
@@ -54,7 +54,7 @@ const (
 // tuples neither view answers. The test reads the view under the migrated definition, then
 // restates it with 20261126050002's own text in a transaction it rolls back, and reads it again.
 // The two answers are equal row for row, so a database that ran 20261126050002 alone reads the
-// same rows after it runs 20261126050007.
+// same rows after it runs 20261218220100.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,15 +126,15 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	}
 }
 
-// graph_edges ends on 20261126050007's definition whatever else a database ran before it. From
-// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002 and
-// then 20261126050007, in version order. A database that holds every other version, some of them
-// numbered above these two (20261126203311_delivery_run_jobs_failed), meets 20261126050002 and
-// 20261126050007 as pending migrations, which the runner applies whatever their number, in version
-// order: it too runs them after every other restatement, 20261126050002 first. The first database
-// runs the set without the two and then the whole set; the second runs the whole set from empty.
-// Both views have one definition, and it is the one 20261126050007's own text states, restated over
-// the second in a transaction the test rolls back.
+// graph_edges ends on 20261218220100's definition whatever else a database ran before it. From
+// empty a database runs 20261120122700, 20261125163553, 20261125163554, 20261126050002 and
+// 20261126050007, then 20261218220100, in version order. A database that holds every other
+// version, some of them numbered above 20261126050002 (20261126203311_delivery_run_jobs_failed),
+// meets 20261126050002 and 20261218220100 as pending migrations, which the runner applies whatever
+// their number, in version order: it too runs 20261218220100 after every other restatement. The
+// first database runs the set without the two and then the whole set; the second runs the whole
+// set from empty. Both views have one definition, and it is the one 20261218220100's own text
+// states, restated over the second in a transaction the test rolls back.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,7 +149,7 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 	if err := fromEmpty.Migrate(ctx); err != nil {
 		t.Fatalf("migrate from empty: %v", err)
 	}
-	const otherVersionsFirst = "every other version before 20261126050002 and 20261126050007"
+	const otherVersionsFirst = "every other version before 20261126050002 and 20261218220100"
 	definitions := map[string]string{}
 	for name, database := range map[string]*Store{otherVersionsFirst: ranOtherVersionsFirst, "from empty": fromEmpty} {
 		var definition string
