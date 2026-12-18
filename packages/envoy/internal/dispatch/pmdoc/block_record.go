@@ -181,88 +181,6 @@ func (l *Layout) holdsFlaggedBlock() bool {
 	return false
 }
 
-// measure records what the splice measured of the block it has just written, whose bytes start at
-// start: the record, the uncreatable elements, the question blocks and the carried state a whole
-// render records for it. It answers those bytes. The labels a rendered block defines are recorded
-// where it is rendered (splicer.render).
-func (s *splicer) measure(written *Node, start int) string {
-	index := len(s.next.ends) - 1
-	own := string(s.r.b.Bytes()[start:])
-	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
-	s.next.blocks = append(s.next.blocks, record)
-	if s.keptStored {
-		if stored.nonEmpty() {
-			s.unshareStored(index)
-			s.next.appendStored(index, stored)
-		}
-	} else {
-		s.next.appendStored(index, stored)
-	}
-	s.next.recordUncreatable(index, written)
-	s.next.recordApproval(index, written)
-	s.scan = s.next.recordCarry(index, s.scan, own)
-	return own
-}
-
-// carry takes old block old's record, labels, uncreatable elements, question blocks and carried
-// state into the new layout, under the index the new document gives the block, markdown being the
-// block's own bytes. A block the change made the document's first, or left no longer first, is
-// measured again: front matter is recognised there and nowhere else, so its bytes read otherwise.
-// A kept block the writer rule marks keeps its node as written (blockMarked), and its narrowed
-// flag is decided again where the block after it changed (splicer.follow) or its place as the
-// document's first did.
-//
-// The labels are read through a cursor (atLabels) rather than a scan of every definition block:
-// a splice carries its kept blocks in document order, and the layout keeps the labels in that
-// order too, so a splice carries a document defining thousands of them in one pass.
-func (s *splicer) carry(old int, markdown string) {
-	index := int32(len(s.next.ends) - 1)
-	s.follow(old, markdown == "")
-	var stored blockStored
-	if !s.keptStored {
-		if taken := takeBlock(s.l.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
-			stored = taken[0]
-		}
-	}
-	if old < len(s.l.blocks) {
-		record := s.l.blocks[old]
-		if (old == 0) != (index == 0) {
-			if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == int(index) {
-				record, stored = measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
-			}
-		}
-		s.next.blocks = append(s.next.blocks, record)
-		if !s.keptStored {
-			s.next.appendStored(int(index), stored)
-		}
-	}
-	if !s.keptLabels {
-		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
-			s.atLabels++
-		}
-		for at := s.atLabels; at < len(s.l.labels) && s.l.labels[at].block == int32(old); at++ {
-			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
-		}
-	}
-	if labels := s.sourcesFrom(old); len(labels) > 0 && !s.keptSources {
-		s.next.sources = append(s.next.sources, blockLabels{block: index, labels: labels})
-	}
-	if taken := takeBlock(s.l.marked, &s.atMarked, func(record blockMarked) int32 { return record.block }, old); len(taken) > 0 {
-		marked := blockMarked{block: index, node: taken[0].node}
-		s.next.marked = append(s.next.marked, marked)
-		if (old == 0) != (index == 0) {
-			s.decide = append(s.decide, marked)
-		} else {
-			s.pending, s.pendingOld, s.pendingNode = int(index), old, marked.node
-		}
-	}
-	for _, elements := range takeBlock(s.l.uncreatable, &s.atElements, func(record blockElements) int32 { return record.block }, old) {
-		s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
-	}
-	s.carryScan(old, int(index), markdown)
-	s.carryApproval(old, int(index))
-}
-
 // measureBlock is the record of one top-level block: its task items, the cells the parser pads
 // reading its own rendering, and what one parse of markdown, the bytes the render wrote for it,
 // counts of them. first says the block opens the document, where front matter is recognised,
@@ -308,41 +226,6 @@ func measured(record blockRecord, block *Node, markdown string, first bool, labe
 	return record, blockStored{}
 }
 
-// sourcesOf is the labels top-level block index of l's document defines as its parse spells them
-// (Layout.sources), none for an index of no block, such as -1 for a block a splice inserts.
-func (l *Layout) sourcesOf(index int) []string {
-	at, found := slices.BinarySearchFunc(l.sources, int32(index), func(held blockLabels, block int32) int {
-		return int(held.block - block)
-	})
-	if !found {
-		return nil
-	}
-	return l.sources[at].labels
-}
-
-// definesSources reports whether any of old blocks [from, to) defines a label by its parse
-// (Layout.sources): the blocks a change deletes, whose labels the new document no longer defines.
-func (l *Layout) definesSources(from, to int) bool {
-	at, _ := slices.BinarySearchFunc(l.sources, int32(from), func(held blockLabels, block int32) int {
-		return int(held.block - block)
-	})
-	return at < len(l.sources) && int(l.sources[at].block) < to
-}
-
-// SourceLabels is every footnote label the blocks of l's document define as their own parses at
-// their places spell them (sourceLabelsAt), each once and in document order: the labels every
-// block's parse reads its calls against (Layout.footnoteKeys).
-func (l *Layout) SourceLabels() []string {
-	if l == nil {
-		return nil
-	}
-	var labels []string
-	for _, block := range l.sources {
-		labels = appendUnheldLabels(labels, block.labels)
-	}
-	return labels
-}
-
 // recordUncreatable records the elements block holds that this build reads but cannot create, if
 // any: almost every document holds none, and a build whose manifest stages nothing reads no block
 // at all.
@@ -361,24 +244,6 @@ func (l *Layout) recordUncreatable(index int, block *Node) {
 	if len(held) > 0 {
 		l.uncreatable = append(l.uncreatable, blockElements{block: int32(index), elements: held})
 	}
-}
-
-// FootnoteLabels is every footnote label the document l was recorded with defines, in document
-// order, as FootnoteDefinitionLabels gives them: what a block's own parse reads its calls against
-// (ParseBlocks), kept from the render that wrote each block that defines one, so no definition
-// block is read again. A document that defines none answers none.
-func (l *Layout) FootnoteLabels() []string {
-	if l == nil || len(l.labels) == 0 {
-		return nil
-	}
-	if len(l.labels) == 1 {
-		return l.labels[0].labels
-	}
-	labels := make([]string, 0, len(l.labels))
-	for _, block := range l.labels {
-		labels = append(labels, block.labels...)
-	}
-	return labels
 }
 
 // Tasks is the task items the document l was recorded with holds and the checked ones, the sums
