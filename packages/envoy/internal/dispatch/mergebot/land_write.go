@@ -62,16 +62,17 @@ type Commit struct {
 }
 
 // MergeAction is one row of the bot's merge journal: the merge of member Number at Head of a
-// staging, written before the bot posts merge-bot success on that head. Commit is the commit the
-// merge made, once confirmed; Request the stack merge request it rides in, with Top its top layer;
-// Failure GitHub's refusal; RevokedAt when merge-bot went back to failure on the head.
+// staging, written before the bot posts merge-bot success on that head. Main is the commit main
+// stood at when the bot read it before the post; Commit is the commit the merge made, once
+// confirmed; Request the stack merge request it rides in, with Top its top layer; Failure GitHub's
+// refusal; RevokedAt when merge-bot went back to failure on the head.
 type MergeAction struct {
 	ID                                 int64
 	Staging                            uuid.UUID
 	Number                             int
 	Head                               string
 	IntendedAt, ConfirmedAt, RevokedAt time.Time
-	Commit, Request, Failure           string
+	Main, Commit, Request, Failure     string
 	Top                                int
 }
 
@@ -86,9 +87,9 @@ type LandStore interface {
 	// UnsettledMerges is every row of repo's journal, of any staging, that is neither confirmed
 	// nor revoked.
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
-	// IntendMerge journals the merge of a member of a passed staging in flight, before merge-bot
-	// is posted on its head.
-	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head string) (int64, error)
+	// IntendMerge journals the merge of a member of a passed staging in flight, on main at main,
+	// before merge-bot is posted on its head.
+	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, number int, head, main string) (int64, error)
 	RecordStackMerge(ctx context.Context, id int64, top int, request string) error
 	ConfirmMerge(ctx context.Context, id int64, commit string) error
 	RefuseMerge(ctx context.Context, id int64, reason string) error

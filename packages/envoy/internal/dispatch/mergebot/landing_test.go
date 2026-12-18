@@ -347,7 +347,7 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 // Each member merges once, squashed, pinned to the head its staging tested, one at a time in the
 // staging's order; main's tree after the last merge is the tested tree, and the staging lands
 // (merge-queue-spike arms b and c).
-func TestMergeBotLandMergesEachMemberPinnedToItsTestedHead(t *testing.T) {
+func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
@@ -366,20 +366,21 @@ func TestMergeBotLandMergesEachMemberPinnedToItsTestedHead(t *testing.T) {
 // The bot posts merge-bot success on a head only right before it merges that head, after it read
 // main where the merge before left it: GitHub accepts a success posted before main moved
 // (merge-queue-spike, arm d), so no head holds a success while another merge runs.
-func TestMergeBotLandPostsMergeBotOnlyOnTheHeadAboutToMerge(t *testing.T) {
+func TestMergeBotLandsDirectPostingMergeBotOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
 	var want []string
 	for _, m := range r.group.Members {
 		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
 	}
+	want = append(want, "read main")
 	if !slices.Equal(g.calls, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
 	}
 }
 
 // No pull request merges, and no head gets merge-bot, before the staging's check passed.
-func TestMergeBotLandMergesNothingBeforeTheStagingPasses(t *testing.T) {
+func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -399,7 +400,7 @@ func TestMergeBotLandMergesNothingBeforeTheStagingPasses(t *testing.T) {
 // Main moved before the first merge by a push that is none of the bot's merges. The bot merges
 // nothing, posts no success, and the landing ends without landing, so the group is tested again on
 // the new main.
-func TestMergeBotLandMergesNothingOnceMainMoved(t *testing.T) {
+func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.pushMain()
 	r.step(t)
@@ -413,9 +414,34 @@ func TestMergeBotLandMergesNothingOnceMainMoved(t *testing.T) {
 	}
 }
 
+// Before its first merge the bot takes a main that moved to another commit holding the tree the
+// staging was built on; it merges on that commit, and the group lands.
+func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
+	g.main = "same-tree"
+	r.step(t)
+	if first := g.commits["squash-1-of-1"]; len(g.merges()) != len(r.group.Members) || !landed(t, r) || len(first.Parents) != 1 || first.Parents[0] != "same-tree" {
+		t.Fatalf("main at the base tree: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
+}
+
+// A staging whose landing stopped supplies no tested tree: the bot merges nothing more of it.
+func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
+	r, g := newLandingRig(t)
+	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	r.step(t)
+	if len(g.merges()) != 0 || landed(t, r) || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("a discarded staging landed: merges=%v staging=%+v", g.merges(), r.first(t))
+	}
+}
+
 // Main moves between the bot's first and second merge: the first stays merged, no later member
 // merges, and no unmerged head is left with merge-bot success.
-func TestMergeBotLandStopsWhenMainMovesBetweenMerges(t *testing.T) {
+func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	r, g := newLandingRig(t)
 	first := true
 	g.onMerge = func() {
@@ -441,7 +467,7 @@ func TestMergeBotLandStopsWhenMainMovesBetweenMerges(t *testing.T) {
 // A merge GitHub refuses, a check post or merge whose outcome is unknown, and any other stop after
 // a success was posted leave merge-bot failure, never success, on each head the bot did not merge.
 // A merge whose outcome is unknown is tried again at the next step, and the group still lands.
-func TestMergeBotLandResetsMergeBotOnAHeadItDidNotMerge(t *testing.T) {
+func TestMergeBotLandsDirectResettingMergeBotOnAHeadItDidNotMerge(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
@@ -501,11 +527,11 @@ func TestMergeBotLandResetsMergeBotOnAHeadItDidNotMerge(t *testing.T) {
 // A success the bot posted on a head that never merged, because its process stopped between the
 // post and the merge, is reset to failure at the next step, whatever the landing does next: here
 // main moved, so the landing ends without merging it.
-func TestMergeBotLandResetsAnOrphanedSuccessOnRestart(t *testing.T) {
+func TestMergeBotLandsDirectResettingAnOrphanedSuccessOnRestart(t *testing.T) {
 	t.Run("landing in flight", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		staging := r.first(t)
-		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 1, "head-1"); err != nil {
+		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 1, "head-1", "base"); err != nil {
 			t.Fatal(err)
 		}
 		g.checks["head-1"] = "success"
@@ -518,7 +544,7 @@ func TestMergeBotLandResetsAnOrphanedSuccessOnRestart(t *testing.T) {
 	t.Run("landing ended", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		staging := r.first(t)
-		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 3, "head-3"); err != nil {
+		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 3, "head-3", "base"); err != nil {
 			t.Fatal(err)
 		}
 		g.checks["head-3"] = "success"
@@ -537,7 +563,7 @@ func TestMergeBotLandResetsAnOrphanedSuccessOnRestart(t *testing.T) {
 // staging tested and main stands at that merge, on the commit the landing expected: GitHub applied
 // a merge whose answer the bot lost, and the bot neither merges it again nor fails. A merge at
 // another head, or with main moved past it, is none of the bot's, and the landing ends.
-func TestMergeBotLandCountsAMergeAlreadyDoneAsItsOwn(t *testing.T) {
+func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	t.Run("answer lost", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
@@ -571,7 +597,7 @@ func TestMergeBotLandCountsAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 // head, so GitHub refuses the bot's own merge of it. That merge, at the tested head with main
 // standing at it on the commit the landing expected, is the bot's own, and the group lands. Where
 // main moved past it before the bot read it, it is none of the bot's, and the landing ends.
-func TestMergeBotLandCountsAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
+func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
@@ -601,7 +627,7 @@ func TestMergeBotLandCountsAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 
 // After the last merge main's tree must be the tested tree; where it is not, the staging ends
 // without landing and the bot says so (merge-queue-spike, arm c).
-func TestMergeBotLandChecksMainsTreeAfterTheLastMerge(t *testing.T) {
+func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.wrongTree = true
 	r.step(t)
@@ -614,7 +640,7 @@ func TestMergeBotLandChecksMainsTreeAfterTheLastMerge(t *testing.T) {
 // layer's tested head, after merge-bot success on every layer and on no head of another unit
 // (merge-queue-spike, arms a, f1 and f1b). GitHub answers pending first: the bot waits for the
 // result before anything after the stack, and never merges a layer by itself.
-func TestMergeBotStackLandsWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
+func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1
 	r.step(t)
@@ -631,7 +657,7 @@ func TestMergeBotStackLandsWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 }
 
 // A stack merge GitHub fails ends the landing, and every layer's merge-bot is failure again.
-func TestMergeBotStackFailedMergeResetsEveryLayer(t *testing.T) {
+func TestMergeBotLandsDirectResettingEveryLayerOfAFailedStackMerge(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.mu.Lock()
 	g.pending = 1
@@ -653,7 +679,7 @@ func TestMergeBotStackFailedMergeResetsEveryLayer(t *testing.T) {
 	}
 }
 
-func TestMergeBotLandNeverWritesWithoutTheWindowLease(t *testing.T) {
+func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
@@ -663,7 +689,7 @@ func TestMergeBotLandNeverWritesWithoutTheWindowLease(t *testing.T) {
 }
 
 // Print and off leave a landing as it is; stage ends it and merges nothing.
-func TestMergeBotLandMergesNothingOutsideLandMode(t *testing.T) {
+func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -681,7 +707,7 @@ func TestMergeBotLandMergesNothingOutsideLandMode(t *testing.T) {
 
 // A member whose head moved, that closed, or that merged outside the landing, and one no longer
 // ready, ends the landing before the bot merges it or posts merge-bot on it.
-func TestMergeBotLandRejectsChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
+func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
 	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -692,6 +718,7 @@ func TestMergeBotLandRejectsChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) 
 				g.pulls[1].closed = true
 			case "merged":
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
+				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
 			case "private-names":
 				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
 				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
