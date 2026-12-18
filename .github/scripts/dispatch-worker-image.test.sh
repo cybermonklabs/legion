@@ -107,7 +107,9 @@
 #  24. the same, with that run's build job failing: the next round reads the list again, and the
 #      wait goes on to its own build job's success;
 #  25. an incomplete or invalid history: exit 1 with its cause, without a dispatch or a head-mismatch error;
-#  26. a complete two-page history: reuse the successful run on page two, without a dispatch.
+#  26. a complete two-page history: reuse the successful run on page two, without a dispatch;
+#  27. listed probes of SHA, one succeeded and one in progress: neither is taken or waited on, one
+#      dispatch, and exit 0 on the success of the dispatched run's build job.
 # WAIT_SECONDS and GH_RETRY_SECONDS are 0 in every case, and NEW_RUN_WAIT_SECONDS is 7, so a case
 # can tell a pause after a 404 from the others in what the stand-in sleep records (it waits none).
 # Every case runs under `timeout`, so a script that waits for ever fails its case rather than
@@ -581,6 +583,19 @@ check "exits 0, on the success of the dispatched run's build job" "$(is "$status
 check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
 check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "reads the dispatched run's jobs until its build job succeeded" "$(is "$(count jobs-calls)" 2)"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# A probe pushed no image, so its success stands for none: the script leaves out each run titled
+# as worker-image.yaml titles a dispatch with publish false.
+echo "case: listed probes of SHA are not taken: a new build is dispatched"
+RUNS_LIST=runs-list-probes.hand-made.json \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  drive legion/INFRA-7989 "$head_sha" accepted run-queued.json
+check "exits 0, on the success of the dispatched run's build job" "$(is "$status" 0)"
+check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
+check "reuses neither probe" "$(is "$(contains "$out" '^reusing worker-image.yaml run')" false)"
+check "waits on neither probe" "$(is "$(calls_of 48520315144 jobs)|$(calls_of 48520251307 jobs)" '0|0')"
+check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a run whose head_sha is not SHA"
