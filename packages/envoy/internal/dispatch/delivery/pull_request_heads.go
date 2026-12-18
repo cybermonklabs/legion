@@ -1817,7 +1817,7 @@ func (a HeadAnswers) args() []any {
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule
 		from (
@@ -1836,7 +1836,7 @@ var headsAttributedQuery = `
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
 	) heads
-	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
+	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
 
 // headWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
@@ -1903,7 +1903,8 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 }
 
 // NewestHead is the one pull request head the results read derives a check CI proves at: the
-// repository the row is stored under, the pull request's number and its head commit.
+// repository of its head commit (the row's own, or for a parent's pull request the fork it was
+// learned through, read_via), the pull request's number and its head commit.
 type NewestHead struct {
 	Repo    string
 	Number  int
@@ -1918,8 +1919,8 @@ type NewestHead struct {
 // fillMergeTimes). Both are heads
 // HeadsAttributedTo lists, so a result at the commit answered here stands at one of the heads a
 // `before_merge` check compares its results with. A closed-unmerged pull request is no head. The
-// repository is the row's own, which is the one to read the head's check runs from
-// (api/results_ci.go).
+// repository is the one to read the head's check runs from (api/results_ci.go): the row's own, or
+// a parent's pull request's read_via, as HeadsAttributedTo's Repo is.
 //
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
 // takes the caller's request's answers as HeadsAttributedTo takes them.
@@ -1938,7 +1939,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 
 // newestPullRequestHeadQuery is NewestPullRequestHead's statement after its WITH list.
 var newestPullRequestHeadQuery = `
-	select repo, number, head_sha from pull_request_heads
+	select coalesce(nullif(read_via, ''), repo), number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`

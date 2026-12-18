@@ -14,7 +14,8 @@ body: |-
   fork (`dispatch delivery: a parent's pull request moved to its own repository`; a row that is no
   parent's is named once at WARN). A pass recorded at the fork's commit still stands at such a pull
   request, whose basis now names the parent's repository, and the check states settler reads its
-  row by its own key. A project's repositories leave such a parent out.
+  row by its own key. A parent's pull request read through a fork no longer adds the parent to its
+  project's repositories by its attribution alone (an issue that links the parent still lists it).
   `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY` replaces the hour in an end-to-end test.
 time: 2026-12-18T08:05:49Z
 custom:

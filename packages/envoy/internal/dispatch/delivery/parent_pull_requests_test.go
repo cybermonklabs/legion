@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -261,5 +262,51 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	}
 	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false); got != 0 {
 		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+	}
+}
+
+// The newest pull request head of an issue whose only pull request merged upstream is the parent's
+// head as a commit of the fork it was learned through: the results read reads that head's check
+// runs from its repository (api/results_ci.go), and the App is installed on the parent nowhere.
+//
+// Mutant: the statement answers the row's own repository.
+func TestTheNewestHeadOfAParentsPullRequestIsTheForksCommit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 6)
+	const head, merge = "8080808080808080808080808080808080808080", "8181818181818181818181818181818181818181"
+	at := time.Now().Add(-time.Hour)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: parentRepo, Number: 80, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "merged",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: parentURL(80), ReadVia: forkRepo, MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatalf("store (%s, 80): %v", parentRepo, err)
+	}
+	newest, found, err := NewestPullRequestHead(ctx, pool, issue, HeadAnswers{})
+	if err != nil || !found || newest.Repo != forkRepo || newest.Number != 80 || newest.HeadSHA != head {
+		t.Fatalf("the newest head of %s = %+v (found %v, %v), want #80 at %s of %s", issue, newest, found, err, head, forkRepo)
+	}
+}
+
+// A row the guard read passed moves only while it still names the parent: a write that replaced it
+// during the read (the fork's own pull request of that number, by its webhook) is left as it is.
+//
+// Mutant: the move rechecks the row's key and read_via alone.
+func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 7)
+	readAt := time.Now().Add(-48 * time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 90, "https://github.com/acme/widgets/pull/90", "open", issue, readAt)
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 90, urlRepo: parentRepo}); err != nil || moved {
+		t.Fatalf("move (%s, 90) = %v, %v; want no move and no error", forkRepo, moved, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, parentRepo, 90); held {
+		t.Fatalf("(%s, 90) was moved to %s, though its url names its own repository", forkRepo, parentRepo)
+	}
+	if row, held := readParentRow(t, ctx, pool, forkRepo, 90); !held || row.readVia != nil {
+		t.Fatalf("(%s, 90) = %+v (held %v), want it as stored", forkRepo, row, held)
 	}
 }

@@ -271,10 +271,13 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		if !parent {
 			continue
 		}
-		if err := r.moveParentRow(ctx, row); err != nil {
+		done, err := r.moveParentRow(ctx, row)
+		if err != nil {
 			return moved, err
 		}
-		moved++
+		if done {
+			moved++
+		}
 	}
 	return moved, nil
 }
@@ -344,7 +347,7 @@ func (r *Reconcile) refuseParentRow(row parentRowCandidate, rowKey, headRepo str
 // appends the attribution move where the two rows credit different issues), the surviving row takes
 // read_via where it names none, and the issues holding it are marked. The move's events are published
 // once it commits. A row moved or changed since the candidates were read is left as it stands.
-func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) error {
+func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
@@ -358,41 +361,48 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) e
 			return failed(err)
 		}
 	}
+	// The row the guard read passed may have been replaced since, by a write of the fork's own pull
+	// request of that number: it moves only while it still has no read_via and its url names the
+	// parent's pull request.
 	var stillUnmoved bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = $2 and read_via is null)`,
-		row.repo, row.number).Scan(&stillUnmoved); err != nil {
-		return failed(err)
+	if err := tx.QueryRow(ctx, `
+		select exists (
+			select 1 from pull_request_heads h cross join lateral (select regexp_match(h.url, $3) as part) m
+			where h.repo = $1 and h.number = $2 and h.read_via is null and m.part is not null and m.part[3]::int = h.number
+			  and lower(m.part[1] || '/' || m.part[2]) = lower($4)
+		)`, row.repo, row.number, refs.PullRequestURLPattern, row.urlRepo).Scan(&stillUnmoved); err != nil {
+		return false, failed(err)
 	}
 	if !stillUnmoved {
-		return nil
+		return false, nil
 	}
 	var survivor string
 	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
 		row.urlRepo, row.number).Scan(&survivor)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return failed(err)
+		return false, failed(err)
 	}
 	var moves []model.Event
 	if survivor == "" {
 		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
-			return failed(err)
+			return false, failed(err)
 		}
 	} else {
 		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
-			return failed(err)
+			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
 		`, survivor, row.number, row.repo); err != nil {
-			return failed(err)
+			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
-			return failed(err)
+			return false, failed(err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return failed(err)
+		return false, failed(err)
 	}
 	for _, event := range moves {
 		r.events.Publish(event)
@@ -402,5 +412,5 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) e
 		attributes = append(attributes, "merged_into", survivor)
 	}
 	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
-	return nil
+	return true, nil
 }
