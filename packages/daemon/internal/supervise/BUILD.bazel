@@ -64,6 +64,7 @@ go_library(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/commitid",
         "@com_github_google_uuid//:uuid",
     ],
 )

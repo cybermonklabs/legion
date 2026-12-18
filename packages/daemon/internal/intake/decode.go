@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1002,10 +1003,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1016,11 +1013,11 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
 // artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
-// (cicase.Known), a field of another JSON type, a check with no state or a state of no check
-// cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
-// a fact the workflow cannot read must not pass in silence, as a nil fact would.
+// with no repository, a head that is no full commit id (commitid.Valid), a state outside `yes`,
+// `no` and `unknown`, a reason outside the closed list (checkStateReasons), a CI case outside the
+// closed list (cicase.Known), a field of another JSON type, a check with no state or a state of no
+// check cannot be kept as a state, so each is an error and the consumer terminates the event as
+// poison: a fact the workflow cannot read must not pass in silence, as a nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue           string   `json:"issue"`
@@ -1046,8 +1043,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !commitid.Valid(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no full commit id", payload.Head)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1569,14 +1566,15 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A push to an issue's branch whose after is record.NoCommit is no fact either. It is GitHub
-// deleting the branch, which a repository that deletes a merged pull request's branch
-// (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
-// Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
-// base with that after is still a BasePush: the commit it records (record.PullRequest.BaseMoved) is
-// only a mark that the merge state on record may be stale. It is compared for equality and cleared
-// by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
-// head branch, which names no head either and may be another pull request's base.
+// A push to an issue's branch whose after is no commit, every digit 0 in the repository's format
+// (commitid.IsZero), is no fact either. It is GitHub deleting the branch, which a repository that
+// deletes a merged pull request's branch (delete_branch_on_merge) does right after every merge.
+// The deletion names no head, so it is no Push. Workflow's push refuses a deletion from any other
+// source too, and says why. A push to a base with that after is still a BasePush: the commit it
+// records (record.PullRequest.BaseMoved) is only a mark that the merge state on record may be
+// stale. It is compared for equality and cleared by the next read, and nothing reads it as a
+// commit. So is the deletion of a linked pull request's head branch, which names no head either
+// and may be another pull request's base.
 func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
@@ -1591,14 +1589,14 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
-		if after != record.NoCommit {
+		if !commitid.IsZero(after) {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if after == record.NoCommit {
+	if commitid.IsZero(after) {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")

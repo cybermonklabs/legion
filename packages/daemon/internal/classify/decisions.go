@@ -4,6 +4,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -1211,9 +1213,10 @@ func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
 // (record.Move.Repeats), and look the same until their synchronize moves the head. The daemon
 // lands no merge meanwhile: the merger merges, and it merges the head its review approved.
 //
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so
-// it is never on its way, and the path does not run through it. A release before the deletion
-// guard (intake's decodePush) stored such a push as it stored any push, so a record can hold one.
+// A push to no commit (commitid.IsZero, every digit 0 in the repository's format) is GitHub's
+// deletion of the branch. It names no code, so it is never on its way, and the path does not run
+// through it. A release before the deletion guard (intake's decodePush) stored such a push as it
+// stored any push, so a record can hold one.
 //
 // A merged record keeps no pushes once its merge named the head, since that head is final
 // (workflow's merged), and it records no push after the merge (workflow's push). So a merged
@@ -1225,15 +1228,15 @@ func CodeOnItsWay(pr record.PullRequest) bool {
 }
 
 // withoutDeletions is pushes less GitHub's deletions of the branch, the pushes to no commit
-// (record.NoCommit). It returns pushes itself, with no copy, when it holds none.
+// (commitid.IsZero). It returns pushes itself, with no copy, when it holds none.
 func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 	for i, p := range pushes {
-		if p.SHA != record.NoCommit {
+		if !commitid.IsZero(p.SHA) {
 			continue
 		}
 		kept := append(make([]record.ClassifiedPush, 0, len(pushes)-1), pushes[:i]...)
 		for _, q := range pushes[i+1:] {
-			if q.SHA != record.NoCommit {
+			if !commitid.IsZero(q.SHA) {
 				kept = append(kept, q)
 			}
 		}

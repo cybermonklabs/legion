@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -630,9 +632,10 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
-// review round (reaskRound). It records nothing for a push whose After is record.NoCommit: that is
-// GitHub's deletion of the branch, which names no code. intake's decodePush makes no fact of a
-// deletion, and this test holds for a Push from any other source too. It records nothing for a
+// review round (reaskRound). It records nothing for a push whose After is no commit
+// (commitid.IsZero): that is GitHub's deletion of the branch, which names no code. intake's
+// decodePush makes no fact of a deletion, and this test holds for a Push from any other source
+// too. It records nothing for a
 // push to a pull request recorded merged either, since the merge has landed: a push after it is
 // not code that merged, and once the merge named its head that head is final (merged). The limit
 // is a merge that names no head, which no source sends in this release (intake's decodePullRequest
@@ -647,7 +650,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
-	if fact.After == record.NoCommit {
+	if commitid.IsZero(fact.After) {
 		return intake.Result{}, nil
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)

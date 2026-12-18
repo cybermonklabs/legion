@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// defectHead is the head of the pull request a role saw a defect at: 40 lowercase hex.
+// defectHead is the head of the pull request a role saw a defect at, in a SHA-1 repository.
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
 
 // defectText is the defect these tests report.
@@ -469,6 +469,45 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("defects = %+v, want none", rows)
 		}
 	})
+}
+
+// A role that saw a defect in a SHA-256 repository names the pull request's head in 64 digits, and
+// report_defect records the defect at that head as it records one at a SHA-1 repository's 40. A
+// head one digit short of that format or one past it is no full commit id, which the route refuses
+// before anything is recorded (DEFECT_HEAD_REQUIRED).
+func TestReportDefectTakesASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("4d2f6a0c8e1b3d5f", 4)
+	for _, tc := range []struct {
+		name, head string
+		recorded   bool
+	}{
+		{name: "a head of 64 digits is recorded", head: head, recorded: true},
+		{name: "a head of 63 digits is refused", head: head[:63]},
+		{name: "a head of 65 digits is refused", head: head + "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := statusHarness(t)
+			acceptPhase(t, h, statusRoot, phase.Retro)
+			implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+			recorder := reportDefectAs(h, implementer.grant(t), statusRoot, defectText, tc.head, "")
+			rows := defectRows(t, h, statusRoot)
+			if !tc.recorded {
+				refused(t, recorder, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED")
+				if len(rows) != 0 {
+					t.Fatalf("defects = %+v, want none", rows)
+				}
+				return
+			}
+			if answer := answeredDefect(t, recorder); answer.State != "recorded" {
+				t.Fatalf("answer = %+v, want recorded", answer)
+			}
+			if len(rows) != 1 || rows[0].head != tc.head || rows[0].kind != "defect" {
+				t.Fatalf("defects = %+v, want the one defect at %s", rows, tc.head)
+			}
+		})
+	}
 }
 
 // withdraw_defect answers each case of the shared contract: the owning architect withdraws a

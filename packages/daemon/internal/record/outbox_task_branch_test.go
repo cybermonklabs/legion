@@ -49,6 +49,27 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	}
 }
 
+// A task_branch row of a SHA-256 repository keeps the commit each need's branch stood at in 64
+// digits, and is queued and reads back as a SHA-1 repository's row of 40 does. A kept head one
+// digit short of that format or one past it is no branch's full commit id, so the row is refused
+// where it is queued.
+func TestATaskBranchRowTakesSHA256Heads(t *testing.T) {
+	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
+	head := strings.Repeat("0123456789abcdef", 4)
+	kept := TaskBranch{Generation: 2, Task: "d", Heads: map[string]string{"legion/LEGION-208.a": head, "legion/LEGION-208.b": strings.Repeat("e", 64)}}
+	row, err := NewOutboxRow("LEGION-208", kept, now)
+	must(t, err)
+	if payload, err := DecodeOutboxPayload(row); err != nil || !reflect.DeepEqual(payload, kept) {
+		t.Fatalf("decoded %#v, %v; want %#v with the SHA-256 heads it keeps", payload, err, kept)
+	}
+	for _, malformed := range []string{head[:63], head + "0"} {
+		heads := map[string]string{"legion/LEGION-208.a": malformed}
+		if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "d", Heads: heads}, now); err == nil {
+			t.Errorf("a task_branch row keeping a head of %d digits was queued, want it refused", len(malformed))
+		}
+	}
+}
+
 // A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
 // steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
 // issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as
