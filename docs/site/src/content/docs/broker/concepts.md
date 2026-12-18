@@ -3229,7 +3229,8 @@ Three things the log does not say, which a reviewer has to be told:
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
   `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, and a
+  answer gave it, a `userdata` token as long as the account token it was made from (an hour at
+  most), and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

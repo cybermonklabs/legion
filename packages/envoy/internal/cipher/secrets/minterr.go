@@ -122,7 +122,9 @@ var (
 	// ErrMintRefused: the minter refuses the release (the configured Azure login secret below
 	// human tier; another Azure login secret whose stored name is no Kubernetes ServiceAccount
 	// name, or while the broker names no cluster issuer or reaches no cluster; a github-app
-	// release that carries no profile's scope), or GitHub, Google or the cluster's Kubernetes API
+	// release that carries no profile's scope; a userdata release for a session that acts for no
+	// person, or for a person whose address is not of the stored domain or holds a character a
+	// prefix cannot name — each before any call), or GitHub, Google or the cluster's Kubernetes API
 	// refused (a 4xx that is no 408 and no rate limit, other than GitHub's 422 to a profile's
 	// token, and the cluster's 404 to the GET of a ServiceAccount the minter then makes and 409 to
 	// its create: a Google login that needs a new sign-in, an App with no installation on an
