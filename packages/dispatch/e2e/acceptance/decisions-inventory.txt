@@ -2196,3 +2196,4 @@ packages/dispatch/web/src/features/steps/testdata/README.md	no
 packages/envoy/cmd/merge-bot-check/README.md	no
 packages/envoy/internal/contracts/testdata/github-events/README.md	no
 packages/envoy/internal/dispatch/api/testdata/search_task_origins/README.md	no
+docs/rollbacks/20261213032308_outbox_lifecycle_pause_indexes.md	no
