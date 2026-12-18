@@ -260,7 +260,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=auto go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

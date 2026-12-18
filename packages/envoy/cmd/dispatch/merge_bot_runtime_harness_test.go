@@ -346,7 +346,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		_, _ = w.Write(answer)
 	}})
 	h.workerURL = proxy.URL
-	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
+	flags := []string{"-tags", serverTag, "-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below

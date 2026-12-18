@@ -129,7 +129,12 @@ func buildEnvoy(command string) (string, error) {
 	}
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
-	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
+	args := []string{"build", "-C", module, "-o", binary}
+	if command == "./cmd/dispatch" {
+		// A Dispatch server a test starts is the testhooks build, as every launcher of one builds it.
+		args = append(args, "-tags", "testhooks")
+	}
+	build := exec.Command("go", append(args, command)...)
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
 	}

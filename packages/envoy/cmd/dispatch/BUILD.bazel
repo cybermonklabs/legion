@@ -53,14 +53,17 @@ _STAMPED = {
 }
 
 # ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
-# flags. The unstamped envoy-dispatch is cmdtest.Build's, with no flags, and github-native-cost is
-# the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped build's
-# flags are cmdtest.StampedCommand's.
+# flags. The unstamped envoy-dispatch is cmdtest.Build's with the tag testhooks (serverTag,
+# main_test.go), and github-native-cost is the receipt reader native_receipts_test.go builds
+# (nativeReceiptReaderCommand). A stamped build's flags are cmdtest.StampedCommand's with that tag.
 # keep
 _TEST_BINARIES = [
     {
         "binaries": [{
-            "flags": [],
+            "flags": [
+                "-tags",
+                "testhooks",
+            ],
             "path": "$(rlocationpath :dispatch_test_plain)",
         }],
         "command": "envoy-dispatch",
@@ -76,6 +79,8 @@ _TEST_BINARIES = [
     {
         "binaries": [{
             "flags": [
+                "-tags",
+                "testhooks",
                 "-ldflags",
                 "-X main.buildCommit=" + stamp[1],
             ],
@@ -207,17 +212,24 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
+# module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
+# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
+# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
+# tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
@@ -225,6 +237,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
@@ -234,6 +247,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_c2",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
@@ -243,6 +257,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
@@ -252,6 +267,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_facts_c2",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
@@ -261,6 +277,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_merge_group_cancel",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
@@ -270,6 +287,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
+    gotags = ["testhooks"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},

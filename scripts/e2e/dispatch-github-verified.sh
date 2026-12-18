@@ -626,7 +626,7 @@ dashboard() {
 # and the DWARF information, as //packages/envoy:dispatch_e2e_binaries builds them, to OUT: a
 # directory, with its trailing slash, where each binary takes its package's name, or one file.
 static_build() {
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$1" "${@:2}"
+  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" "${@:2}"
 }
 
 # verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows with

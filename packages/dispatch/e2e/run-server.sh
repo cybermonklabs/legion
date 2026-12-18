@@ -628,7 +628,7 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
 # The server inherits the database URL, App key and sign-in keys through its

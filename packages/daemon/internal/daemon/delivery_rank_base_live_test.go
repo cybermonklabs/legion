@@ -99,7 +99,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 	p.baseLegion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
+	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.baseStandin = filepath.Join(work, "omp-standin")
 	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")

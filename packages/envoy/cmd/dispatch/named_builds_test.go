@@ -227,7 +227,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Cleanup(func() { run.keep(t) })
 
 	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name], serverTag)
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
 		run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
@@ -363,7 +363,7 @@ func prepareRestoreBuilds(t *testing.T) *namedBuildRun {
 			}
 		}()
 		defer func() { run.testedHead.BuildStamp = head.BuildStamp }()
-		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 		run.testedHead.Binary = head.Binary
 		var err error
 		if head.BinarySHA256, err = fileSHA256(head.Binary); err != nil {
