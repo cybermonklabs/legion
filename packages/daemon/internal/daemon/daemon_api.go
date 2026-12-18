@@ -233,30 +233,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ready.reach()
 		return nil
 	})
-<<<<<<< ours
-	// The report is advisory: its transaction must never sit in the path from restored claims to a
-	// serving API. Start it only after the server goroutine has begun and bound its store read; a
-	// lock or unavailable connection is a report error, not a failed or unhealthy boot.
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
-		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (pg.Worker) and its one
-		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
-		defer cancel()
-		if p.strandedReportContext != nil {
-			report = p.strandedReportContext(report)
-		}
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
-		return nil
-	})
 	// The indexes of claims build beside the serving API, on a connection of their own
 	// (store.Store.BuildClaimIndexes), never in the boot: a build waits as long as the oldest
 	// snapshot does, hours where one stays open, and the boot has 30 s.
@@ -269,29 +245,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		buildClaimIndexes(pg.Worker(serving, pg.ClassSupervise), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
 		return nil
 	})
-||||||| base
-	// The report is advisory: its transaction must never sit in the path from restored claims to a
-	// serving API. Start it only after the server goroutine has begun and bound its store read; a
-	// lock or unavailable connection is a report error, not a failed or unhealthy boot.
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
-		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (store.ForConcurrentWorker) and its one
-		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
-		defer cancel()
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
-		return nil
-	})
-=======
->>>>>>> theirs
 	group.Go(func() error {
 		<-serving.Done()
 		s.halt(context.Cause(serving))

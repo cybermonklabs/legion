@@ -199,20 +199,6 @@ type overrides struct {
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
 	fleetAlerts func(*fleetalert.Writer)
-<<<<<<< ours
-	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
-	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
-	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
-	strandedReported func()
-	// strandedReportContext tags the advisory report's context for tests; nil leaves it unchanged.
-	strandedReportContext func(context.Context) context.Context
-||||||| base
-	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
-	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
-	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
-	strandedReported func()
-=======
->>>>>>> theirs
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -744,23 +730,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-<<<<<<< ours
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		strandedReportContext: o.strandedReportContext,
-		beforeServingLatched:  o.beforeServingLatched,
-		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-||||||| base
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-=======
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
->>>>>>> theirs
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,

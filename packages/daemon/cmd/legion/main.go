@@ -706,31 +706,14 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-<<<<<<< ours
-// (operatorCall) and presents the operator's bearer every state read needs. With it the state also
-// names who suspended each stranded claim, which the state body does not carry
-// (strandedSuspenders).
-||||||| base
-// (operatorCall): one decision of which daemon the command reads, and the bearer, which this
-// command alone may leave out, read from the same --operator-token-file. With one it also names
-// who suspended each stranded claim, which the state body does not carry (strandedSuspenders).
-=======
-// (operatorCall): one decision of which daemon the command reads. The state route takes no bearer,
-// so the command has no --operator-token-file.
->>>>>>> theirs
+// (operatorCall) and presents the operator's bearer every state read needs.
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
-<<<<<<< ours
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
-||||||| base
-	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
-=======
-	c := newOperatorCall(cmd, "", stdout, stderr)
->>>>>>> theirs
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd

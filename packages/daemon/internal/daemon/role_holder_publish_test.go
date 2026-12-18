@@ -417,26 +417,10 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	}
 }
 
-<<<<<<< ours
 // The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
 // A recent retired claim without an issue record is excluded; a lingering tree remains included.
-||||||| base
-// Each boot queues the publication of every issue of the project that has a claim that holds its
-// role, or a claim that changed in the last seven days: a daemon that upgrades from a release that
-// published nothing starts over sessions Dispatch has never been told of, one that upgrades from a
-// release that left a claim the idle release suspended out of the set finds that claim's role
-// unnamed, and a roll forward finds the claims that release ended. A claim that changed longer ago
-// and holds no role, and a claim of another project, are left out: of the suspensions changed
-// longer ago, only those whose source keeps the role (suspensionsKeepTheirRole) are read, one issue
-// for each source.
-=======
-// Each boot queues the publication of every issue of the project that has a claim that holds its
-// role, or a claim that changed in the last seven days: a daemon that upgrades from a release that
-// published nothing starts over sessions Dispatch has never been told of, and a roll forward finds
-// the claims that release ended. A claim that changed longer ago and holds no role, and a claim of
-// another project, are left out: no suspension changed longer ago is read, whatever its source
-// (suspensionSources), one issue for each source.
->>>>>>> theirs
+// No suspension changed longer ago is read, whatever its source (suspensionSources), one issue for
+// each source.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
@@ -452,16 +436,8 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
 	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
-<<<<<<< ours
 	want := []string{"LEGION-1", "LEGION-6"}
-	for i, tc := range suspensionsKeepTheirRole {
-||||||| base
-	want := []string{"LEGION-1", "LEGION-2"}
-	for i, tc := range suspensionsKeepTheirRole {
-=======
-	want := []string{"LEGION-1", "LEGION-2"}
 	for i, by := range suspensionSources {
->>>>>>> theirs
 		issue := fmt.Sprintf("LEGION-%d", 40+i)
 		r.suspendedBy(r.seedClaim(issue, claim.RoleArchitect, "ses-"+string(by), supervise.StateSuspended, 30*24*time.Hour), by)
 	}

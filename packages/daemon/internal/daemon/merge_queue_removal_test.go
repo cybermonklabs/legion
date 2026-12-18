@@ -68,31 +68,17 @@ const dequeueRetry = 20 * time.Millisecond
 
 // TestADequeuedPullRequestReachesItsMerger holds that a pull request GitHub takes out of the merge
 // queue reaches the issue's merger: the daemon reads the pull request once, applies the merge when
-<<<<<<< ours
-// GitHub reports one, and otherwise tells the merger on its
-// own role topic, waking its pod when the idle release took it and holding the message until the
-// woken session holds the merger's role. Nothing else tells a merger of the removal: its pull
-// request would wait out of the queue with nobody to enqueue it again or send the issue back. A
-// removal GitHub gives the reason `MERGE` for is the merge itself, so the daemon reads nothing for
-// it and tells nobody: the merge the removal reports is applied from the event, and the pull
-// request's closed applies it where the removal reports none.
-||||||| base
-// GitHub reports one, and otherwise tells the merger on its
-// own role topic, waking its pod when the idle release took it and holding the message until the
-// woken session holds the merger's role. Nothing else tells a merger of the removal: its pull
-// request would wait out of the queue with nobody to enqueue it again or send the issue back.
-=======
 // GitHub reports one, and otherwise tells the merger on its own role topic, holding the message
 // until the session of the merger's launch holds the merger's role. Nothing else tells a merger of
 // the removal: its pull request would wait out of the queue with nobody to enqueue it again or
-// send the issue back.
->>>>>>> theirs
+// send the issue back. A removal GitHub gives the reason `MERGE` for is the merge itself, so the
+// daemon reads nothing for it and tells nobody: the merge the removal reports is applied from the
+// event, and the pull request's closed applies it where the removal reports none.
 //
 // The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
 // the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
 // with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
 // `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
-<<<<<<< ours
 // the listener writes (packages/envoy/internal/contracts/normalize.go) in three ways: it has no
 // `state`, `draft` or `stack_read`, none of which the daemon's decode of a removal reads (intake's
 // pullRequestFact); it has a `reason` only in the cases that give one, as a listener that relays
@@ -101,29 +87,8 @@ const dequeueRetry = 20 * time.Millisecond
 // is dequeueGitHub, which answers GET /pulls/<number> as each case sets it and counts every read.
 // Envoy's listener is dequeueListener, which answers that no live session holds a merger's topic
 // (the 404 notify reads as ErrNoHolder), and counts each such refusal, until the test says the
-// woken session holds it. The project sets `production_check: off` (workflowConfig's project names
-// no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
-||||||| base
-// the listener writes (packages/envoy/internal/contracts/normalize.go) in two ways: it has no
-// `state`, `draft`, `stack_read` or `reason`, none of which the daemon's decode of a pull request
-// reads (intake's pullRequestFact), and it holds `before`, `merge_commit_sha` and `merged_by` as
-// empty strings, which the listener drops. GitHub is dequeueGitHub, which answers
-// GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
-// dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
-// reads as ErrNoHolder), and counts each such refusal, until the test says the woken session holds
-// it. The project sets `production_check: off` (workflowConfig's project names no check), so the
-// close of case 2 opens no check and wakes no role.
-=======
-// the listener writes (packages/envoy/internal/contracts/normalize.go) in two ways: it has no
-// `state`, `draft`, `stack_read` or `reason`, none of which the daemon's decode of a pull request
-// reads (intake's pullRequestFact), and it holds `before`, `merge_commit_sha` and `merged_by` as
-// empty strings, which the listener drops. GitHub is dequeueGitHub, which answers
-// GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
-// dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
-// reads as ErrNoHolder), and counts each such refusal, until the test says the merger's session
-// holds it. The project sets `production_check: off` (workflowConfig's project names no check), so
-// the close of case 2 opens no check and wakes no role.
->>>>>>> theirs
+// merger's session holds it. The project sets `production_check: off` (workflowConfig's project
+// names no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
 //
 // A merger is a claim stored suspended by the daemon before the boot, its session kept. The boot's
 // resume by rule starts each such merger of an issue in merging whose tree runs (workflow's
@@ -153,35 +118,15 @@ const dequeueRetry = 20 * time.Millisecond
 // Each case has an issue of its own, and each issue but the tenth's and the twelfth's is its own
 // tree root, so the twenty share one daemon:
 //
-<<<<<<< ours
 //  1. The removal R1 is about: the issue in merging, the event at the head the record holds, with
 //     GitHub's reason for a removal that is no merge (`CI_FAILURE`), GitHub answering open, the
-//     merger's pod released. GitHub is read once; the merger's claim is
-//     resumed once; the listener refuses the woken merger's topic at the row's second try, and
-//     the session takes the topic only after it; and the session is then told once, with the
-//     message record.MergeQueueRemoval builds for that removal. A row that ended on that refusal, as
-//     a hook prompt's does, would leave the merger it woke untold. The removal moves no
-//     phase and writes no slot.
+//     merger resumed by the boot. GitHub is read once; the listener refuses the merger's topic at
+//     the row's second try, and the session takes the topic only after it; and the session is then
+//     told once, with the message record.MergeQueueRemoval builds for that removal. A row that
+//     ended on that refusal, as a hook prompt's does, would leave the merger untold. The removal
+//     moves no phase, writes no slot and starts no launch.
 //  2. A removal with no reason, from a listener that relays none, is read, and GitHub's merge
 //     queue reports a removal in the same second as the merge it makes, so the read
-||||||| base
-//  1. The removal R1 is about: the issue in merging, the event at the head the record holds,
-//     GitHub answering open, the merger's pod released. GitHub is read once; the merger's claim is
-//     resumed once; the listener refuses the woken merger's topic at the row's second try, and
-//     the session takes the topic only after it; and the session is then told once, with the
-//     message record.MergeQueueRemoval builds for that removal. A row that ended on that refusal, as
-//     a hook prompt's does, would leave the merger it woke untold. The removal moves no
-//     phase and writes no slot.
-//  2. GitHub's merge queue reports a removal in the same second as the merge it makes, so the read
-=======
-//  1. The removal R1 is about: the issue in merging, the event at the head the record holds,
-//     GitHub answering open, the merger resumed by the boot. GitHub is read once; the listener
-//     refuses the merger's topic at the row's second try, and the session takes the topic only
-//     after it; and the session is then told once, with the message record.MergeQueueRemoval
-//     builds for that removal. A row that ended on that refusal, as a hook prompt's does, would
-//     leave the merger untold. The removal moves no phase, writes no slot and starts no launch.
-//  2. GitHub's merge queue reports a removal in the same second as the merge it makes, so the read
->>>>>>> theirs
 //     decides: GitHub answers merged, and the issue closes as the webhook's merge would close it,
 //     with no message written and nothing published.
 //  3. An issue in implementing has no merge to watch, and 4, a removal at a head the record has
@@ -229,36 +174,22 @@ const dequeueRetry = 20 * time.Millisecond
 //  16. A read queued before the record holds another pull request for the issue, at the same head,
 //     reads nothing, as case 12 holds it. No event reaches this rule: the record holds one pull
 //     request for each issue, and the event finds the issue by the number that pull request has.
-<<<<<<< ours
-//  17. The gate open at a version the merger's phase has not taken, and the merger's pod released:
-//     a merger woken before what changed is recorded could enqueue the pull request again before
-//     it reads that change, so the row waits as the merger's start waits
-//     (mergerWaitsForTheDesignGate): it neither wakes the merger nor publishes while the change set
-//     is not recorded, and once the test records it, the merger is woken and told once.
-//  18. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
-//     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed,
-//     published or woken, and the issue stays in merging until the pull request's closed, merged,
-//     closes it as case 2's read does, still with no read of GitHub.
-//  19. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
-//     records the merge, takes that merge with no closed: the issue leaves merging, and the pull
-//     request is recorded merged at the merge commit the removal names, with GitHub not read and
-//     nothing owed, published or woken. The closed that follows changes nothing: it names another
-//     merge commit, which the record does not take.
-//  20. The same two events in the other order: the closed takes the merge, and the removal that
-//     follows finds the issue out of merging, so it reads nothing and changes nothing.
-||||||| base
-//  17. The gate open at a version the merger's phase has not taken, and the merger's pod released:
-//     a merger woken before what changed is recorded could enqueue the pull request again before
-//     it reads that change, so the row waits as the merger's start waits
-//     (mergerWaitsForTheDesignGate): it neither wakes the merger nor publishes while the change set
-//     is not recorded, and once the test records it, the merger is woken and told once.
-=======
 //  17. The gate open at a version the merger's phase has not taken: a merger started before what
 //     changed is recorded could enqueue the pull request again before it reads that change, so its
 //     start waits (mergerWaitsForTheDesignGate): the merger is not resumed and its session told
 //     nothing while the change set is not recorded, and once the test records it, the merger is
 //     resumed and told once.
->>>>>>> theirs
+//  18. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
+//     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed or
+//     published and no launch starts, and the issue stays in merging until the pull request's
+//     closed, merged, closes it as case 2's read does, still with no read of GitHub.
+//  19. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
+//     records the merge, takes that merge with no closed: the issue leaves merging, and the pull
+//     request is recorded merged at the merge commit the removal names, with GitHub not read,
+//     nothing owed or published and no launch started. The closed that follows changes nothing: it
+//     names another merge commit, which the record does not take.
+//  20. The same two events in the other order: the closed takes the merge, and the removal that
+//     follows finds the issue out of merging, so it reads nothing and changes nothing.
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
@@ -288,16 +219,8 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Run("a merger the boot resumed is told once its session holds the role", func(t *testing.T) {
 		issue := resumed
 		slots := rig.slots(t, issue.key)
-<<<<<<< ours
 		reads := rig.publishReason(t, issue, issue.head, "CI_FAILURE")
-		rig.registerWoken(t, issue)
-||||||| base
-		reads := rig.publish(t, issue, issue.head)
-		rig.registerWoken(t, issue)
-=======
-		reads := rig.publish(t, issue, issue.head)
 		rig.registerResumed(t, issue)
->>>>>>> theirs
 		rig.await(t, "the listener's refusal of the merger's topic at the message's second try", func() bool {
 			return rig.listener.refused(issue.topic) >= 1
 		})
@@ -521,7 +444,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 0)
 		rig.nothingOwed(t, issue)
 		rig.nothingPublished(t, issue)
-		rig.nobodyWoken(t, issue)
+		rig.resumedByBootOnly(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
 			t.Fatalf("%s stands in %s after the removal, want %s: the pull request's closed takes the merge", issue.key, stands, phase.Merging)
 		}
@@ -533,7 +456,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 0)
 		rig.nothingOwed(t, issue)
 		rig.nothingPublished(t, issue)
-		rig.nobodyWoken(t, issue)
+		rig.resumedByBootOnly(t, issue)
 	})
 
 	t.Run("a removal by the merge that reports the merge takes it, and the closed after it changes nothing", func(t *testing.T) {
@@ -557,7 +480,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 0)
 		rig.nothingOwed(t, issue)
 		rig.nothingPublished(t, issue)
-		rig.nobodyWoken(t, issue)
+		rig.resumedByBootOnly(t, issue)
 		rig.publishMerged(t, issue, dequeueHead(8000+issue.number))
 		rig.await(t, "the daemon to apply the pull request's closed", func() bool {
 			return rig.processed(t, rig.cfg.Project+"-merged-"+issue.key)
@@ -573,7 +496,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 0)
 		rig.nothingOwed(t, issue)
 		rig.nothingPublished(t, issue)
-		rig.nobodyWoken(t, issue)
+		rig.resumedByBootOnly(t, issue)
 	})
 
 	t.Run("a closed before the removal that reports the merge leaves the removal nothing to do", func(t *testing.T) {
@@ -599,7 +522,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 0)
 		rig.nothingOwed(t, issue)
 		rig.nothingPublished(t, issue)
-		rig.nobodyWoken(t, issue)
+		rig.resumedByBootOnly(t, issue)
 	})
 }
 

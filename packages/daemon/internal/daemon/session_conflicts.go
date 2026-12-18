@@ -117,19 +117,9 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	})
 }
 
-<<<<<<< ours
-// suspendSessionConflicts is the boot's second step (holdRecordedSessions).
-func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
-||||||| base
-// suspendSessionConflicts is the boot's second step (holdRecordedSessions).
-func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project)
-=======
 // failSessionConflicts is the boot's second step (holdRecordedSessions).
 func (s *supervision) failSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project)
->>>>>>> theirs
+	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 	if err != nil {
 		return err
 	}

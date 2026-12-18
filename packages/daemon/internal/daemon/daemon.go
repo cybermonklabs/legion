@@ -718,29 +718,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
 		plan.nats.log(log)
-<<<<<<< ours
-		// The open of the uncounted runs, the repair of the open production checks, the three
-		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
-		probing := pg.Track(ctx, pg.ClassBoot)
-||||||| base
-		// The open of the uncounted runs, the repair of the open production checks, the three
-		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
-		probing := store.WithTransactionTracking(ctx)
-=======
 		// The open of the pause `start_paused` asks for, the open of the uncounted runs, the repair
 		// of the open production checks and the three probes after them run one after another on
 		// this goroutine, so they share one hold mark (a sequential flow); whether the daemon is
 		// stopping is still read from ctx.
-		probing := store.WithTransactionTracking(ctx)
+		probing := pg.Track(ctx, pg.ClassBoot)
 		var err error
 		if cfg.StartPaused {
 			err = workflow.pauses.openStartPause(probing)
 		}
->>>>>>> theirs
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an

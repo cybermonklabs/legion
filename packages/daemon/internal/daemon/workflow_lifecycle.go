@@ -248,21 +248,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-<<<<<<< ours
-		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
-||||||| base
-		w.tickWakes(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		w.releaseReadied(store.ForConcurrentWorker(running))
-=======
-		w.releaseReadied(store.ForConcurrentWorker(running))
->>>>>>> theirs
 		return nil
 	})
 	group.Go(func() error {

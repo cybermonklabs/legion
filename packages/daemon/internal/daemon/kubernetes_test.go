@@ -686,21 +686,10 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 }
 
 // A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
-<<<<<<< ours
-// The resume threshold must not move to this release's entry, nor to the floor, and discard those
-// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
-// until the update round its floor drift opens replaces it.
-||||||| base
-// The resume threshold must not move to this release's entry and discard those live sessions.
-// that runs `legion working-copy` waits by, nor to the floor, and discard those live sessions: a
-// pod made between the task-branch entry and the floor resumes with the flag until the update
-// round its floor drift opens replaces it.
-=======
 // The resume threshold must not move to the working-copy-command entry, which the start of a role
 // that runs `legion working-copy` waits by, nor to the floor, and discard those live sessions: a
 // pod made between the task-branch entry and the floor resumes with the flag until the update
 // round its floor drift opens replaces it.
->>>>>>> theirs
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()

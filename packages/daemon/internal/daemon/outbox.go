@@ -393,12 +393,11 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // one no claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
 // notify.ErrNoHolder, which every executor already answers its own way: a notice is held for its
 // architect; a merge-queue removal, a merge forward's message, a controller notice, a kept role
-// message inside its hour (publishKeptToRole), a role message a project's pause still owes its
-// role (heldMessageOwed) and a role message to a role a wake brought back (wokenMessageOwed)
-// wait; and any other role message and an update ask finish undelivered. So an operator's settle
-// of the name lets a waiting row's next attempt through, while a row that finished undelivered is
-// not sent again. A store that does not answer publishes nothing and fails the attempt, which the
-// row's backoff retries.
+// message inside its hour (publishKeptToRole) and a role message a project's pause still owes its
+// role (heldMessageOwed) wait; and any other role message and an update ask finish undelivered. So
+// an operator's settle of the name lets a waiting row's next attempt through, while a row that
+// finished undelivered is not sent again. A store that does not answer publishes nothing and fails
+// the attempt, which the row's backoff retries.
 //
 // HoldsItsSession takes no machine lock, so no publish waits out a decision in flight, a launch or
 // relaunch in the runtime included (LEGION-650). The gate is here rather than in the publisher
@@ -1278,9 +1277,9 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 // tree or of the child ends rather than an operator, and then for the branch row a re-admission
 // queued for the child (startRoot), whose own failures that row logs, a delivery row waiting for a
 // launch the wake pacing parked (parkedWait), which that launch's turn ends, a role message owed
-// to a role a pause stopped or a wake is bringing back, waiting for its session to hold its topic
-// (roleMessage's wait on notify.ErrNoHolder), which the role's return or an end of its debt ends
-// (heldMessageOwed, wokenMessageOwed), a next change's start waiting for the head of the merge the
+// to a role a pause stopped, waiting for its session to hold its topic (roleMessage's wait on
+// notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed), a
+// next change's start waiting for the head of the merge the
 // change's branch starts from
 // (mergedHeadWait), of which the owning architect is told once and which a merge the record takes
 // or GitHub's answer ends, and a notice held for an owning architect that is coming
@@ -3033,46 +3032,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // still holds the role, so the message is kept for it rather than dropped as a message to a role
 // nobody holds.
 //
-<<<<<<< ours
-// A role whose claim is released, and whom no wake is bringing back, ends the row before the
-// publish, with no wake (record.RoleMessage says why). The claim is read from its machine's View,
-// as wakeForDelivery reads it. One window is
-// left: a release between this read and the publish, which the listener refuses (holder_lapsed)
-// and wakes the role on. An outbox with no supervisor (a test's), or a role no machine of this
-// daemon holds, publishes as before.
-//
-// A row a project's pause held (record.OutboxRow.HeldByPause) is ended neither for its released
-// claim nor for its role having no live holder while it is owed to its role (R4 of
-// dispatch://INFRA-3759): a pause, not a release, took the session the message was for
-// (store.StoppedByAPause), and without the pause the role would have had it. The row waits for the
-// role to come back, and is published to the role's session once it is back. Its publish is what
-// brings the role back: the listener answers that the role has no live holder
-// (notify.ErrNoHolder), which for this row is a routine wait (routineWaiting), and reports the
-// role's wake beside that answer, and the workflow's wake of a role the pause stopped is that
-// pause's held wake, whose task says the pause stopped the session (workflow.WakeTask). The row
-// takes no wake of its own, since a delivery wake resumes the role with no task. While the wake
-// pacing holds the role's launch over no process, the row waits for that launch's turn
-// (parkedLaunch, parkedWait), as a hook prompt does.
-||||||| base
-// A role whose claim is released ends the row before the publish, with no wake (record.RoleMessage
-// says why). The claim is read from its machine's View, as wakeForDelivery reads it. One window is
-// left: a release between this read and the publish, which the listener refuses (holder_lapsed)
-// and wakes the role on. An outbox with no supervisor (a test's), or a role no machine of this
-// daemon holds, publishes as before.
-//
-// A row a project's pause held (record.OutboxRow.HeldByPause) is ended neither for its released
-// claim nor for its role having no live holder while it is owed to its role (R4 of
-// dispatch://INFRA-3759): a pause, not a release, took the session the message was for
-// (store.StoppedByAPause), and without the pause the role would have had it. The row waits for the
-// role to come back, and is published to the role's session once it is back. Its publish is what
-// brings the role back: the listener answers that the role has no live holder
-// (notify.ErrNoHolder), which for this row is a routine wait (routineWaiting), and reports the
-// role's wake beside that answer, and the workflow's wake of a role the pause stopped is that
-// pause's held wake, whose task says the pause stopped the session (workflow.WakeTask). The row
-// takes no wake of its own, since a delivery wake resumes the role with no task. While the wake
-// pacing holds the role's launch over no process, the row waits for that launch's turn
-// (parkedLaunch, parkedWait), as a hook prompt does.
-=======
 // A row a project's pause held (record.OutboxRow.HeldByPause) is not ended for its role having no
 // live holder while it is owed to its role: the pause took the
 // session the message was for (store.StoppedByAPause), and without the pause the role would have
@@ -3081,7 +3040,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // answers that the role has no live holder (notify.ErrNoHolder) until then, which for this row is
 // a routine wait (routineWaiting). While the wake pacing holds the role's launch over no process,
 // the row waits for that launch's turn (parkedLaunch, parkedWait), as a hook prompt does.
->>>>>>> theirs
 //
 // The debt reads no ready: the launched agent says it is ready (supervise.SaidReady) before its
 // plugin claims the role's topic, and the listener answers a publish in that gap as it answers the
@@ -3091,29 +3049,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // rows are owed, and the events alone that end the debt undelivered, are heldMessageOwed's, the one
 // statement of the rule. A row whose debt has ended takes the path above unchanged.
 //
-<<<<<<< ours
-// A row whose role a wake is bringing back, or brought back, is owed to it too, and the one
-// statement of that debt is wokenMessageOwed: a claim released with the wake's start queued, or
-// launched under a wake and not gone. The woken role reads that wake's task alone, so a second CI
-// settlement of the same head, which the queued start takes no second wake for, would otherwise end
-// here undelivered while the role acts on the first. While the claim is released the row waits and
-// publishes nothing, since a publish to a released role raises a wake the queued start already
-// brings; once the claim is launched, a publish the listener answers with no holder waits for the
-// session to hold its topic, as the paused row's does.
-//
 // A row waits while an older role message of its issue to the same role is in the outbox, so a
 // role reads its messages in the order they were made, the owed rows above included.
 //
-// A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld), and is not ordered
-// with the other role messages.
-||||||| base
-// A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
-=======
 // A conflict notice instead waits for the assigned owner's session while the conflict still
-// applies (conflictRoleMessage and deliverHeld).
->>>>>>> theirs
+// applies (conflictRoleMessage and deliverHeld), and is not ordered with the other role messages.
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
@@ -3124,14 +3064,13 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.
 	var stopped int64
-	var woken bool
 	if r.supervisor != nil {
 		// Role messages reach their role in the order they were made: each retries on its own
 		// backoff, so a newer one, with fewer attempts, can come due before an older one still owed
-		// to the role (heldMessageOwed, wokenMessageOwed), and the role would act on the older list
-		// last. A row waits while an older role message of its issue to the same role is in the
-		// outbox. It waits on nothing newer, so no two rows wait on each other. The read sits with
-		// the debts' reads, which only a daemon that supervises its claims makes.
+		// to the role (heldMessageOwed), and the role would act on the older list last. A row waits
+		// while an older role message of its issue to the same role is in the outbox. It waits on
+		// nothing newer, so no two rows wait on each other. The read sits with the debt's read,
+		// which only a daemon that supervises its claims makes.
 		var older bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -3149,36 +3088,14 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
 			return err
 		}
-		// A released claim's debt is read before the publish, which would raise a wake the queued
-		// start already brings; a launched claim's only once the listener answers that no session
-		// holds the role's topic (below), so a row a live holder takes makes no wake-debt read.
-		if stopped == 0 && held.Released() {
-			if woken, err = r.wokenMessageOwed(ctx, held); err != nil {
-				return err
-			}
-		}
-		switch {
-		case stopped != 0 || woken:
+		if stopped != 0 {
 			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role, waits for the role's launch, which the wake pacing holds until %s",
-					row.Issue, payload.Role, turn.UTC().Format(time.RFC3339)))
-			}
-			if woken && held.Released() {
-				return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role, which a wake's queued start is bringing back",
-					row.Issue, payload.Role)}
+				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role since pause %d stopped it, waits for the role's launch, which the wake pacing holds until %s",
+					row.Issue, payload.Role, stopped, turn.UTC().Format(time.RFC3339)))
 			}
 		}
 	}
 	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
-	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
-		if held := r.supervisedClaim(claim.Token(payload.Role)); !held.Released() {
-			owed, readErr := r.wokenMessageOwed(ctx, held)
-			if readErr != nil {
-				return readErr
-			}
-			woken = owed
-		}
-	}
 	if errors.Is(err, notify.ErrHolderUnresponsive) {
 		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
 		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
@@ -3186,15 +3103,15 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
 			row.Issue, payload.Role, notify.StateUnresponsive, err)
 	}
-	if (stopped != 0 || woken) && errors.Is(err, notify.ErrNoHolder) {
+	if stopped != 0 && errors.Is(err, notify.ErrNoHolder) {
 		// A wait as well: the role is coming back for the row, the listener reporting its wake
 		// beside this answer, or its session is up and has not claimed the role's topic yet. It is
 		// routine (routineWaiting): the role's return ends it, or one of the debt's end events
-		// (heldMessageOwed, wokenMessageOwed) does, so nobody has to act on it, and a return that
-		// outlasts the backoff's climb to its cap, about two minutes, would otherwise be logged as a
-		// warning at every attempt from the seventh (waitWarnAttempts).
-		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: the role is coming back or has not claimed its topic yet: %w",
-			row.Issue, payload.Role, err)}
+		// (heldMessageOwed) does, so nobody has to act on it, and a return that outlasts the
+		// backoff's climb to its cap, about two minutes, would otherwise be logged as a warning at
+		// every attempt from the seventh (waitWarnAttempts).
+		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
+			row.Issue, payload.Role, stopped, err)}
 	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -3258,35 +3175,6 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 	return pause, nil
 }
 
-<<<<<<< ours
-// wokenMessageOwed is whether a role message row is owed to the role of claim view because a wake
-// is already bringing that role back, or brought it back (roleMessage). A released claim is owed it
-// while it has a resume a wake opened that has had no first turn yet (store.Store.OpenPodResume),
-// which the wake's queued start holds. A launched claim, read only once the listener answered that
-// no session holds the role's topic, is owed it while a wake brought it back
-// (store.Store.WokenClaim) and it is not gone: the session claims its topic in a call of its own
-// once its first turn starts, and makes that claim again, with no limit on its tries, while the
-// listener answers it 503, so the row stays owed until the session holds its topic, as a paused
-// role's held row does (heldMessageOwed). The debt ends undelivered when the claim is gone
-// (supervise.Claim.Gone) and not released, when a released claim's resume closes with no first
-// turn, as a later release closes it, and when a released claim's issue can no longer be woken
-// (wakeableIssue), which is read only once its resume is open, so a row retried while no wake is
-// coming costs one read. It ends delivered when a publish reaches the session. A claim this daemon
-// does not supervise has the zero view and is owed nothing.
-func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
-	if view.Issue == "" || (view.Gone() && !view.Released()) {
-		return false, nil
-	}
-	if !view.Released() {
-		return r.trees.WokenClaim(ctx, r.project, view.Issue, view.Token)
-	}
-	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token); err != nil || !open {
-		return false, err
-	}
-	_, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token)
-	return wakeable, err
-||||||| base
-=======
 // issueInWorkflow is whether issue key and its tree root stand in the workflow and neither
 // lingers (pods.InWorkflowNotLingering), the rule a pause's resume reads of a claim it starts
 // (store.Store.PauseStoppedClaims). An issue the daemon keeps no record of is an error, as
@@ -3301,7 +3189,6 @@ func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) 
 		return false, err
 	}
 	return pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow), nil
->>>>>>> theirs
 }
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
@@ -5814,23 +5701,9 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A hold that cannot be recorded fails the cancel, and the row's lane runs it again. The line is
 // the commit's hook, so a cancel whose reply is lost and that the store says committed still says
 // so.
-<<<<<<< ours
-func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
-			r.pausedCancel())
-		if err != nil {
-||||||| base
-func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
-	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
-			r.pausedCancel())
-		if err != nil {
-=======
 func (r *outbox) cancelRelease(ctx context.Context, issue string, hold workflow.IdleHold, why string) error {
-	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := r.trees.CancelIssueRelease(ctx, r.project, issue); err != nil {
->>>>>>> theirs
 			return err
 		}
 		// The teardown reads a hold and not the view behind it, so its holds carry no detail.
@@ -5838,45 +5711,9 @@ func (r *outbox) cancelRelease(ctx context.Context, issue string, hold workflow.
 			Reason: hold.String(), At: r.now().UTC()}); err != nil {
 			return err
 		}
-<<<<<<< ours
 		pg.OnCommit(ctx, func() {
-			// A release that suspended no role resumes nothing, so the empty set of resumed roles
-			// is the whole story rather than a release whose claims another path took over, and
-			// the line must not say that the issue's roles go on in the pod, since no role of this
-			// issue is running anywhere.
-			switch {
-			case cancelled.SuspendsNoRole:
-				r.log.Info("outbox: the release of an issue's pod that no role can use did not finish; the pod stands with every claim of it as it was",
-					"issue", issue, "hold", hold.String(), "reason", why)
-			case cancelled.Pause != 0:
-				r.log.Info("outbox: the idle release of an issue's pod did not finish while its project is paused; its roles stay stopped by the pause in the same pod",
-					"issue", issue, "hold", hold.String(), "reason", why, "pause", cancelled.Pause, "stopped", cancelled.Stopped)
-			default:
-				r.log.Info("outbox: the idle release of an issue's pod did not finish; its roles go on in the same pod",
-					"issue", issue, "hold", hold.String(), "reason", why, "resumed", cancelled.Resumed)
-			}
-||||||| base
-		store.OnCommit(ctx, func() {
-			// A release that suspended no role resumes nothing, so the empty set of resumed roles
-			// is the whole story rather than a release whose claims another path took over, and
-			// the line must not say that the issue's roles go on in the pod, since no role of this
-			// issue is running anywhere.
-			switch {
-			case cancelled.SuspendsNoRole:
-				r.log.Info("outbox: the release of an issue's pod that no role can use did not finish; the pod stands with every claim of it as it was",
-					"issue", issue, "hold", hold.String(), "reason", why)
-			case cancelled.Pause != 0:
-				r.log.Info("outbox: the idle release of an issue's pod did not finish while its project is paused; its roles stay stopped by the pause in the same pod",
-					"issue", issue, "hold", hold.String(), "reason", why, "pause", cancelled.Pause, "stopped", cancelled.Stopped)
-			default:
-				r.log.Info("outbox: the idle release of an issue's pod did not finish; its roles go on in the same pod",
-					"issue", issue, "hold", hold.String(), "reason", why, "resumed", cancelled.Resumed)
-			}
-=======
-		store.OnCommit(ctx, func() {
 			r.log.Info("outbox: the release of an issue's pod that no role can use did not finish; the pod stands with every claim of it as it was",
 				"issue", issue, "hold", hold.String(), "reason", why)
->>>>>>> theirs
 		})
 		return nil
 	})

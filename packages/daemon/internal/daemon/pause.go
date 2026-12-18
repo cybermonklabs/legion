@@ -167,13 +167,7 @@ func (p *projectPause) stopped(ctx context.Context, c supervise.Claim, stop supe
 		if err != nil {
 			return err
 		}
-<<<<<<< ours
-		pg.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
-||||||| base
-		store.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
-=======
-		store.OnCommit(ctx, func() { p.stopCommitted(c.Token, made) })
->>>>>>> theirs
+		pg.OnCommit(ctx, func() { p.stopCommitted(c.Token, made) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write %s stopped for pause %d: %w", c.Token, stop.Pause, err)
@@ -236,223 +230,15 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	return made, nil
 }
 
-<<<<<<< ours
-// pauseStopRefused types err as the stop's own records refused in Go (supervise.RulePauseStop)
-// where it is one of the two refusals a read or a write of the stop's transaction makes in Go and
-// meets again for as long as the rows hold what they hold: a stored issue record no daemon can act
-// on (record.ErrIssueUnreadable) and an outbox row keyed by another project's issue
-// (claim.ErrKeyOfAnotherProject). The claim write the stop ends then reads it as refused
-// (supervise's rule), and errors.Is still finds the sentinel through it. Every other error is
-// returned as it is, for the rule to read: a failure of the database is owed.
-func pauseStopRefused(err error) error {
-	if errors.Is(err, record.ErrIssueUnreadable) || errors.Is(err, claim.ErrKeyOfAnotherProject) {
-		return &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
-	}
-	return err
-}
-
-// wakeLetOut is supervise.Deps.WakeLetOut (decision 14): the moment a launch of the claim token
-// stops waiting for the wake pacing — the pacer's let-out of its place, an operator's request that
-// runs it now, or the end of a wait that no let-out ended — becomes the stuck clock of its role's
-// open resume, and that clock runs from it (store.Store.SetResumeClock, which never moves a clock
-// back), so a launch that waited its turn in a long queue is not warned stuck for the wait. The
-// machine calls it inside its decision, so the write runs on a goroutine of its own
-// (writeResumeClock).
-func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Role, at time.Time) {
-	p.writeResumeClock(token, issue, role, "start the stuck clock of its resume", func(ctx context.Context) error {
-		_, err := p.store.SetResumeClock(ctx, p.token, issue, token, at)
-		return err
-	})
-}
-
-// wakeQueued is supervise.Deps.WakeQueued: a paced launch of the claim token has begun to wait in
-// the wake pacing's queue, and the stuck clock of its role's open resume stops until the wait ends
-// (store.Store.SetResumeQueued, wakeLetOut). A place in the queue has no moment until the pacer
-// lets it out, so there is no moment to set the clock to while it waits
-// (dispatch://INFRA-5682 R1).
-func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Role) {
-	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
-		return p.store.SetResumeQueued(ctx, p.token, issue, token)
-	})
-}
-
-// writeResumeClock makes one write of the stuck clock of the open resume of issue's role, the
-// claim token's, on a goroutine of its own under a hold mark of its own, as podResume's stamp is
-// made: the machine calls from inside its decision. The writes of one claim are made in the
-// order the machine asked for them (clockWrites), and a write that fails is made again until it
-// lands or the daemon stops (writeAgainUntilMade). Both are for the stop: a start lost, or made
-// before the stop it follows, would leave the clock stopped, and a resume whose clock is stopped
-// is passed over by the stuck warning and the stranded report. The next daemon starts every clock
-// this one left stopped (startStoppedResumeClocks).
-func (p *projectPause) writeResumeClock(token claim.Token, issue string, role claim.Role, what string, write func(context.Context) error) {
-	if issue == "" || role == claim.RoleController {
-		return
-	}
-	done := make(chan struct{})
-	p.clockMu.Lock()
-	if p.clockWrites == nil {
-		p.clockWrites = make(map[claim.Token]chan struct{})
-	}
-	before := p.clockWrites[token]
-	p.clockWrites[token] = done
-	p.clockMu.Unlock()
-	go func() {
-		defer func() {
-			p.clockMu.Lock()
-			if p.clockWrites[token] == done {
-				delete(p.clockWrites, token)
-			}
-			p.clockMu.Unlock()
-			close(done)
-		}()
-		if before != nil {
-			<-before
-		}
-		bounded := func(ctx context.Context) error {
-			ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
-			defer cancel()
-			return write(ctx)
-		}
-		retry := cmp.Or(p.retry, wakeWriteRetry)
-		failed := func(err error) {
-			p.log.Warn("wake: could not "+what+"; trying again", "claim", token, "in", retry, "error", err)
-		}
-		if err := bounded(p.ctx); err != nil && p.ctx.Err() == nil {
-			failed(err)
-			writeAgainUntilMade(p.ctx, retry, bounded, failed)
-		}
-	}()
-}
-
-// startStoppedResumeClocks starts, at the boot, the stuck clock of every open resume the previous
-// daemon left stopped for a launch waiting in its pacing's queue (store.Store.StartQueuedResumeClocks).
-// That queue went with that daemon, so none of those launches waits in one now. It runs before a
-// claim is restored, so a machine that parks one of those launches again stops its clock again
-// after this (wakeQueued), and a resume whose launch this boot does not raise again is not left
-// with a clock that never runs.
-func (p *projectPause) startStoppedResumeClocks(ctx context.Context) error {
-	started, err := p.store.StartQueuedResumeClocks(ctx, p.token, p.now())
-	if err != nil {
-		return err
-	}
-	if started > 0 {
-		p.log.Info("wake: started the stuck clocks the previous daemon left stopped for launches waiting in its pacing", "resumes", started)
-	}
-	return nil
-||||||| base
-// pauseStopRefused types err as the stop's own records refused in Go (supervise.RulePauseStop)
-// where it is one of the two refusals a read or a write of the stop's transaction makes in Go and
-// meets again for as long as the rows hold what they hold: a stored issue record no daemon can act
-// on (record.ErrIssueUnreadable) and an outbox row keyed by another project's issue
-// (claim.ErrKeyOfAnotherProject). The claim write the stop ends then reads it as refused
-// (supervise's rule), and errors.Is still finds the sentinel through it. Every other error is
-// returned as it is, for the rule to read: a failure of the database is owed.
-func pauseStopRefused(err error) error {
-	if errors.Is(err, record.ErrIssueUnreadable) || errors.Is(err, claim.ErrKeyOfAnotherProject) {
-		return &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
-	}
-	return err
-}
-
-// wakeLetOut is supervise.Deps.WakeLetOut (decision 14): the moment a launch of the claim token
-// stops waiting for the wake pacing — the pacer's let-out of its place, an operator's request that
-// runs it now, or the end of a wait that no let-out ended — becomes the stuck clock of its role's
-// open resume, and that clock runs from it (store.Store.SetResumeClock, which never moves a clock
-// back), so a launch that waited its turn in a long queue is not warned stuck for the wait. The
-// machine calls it inside its decision, so the write runs on a goroutine of its own
-// (writeResumeClock).
-func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Role, at time.Time) {
-	p.writeResumeClock(token, issue, role, "start the stuck clock of its resume", func(ctx context.Context) error {
-		_, err := p.store.SetResumeClock(ctx, p.token, issue, token, at)
-		return err
-	})
-}
-
-// wakeQueued is supervise.Deps.WakeQueued: a paced launch of the claim token has begun to wait in
-// the wake pacing's queue, and the stuck clock of its role's open resume stops until the wait ends
-// (store.Store.SetResumeQueued, wakeLetOut). A place in the queue has no moment until the pacer
-// lets it out, so there is no moment to set the clock to while it waits
-// (dispatch://INFRA-5682 R1).
-func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Role) {
-	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
-		return p.store.SetResumeQueued(ctx, p.token, issue, token)
-	})
-}
-
-// writeResumeClock makes one write of the stuck clock of the open resume of issue's role, the
-// claim token's, on a goroutine of its own under a hold mark of its own, as podResume's stamp is
-// made: the machine calls from inside its decision. The writes of one claim are made in the
-// order the machine asked for them (clockWrites), and a write that fails is made again until it
-// lands or the daemon stops (writeAgainUntilMade). Both are for the stop: a start lost, or made
-// before the stop it follows, would leave the clock stopped, and a resume whose clock is stopped
-// is passed over by the stuck warning and the stranded report. The next daemon starts every clock
-// this one left stopped (startStoppedResumeClocks).
-func (p *projectPause) writeResumeClock(token claim.Token, issue string, role claim.Role, what string, write func(context.Context) error) {
-	if issue == "" || role == claim.RoleController {
-		return
-	}
-	done := make(chan struct{})
-	p.clockMu.Lock()
-	if p.clockWrites == nil {
-		p.clockWrites = make(map[claim.Token]chan struct{})
-	}
-	before := p.clockWrites[token]
-	p.clockWrites[token] = done
-	p.clockMu.Unlock()
-	go func() {
-		defer func() {
-			p.clockMu.Lock()
-			if p.clockWrites[token] == done {
-				delete(p.clockWrites, token)
-			}
-			p.clockMu.Unlock()
-			close(done)
-		}()
-		if before != nil {
-			<-before
-		}
-		bounded := func(ctx context.Context) error {
-			ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
-			defer cancel()
-			return write(ctx)
-		}
-		retry := cmp.Or(p.retry, wakeWriteRetry)
-		failed := func(err error) {
-			p.log.Warn("wake: could not "+what+"; trying again", "claim", token, "in", retry, "error", err)
-		}
-		if err := bounded(p.ctx); err != nil && p.ctx.Err() == nil {
-			failed(err)
-			writeAgainUntilMade(p.ctx, retry, bounded, failed)
-		}
-	}()
-}
-
-// startStoppedResumeClocks starts, at the boot, the stuck clock of every open resume the previous
-// daemon left stopped for a launch waiting in its pacing's queue (store.Store.StartQueuedResumeClocks).
-// That queue went with that daemon, so none of those launches waits in one now. It runs before a
-// claim is restored, so a machine that parks one of those launches again stops its clock again
-// after this (wakeQueued), and a resume whose launch this boot does not raise again is not left
-// with a clock that never runs.
-func (p *projectPause) startStoppedResumeClocks(ctx context.Context) error {
-	started, err := p.store.StartQueuedResumeClocks(ctx, p.token, p.now())
-	if err != nil {
-		return err
-	}
-	if started > 0 {
-		p.log.Info("wake: started the stuck clocks the previous daemon left stopped for launches waiting in its pacing", "resumes", started)
-	}
-	return nil
-=======
 // resumeLateStop runs ended's resume again for token, a claim whose stop committed after ended's
 // resume read the stopped claims (stopped), under a bound of its own: the resume's fact under an
 // event of that late stop, so it is applied once for it (applyResumePass), and the resume by rule
 // of the claims the pause stopped (resumeStoppedClaims).
 func (p *projectPause) resumeLateStop(ended store.Pause, token claim.Token) {
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+	ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 	defer cancel()
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d:late:%s", p.project, ended.ID, token))
 	p.resumeStoppedClaims(ctx, ended)
->>>>>>> theirs
 }
 
 // Paused is the catch-up once a pause has committed and the flag is set (pause.Effects): every

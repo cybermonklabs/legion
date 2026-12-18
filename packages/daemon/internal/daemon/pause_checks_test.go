@@ -348,43 +348,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-<<<<<<< ours
-	// No role is named stranded before ten minutes after the pacing let its launch out: read at the
-	// resume and at each launch's turn from the daemon's own judgement of what nothing will wake
-	// (strandedClaims, which the state names), and each half minute after the last from the state,
-	// which is held to that judgement there (sameStrandedAsTheState).
-	reads := 0
-	notStranded := func(stranded []api.StrandedClaim) {
-		t.Helper()
-		now := r.clock.Now()
-		for _, c := range stranded {
-			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
-			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
-				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
-					c.Issue, c.Role, now.Sub(resumedAt), let)
-			}
-		}
-		reads++
-	}
-	notStranded(r.strandedClaims())
-||||||| base
-	// No role is named stranded before ten minutes after the pacing let its launch out: read from
-	// every state the test takes, at each launch's turn and each half minute after the last.
-	reads := 0
-	notStranded := func(state api.State) {
-		t.Helper()
-		now := r.clock.Now()
-		for _, c := range state.StrandedClaims {
-			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
-			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
-				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
-					c.Issue, c.Role, now.Sub(resumedAt), let)
-			}
-		}
-		reads++
-	}
-=======
->>>>>>> theirs
 	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
 	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
@@ -394,14 +357,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 				r.envoy.hold(launch.claim)
 			}
 		}
-<<<<<<< ours
-		notStranded(r.strandedClaims())
 	}, nil)
-||||||| base
-	}, notStranded)
-=======
-	}, func(api.State) {})
->>>>>>> theirs
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -476,84 +432,10 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-<<<<<<< ours
-	// On to twenty minutes after the resume, reading the state each half minute. The state the last
-	// turn left is read first, so the state is held to the judgement read at each turn at least
-	// once, even where the last launch leaves at the twenty minutes.
-	for first := true; first || r.clock.Now().Before(resumedAt.Add(20*time.Minute)); first = false {
-		if !first {
-			r.clock.advance(30 * time.Second)
-			time.Sleep(3 * pauseRigTick)
-		}
-		state := r.state()
-		notStranded(state.StrandedClaims)
-		r.sameStrandedAsTheState(state)
-	}
-	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
-	// names the stuck clock it read and how long after it the warning came. Both are written to the
-	// second, so the sum may fall short of the moment by two.
-	stuck := r.linesAfter(mark, "wake: a released pod's resume has had no first turn since its wake")
-	for _, line := range stuck {
-		issue, _ := line["issue"].(string)
-		role, _ := line["role"].(string)
-		clock, err := time.Parse(time.RFC3339, fmt.Sprint(line["clock"]))
-		if err != nil {
-			t.Fatalf("a stuck warning names the clock %v: %v", line["clock"], err)
-		}
-		after, err := time.ParseDuration(fmt.Sprint(line["after"]))
-		if err != nil {
-			t.Fatalf("a stuck warning names the wait %v: %v", line["after"], err)
-		}
-		let, launched := launchedAt[r.token(issue, claim.Role(role))]
-		if !launched {
-			t.Fatalf("%s %s is warned stuck with no launch of it let out: %v", issue, role, line)
-		}
-		if warned := clock.Add(after); warned.Before(let.Add(10*time.Minute - 2*time.Second)) {
-			t.Fatalf("%s %s is warned stuck %s after the pacing let its launch out at %s, want no warning before ten minutes: %v",
-				issue, role, warned.Sub(let), let, line)
-		}
-	}
-	if len(stuck) == 0 {
-		t.Fatal("no wake was warned stuck in twenty minutes, want the launches let out in the first ten warned ten minutes after each: the stuck pass read nothing")
-||||||| base
-	// On to twenty minutes after the resume, reading the state each half minute.
-	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
-		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
-		notStranded(r.state())
-	}
-	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
-	// names the stuck clock it read and how long after it the warning came. Both are written to the
-	// second, so the sum may fall short of the moment by two.
-	stuck := r.linesAfter(mark, "wake: a released pod's resume has had no first turn since its wake")
-	for _, line := range stuck {
-		issue, _ := line["issue"].(string)
-		role, _ := line["role"].(string)
-		clock, err := time.Parse(time.RFC3339, fmt.Sprint(line["clock"]))
-		if err != nil {
-			t.Fatalf("a stuck warning names the clock %v: %v", line["clock"], err)
-		}
-		after, err := time.ParseDuration(fmt.Sprint(line["after"]))
-		if err != nil {
-			t.Fatalf("a stuck warning names the wait %v: %v", line["after"], err)
-		}
-		let, launched := launchedAt[r.token(issue, claim.Role(role))]
-		if !launched {
-			t.Fatalf("%s %s is warned stuck with no launch of it let out: %v", issue, role, line)
-		}
-		if warned := clock.Add(after); warned.Before(let.Add(10*time.Minute - 2*time.Second)) {
-			t.Fatalf("%s %s is warned stuck %s after the pacing let its launch out at %s, want no warning before ten minutes: %v",
-				issue, role, warned.Sub(let), let, line)
-		}
-	}
-	if len(stuck) == 0 {
-		t.Fatal("no wake was warned stuck in twenty minutes, want the launches let out in the first ten warned ten minutes after each: the stuck pass read nothing")
-=======
 	// On to twenty minutes after the resume, half a minute at a time.
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
 		r.clock.advance(30 * time.Second)
 		time.Sleep(3 * pauseRigTick)
->>>>>>> theirs
 	}
 
 	// Each held notice is delivered after its role's one launch. A hook's prompt whose role's
@@ -664,45 +546,6 @@ func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
 	}
 }
 
-<<<<<<< ours
-// sameStrandedAsTheState fails the test unless state names in `strandedClaims` the claims the
-// daemon's own judgement (strandedClaims), read now, names: a test that reads that judgement at
-// each turn reads what the state would have named. The caller reads state with the test clock
-// standing, so both readings judge the same moment.
-func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
-	r.t.Helper()
-	judged := r.strandedClaims()
-	byClaim := func(a, b api.StrandedClaim) int {
-		return cmp.Or(strings.Compare(a.Issue, b.Issue), strings.Compare(string(a.Role), string(b.Role)))
-	}
-	mine, theirs := slices.SortedStableFunc(slices.Values(judged), byClaim), slices.SortedStableFunc(slices.Values(state.StrandedClaims), byClaim)
-	if !slices.Equal(mine, theirs) {
-		r.t.Fatalf("the daemon judges %+v stranded, the state names %+v: want the same claims", mine, theirs)
-	}
-}
-
-// k3: a pause holds across a restart. The project has role G in a turn, role H with one held start
-// row (a listener's wake taken while the project is paused), the worker S of an open phase that
-// the pause stopped with nothing held for it, role T that stopped with a task it did not finish
-// (the phase's task the boot handed it, which no shim's hello has let it read yet), and role R
-// whose relaunch the pacing had parked at the pause. The test pauses, stops the daemon and boots
-// it again on the same store, ends G's turn, and resumes.
-//
-// The negative control is the pause's stops made as the daemon's own suspension (SuspendedByDaemon),
-// which the boot resumes by rule: after the restart a start row is queued for S, and the test
-// fails there.
-||||||| base
-// k3: a pause holds across a restart. The project has role G in a turn, role H with one held start
-// row (a listener's wake taken while the project is paused), the worker S of an open phase that
-// the pause stopped with nothing held for it, role T that stopped with a task it did not finish
-// (the phase's task the boot handed it, which no shim's hello has let it read yet), and role R
-// whose relaunch the pacing had parked at the pause. The test pauses, stops the daemon and boots
-// it again on the same store, ends G's turn, and resumes.
-//
-// The negative control is the pause's stops made as the daemon's own suspension (SuspendedByDaemon),
-// which the boot resumes by rule: after the restart a start row is queued for S, and the test
-// fails there.
-=======
 // k3: a pause holds across a restart. The project has role G in a turn, role H, an architect that
 // the listener reports a message to while the project is paused (a mark of its claim, no row),
 // the worker S of an open phase that the pause stopped with nothing held for it, role T that
@@ -712,7 +555,6 @@ func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
 // the restarted daemon launches no role while the pause stands, its resume by rule of the phase
 // owners the daemon suspended queues the starts of S, T and R, which the pause holds (workflow's
 // booted), and the resume starts each role the pause stopped once (resumeStoppedClaims).
->>>>>>> theirs
 func TestPauseHoldsAcrossRestart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })

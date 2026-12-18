@@ -28,21 +28,9 @@ const adoptionProject = "LEGION"
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-<<<<<<< ours
-// as daemon_supervision.go wires it but for the background read: the App identity and the turn
-// answer (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
+// as daemon_supervision.go wires it: the step check (Deps.StepStands), the root architect's two
 // answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
 // reports (workflowRuntime.terminal).
-||||||| base
-// as daemon.go wires it but for the background read: the App identity and the turn answer
-// (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
-// answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
-// reports (workflowRuntime.terminal).
-=======
-// as daemon.go wires it: the step check (Deps.StepStands), the root architect's two answers
-// (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine reports
-// (workflowRuntime.terminal).
->>>>>>> theirs
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context

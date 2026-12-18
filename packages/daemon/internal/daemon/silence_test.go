@@ -730,15 +730,9 @@ func TestTheSilenceTimerTellsASilentPhaseWorker(t *testing.T) {
 	t.Cleanup(func() { rig.st.TrackClaimEvents(nil) })
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
-<<<<<<< ours
-	go rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
-||||||| base
-	go rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx))
-=======
-	go rig.s.runSilenceDeadlines(store.ForConcurrentWorker(ctx))
+	go rig.s.runSilenceDeadlines(pg.Worker(ctx, pg.ClassSupervise))
 	rig.goesQuiet(claim.RoleImplementer)
 	rig.s.wakeSilences()
->>>>>>> theirs
 
 	testwait.Eventually(t, "the silence deadlines' timer to tell the workflow of the silent phase worker", func() bool {
 		return len(rig.starts()) > 0
