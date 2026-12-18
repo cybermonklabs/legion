@@ -304,8 +304,8 @@ check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tag
 check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
 check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
-# configured_tags_drift <rc file> <defs.bzl>: each tag a `build:<config> --@rules_go//go/config:tags=`
-# line of the rc file sets that defs.bzl's CONFIGURED_TAGS leaves out, and each CONFIGURED_TAGS entry
+# configured_tags_drift <rc file> <defs.bzl>: each tag a `build:`, `test:` or `common:` line of the rc
+# file sets through --@rules_go//go/config:tags that defs.bzl's CONFIGURED_TAGS leaves out, and each CONFIGURED_TAGS entry
 # no such line sets, one per line; UNKNOWN where either side lists none, so a read of nothing is no pass.
 configured_tags_drift() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$2" <<'PY'
@@ -314,7 +314,7 @@ import re
 import sys
 
 rc = set()
-for value in re.findall(r"^build:\S+ --@rules_go//go/config:tags=(\S+)$", open(sys.argv[1]).read(), re.M):
+for value in re.findall(r"^(?:build|test|common):\S+\s.*--@rules_go//go/config:tags=([^\s#]+)", open(sys.argv[1]).read(), re.M):
     rc.update(value.split(","))
 tree = ast.parse(open(sys.argv[2]).read())
 listed = set(next((ast.literal_eval(node.value) for node in tree.body
