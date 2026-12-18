@@ -13,6 +13,7 @@ import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueMessages } from "../builders/issues";
 import { projects } from "../builders/projects";
 import { defineGetEntry, deriveCommentThreadPage } from "../get-entry";
+import { deriveReferenceReads } from "../reference-reads";
 import { UNKNOWN_DIRECTIVE_TITLE, unknownDirectiveState } from "../states/unknown-directive";
 import { displayText, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -314,6 +315,14 @@ export const unknownDirectiveBrokenAsk = defineGetEntry(unknownDirectiveState, {
   path: (ids) => `/api/v1/asks/${ids.brokenAskId}`,
 });
 
+/** The Conversation's two ask cards read their threads through the page's read of several
+ *  records (`useAskThreadRead`), in one batch or two. */
+export const unknownDirectiveReads = deriveReferenceReads(
+  unknownDirectiveState,
+  "unknown-directive-reads",
+  [unknownDirectiveContainerAsk, unknownDirectiveBrokenAsk]
+);
+
 export const unknownDirectiveIssueComments = defineGetEntry(unknownDirectiveState, {
   id: "unknown-directive-issue-comments",
   answer: (ids) =>
@@ -555,6 +564,7 @@ export const unknownDirectiveInventory: readonly InventoryEntry[] = [
   unknownDirectiveIssueAskThreads,
   unknownDirectiveContainerAsk,
   unknownDirectiveBrokenAsk,
+  unknownDirectiveReads,
   unknownDirectiveIssueCommentsPage,
   unknownDirectiveIssueComments,
   unknownDirectiveIssueMessages,
