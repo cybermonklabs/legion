@@ -241,8 +241,8 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		case runErr != nil:
 			weekUnknown("its staging run cannot be read: %v", runErr)
 			continue
-		case run != land.Evidence.Run.ID || land.Evidence.Run.Status != "completed" || land.Evidence.Run.Attempt < 1:
-			weekUnknown("its staging run cannot be read: run %d of the record is not the staging's run %d, completed, at an attempt", land.Evidence.Run.ID, run)
+		case run != land.Evidence.Run.ID || land.Evidence.Run.Status != "completed" || land.Evidence.Run.Attempt != 1:
+			weekUnknown("its staging run cannot be read: run %d of the record is not the staging's run %d completed at attempt 1", land.Evidence.Run.ID, run)
 			continue
 		case s.SHA != land.Evidence.Run.HeadSHA:
 			weekUnknown("its staging run %d ran at %s, not at the staging's commit %s", run, land.Evidence.Run.HeadSHA, s.SHA)

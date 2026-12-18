@@ -165,13 +165,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   whose receipt names another head or a staging the record lacks, give UNKNOWN naming it.
   `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
-  staging's last push's run are one. That run's evidence is its latest attempt (`run_attempt` from
-  `GET /actions/runs/<run>`, then that attempt's jobs), since a failed run can be re-run (#10566);
-  the record keeps the attempt it read, and a superseded attempt is never read. A group the bot
-  stopped part way is judged on that run's failed targets alone, since its tree held each merged
-  member, and the report names it partial with its merged members. Where any merge the bot counts
-  as its own has no readable evidence (its staging run, jobs, failed-target files, trees or the main
-  records cannot be read), the week's failed-test rule is UNKNOWN, naming the staging, its merges
+  staging's last push's run are one. That run's evidence is attempt 1 and its jobs, the attempt the
+  bot judged: the bot judges its staging push run at attempt 1 alone, and ci.yaml fails ci-ok on any
+  re-run attempt of a push. A run whose `run_attempt` (`GET /actions/runs/<run>`) is not 1 leaves
+  the week's failed-test rule UNKNOWN, since GitHub deletes a re-run job's earlier artifacts and
+  attempt 1's failed-target files may be gone. A group the bot stopped part way is judged on that
+  run's failed targets alone, since its tree held each merged member, and the report names it
+  partial with its merged members. Where any merge the bot counts as its own has no readable
+  evidence (its staging run, jobs, failed-target files, trees or the main records cannot be read),
+  the week's failed-test rule is UNKNOWN, naming the staging, its merges
   and the reason; the collection goes on, and the waits, the floor, the backlog and the
   cancellation rule are still judged and reported. Failed targets of the run must occur at the same
   input key in the complete main record selected at the last merge's time, else the check fails
