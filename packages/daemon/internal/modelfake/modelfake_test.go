@@ -803,10 +803,12 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 				}
 			})
 			t.Run("tool call cut at the output bound", func(t *testing.T) {
-				messages := leg(t, "cut", modelfake.Rule{Turn: modelfake.Turn{
+				// Oh My Pi answers a call cut for length with a tool result of its own and calls the
+				// model again; the second rule answers that call, so the prompt ends.
+				messages := leg(t, "cut", modelfake.Rule{Once: true, Turn: modelfake.Turn{
 					Calls: []modelfake.Call{{ID: "call_contract_cut", Name: "reply", Input: `{"kind":"answered","text":"The code word is plum."}`}},
 					CutAt: 16,
-				}})
+				}}, modelfake.Rule{Turn: modelfake.Turn{Text: "Stopped at the output bound."}})
 				if len(messages) == 0 || messages[0].StopReason != "length" {
 					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for length", messages)
 				}
