@@ -230,7 +230,27 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = `+login
 	}
 	var ctes, entries, needing, asksWaiting, threadsUnread string
-	if asks {
+	if asks && st.counting && !atCut {
+		// A statement that counts reads the asks waiting on the reader and nothing of the others':
+		// the asks the Inbox lists (InboxListedAsks, with no project), whose person is the reader,
+		// whose turn is a person's and whose snooze, if any, is past. It reads the person through
+		// the issue alone, and the project only for an ask whose recipient and issue name nobody
+		// (AskedOfPersonLookup), so the asks that name their person spend no join on the document
+		// and the project; the newest reply is read only for the reader's own asks.
+		ctes = `
+	waiting_asks as materialized (
+		select ` + askType + ` as type
+		from asks a
+		left join issues i on i.key = a.issue_key` + inboxsql.LastReplyJoin + snoozeJoin + `
+		where ` + inboxsql.AskOpenOf("a") + `
+		  and (i.key is null or i.closed_at is null)
+		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
+		  and ` + inboxsql.WaitingOnExpression + ` = 'human'
+		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
+	)`
+		needing = `select w.type from waiting_asks w`
+		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
+	} else if asks {
 		listed := bindFragment(inboxsql.InboxListedAsks, `''`)
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
