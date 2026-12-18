@@ -8,6 +8,7 @@ const suite = fixtureSuite("contracts-sameoutput");
 const TS = "packages/pi-shared/src/sameoutput/planted-copy.ts";
 const ROWS = "packages/pi-shared/src/sameoutput/rows.json";
 const GO = "packages/daemon/internal/notify/sameoutput_planted_test.go";
+const GO_EXACT = "packages/daemon/internal/notify/sameoutput_test.go";
 const GO_PRODUCTION = "packages/daemon/internal/notify/sameoutput_planted.go";
 const GO_ROWS = "packages/daemon/internal/notify/sameoutput_rows.json";
 const old = 'import { z } from "zod";\nexport const Old = z.object({ wa: z.string() });\n';
@@ -123,6 +124,15 @@ describe("sameoutput metadata", () => {
     const done = suite.run(root, ["--check"]);
     passes(done, "named Go old declaration");
     expect(done.stdout).toContain(`sameoutput row test-old: ${GO}#Old`);
+  }, 120_000);
+  test("names a Go declaration in a file named exactly sameoutput_test.go", () => {
+    const root = treeWith(suite, "copies: []\n", {
+      [GO_EXACT]: 'package notify\ntype Old struct { A string `json:"wa"` }\n',
+    });
+    metadata(root, "Old", undefined, GO_ROWS);
+    const done = suite.run(root, ["--check"]);
+    passes(done, "named Go old declaration in sameoutput_test.go");
+    expect(done.stdout).toContain(`sameoutput row test-old: ${GO_EXACT}#Old`);
   }, 120_000);
   test("fails on the Go declaration sameoutput_rows.json names in a production sameoutput_ file", () => {
     const root = treeWith(suite, "copies: []\n", {

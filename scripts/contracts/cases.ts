@@ -1,10 +1,10 @@
 // The case tables (docs/contracts.md, "Case tables"): a rule both languages run is held by one
 // table, `<owner package dir>/testdata/cases/<rule>.json`, which an entry's `cases` names with each
 // test file that reads it. Each named table exists and is of the table's shape; each reader calls
-// the harness with the table's literal path; an entry whose compatibility is `cases` names its
-// tables, and each has a Go reader and a TypeScript reader; and cases are only added, against the
-// base (base.ts), matched by rule across every registered table so that moving a table keeps its
-// history.
+// the harness, which it imports, with the table's literal path, and a Go reader is a file the plain
+// test build compiles; an entry whose compatibility is `cases` names its tables, and each has a Go
+// reader and a TypeScript reader; and cases are only added, against the base (base.ts), matched by
+// rule across every registered table so that moving a table keeps its history.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -67,23 +67,57 @@ function parseTable(path: string, text: string): CaseTable | string {
   return parsed.data;
 }
 
+/** The module a TypeScript reader imports `cases` from, and the package a Go reader imports for
+ * `contracttest.Cases`. */
+const TS_HARNESS = "@legion/test-fixtures/contracts";
+const GO_HARNESS = "github.com/sjawhar/envoy/contracttest";
+
 /** Each path the TypeScript reader at `path` passes a `cases` call as its first argument, where
- * that argument is a string literal, read with the TypeScript compiler: the text of a call that a
- * comment or a string holds is no call. */
+ * that argument is a string literal and the callee is the `cases` that a value import of
+ * TS_HARNESS binds (under its own name, an alias, or a namespace's `cases`), read with the
+ * TypeScript compiler: the text of a call that a comment or a string holds is no call, and a
+ * function of the reader's own named `cases` is not the harness. */
 function typeScriptPaths(path: string, text: string): string[] {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+  const named = new Set<string>();
+  const namespaces = new Set<string>();
+  for (const statement of source.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== TS_HARNESS
+    ) {
+      continue;
+    }
+    const clause = statement.importClause;
+    if (clause === undefined || clause.isTypeOnly) continue;
+    const bindings = clause.namedBindings;
+    if (bindings === undefined) continue;
+    if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    else {
+      for (const element of bindings.elements) {
+        if (!element.isTypeOnly && (element.propertyName ?? element.name).text === "cases") {
+          named.add(element.name.text);
+        }
+      }
+    }
+  }
   const paths: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "cases"
-    ) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const harness =
+        (ts.isIdentifier(callee) && named.has(callee.text)) ||
+        (ts.isPropertyAccessExpression(callee) &&
+          ts.isIdentifier(callee.expression) &&
+          namespaces.has(callee.expression.text) &&
+          callee.name.text === "cases");
       const [first] = node.arguments;
-      if (first !== undefined && ts.isStringLiteralLike(first)) paths.push(first.text);
+      if (harness && first !== undefined && ts.isStringLiteralLike(first)) paths.push(first.text);
     }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest));
+  visit(source);
   return paths;
 }
 
@@ -93,35 +127,94 @@ function typeScriptPaths(path: string, text: string): string[] {
 const GO_TOKEN =
   /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[\p{L}_][\p{L}\p{Nd}_]*|\d[\w.]*|[\s\S]/gu;
 
-const GO_CALL = ["contracttest", ".", "Cases", "("];
+const GO_IDENTIFIER = /^[\p{L}_][\p{L}\p{Nd}_]*$/u;
+
+/** The value of a Go string literal token, or undefined for another token. */
+function goString(token: string | undefined): string | undefined {
+  if (token === undefined || !/^["`]./s.test(token)) return undefined;
+  return token.startsWith('"') ? JSON.parse(token) : token.slice(1, -1);
+}
+
+/** The name Go `tokens` (comments and spaces left out) bind GO_HARNESS to in their import
+ * declarations: the package's own name, or an alias. Undefined where nothing imports it, or
+ * imports it only as `_` or `.`, since then no `<name>.Cases` call reaches the harness. */
+function goHarnessName(tokens: string[]): string | undefined {
+  for (let at = 0; at < tokens.length; at++) {
+    if (tokens[at] !== "import") continue;
+    const grouped = tokens[at + 1] === "(";
+    let end = at + 1;
+    if (grouped) {
+      while (end < tokens.length && tokens[end] !== ")") end++;
+    } else end = Math.min(at + 3, tokens.length);
+    for (let spec = at + 1; spec < end; spec++) {
+      if (goString(tokens[spec]) !== GO_HARNESS) continue;
+      const before = tokens[spec - 1];
+      if (before === "_" || before === ".") return undefined;
+      if (before !== undefined && before !== "import" && GO_IDENTIFIER.test(before)) {
+        return before;
+      }
+      return "contracttest";
+    }
+  }
+  return undefined;
+}
 
 /** Each path Go source `text` passes a `contracttest.Cases` call as its second argument, where
- * that argument is a string literal, read from Go's tokens: the text of a call that a comment or
- * a string holds is no call. */
+ * that argument is a string literal and the call's package is GO_HARNESS as the source imports
+ * it, read from Go's tokens: the text of a call that a comment or a string holds is no call. */
 function goPaths(text: string): string[] {
   const tokens = (text.match(GO_TOKEN) ?? []).filter((token) => !/^(?:\s|\/[/*])/.test(token));
+  const name = goHarnessName(tokens);
+  if (name === undefined) return [];
+  const call = [name, ".", "Cases", "("];
   const paths: string[] = [];
   for (let at = 0; at < tokens.length; at++) {
-    if (!GO_CALL.every((token, index) => tokens[at + index] === token)) continue;
-    let comma = at + GO_CALL.length;
+    if (!call.every((token, index) => tokens[at + index] === token)) continue;
+    let comma = at + call.length;
     for (let depth = 0; comma < tokens.length; comma++) {
       const token = tokens[comma];
       if (depth === 0 && (token === "," || token === ")")) break;
       if (token === "(" || token === "[" || token === "{") depth++;
       else if (token === ")" || token === "]" || token === "}") depth--;
     }
-    const literal = tokens[comma + 1];
+    const literal = goString(tokens[comma + 1]);
     const after = tokens[comma + 2];
-    if (
-      tokens[comma] === "," &&
-      literal !== undefined &&
-      /^["`]./s.test(literal) &&
-      (after === "," || after === ")")
-    ) {
-      paths.push(literal.startsWith('"') ? JSON.parse(literal) : literal.slice(1, -1));
+    if (tokens[comma] === "," && literal !== undefined && (after === "," || after === ")")) {
+      paths.push(literal);
     }
   }
   return paths;
+}
+
+/** go/build's known GOOS and GOARCH values (syslist.go). A Go file name whose last `_` part before
+ * `_test`, after the first `_`, is one of them builds only on that system (go/build's
+ * goodOSArchFile); a `<GOOS>_<GOARCH>` pair ends in a GOARCH, so the last part decides. */
+const GO_SYSTEM =
+  /^(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)$/;
+
+/** Why `go test` on any system may leave the Go test file `path`, holding `text`, out of the
+ * package it builds, or undefined where every build compiles it: a name starting with `_` or `.`,
+ * which Go ignores; a GOOS or GOARCH name suffix, read as go/build reads it; or a build
+ * constraint line among the comments before the package clause. */
+function goExcluded(path: string, text: string): string | undefined {
+  const name = basename(path);
+  if (/^[_.]/.test(name)) return "its name starts with _ or ., and Go ignores such a file";
+  const stem = name.slice(0, name.indexOf("."));
+  const parts = stem.includes("_") ? stem.slice(stem.indexOf("_") + 1).split("_") : [];
+  if (parts[parts.length - 1] === "test") parts.pop();
+  const last = parts[parts.length - 1];
+  if (last !== undefined && GO_SYSTEM.test(last)) {
+    return `its name ends in the system name ${last}, which builds it on that system alone`;
+  }
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    if (!trimmed.startsWith("//")) break;
+    if (/^\/\/go:build(?:\s|$)/.test(trimmed) || /^\/\/\s*\+build(?:\s|$)/.test(trimmed)) {
+      return `its build constraint ${trimmed}`;
+    }
+  }
+  return undefined;
 }
 
 /** Each case-table problem of `entries`, the register at `root` read from `dirs`. */
@@ -151,12 +244,20 @@ export function caseProblems(root: string, entries: Entry[], dirs: RegisterDirs)
       }
       for (const reader of readers) {
         const go = reader.endsWith("_test.go");
-        const harness = go ? "contracttest.Cases" : "cases";
+        const harness = go ? `contracttest.Cases of ${GO_HARNESS}` : `cases of ${TS_HARNESS}`;
         if (!existsSync(join(root, reader))) {
           fail(`case table ${path}: reader ${reader} does not exist`, reader);
           continue;
         }
         const text = readFileSync(join(root, reader), "utf8");
+        const excluded = go ? goExcluded(reader, text) : undefined;
+        if (excluded !== undefined) {
+          fail(
+            `case table ${path}: reader ${reader} is left out of the test build (${excluded}), so it reads nothing: a reader carries no build constraint`,
+            reader
+          );
+          continue;
+        }
         if (!(go ? goPaths(text) : typeScriptPaths(reader, text)).includes(path)) {
           fail(
             `case table ${path}: reader ${reader} does not call ${harness} with "${path}"`,

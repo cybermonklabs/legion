@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { isJson } from "@legion/test-fixtures/contracts";
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020";
 import fc from "fast-check";
 import { callOf, type FakeDispatchOptions, fakeDispatchFetch } from "../fake-dispatch";
@@ -17,10 +18,12 @@ import { answerFor } from "./answer-for";
  * name. Then come the 1,000 calls fast-check makes from seed 6472: a method and a pathname of an
  * /api/v1 operation, its parameters filled, which the route table names or does not; a query; a
  * canned answer the operation's declared answer takes or refuses; and now and then a handler.
- * Each answer is compared by its status, its `content-type` and its body bytes. A difference that
- * `ALLOWED` does not allow fails the test, naming the input. Whether a difference is allowed rests
- * on the row's own reading of the document (`verdictOf`), never on the helper the replacement
- * answers with, so a fault of that helper cannot also excuse the output it changes.
+ * Each answer is compared by its status, its `content-type` and its body bytes. Where the row's
+ * reading of the document demands a difference (`demands` of `ALLOWED`), the replacement's answer
+ * must be that difference, so an answer equal to the old copy's fails there; elsewhere any
+ * difference fails. Either failure names the input. Whether a difference is demanded rests on the
+ * row's own reading of the document (`verdictOf`), never on what the replacement answers, so a
+ * fault of the replacement cannot also excuse the output it changes.
  */
 
 const SEED = 6472;
@@ -321,11 +324,6 @@ function templateOf(method: string, pathname: string): string | undefined {
   return chosen;
 }
 
-function isJson(mediaType: string): boolean {
-  const type = (mediaType.split(";", 1)[0] ?? "").trim();
-  return type === "application/json" || type.endsWith("+json");
-}
-
 function isDate(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (match === null) return false;
@@ -486,11 +484,13 @@ async function outcomeOf(answering: () => Promise<Response>): Promise<Outcome> {
 
 const answered = (outcome: Outcome) => ("status" in outcome ? outcome : undefined);
 
-/** A difference the row allows: the findings and the requirement it names, the inputs it changes,
- * and whether it allows the replacement's answer `now` where the old copy gave `old`. */
+/** A difference the row demands: the findings and the requirement it names, the inputs it changes,
+ * whether the row's reading of the document demands it where the old copy gave `old`, and whether
+ * the replacement's answer `now` is that difference (asked only where it is demanded). */
 interface AllowedDifference {
   readonly names: readonly string[];
   readonly inputs: string;
+  readonly demands: (verdict: Verdict, old: Outcome) => boolean;
   readonly allows: (verdict: Verdict, old: Outcome, now: Outcome) => boolean;
 }
 
@@ -505,11 +505,17 @@ const ALLOWED: readonly AllowedDifference[] = [
     names: NAMES,
     inputs:
       "a call to a route whose operation declares no 200, with a canned answer its declared status takes: the old copy answered it with 200, and the replacement with the declared status, 201 with the same body, or 204 with no body",
+    demands: ({ route }, old) =>
+      route !== undefined &&
+      route.refused === undefined &&
+      route.status !== 200 &&
+      answered(old)?.status === 200,
     allows: ({ route }, old, now) => {
       const before = answered(old);
       const after = answered(now);
-      if (route === undefined || route.refused !== undefined || route.status === 200) return false;
-      if (before?.status !== 200 || after?.status !== route.status) return false;
+      if (route === undefined || before === undefined || after?.status !== route.status) {
+        return false;
+      }
       return route.content
         ? after.contentType === before.contentType && after.bytes === before.bytes
         : after.contentType === null && after.bytes === "";
@@ -519,9 +525,9 @@ const ALLOWED: readonly AllowedDifference[] = [
     names: NAMES,
     inputs:
       "a call to a route whose canned answer the schema of its declared status refuses, or that is no operation the document declares: the old copy sent it with 200, and the replacement fails the call, naming the route and the member",
-    allows: ({ route }, old, now) =>
+    demands: ({ route }, old) => route?.refused !== undefined && answered(old)?.status === 200,
+    allows: ({ route }, _old, now) =>
       route?.refused !== undefined &&
-      answered(old)?.status === 200 &&
       "failed" in now &&
       now.failed.includes(route.call) &&
       (route.refused.length === 0 || route.refused.some((member) => now.failed.includes(member))),
@@ -530,9 +536,8 @@ const ALLOWED: readonly AllowedDifference[] = [
     names: NAMES,
     inputs:
       "a call to a route whose operation declares a media type that is not JSON, as text/event-stream for GET /api/v1/going/requests/{id}/stream, with a canned text that type takes: the old copy sent the text JSON-encoded with 200 and application/json, and the replacement sends the text's own bytes with the declared status and that media type",
-    allows: ({ route }, old, now) => {
+    demands: ({ route }, old) => {
       const before = answered(old);
-      const after = answered(now);
       if (route === undefined || route.refused !== undefined) return false;
       const { canned, mediaType } = route;
       if (mediaType === undefined || isJson(mediaType) || typeof canned !== "string") return false;
@@ -540,10 +545,17 @@ const ALLOWED: readonly AllowedDifference[] = [
       return (
         before?.status === 200 &&
         before.contentType === "application/json;charset=utf-8" &&
-        before.bytes === Buffer.from(JSON.stringify(canned)).toString("base64") &&
+        before.bytes === Buffer.from(JSON.stringify(canned)).toString("base64")
+      );
+    },
+    allows: ({ route }, _old, now) => {
+      const after = answered(now);
+      return (
+        route !== undefined &&
+        typeof route.canned === "string" &&
         after?.status === route.status &&
-        after.contentType === mediaType &&
-        after.bytes === Buffer.from(canned).toString("base64")
+        after.contentType === route.mediaType &&
+        after.bytes === Buffer.from(route.canned).toString("base64")
       );
     },
   },
@@ -552,8 +564,8 @@ const ALLOWED: readonly AllowedDifference[] = [
 /** `text` opens with a requirement (R12) or a finding (F-contracts-233). */
 const NAMES_A_REQUIREMENT = /^(R\d+|F-[a-z]+-\d+)\b/;
 
-/** What each input gave: none where both copies answered alike, else the index of the allowed
- * difference that allows it, or -1 and why no difference does. */
+/** What each input gave: none where both copies answered alike and no difference is demanded,
+ * else the index of the demanded difference the replacement gave, or why it gave none. */
 interface Compared {
   readonly input: Input;
   readonly verdict: Verdict;
@@ -567,6 +579,26 @@ function shown(outcome: Outcome): string {
   return `${outcome.status} (${outcome.contentType ?? "no content-type"}) ${JSON.stringify(body.slice(0, 200))}`;
 }
 
+/** The row's judgement of `input`, whose verdict is `verdict`, where the old copy answered `old`
+ * and the replacement `now`. */
+function judged(input: Input, verdict: Verdict, old: Outcome, now: Outcome): Compared {
+  const demanded = ALLOWED.flatMap((difference, index) =>
+    difference.demands(verdict, old) ? [index] : []
+  );
+  if (demanded.length === 0 && Bun.deepEquals(old, now)) return { input, verdict };
+  const allowed = demanded.find((index) => ALLOWED[index]?.allows(verdict, old, now));
+  if (allowed !== undefined) return { input, verdict, allowed };
+  const answers = `the old copy answered ${shown(old)}, and the replacement ${shown(now)}`;
+  return {
+    input,
+    verdict,
+    failure:
+      demanded.length === 0
+        ? `${input.name}: ${answers}; no allowed difference allows that`
+        : `${input.name}: ${answers}; the row demands ${demanded.map((index) => ALLOWED[index]?.inputs).join("; or ")}`,
+  };
+}
+
 async function compared(input: Input): Promise<Compared> {
   const verdict = verdictOf(input);
   const url = `${BASE}${input.path}`;
@@ -576,14 +608,7 @@ async function compared(input: Input): Promise<Compared> {
   const now = await outcomeOf(() =>
     fakeDispatchFetch(optionsOf(input)).fetchImpl(url, { method: input.method })
   );
-  if (Bun.deepEquals(old, now)) return { input, verdict };
-  const allowed = ALLOWED.findIndex((difference) => difference.allows(verdict, old, now));
-  if (allowed !== -1) return { input, verdict, allowed };
-  return {
-    input,
-    verdict,
-    failure: `${input.name}: the old copy answered ${shown(old)}, and the replacement ${shown(now)}; no allowed difference allows that`,
-  };
+  return judged(input, verdict, old, now);
 }
 
 describe("the old answerFor of row N-7112-3", () => {
@@ -600,6 +625,32 @@ describe("the old answerFor of row N-7112-3", () => {
 
   test("the recorded tables name no pathname the extra call asks for", () => {
     for (const table of RECORDED) expect(Object.keys(table.routes)).not.toContain(UNNAMED);
+  });
+
+  test("an answer equal to the old copy's fails where the row demands a difference", () => {
+    const [input] = recordedInputs();
+    if (input === undefined) throw new Error("no recorded input");
+    const json = "application/json;charset=utf-8";
+    const old = (body: string): Outcome => ({
+      status: 200,
+      contentType: json,
+      bytes: Buffer.from(body).toString("base64"),
+    });
+    const route = { call: "GET /api/v1/comments/3f0c8a52", content: true };
+    const demanding: [Verdict, Outcome][] = [
+      [{ route: { ...route, status: 201, canned: { a: 1 }, mediaType: json } }, old('{"a":1}')],
+      [{ route: { ...route, status: 200, canned: { a: 1 }, refused: [] } }, old('{"a":1}')],
+      [
+        { route: { ...route, status: 200, canned: "data: x\n\n", mediaType: "text/event-stream" } },
+        old(JSON.stringify("data: x\n\n")),
+      ],
+    ];
+    for (const [index, [verdict, before]] of demanding.entries()) {
+      expect(ALLOWED[index]?.demands(verdict, before), ALLOWED[index]?.inputs).toBe(true);
+      const { failure } = judged(input, verdict, before, before);
+      expect(failure, ALLOWED[index]?.inputs).toContain(`${input.name}: the old copy answered`);
+      expect(failure, ALLOWED[index]?.inputs).toContain("the row demands");
+    }
   });
 
   test("the replacement answers each recorded input as the old copy did, but where a difference is allowed", async () => {

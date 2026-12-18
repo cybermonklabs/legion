@@ -26,18 +26,21 @@ const SIGN_CASES = [
   { name: "a long sign", input: "ABC", want: "ABC" },
 ];
 
-function goReader(path: string) {
+const HARNESS = '"github.com/sjawhar/envoy/contracttest"';
+
+/** A Go reader of the table at `path`, importing `harness` (an import spec), calling `call`.Cases. */
+function goReader(path: string, harness = HARNESS, call = "contracttest") {
   return `package sign
 
 import (
 \t"encoding/json"
 \t"testing"
 
-\t"github.com/sjawhar/envoy/contracttest"
+\t${harness}
 )
 
 func TestSign(t *testing.T) {
-\tcontracttest.Cases(t, "${path}", func(t *testing.T, input json.RawMessage) any {
+\t${call}.Cases(t, "${path}", func(t *testing.T, input json.RawMessage) any {
 \t\treturn input
 \t})
 }
@@ -220,6 +223,95 @@ describe("bun run contracts:check's case tables", () => {
       edit(root, TS_READER, `"${TABLE}"`, `\`${TABLE}\``);
       passes(root);
     }, 120_000);
+
+    // A reader's call reaches the harness only through the reader's own import of it, so a call
+    // to a function of the same name from elsewhere reads nothing.
+    test("fails on a reader whose call does not reach the harness it imports", () => {
+      const unbound: [string, string, string][] = [
+        [
+          "a TypeScript reader that calls a cases function of its own",
+          TS_READER,
+          `function cases(path: string, read: (input: unknown) => unknown) {\n  void [path, read];\n}\n\ncases("${TABLE}", (input) => input);\n`,
+        ],
+        [
+          "a TypeScript reader that imports cases as a type alone",
+          TS_READER,
+          `import type { cases } from "@legion/test-fixtures/contracts";\n\ncases("${TABLE}", (input) => input);\n`,
+        ],
+        [
+          "a TypeScript reader that imports cases from another module",
+          TS_READER,
+          `import { cases } from "./local-cases";\n\ncases("${TABLE}", (input) => input);\n`,
+        ],
+        [
+          "a Go reader that does not import contracttest",
+          GO_READER,
+          goReader(TABLE, '"github.com/sjawhar/envoy/othertest"'),
+        ],
+        ["a Go reader that imports contracttest as _", GO_READER, goReader(TABLE, `_ ${HARNESS}`)],
+      ];
+      for (const [, reader, text] of unbound) {
+        const root = suite.copy();
+        write(root, reader, text);
+        failsNaming(root, `case table ${TABLE}: reader ${reader} does not call`);
+      }
+    }, 360_000);
+
+    test("passes on readers that import the harness under another name", () => {
+      const named = suite.copy();
+      write(named, GO_READER, goReader(TABLE, `ct ${HARNESS}`, "ct"));
+      write(
+        named,
+        TS_READER,
+        `import { cases as read } from "@legion/test-fixtures/contracts";\n\nread("${TABLE}", (input) => input);\n`
+      );
+      passes(named);
+      const namespace = suite.copy();
+      write(
+        namespace,
+        TS_READER,
+        `import * as contracts from "@legion/test-fixtures/contracts";\n\ncontracts.cases("${TABLE}", (input) => input);\n`
+      );
+      passes(namespace);
+    }, 240_000);
+
+    // Go reads a test file only where the plain test build compiles it: a name that starts with _
+    // or ., a system name suffix, or a build constraint leaves the reader out on some system.
+    test("fails on a Go reader the test build leaves out", () => {
+      const left: [string, string, string][] = [
+        ["gomod/sign/_sign_test.go", goReader(TABLE), "its name starts with _ or ."],
+        ["gomod/sign/sign_windows_test.go", goReader(TABLE), "the system name windows"],
+        ["gomod/sign/sign_linux_arm64_test.go", goReader(TABLE), "the system name arm64"],
+        [
+          GO_READER,
+          `//go:build ignore\n\n${goReader(TABLE)}`,
+          "its build constraint //go:build ignore",
+        ],
+        [
+          GO_READER,
+          `// +build linux\n\n${goReader(TABLE)}`,
+          "its build constraint // +build linux",
+        ],
+      ];
+      for (const [reader, text, named] of left) {
+        const root = suite.copy();
+        if (reader !== GO_READER) {
+          rmSync(join(root, GO_READER));
+          edit(
+            root,
+            CONSTS,
+            casesBlock(TABLE, [GO_READER, TS_READER]),
+            casesBlock(TABLE, [reader, TS_READER])
+          );
+        }
+        write(root, reader, text);
+        failsNaming(
+          root,
+          `case table ${TABLE}: reader ${reader} is left out of the test build`,
+          named
+        );
+      }
+    }, 360_000);
   });
 
   // An entry whose compatibility is `cases` names its tables, and each has a reader in each

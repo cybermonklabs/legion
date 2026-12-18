@@ -136,11 +136,13 @@ The rows of `scripts/contracts/scan.test.ts`, `packages/contracts/scripts/contra
 ## Case tables
 
 A rule both languages run is held by one table of cases, `<owner package dir>/testdata/cases/<rule>.json`: `{"rule", "source", "cases": [{"name", "input", "want"}]}`, where `source` is the rule's `<path>#<symbol>`.
-An entry's `cases` names each table with the test files that read it: a Go `_test.go` file that calls `contracttest.Cases`, or a TypeScript `.test.ts` file that calls `cases`, with the table's path as a literal (`scripts/contracts/cases.ts#caseProblems`).
+An entry's `cases` names each table with the test files that read it: a Go `_test.go` file that calls `contracttest.Cases` of the `github.com/sjawhar/envoy/contracttest` package it imports, or a TypeScript `.test.ts` file that calls the `cases` it imports from `@legion/test-fixtures/contracts`, with the table's path as a literal (`scripts/contracts/cases.ts#caseProblems`).
 `bun run contracts:check` fails, naming the table, on a named table that is missing, is not JSON or is not of that shape.
 A table is not of that shape when its `rule` or `source` is empty, its `rule` is not its file's name, it holds no case, two of its cases share a name, or a case has no `input` or no `want`, even where JSON null is the value it would hold.
 It fails, naming the table and the reader, on a reader that does not call the harness with that literal path.
-The check reads a TypeScript reader with the TypeScript compiler and a Go reader as Go's tokens, so the text of a call that a comment or a string holds is no call.
+The check reads a TypeScript reader with the TypeScript compiler and a Go reader as Go's tokens, so the text of a call that a comment or a string holds is no call, and neither is a call to a function of the same name that the reader does not import from the harness (an alias or a namespace import of it counts).
+It also fails, naming the table and the reader, on a Go reader that some plain test build leaves out: a name that starts with `_` or `.`, a name that ends in a GOOS or GOARCH value before `_test.go`, or a `//go:build` or `// +build` line before the package clause.
+The check reads text and runs no reader, so a harness call that the test never reaches still counts as a read.
 An entry whose `compatibility` is `cases` names one table at least, and each of its tables has a Go reader and a TypeScript reader: it fails otherwise, naming the entry, and the table where one is at fault.
 The tables of an entry of another `compatibility` keep every other rule, with readers in either language.
 
