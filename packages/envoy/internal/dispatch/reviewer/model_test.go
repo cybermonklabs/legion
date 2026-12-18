@@ -117,6 +117,33 @@ func TestAStreamThatBrokeIsAskedAgain(t *testing.T) {
 	}
 }
 
+// A call whose first try streamed part of its reply and broke, and whose retry streamed too, keeps
+// the first try's first piece: the run's first words are its first draft's (first_text_at), so
+// the model's first piece is that try's too, and never later than those words.
+func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
+	full := rewriteReply(t, keptRewrite())
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: full[:len(full)/2], CutBeforeStop: true}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: full}},
+	)
+	// The draft callback gets the zero Text as each try starts, on the call's own goroutine.
+	var starts []time.Time
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(text Text) {
+		if reflect.ValueOf(text).IsZero() {
+			starts = append(starts, time.Now())
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 2 || len(starts) != 2 {
+		t.Fatalf("calls = %+v over %d tries started, want one call of two tries", rewritten.Calls, len(starts))
+	}
+	if piece := rewritten.Calls[0].FirstPiece; piece.IsZero() || !piece.Before(starts[1]) {
+		t.Errorf("the call's first piece came at %v, the retry started at %v: want the first try's piece, before the retry", piece, starts[1])
+	}
+}
+
 // Only a malformed reply or a stream that broke is asked again: a provider's error status, a
 // refusal, a reply cut at its length or a call past its bound ends the call on the first try.
 func TestOnlyAMalformedReplyIsAskedAgain(t *testing.T) {

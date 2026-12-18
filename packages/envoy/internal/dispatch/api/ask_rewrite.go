@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,8 +26,9 @@ import (
 )
 
 // ask_rewrite.go serves POST /asks/{id}/rewrites at /api/v1 and /api/v2, a person's Rewrite of an
-// open question, and GET /asks/{id}/rewrites/stream, its draft as the model writes it. The route
-// answers at once and the rewrite runs in the background:
+// open question; GET /asks/{id}/rewrites/stream, its draft as the model writes it, and the run's
+// writer of that draft are ask_rewrite_stream.go's. The route answers at once and the rewrite runs
+// in the background:
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a run still runs
 //     (stoppedRun) starts none and is answered that run's state, so a second press gets the
@@ -37,7 +36,8 @@ import (
 //     person as its reader.
 //   - The run calls the component's Rewrite at once, on Dispatch's record alone, and its Preserve
 //     says whether the rewrite keeps what a rewrite keeps. Its row holds the draft so far while
-//     the model writes it, which the stream route serves, and a heartbeat while the run runs.
+//     the model writes it, which the stream route serves the person who pressed, and a heartbeat
+//     while the run runs.
 //   - The rewrite is applied through the edit route's own writer (writeAskEdit), a decision
 //     block's through rewriteDecisionBlock, only while the ask is open and its wording is the
 //     wording the run read: an agent's edit during the run is never written over. Its ask.edited
@@ -122,57 +122,6 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusAccepted, answer)
-}
-
-// draftStreamPoll is how often a draft stream reads its run's row (draftstream.Options.Poll).
-const draftStreamPoll = 200 * time.Millisecond
-
-// streamAskRewrite is GET /asks/{id}/rewrites/stream: the draft of the ask's Rewrite as the model
-// writes it (draftstream.Serve), to a caller who reads the ask, as {"body": <question so far>},
-// until the run no longer runs or the run's bound passed. An ask of a project the caller does not
-// read answers as one that does not exist, and an ask with no run in progress one end frame.
-func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingReader(w, r); !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return
-	}
-	id := r.PathValue("id")
-	if !s.readsProjectOf(w, r, s.projectOfAsk, errorf(apicode.NotFound, "no ask has the id %s", id)) {
-		return
-	}
-	options := draftstream.Options{Poll: draftStreamPoll, Bound: askRewriteBound(), Clock: s.clock()}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
-		return s.askRewriteDraft(ctx, id)
-	})
-}
-
-// askRewriteDraftStatement reads, $1 an ask's id, its run's draft while the run still runs
-// (stoppedRun), and null with whether it runs: no row for an ask no run ever took.
-var askRewriteDraftStatement = `
-	select case when running then r.draft end, running
-	from ask_rewrites r, lateral (select r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + ` as running) l
-	where r.ask_id = $1`
-
-// askRewriteDraft is the draft stream's read of the ask id's run (draftstream.Source): the draft
-// so far as {"body": …}, none for a run with no draft yet, and done once the run no longer runs
-// or for an ask with no run.
-func (s *server) askRewriteDraft(ctx context.Context, id string) (json.RawMessage, bool, error) {
-	var (
-		draft   *string
-		running bool
-	)
-	err := s.deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id).Scan(&draft, &running)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, true, nil
-	case err != nil:
-		return nil, false, err
-	case draft == nil:
-		return nil, !running, nil
-	}
-	encoded, err := json.Marshal(struct {
-		Body string `json:"body"`
-	}{*draft})
-	return encoded, false, err
 }
 
 // startAskRewrite starts a run of person's Rewrite of the ask id with chosen, or answers the run
@@ -475,70 +424,6 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	calls = append(calls, refine.Calls...)
 	s.recordAskRewriteCalls(ctx, run, calls)
 	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
-}
-
-// rewriteDraftPeriod is how often a run writes its draft to its row at most (modelrun.Drafts).
-const rewriteDraftPeriod = 150 * time.Millisecond
-
-// askRewriteDrafts writes a run's draft, the question so far, into its row as the model writes
-// it (modelrun.Drafts), only while the row's run is this run and still rewriting; the first draft
-// that holds words marks the row's first_text_at.
-type askRewriteDrafts struct {
-	writer *modelrun.Drafts
-
-	mu sync.Mutex
-	// firstText is when the first draft was stored, zero before it.
-	firstText time.Time
-}
-
-func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
-	d := &askRewriteDrafts{}
-	d.writer = modelrun.NewDrafts(rewriteDraftPeriod, s.clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
-		var body *string
-		if err := json.Unmarshal(draft, &body); err != nil {
-			return err
-		}
-		var firstText *time.Time
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			update ask_rewrites set draft = $3,
-				first_text_at = case when $4 then coalesce(first_text_at, now()) else first_text_at end
-			where ask_id = $1 and run = $2 and state = 'rewriting'
-			returning first_text_at`, run.askID, run.run, body, first).Scan(&firstText)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil
-		case err != nil:
-			return err
-		}
-		if first && firstText != nil {
-			d.mu.Lock()
-			d.firstText = *firstText
-			d.mu.Unlock()
-		}
-		return nil
-	})
-	return d
-}
-
-// put takes one draft of the reviewer's draft callback: a try's start, the zero Text, starts the
-// draft again, and a draft whose question holds words is held for the row.
-func (d *askRewriteDrafts) put(ctx context.Context, text reviewer.Text) {
-	switch {
-	case text.Body == "" && text.Kind == "" && text.Title == "" && text.Options == nil && !text.Multiple:
-		d.writer.Reset(ctx)
-	case text.Body != "":
-		encoded, err := json.Marshal(text.Body)
-		if err == nil {
-			d.writer.Put(ctx, encoded)
-		}
-	}
-}
-
-// first is when the run's first draft was stored, zero where none was.
-func (d *askRewriteDrafts) first() time.Time {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.firstText
 }
 
 // refineAskRewrite writes the run's refine, the rewrite that read the asking session's answer

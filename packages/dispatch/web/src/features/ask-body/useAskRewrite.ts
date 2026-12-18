@@ -72,15 +72,17 @@ export function useAskRewrite({
   // The reader's newest press, and the ask it rewrites: the page's measure of what that press
   // drew (`useModelAidMark`).
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
+  // What a run's end changes: the ask's thread, and the reads of whatever owns it.
+  const readAgain = (rewritten: Ask) => {
+    invalidateOwnerReads(queryClient, rewritten);
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", rewritten.id] });
+  };
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
-    onSettled: (_answer, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-    },
+    onSettled: (_answer, _error, press) => readAgain(press.ask),
   });
   // The press's state is the body's only while the press is of the ask on screen: a host draws
   // one card for one ask after another, and a rewrite of the ask drawn before is that ask's.
@@ -104,10 +106,14 @@ export function useAskRewrite({
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
   // The draft is read once Dispatch holds the run, the press landed or the read says one runs: a
-  // read sent before the run's commit finds no run, and its stream ends at once.
+  // read sent before the run's commit finds no run, and its stream ends at once. The stream's end
+  // reads the ask again: a run whose process stopped sends no event, and the read says how it
+  // ended (`ask.rewrite`), so its last draft does not stay on the card in place of the question.
   const draftPath =
     shownRewrite?.state === "rewriting" ? `/api/v1/asks/${ask.id}/rewrites/stream` : null;
-  const draft = useModelDraft<{ readonly body: string } | null>(draftPath)?.body || undefined;
+  const draft =
+    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
+    undefined;
   // In a decision block the card's own wording, the agent's or the model's draft, stands in place
   // of the document's text: the block's frame is marked while it does, and its content hole hides
   // (`styles.css`). The mark is on the frame, outside the editor's content, so the editor reads

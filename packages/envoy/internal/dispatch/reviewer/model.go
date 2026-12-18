@@ -67,8 +67,9 @@ func (m Model) deployment() string {
 // Call is one model call the component made: what it was for, the deployment its request named,
 // the tries it made (Attempts), the model id the provider says served its last reply ("" where
 // no reply came), what its tries used and cost together, how long they waited for the pacer
-// (Queued) and how long their model runs took (Elapsed), when the first piece of a reply came
-// (FirstPiece, the zero time where none did), and the fault its last try ended on, if any.
+// (Queued) and how long their model runs took (Elapsed), when the first piece of a reply came, in
+// the first try that got one (FirstPiece, the zero time where none did), and the fault its last
+// try ended on, if any.
 type Call struct {
 	Purpose    string          `json:"purpose"`
 	Deployment string          `json:"deployment"`
@@ -172,7 +173,7 @@ func call[T any](ctx context.Context, m Model, purpose string, p prepared, schem
 // streaming hands nothing on.
 type streaming struct {
 	begin    func()
-	snapshot func(call int, snapshot json.RawMessage) error
+	snapshot func(snapshot json.RawMessage)
 }
 
 // drafting is draft as a call's streaming: each try first gives draft the zero D, so the words of
@@ -188,27 +189,27 @@ func drafting[T, D any](draft func(D), read func(T) (D, bool)) streaming {
 			var zero D
 			draft(zero)
 		},
-		snapshot: func(_ int, snapshot json.RawMessage) error {
+		snapshot: func(snapshot json.RawMessage) {
 			var reply T
 			if json.Unmarshal(snapshot, &reply) != nil {
-				return nil
+				return
 			}
 			if shown, ok := read(reply); ok {
 				draft(shown)
 			}
-			return nil
 		},
 	}
 }
 
 // try makes one try of c, which must end by deadline: it waits for the pacer, runs the model and
 // reads the object its reply must be, handing the reply on as it streams (s), and adds to c what
-// the try used, its wait and its run's time, when the first piece of its reply came, its served
-// model and its fault. It settles the try's reservation to the usage the provider reported, and
-// keeps the whole charge where the provider reported none, as after a stream that broke, since
-// what the try used is then unknown. made is false where no try was made, because the pacer could
-// not serve it inside the call's bound or the bound was spent; the error then says so, and a
-// reservation the pacer served for a try never sent is settled to nothing.
+// the try used, its wait and its run's time, when the first piece of its reply came where no try
+// before it got one, its served model and its fault. It settles the try's reservation to the
+// usage the provider reported, and keeps the whole charge where the provider reported none, as
+// after a stream that broke, since what the try used is then unknown. made is false where no try
+// was made, because the pacer could not serve it inside the call's bound or the bound was spent;
+// the error then says so, and a reservation the pacer served for a try never sent is settled to
+// nothing.
 func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage, s streaming) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
@@ -254,20 +255,21 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 		Session: p.session(),
 		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
 		Final:   schema,
-		OnPartial: func(call int, snapshot json.RawMessage) error {
+		OnPartial: func(_ int, snapshot json.RawMessage) error {
 			if piece.IsZero() {
 				piece = clk.Now()
 			}
-			if s.snapshot == nil {
-				return nil
+			if s.snapshot != nil {
+				s.snapshot(snapshot)
 			}
-			return s.snapshot(call, snapshot)
+			return nil
 		},
 		Clock: clk,
 	})
-	// A try of its own that got a piece says when the words began; a try that got none leaves the
-	// try before it, so a retry after a malformed reply does not lose the first piece's moment.
-	if !piece.IsZero() {
+	// The call's first piece is the first try's that got one, as the run's first words are its
+	// first draft's: a retry after a try that streamed and broke keeps that try's moment, and a
+	// retry after a try that got none gives the call its own.
+	if !piece.IsZero() && c.FirstPiece.IsZero() {
 		c.FirstPiece = piece
 	}
 	c.Elapsed += clk.Now().Sub(started)

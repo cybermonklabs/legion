@@ -118,3 +118,63 @@ test("a new path stops the old read and shows none of its draft", async () => {
     hook.unmount();
   }
 });
+
+// Every run of one ask reads the same path, and the path is null between two runs: the next
+// run's read starts with none of the run before's draft, which was its whole reply.
+test("a null path drops the draft, so the same path read again starts with none", async () => {
+  holdReads();
+  const path = "/api/v1/asks/a/rewrite/stream";
+  const hook = renderHook(({ path }) => useModelDraft<Draft>(path), {
+    initialProps: { path: path as string | null },
+  });
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0]?.give(draftFrame("Ship it?")));
+    act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
+    await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship it?" }));
+    hook.rerender({ path: null });
+    expect(hook.result.current).toBeUndefined();
+    hook.rerender({ path });
+    expect(hook.result.current).toBeUndefined();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(hook.result.current).toBeUndefined();
+    act(() => reads[1]?.give(draftFrame("Hold")));
+    await waitFor(() => expect(hook.result.current).toEqual({ body: "Hold" }));
+  } finally {
+    hook.unmount();
+  }
+});
+
+// A run whose process stopped sends no event, so the end frame is the caller's one word that the
+// run ended: the caller reads how. A stream that goes, or one the hook stops, says nothing of it.
+test("the end frame tells the caller the run ended, and a drop or a stop does not", async () => {
+  holdReads();
+  const ends: string[] = [];
+  const hook = renderHook(
+    ({ path }) => useModelDraft<Draft>(path, () => ends.push(path ?? "none")),
+    { initialProps: { path: "/api/v1/asks/a/rewrite/stream" as string | null } }
+  );
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0]?.give(draftFrame("Ship")));
+    act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
+    await waitFor(() => expect(ends).toEqual(["/api/v1/asks/a/rewrite/stream"]));
+    expect(hook.result.current).toEqual({ body: "Ship" });
+
+    // A stream that goes before its end: its draft goes, and the caller hears nothing.
+    hook.rerender({ path: "/api/v1/asks/b/rewrite/stream" });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1]?.give(draftFrame("Hold")));
+    await waitFor(() => expect(hook.result.current).toEqual({ body: "Hold" }));
+    act(() => reads[1]?.close());
+    await waitFor(() => expect(hook.result.current).toBeUndefined());
+    // A read the hook stops, as its path goes: the caller hears nothing either.
+    hook.rerender({ path: "/api/v1/asks/c/rewrite/stream" });
+    await waitFor(() => expect(reads).toHaveLength(3));
+    hook.rerender({ path: null });
+    await waitFor(() => expect(reads[2]?.signal.aborted).toBe(true));
+    expect(ends).toEqual(["/api/v1/asks/a/rewrite/stream"]);
+  } finally {
+    hook.unmount();
+  }
+});

@@ -139,9 +139,10 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   // A card drawn while a rewrite runs reads that run's draft stream (`useModelDraft`), so every
   // test that draws a running rewrite makes this read without being about the draft. The answer
-  // is the server's own for an ask whose run is not there: one end frame and nothing else, which
-  // leaves the card on its own read. A test about the draft holds `api.readStream` itself
-  // (`__tests__/held-streams.ts`) and never reaches this handler.
+  // is the server's own for an ask whose run is not there: one end frame and nothing else, after
+  // which the card reads the ask's thread again (`useAskRewrite`), so such a test answers that
+  // read too. A test about the draft holds `api.readStream` itself (`__tests__/held-streams.ts`)
+  // and never reaches this handler.
   http.get(
     "/api/v1/asks/:id/rewrites/stream",
     () =>

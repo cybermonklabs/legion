@@ -47,16 +47,20 @@ const (
 
 // stoppedRun is the one condition that says the run of the row alias names stopped, which every
 // place that asks reads: it has not finished, and its heartbeat lapsed, or, for a row with no
-// heartbeat, which the build before the heartbeat writes, it started bound or longer ago.
+// heartbeat of its run, it started bound or longer ago. A heartbeat is the run's only at or after
+// its start: this build sets both in the statement that starts a run, while the build before the
+// heartbeat writes none and its upsert leaves the one an earlier run of the row wrote, which
+// would read its run as stopped at once during a rolling deploy.
 func stoppedRun(alias string, bound time.Duration) string {
-	return fmt.Sprintf("(%[1]s.finished_at is null and coalesce(%[1]s.heartbeat_at < now() - interval '%[2]s', "+
-		"%[1]s.started_at <= now() - interval '%[3]s'))", alias, intervalOf(runHeartbeatLapse), intervalOf(bound))
+	return fmt.Sprintf("(%[1]s.finished_at is null and coalesce(case when %[1]s.heartbeat_at >= %[1]s.started_at "+
+		"then %[1]s.heartbeat_at < now() - interval '%[2]s' end, %[1]s.started_at <= now() - interval '%[3]s'))",
+		alias, intervalOf(runHeartbeatLapse), intervalOf(bound))
 }
 
 // stoppedAt is when the run of a row read as stopped stopped: its heartbeat's lapse, or, for a row
-// with no heartbeat, the end of its bound after its start.
+// with no heartbeat of its run (stoppedRun), the end of its bound after its start.
 func stoppedAt(startedAt time.Time, heartbeatAt *time.Time, bound time.Duration) time.Time {
-	if heartbeatAt != nil {
+	if heartbeatAt != nil && !heartbeatAt.Before(startedAt) {
 		return heartbeatAt.Add(runHeartbeatLapse)
 	}
 	return startedAt.Add(bound)

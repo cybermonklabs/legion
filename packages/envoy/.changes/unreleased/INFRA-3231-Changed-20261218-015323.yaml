@@ -7,6 +7,12 @@ body: |-
   a run that sets it marks one boundary fewer in its history, so a call still carries at most the
   four marks Anthropic allows. Each run record now logs `first_piece_ms`, how long after the run
   began the model began to answer, beside `first_text_ms`, when the page could draw the words.
+  Every `agentloop` run with effort `off` on an Anthropic endpoint (`anthropic-messages` and
+  `azure-anthropic`) now sends `output_config.effort: "low"` beside `thinking: disabled`, since
+  the model still thought before its first word with thinking disabled alone: Rewrite, Define and
+  every other caller of an `anthropic` model group of `DISPATCH_REWRITE_DEFINE_MODEL_*` or of
+  `DISPATCH_TEST_MODELS`, whose default effort is `off`. Effort `low`, `medium` and `high` keep
+  adaptive thinking, and a run that names no effort sends what it sent.
 time: 2026-12-18T01:53:23Z
 custom:
   Issue: INFRA-3231

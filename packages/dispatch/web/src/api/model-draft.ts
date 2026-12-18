@@ -4,7 +4,7 @@
  * one `end` event once the run stops.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { readEventStream } from "./event-stream";
 
@@ -26,16 +26,26 @@ export function streamDraft<T>(
 
 /** The newest draft of the stream at `path` while it is read, and none for a null path. A stream
  *  that goes before its end leaves no draft, so the page shows what its own read of the row holds
- *  rather than a draft as if it were the final text. */
-export function useModelDraft<T>(path: string | null): T | undefined {
+ *  rather than a draft as if it were the final text. A null path drops the draft held, so a later
+ *  read of the same path, the next run of the same aid, starts with none of the run before's.
+ *  `onEnd` is called when the stream ends with its end frame: the run no longer runs, and its
+ *  caller reads how it ended, since a run whose process stopped sends no event of its own. */
+export function useModelDraft<T>(path: string | null, onEnd?: () => void): T | undefined {
   const [held, setHeld] = useState<{ readonly path: string; readonly draft: T }>();
+  const ended = useRef(onEnd);
+  ended.current = onEnd;
   useEffect(() => {
-    if (path === null) return undefined;
+    if (path === null) {
+      setHeld(undefined);
+      return undefined;
+    }
     const reading = new AbortController();
     void streamDraft<T>(path, (draft) => setHeld({ draft, path }), reading.signal)
       .catch(() => "gone" as const)
-      .then((ended) => {
-        if (ended === "gone" && !reading.signal.aborted) setHeld(undefined);
+      .then((how) => {
+        if (reading.signal.aborted) return;
+        if (how === "gone") setHeld(undefined);
+        else ended.current?.();
       });
     return () => reading.abort();
   }, [path]);

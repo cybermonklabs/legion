@@ -11,18 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// ageHeartbeat dates the ask id's run's heartbeat back by age, as that much time with no beat
-// leaves it.
+// ageHeartbeat dates the ask id's run back by age, its start and its heartbeat both, as that much
+// time with no beat leaves it.
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update ask_rewrites set heartbeat_at = heartbeat_at - $2::interval where ask_id = $1::uuid`,
-		id, intervalOf(age)); err != nil {
-		rig.t.Fatalf("date ask %s's heartbeat back: %v", id, err)
+		update ask_rewrites set heartbeat_at = heartbeat_at - $2::interval, started_at = started_at - $2::interval
+		where ask_id = $1::uuid`, id, intervalOf(age)); err != nil {
+		rig.t.Fatalf("date ask %s's run back: %v", id, err)
 	}
 }
 
@@ -90,6 +92,48 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	}
 	if state := rig.runRow(id).state; state != model.RewriteRewritten {
 		t.Fatalf("the stream ended with the run %s, want it rewritten first", state)
+	}
+}
+
+// The draft holds the presser's own reader words and Preserve has not checked it yet, so the
+// stream serves it to the person who pressed alone: another reader of the ask, and a credential
+// that acts for no person, read no word of it, only the end frame once the run applied its
+// rewrite.
+func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), ChunkDelay: 250 * time.Millisecond},
+	})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	target := "/api/v1/asks/" + id + "/rewrites/stream"
+	// Each stream runs until the run ends, so the other two read on goroutines of their own while
+	// alice reads hers; their requests are built here, on the test's goroutine.
+	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		return answered
+	}
+	token := httptest.NewRequest(http.MethodGet, target, nil)
+	token.Header.Set("Authorization", "Bearer agent-token")
+	others := map[string]<-chan *httptest.ResponseRecorder{
+		"bob":              serve(newDispatchRequest(t, http.MethodGet, target, nil, "bob")),
+		"the shared token": serve(token),
+	}
+	presser := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+	if frames := streamFrames(presser.Body.String()); len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") ||
+		frames[len(frames)-1] != "end {}" {
+		t.Fatalf("alice's stream of her own run sent %q, want her drafts then the end frame", frames)
+	}
+	for name, answered := range others {
+		response := awaitResponse(t, answered)
+		if frames := streamFrames(response.Body.String()); response.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
+			t.Errorf("%s's stream of alice's run answered %d with frames %q, want the end frame alone", name, response.Code, frames)
+		}
 	}
 }
 
@@ -316,5 +360,67 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	}
 	if run := rig.runRow(id).run; run == stopped {
 		t.Fatalf("the ask's run is still %s, want the new press's", stopped)
+	}
+}
+
+// During a rolling deploy the build before the heartbeat starts a run on a row this build
+// finished: its upsert sets started_at and leaves the heartbeat the finished run wrote, which is
+// not the new run's. So that run is read by its age, as any run of the build before: it reads
+// rewriting and holds the ask's row against a press on this build, and once past its bound it
+// stopped at its bound's end, not before it started, and a press replaces it.
+func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update ask_rewrites set started_at = started_at - interval '1 minute', heartbeat_at = heartbeat_at - interval '1 minute',
+			finished_at = finished_at - interval '1 minute'
+		where ask_id = $1::uuid`, id); err != nil {
+		t.Fatalf("date this build's finished run back a minute: %v", err)
+	}
+	person, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := json.Marshal(model.TextWording{Body: rig.question(id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The build before's press, its upsert as it stands at 6fa6a547 (ask_rewrite.go).
+	if tag, err := rig.database.Pool.Exec(context.Background(), `
+		insert into ask_rewrites (ask_id, run, state, asked_by, original)
+		values ($1, $2, 'rewriting', $3, $4)
+		on conflict (ask_id) do update
+		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
+			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			first_text_at = null, refined_at = null
+		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
+		id, uuid.NewString(), person, original, intervalOf(askRewriteBound())); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("start a run as the build before starts one: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
+		t.Fatalf("the build before's new run reads %+v on this build, want rewriting", rewrite)
+	}
+	if again := rig.rewrite(id); again.Started {
+		t.Fatalf("a press on this build answered %+v, want the build before's run's state", again)
+	}
+	back := askRewriteBound() + time.Minute
+	var (
+		startedAt   time.Time
+		heartbeatAt *time.Time
+	)
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		update ask_rewrites set started_at = started_at - $2::interval, heartbeat_at = heartbeat_at - $2::interval
+		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, intervalOf(back)).Scan(&startedAt, &heartbeatAt); err != nil {
+		t.Fatalf("date the run back past its bound: %v", err)
+	}
+	if got, want := stoppedAt(startedAt, heartbeatAt, askRewriteBound()), startedAt.Add(askRewriteBound()); !got.Equal(want) {
+		t.Fatalf("the run that started at %v, with the heartbeat %v the run before left, stopped at %v, want its bound's end %v",
+			startedAt, heartbeatAt, got, want)
+	}
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("a press after the run's bound answered %+v, want a new run started", again)
 	}
 }
