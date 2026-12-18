@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -301,6 +302,18 @@ func wtobFxTestWB9c(t *testing.T) {
 		wtobFxExpect(t, "two introspections", false, wtobFxEffects(compareWToB, build(path, own, 2), wtobWB9cAnswer))
 		states := build("/api/v1/agents/states", []r4TableRow{proof("jti=1", "http://127.0.0.1:9/api/v1/agents/states")}, 1)
 		wtobFxExpect(t, "a proof row on agents/states", false, wtobFxEffects(compareWToB, states, wtobWB9cAnswer))
+		head := func(get identifierObservedAnswer) identifierWToBCase {
+			c := build(path, own, 1)
+			c.Request.Method = http.MethodHead
+			w := wtobFxAnswer(http.MethodHead, http.StatusNotFound, "", nil, c.W.RequestEffects, &identifierSentRequest{Method: http.MethodHead, Pattern: path, Path: path})
+			get.Sent, get.RequestEffects = nil, nil
+			w.PairedGET = &get
+			c.W = w
+			return c
+		}
+		wtobFxExpect(t, "a HEAD whose paired GET W's router refused", true, wtobFxEffects(compareWToB, head(notFound("v1", path)), wtobWB9cAnswer))
+		wtobFxExpect(t, "a HEAD whose paired GET is no router refusal", false, wtobFxEffects(compareWToB,
+			head(wtobFxAnswer(http.MethodGet, http.StatusNotFound, `{"code":"NOT_FOUND","error":"no such session"}`+"\n", nil, nil, nil)), wtobWB9cAnswer))
 	})
 	t.Run("agents-states-session-read", func(t *testing.T) {
 		const path = "/api/v2/agents/states"
@@ -333,6 +346,20 @@ func wtobFxTestWB9c(t *testing.T) {
 		wtobFxExpect(t, "a line of another text", false, wtobFxR4(compareWToB, build(1, []r4LogEntry{store, store, store, wtobFxLogLine("WARN", "dispatch: routes read unknown")}), wtobWB9cObservation))
 		wtobFxExpect(t, "a store line at INFO", false, wtobFxR4(compareWToB, build(1, []r4LogEntry{store, store, store, wtobFxLogLine("INFO", wtobFxRosterStoreText, "error", "store refused")}), wtobWB9cObservation))
 		wtobFxExpect(t, "more store lines than agents/states reads", false, wtobFxR4(compareWToB, build(1, append(slices.Clone(four), store)), wtobWB9cObservation))
+		unnamed := func(bLines []r4LogEntry) identifierWToBObservationCase {
+			refusal := func(version, path string) identifierObservedAnswer {
+				a := notFound(version, path)
+				a.Sent = nil
+				return a
+			}
+			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/roster/store-failure",
+				W: r4Observation{Answers: map[string]identifierObservedAnswer{"refused|states": refusal("v2", "/api/v2/agents/states"), "refused|states-v1": refusal("v1", "/api/v1/agents/states")},
+					Logs: map[string][]r4LogEntry{"other|roster-store": {store, store}}},
+				B: r4Observation{Answers: map[string]identifierObservedAnswer{"refused|states": {Status: http.StatusOK}, "refused|states-v1": {Status: http.StatusOK}},
+					Logs: map[string][]r4LogEntry{"other|roster-store": bLines}}}
+		}
+		wtobFxExpect(t, "agents/states answers named by W's router refusal alone, one store line each", true, wtobFxR4(compareWToB, unnamed(four), wtobWB9cObservation))
+		wtobFxExpect(t, "more store lines than the agents/states answers W's router refused", false, wtobFxR4(compareWToB, unnamed(append(slices.Clone(four), store)), wtobWB9cObservation))
 	})
 }
 
@@ -370,14 +397,14 @@ func wtobFxTestWB10a(t *testing.T) {
 	wRow := wtobFxIssueEvent(3, 1, issue, project, kind, keyOnly)
 	bRow := wtobFxIssueEvent(3, 1, issue, project, kind, keyOnly, projectSubject)
 	owner := wtobFxOutboxNote(1, 3, keyOnly, keyOnly, text)
-	copied := wtobFxOutboxNote(2, 3, projectSubject, keyOnly, text)
+	copied := wtobFxOutboxNote(2, 3, projectSubject, projectSubject, text)
 	good := build([]r4TableRow{wRow, docEvent}, []r4TableRow{bRow, docEvent}, []map[string]any{owner, docNote(2)}, []map[string]any{owner, copied, docNote(3)})
 	wtobFxExpect(t, "the project-keyed destination and its marked copy, a later publish one place later", true, wtobFxEffects(compareWToB, good, wtobWB10aAnswer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, good, wtobWB10aAnswer))
 	first := build([]r4TableRow{wRow}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, project, kind, projectSubject, keyOnly)}, []map[string]any{owner}, []map[string]any{owner, copied})
 	wtobFxExpect(t, "the project subject first", false, wtobFxEffects(compareWToB, first, wtobWB10aAnswer))
 	other := contracts.DispatchIssueSubject("Q", issue, kind)
-	wrong := build([]r4TableRow{wRow}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, project, kind, keyOnly, other)}, []map[string]any{owner}, []map[string]any{owner, wtobFxOutboxNote(2, 3, other, keyOnly, text)})
+	wrong := build([]r4TableRow{wRow}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, project, kind, keyOnly, other)}, []map[string]any{owner}, []map[string]any{owner, wtobFxOutboxNote(2, 3, other, other, text)})
 	wtobFxExpect(t, "the wrong project", false, wtobFxEffects(compareWToB, wrong, wtobWB10aAnswer))
 	unprojected := build([]r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly)}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly, projectSubject)}, []map[string]any{owner}, []map[string]any{owner, copied})
 	wtobFxExpect(t, "a copy for an issue with no stored project", false, wtobFxEffects(compareWToB, unprojected, wtobWB10aAnswer))
@@ -387,7 +414,7 @@ func wtobFxTestWB10a(t *testing.T) {
 	two := build([]r4TableRow{wRow, wtobFxIssueEvent(5, 2, issue, project, kind, keyOnly)},
 		[]r4TableRow{wtobFxIssueEvent(5, 2, issue, project, kind, keyOnly, projectSubject), bRow},
 		[]map[string]any{owner, wtobFxOutboxNote(2, 5, keyOnly, keyOnly, text5)},
-		[]map[string]any{owner, copied, wtobFxOutboxNote(3, 5, keyOnly, keyOnly, text5), wtobFxOutboxNote(4, 5, projectSubject, keyOnly, text5)})
+		[]map[string]any{owner, copied, wtobFxOutboxNote(3, 5, keyOnly, keyOnly, text5), wtobFxOutboxNote(4, 5, projectSubject, projectSubject, text5)})
 	wtobFxExpect(t, "two rows of one type, each paired by owner and seq", true, wtobFxEffects(compareWToB, two, wtobWB10aAnswer))
 	projectTopic := "notifications.dispatch.project.P.project.updated"
 	projectEvent := func(dests ...any) r4TableRow {
@@ -396,10 +423,24 @@ func wtobFxTestWB10a(t *testing.T) {
 	onProject := build([]r4TableRow{projectEvent(projectTopic)}, []r4TableRow{projectEvent(projectTopic, "notifications.dispatch.project.P.P.project.updated")},
 		[]map[string]any{wtobFxOutboxNote(1, 3, projectTopic, projectTopic, text)}, []map[string]any{wtobFxOutboxNote(1, 3, projectTopic, projectTopic, text)})
 	wtobFxExpect(t, "a second destination on a project event", false, wtobFxEffects(compareWToB, onProject, wtobWB10aAnswer))
-	twice := build([]r4TableRow{wRow}, []r4TableRow{bRow}, []map[string]any{owner}, []map[string]any{owner, copied, wtobFxOutboxNote(3, 3, projectSubject, keyOnly, text)})
+	twice := build([]r4TableRow{wRow}, []r4TableRow{bRow}, []map[string]any{owner}, []map[string]any{owner, copied, wtobFxOutboxNote(3, 3, projectSubject, projectSubject, text)})
 	wtobFxExpect(t, "two copies of one event", false, wtobFxEffects(compareWToB, twice, wtobWB10aAnswer))
-	changed := build([]r4TableRow{wRow}, []r4TableRow{bRow}, []map[string]any{owner}, []map[string]any{owner, wtobFxOutboxNote(2, 3, projectSubject, keyOnly, `{"id":3,"type":"issue.closed"}`)})
+	changed := build([]r4TableRow{wRow}, []r4TableRow{bRow}, []map[string]any{owner}, []map[string]any{owner, wtobFxOutboxNote(2, 3, projectSubject, projectSubject, `{"id":3,"type":"issue.closed"}`)})
 	wtobFxExpect(t, "a copy whose payload differs", false, wtobFxEffects(compareWToB, changed, wtobWB10aAnswer))
+	keyTopic := build([]r4TableRow{wRow}, []r4TableRow{bRow}, []map[string]any{owner}, []map[string]any{owner, wtobFxOutboxNote(2, 3, projectSubject, keyOnly, text)})
+	wtobFxExpect(t, "a copy whose envelope topic is not its own subject", false, wtobFxEffects(compareWToB, keyTopic, wtobWB10aAnswer))
+	stamped := func(note map[string]any, at time.Time) map[string]any {
+		out := maps.Clone(note)
+		out["stored_at"] = at.Format(time.RFC3339Nano)
+		return out
+	}
+	at := wtobFxRWin.Start.Add(time.Second)
+	if err := wtobFxSameCopy(stamped(owner, at), stamped(copied, at.Add(time.Millisecond)), "dispatch-3", projectSubject); err != nil {
+		t.Errorf("a copy stored after the key-only publish it follows in the stream: %v", err)
+	}
+	if err := wtobFxSameCopy(stamped(owner, at), stamped(copied, at.Add(-time.Millisecond)), "dispatch-3", projectSubject); err == nil {
+		t.Errorf("a copy stored before the key-only publish it follows in the stream must fail")
+	}
 	bOnly := build(nil, []r4TableRow{bRow}, nil, []map[string]any{owner, copied})
 	wtobFxExpect(t, "a copy of an event only B wrote", false, wtobFxEffects(compareWToB, bOnly, wtobWB10aAnswer))
 
@@ -435,7 +476,7 @@ func wtobFxTestWB10b(t *testing.T) {
 		w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"events": {wtobFxIssueEvent(3, 1, issue, project, kind, keyOnly)}, "graph_tuples": {tuple(3)}},
 			map[string][]map[string]any{"nats": {wtobFxOutboxNote(1, 3, keyOnly, keyOnly, `{"id":3}`)}}, nil)
 		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"events": {wtobFxIssueEvent(9, 1, issue, project, kind, keyOnly, projectSubject)}, "graph_tuples": {tuple(bSource)}},
-			map[string][]map[string]any{"nats": {wtobFxOutboxNote(1, 9, keyOnly, keyOnly, `{"id":9}`), wtobFxOutboxNote(2, 9, projectSubject, keyOnly, `{"id":9}`)}}, nil)
+			map[string][]map[string]any{"nats": {wtobFxOutboxNote(1, 9, keyOnly, keyOnly, `{"id":9}`), wtobFxOutboxNote(2, 9, projectSubject, projectSubject, `{"id":9}`)}}, nil)
 		return identifierWToBCase{Mode: compareWToB, W: wtobFxNeutral(w, nil), B: wtobFxNeutral(b, nil)}
 	}
 	wtobFxExpect(t, "an event id column naming the paired row on each side", true, wtobFxEffects(compareWToB, build(9), wtobWB10aAnswer, wtobWB10bAnswer))
@@ -1182,6 +1223,24 @@ func wtobFxTestWB15(t *testing.T) {
 	msgIDOnW["headers"] = map[string]any{"Nats-Msg-Id": []any{"legion.wake." + wEvent}}
 	wtobFxExpect(t, "Nats-Msg-Id on W", false, wtobFxEffects(compareWToB, build([]map[string]any{message, msgIDOnW, wWake(3, wEvent2, "sess-a")}, []map[string]any{message, bWake(2, key, identifierKeyedEventID(key), "sess-a", true)}), wtobWB15Answer))
 	wtobFxExpect(t, "no Nats-Msg-Id on B", false, wtobFxEffects(compareWToB, build(wSide, []map[string]any{message, bWake(2, key, identifierKeyedEventID(key), "sess-a", false)}), wtobWB15Answer))
+	keyed := bWake(2, key, identifierKeyedEventID(key), "sess-a", true)
+	l, r, done, err := wtobFxWakeRule([]map[string]any{message, keyed})(wWake(2, wEvent, "sess-a"), keyed)
+	if err != nil || done {
+		t.Fatalf("a keyed report beside W's fresh draw: done=%v err=%v", done, err)
+	}
+	for side, call := range map[string]any{"W": l, "B": r} {
+		data, _ := call.(map[string]any)["data"].(map[string]any)
+		env, _ := data["json"].(map[string]any)
+		raw, _ := identifierEffectBytes(data["raw"])
+		for _, member := range []string{"event_id", "source_event_id", "dedupe_key"} {
+			if _, has := env[member]; has || bytes.Contains(raw, []byte(`"`+member+`"`)) {
+				t.Errorf("%s's report still holds %s, an id no W-to-B binding pairs", side, member)
+			}
+		}
+	}
+	if !jsonEqualExact(l, r) {
+		t.Errorf("the two reports differ beyond their ids and B's Nats-Msg-Id: %v %v", l, r)
+	}
 }
 
 func wtobFxTestWB16WB17(t *testing.T) {

@@ -1380,12 +1380,14 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 				get(fmt.Sprintf("%s|%d", prefix, index), "/api/v2/events?after="+strconv.FormatInt(id-1, 10)+"&limit=1")
 			}
 		case "success-replay":
+			path := "/api/v1/agents/" + url.PathEscape(variant.sessionID) + "/messages"
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + variant.name, "delivery": "steer"})
+			header := http.Header{"Idempotency-Key": {variant.idemKey}}
 			win := identifierTimeWindow{Start: time.Now()}
-			ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
-				r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + variant.name, "delivery": "steer"}),
-				http.Header{"Idempotency-Key": {variant.idemKey}})
+			ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, body, header)
 			win.End = time.Now()
 			r4PreparedObserveAnswer(obs, prefix, http.MethodPost, ans, win)
+			r4PreparedObserveSent(obs, prefix, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, Headers: header, Credential: credPersonalPerson}, "/api/v1/agents/{session_id}/messages")
 			r4ObserveWindow(obs, prefix, effects)
 		case "audit":
 			cmd := exec.Command(s.Input.DispatchBin, "delivery-audit", "trace", "--comment", variant.commentID)

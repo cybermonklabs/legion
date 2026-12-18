@@ -511,9 +511,9 @@ func wtobFxAgentStates(pattern string) bool {
 // wtobWB9cAnswer takes out what B's new read routes add to a request W's router answered: the
 // broker's DPoP proof row and token introspection on the three asks routes (store/dpop_proofs.go:44
 // at B), and zero or one listener session read on agents/states, made where rosterSessions finds
-// no usable stored roster (api/agents.go:186-213,251 at B).
+// no usable stored roster (api/agents.go:186-213,251 at B). A HEAD is its GET's route state.
 func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if !wtobFxRead(c.Request) || !slices.Contains(wtobFxNewReadRoutes, c.Request.Pattern) || !identifierWToBRouterNotFound(c.W) {
+	if !wtobFxRead(c.Request) || !slices.Contains(wtobFxNewReadRoutes, c.Request.Pattern) || !wtobFxRouterNotFound(c.W) {
 		return nil
 	}
 	_, b, ok := wtobFxObserved(c)
@@ -559,7 +559,26 @@ func wtobWB9cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxObservationPattern is the route pattern of an R4 observation's answer name.
+// wtobFxRouterNotFound reports whether W's router answered the request 404 for a route it lacks
+// (identifierWToBRouterNotFound). A HEAD's answer has no body to show it, so its paired GET, the
+// same route state, does, under the GET's method.
+func wtobFxRouterNotFound(a identifierObservedAnswer) bool {
+	if identifierWToBRouterNotFound(a) {
+		return true
+	}
+	if a.Status != http.StatusNotFound || a.Sent == nil || !strings.EqualFold(a.Sent.Method, http.MethodHead) || a.PairedGET == nil {
+		return false
+	}
+	get, sent := *a.PairedGET, *a.Sent
+	sent.Method = http.MethodGet
+	get.Method, get.Sent = http.MethodGet, &sent
+	return identifierWToBRouterNotFound(get)
+}
+
+// wtobFxObservationPattern is the route pattern of an R4 observation's answer name. An answer that
+// names no request still shows its route where W's router refused it, since the refusal names the
+// path it found no route for (identifierWToBRouterNotFound), and each route WB-9c names whose
+// pattern holds no path value is its own path.
 func wtobFxObservationPattern(c *identifierWToBObservationCase, name string) string {
 	if pattern := c.Requests[name].Pattern; pattern != "" {
 		return pattern
@@ -568,6 +587,11 @@ func wtobFxObservationPattern(c *identifierWToBObservationCase, name string) str
 		if a, ok := obs.Answers[name]; ok && a.Sent != nil {
 			return a.Sent.Pattern
 		}
+	}
+	refusal, _ := identifierDecodedBody(c.W.Answers[name]).(map[string]any)
+	route, refused := strings.CutPrefix(wtobFxText(refusal["error"]), "no route for GET ")
+	if c.W.Answers[name].Status == http.StatusNotFound && refused && (refusal["code"] == "NOT_FOUND" || refusal["code"] == "NO_ROUTE") && slices.Contains(wtobFxNewReadRoutes, route) {
+		return route
 	}
 	return ""
 }
@@ -737,10 +761,9 @@ func wtobFxDestinations(v any) ([]string, bool) {
 }
 
 // wtobWB10aAnswer permits each paired issue event's project-keyed destination in B's events row and
-// takes out the one NATS copy B publishes on it, which must equal B's key-only publish of the same
-// event in every member but its subject, its stream sequence and its Nats-Msg-Id
-// (dispatch-<id>:<project subject>, bus.ForwardMsgID) and carry WB-13's header. The copy is marked,
-// not deleted, so the stream's order still counts it.
+// takes out the one NATS copy B publishes on it, which must be B's key-only publish of the same
+// event but for the members a copy on another subject has of its own (wtobFxSameCopy), and carry
+// WB-13's header. The copy is marked, not deleted, so the stream's order still counts it.
 func wtobWB10aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -792,7 +815,12 @@ func wtobWB10aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxSameCopy holds a project-keyed copy to the key-only publish of its event.
+// wtobFxSameCopy holds a project-keyed copy to the key-only publish of its event. The two differ in
+// their subject, their stream sequence and storage time, their Nats-Msg-Id
+// (dispatch-<id>:<subject>, bus.ForwardMsgID) and the envelope's topic, which the outbox sets to
+// each copy's own subject (outbox/batch.go:524 at B): the copy's envelope bytes are the key-only
+// publish's with that member's value alone written as the copy's subject, and its stored_at follows
+// the key-only publish's as its sequence does. Every other member is equal.
 func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
 	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID(event, subject)}) {
 		return fmt.Errorf("the project-keyed copy's Nats-Msg-Id is not its event's on its subject")
@@ -800,21 +828,70 @@ func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
 	if stream, _ := wtobFxHeader(copied, "Nats-Expected-Stream"); !slices.Equal(stream, []string{wtobFxNotificationStream}) {
 		return fmt.Errorf("the project-keyed copy does not require the notification stream")
 	}
+	raw := func(call map[string]any) []byte {
+		data, _ := call["data"].(map[string]any)
+		envelope, _ := identifierEffectBytes(data["raw"])
+		return envelope
+	}
+	want, err := wtobFxWithTopic(raw(owner), subject)
+	if err != nil {
+		return fmt.Errorf("the key-only publish's envelope: %w", err)
+	}
+	if !bytes.Equal(raw(copied), want) {
+		return fmt.Errorf("the project-keyed copy's envelope is not the key-only publish's with its own subject as topic")
+	}
+	if err := wtobFxStoredInOrder(owner, copied); err != nil {
+		return err
+	}
 	strip := func(call map[string]any) map[string]any {
 		out := maps.Clone(call)
-		delete(out, "subject")
-		delete(out, "sequence")
+		for _, member := range []string{"subject", "sequence", "stored_at", "data"} {
+			delete(out, member)
+		}
 		headers, _ := out["headers"].(map[string]any)
 		headers = maps.Clone(headers)
 		delete(headers, "Nats-Msg-Id")
 		out["headers"] = headers
-		data, _ := out["data"].(map[string]any)
-		raw, _ := identifierEffectBytes(data["raw"])
-		out["data"] = string(raw)
 		return out
 	}
 	if !jsonEqualExact(strip(owner), strip(copied)) {
-		return fmt.Errorf("the project-keyed copy differs from the key-only publish beyond its subject, sequence and Nats-Msg-Id")
+		return fmt.Errorf("the project-keyed copy differs from the key-only publish beyond its subject, sequence, stored_at, Nats-Msg-Id and envelope topic")
+	}
+	return nil
+}
+
+// wtobFxWithTopic is raw, an envelope's bytes, with its topic member's value alone written as topic.
+func wtobFxWithTopic(raw []byte, topic string) ([]byte, error) {
+	start := identifierJSONSkipSpace(raw, 0)
+	if start >= len(raw) {
+		return nil, fmt.Errorf("no envelope bytes")
+	}
+	span, err := identifierJSONFindMember(raw, start, "topic")
+	if err != nil {
+		return nil, err
+	}
+	value, err := json.Marshal(topic)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(raw[:span.valueStart], value, raw[span.valueEnd:]), nil
+}
+
+// wtobFxStoredInOrder holds two messages of one stream to the order JetStream stores them in: the
+// one of the later sequence was stored no earlier. A message that names no stored_at is held to
+// nothing.
+func wtobFxStoredInOrder(a, b map[string]any) error {
+	aAt, aHas := a["stored_at"]
+	bAt, bHas := b["stored_at"]
+	if !aHas && !bHas {
+		return nil
+	}
+	aTime, aOK := wtobFxTime(aAt)
+	bTime, bOK := wtobFxTime(bAt)
+	aSeq, _ := wtobFxInt(a["sequence"])
+	bSeq, _ := wtobFxInt(b["sequence"])
+	if !aOK || !bOK || aSeq < bSeq && bTime.Before(aTime) || bSeq < aSeq && aTime.Before(bTime) {
+		return fmt.Errorf("the project-keyed copy's stored_at does not follow the key-only publish's in their stream's order")
 	}
 	return nil
 }
@@ -981,10 +1058,10 @@ type wtobFxRefusedWrite struct {
 // holds for the object writes and the refusals under either preference, and for the 204 removals
 // and deletes without it: with it, B answers those with an envelope
 // (api/write_recipients.go:210-216,476-492 at B), a cell no entry covers. It holds only for the
-// credential kinds census 10 used on these writes: shared-agent and personal-read with a session
-// body actor, and personal-person. A broker token, a person cookie, an origin a member of which
-// holds a carriage return, a person's notifying copy, an ask follower's copy and an answer party's
-// are gaps (errWtobGap): the entry then gives no rule.
+// credential kinds list v2 names for these writes: shared-agent and personal-read with a session
+// body actor, and personal-person. List v2 marks a broker token, a person cookie, an origin a member
+// of which holds a carriage return, a person's notifying copy, an ask follower's copy and an answer
+// party's as gaps (errWtobGap): the entry then gives no rule.
 func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	method := strings.ToUpper(c.Request.Method)
 	if c.Shape != wtobShapeRefusedWrite || !slices.Contains(wtobFxRefusedWriteRoutes[method], c.Request.Pattern) {
@@ -1156,9 +1233,8 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 }
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
-// names none. Census 10 recorded no origin a member of which holds a carriage return, which B
-// rewrites with line feeds alone (actorWithOriginLineFeeds, api/server.go:2011-2026 at B): such an
-// origin is a gap.
+// names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2011-2026 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -1228,11 +1304,11 @@ func (r *wtobFxRefusedWrite) hasType(kind string) bool {
 }
 
 // gaps answers errWtobGap where one of the write's events has a destination beyond its owner topic
-// and its project subject: census 10 recorded B's copies of these writes on those two alone (C004,
+// and its project subject, the two subjects list v2 permits B's copies of these writes on (C004,
 // C019). The others the outbox selects (selectEventDestinations, outbox/publisher.go:1355-1372 at
 // B) are the routes of an event with Notify true, which a person actor's event has, among them the
 // removed session's agent subject of a subscription.removed, and an ask's followers and an
-// answer's parties; each is a gap.
+// answer's parties; list v2 marks each as a gap.
 func (r *wtobFxRefusedWrite) gaps() error {
 	for _, e := range r.events {
 		dests, _ := wtobFxDestinations(e["published_destinations"])
@@ -1441,7 +1517,7 @@ func (r *wtobFxRefusedWrite) advance(before, after map[string]any) error {
 }
 
 // bound reports whether a row change of a table the entry names for the write is the write's. A
-// table census 10 recorded background rows of under the entry, rows a worker writes for the write
+// table whose background rows list v2 permits under the entry, rows a worker writes for the write
 // after it commits in a transaction of its own and so with no transaction id of the write
 // (search_items D031 and D055, search_text_versions D032, document_block_versions D057, embeddings
 // D061, search_coverage_counts D065, search_coverage_issues D066, search_text_versions_spec D069,
@@ -1609,8 +1685,8 @@ func (r *wtobFxRefusedWrite) deletionMarks() error {
 // status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
 // header beside them where the answer is a 204, which B stores through writeRecipientWriter
 // (api/write_recipients.go:132-135, api/request_keys.go:1780-1789 at B). It also permits the answer's
-// echo of the request's key. Census 10 recorded no keyed document delete, so its stored row and its
-// answer are a gap: the row stays a difference, while the delete's other effects keep the entry.
+// echo of the request's key. List v2 marks a keyed document delete's stored row and answer as a gap:
+// the row stays a difference, while the delete's other effects keep the entry.
 func (r *wtobFxRefusedWrite) requestKey() error {
 	key := r.c.Request.IdempotencyKey
 	if key == "" || r.kind == wtobFxDelete {
@@ -2312,7 +2388,10 @@ func wtobFxWakeReport(env map[string]any) map[string]any {
 // (agentWakeID, keyedEventID, envoy/cmd/listener/wake.go:475,561 at B) where W's are a fresh draw:
 // an agent wake keyed by its session and the dedupe key of the message's own notification on that
 // session's agent subject in B's window, or a route's role wake keyed by a fresh id; and B's
-// Nats-Msg-Id the key. B's report is made W's in those members alone, its raw bytes with them.
+// Nats-Msg-Id the key. Once each side's three ids hold its own form, they leave the comparison on
+// both sides, in the decoded envelope and in its raw bytes: a W-to-B comparison binds no wake
+// report's ids (bindKeyedWake), so a value of W's put in B's report would stand as an id B never
+// drew, and the binder would refuse it. Every other member is compared as it is.
 func wtobFxWakeRule(bCalls []map[string]any) func(left, right any) (any, any, bool, error) {
 	messageKey := func(session, key string) bool {
 		return slices.ContainsFunc(bCalls, func(call map[string]any) bool {
@@ -2348,22 +2427,28 @@ func wtobFxWakeRule(bCalls []map[string]any) func(left, right any) (any, any, bo
 		if msgID, _ := wtobFxHeader(r, "Nats-Msg-Id"); rEnv["event_id"] != identifierKeyedEventID(key) || rEnv["source_event_id"] != rEnv["event_id"] || !slices.Equal(msgID, []string{key}) {
 			return nil, nil, false, fmt.Errorf("B's wake report's ids or Nats-Msg-Id are not those of its dedupe key")
 		}
-		data, ok := wtobFxOpenData(r["data"])
-		if !ok {
-			return nil, nil, false, fmt.Errorf("B's wake report holds no envelope")
+		lData, lok := wtobFxOpenData(l["data"])
+		rData, rok := wtobFxOpenData(r["data"])
+		if !lok || !rok {
+			return nil, nil, false, fmt.Errorf("a wake report holds no envelope")
 		}
 		for _, member := range []string{"event_id", "source_event_id", "dedupe_key"} {
-			if err := data.set(member, lEnv[member]); err != nil {
+			if err := lData.cut(member); err != nil {
+				return nil, nil, false, err
+			}
+			if err := rData.cut(member); err != nil {
 				return nil, nil, false, err
 			}
 		}
+		lo := maps.Clone(l)
+		lo["data"] = lData.value()
 		o := maps.Clone(r)
-		o["data"] = data.value()
+		o["data"] = rData.value()
 		headers, _ := r["headers"].(map[string]any)
 		headers = maps.Clone(headers)
 		delete(headers, "Nats-Msg-Id")
 		o["headers"] = headers
-		return left, o, false, nil
+		return lo, o, false, nil
 	}
 }
 
@@ -3028,8 +3113,8 @@ var wtobFxPullRequestHeadAdded = map[string]any{
 }
 
 // wtobFxPullRequestHead permits a pull_request_heads image's added members (D104 and D106 to D116)
-// and, in the after image alone, attribution_rule W 12 / B 14 (D105): census 10 recorded no rule
-// difference in a before image, which is a gap.
+// and, in the after image alone, attribution_rule W 12 / B 14 (D105): list v2 marks a rule
+// difference in a before image as a gap.
 func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -3057,9 +3142,9 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 	}
 }
 
-// wtobWB20Answer permits B's handoffs.check_states_serial only as the null census 10 recorded on
-// handoffs of every phase but test (D071; api/handoffs.go:157-172 at B): census 10 ran no test-phase
-// handoff, so the serial B stores for one is a gap. It takes out the harness's own process-change
+// wtobWB20Answer permits B's handoffs.check_states_serial only as the null list v2 permits at this
+// B, on handoffs of every phase but test (D071; api/handoffs.go:157-172 at B): list v2 marks the
+// serial B stores for a test-phase handoff as a gap. It takes out the harness's own process-change
 // row of a stopped B process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353
 // at B), and permits B's pull_request_heads columns in the prclose window of
 // r4/listener-reason/recognized-prefixes-and-opaque.
