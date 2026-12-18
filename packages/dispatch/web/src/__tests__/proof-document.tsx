@@ -180,8 +180,10 @@ interface ProbedMargin {
  *  could not be written (TS2742, TS4058). */
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
-  /** Draws the document again, with `next` in place of the props it was drawn with. */
+  /** Draws the document again, with `next` in place of the props it was drawn with: `document`
+   *  in place of the artifact, such as the same artifact renamed. */
   rerender(next: {
+    document?: Artifact;
     highlightTerm?: string;
     isClosed?: boolean;
     showDiff?: boolean;
@@ -235,7 +237,13 @@ export function renderProofDocument({
     return null;
   };
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
+    next: {
+      document?: Artifact;
+      highlightTerm?: string;
+      isClosed?: boolean;
+      showDiff?: boolean;
+      version?: number;
+    } = {}
   ) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -244,7 +252,7 @@ export function renderProofDocument({
             <CurrentRoute />
             <MarginProbe />
             <ProofDocument
-              artifact={document}
+              artifact={next.document ?? document}
               highlight={undefined}
               highlightTerm={next.highlightTerm ?? highlightTerm}
               isClosed={next.isClosed ?? isClosed}
@@ -281,6 +289,7 @@ export function renderProofDocument({
     ...fake,
     margin,
     rerender(next: {
+      document?: Artifact;
       highlightTerm?: string;
       isClosed?: boolean;
       showDiff?: boolean;

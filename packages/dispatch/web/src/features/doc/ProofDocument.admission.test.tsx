@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   discardPendingEdits,
   openPendingEdits,
+  type RowWriter,
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
@@ -70,12 +71,14 @@ async function discardAll(artifactId: string): Promise<void> {
 }
 
 /** Saves, as client `client` of an earlier page load at count `deleteCount` of the document's
- *  deletes, the edit that types `text` at the end of the live document's paragraph. */
+ *  deletes, the edit that types `text` at the end of the live document's paragraph, in a row that
+ *  names what `writer` names, as a connection's store writes it. */
 async function saveTyped(
   artifactId: string,
   client: number,
   deleteCount: number | undefined,
-  text: string
+  text: string,
+  writer?: RowWriter
 ): Promise<void> {
   const browser = new Y.Doc();
   browser.clientID = client;
@@ -85,7 +88,7 @@ async function saveTyped(
     update = emitted;
   });
   typeInto(browser, text);
-  const stored = await openPendingEdits(artifactId, client, deleteCount);
+  const stored = await openPendingEdits(artifactId, client, deleteCount, writer);
   if (stored === undefined || update === undefined) {
     throw new Error("fake-indexeddb refused to open, or the edit emitted no update");
   }
@@ -657,6 +660,27 @@ test("ProofDocument's connection writes the signed-in login and the document on 
     });
   } finally {
     view.unmount();
+  }
+});
+
+// A rename keeps the artifact's id, so the page keeps its connection, and the store that
+// connection opened writes each later row with the writer the page gave it at connect. A row saved
+// after the rename names the document as it is named then.
+test("ProofDocument's connection names the renamed document on a row it saves after a rename", async () => {
+  const { callbacks, connections, rerender, view } = renderProofDocument();
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    rerender({ document: { ...artifact, name: "renamed.md", slug: "renamed" } });
+
+    await saveTyped(artifact.id, 3, undefined, " typed", callbacks[0]?.writer);
+
+    expect(connections).toHaveLength(1);
+    expect((await readKeptRows(artifact.id, "alice")).map((row) => row.document)).toEqual([
+      { issue: "CORE-1", name: "renamed.md", slug: "renamed" },
+    ]);
+  } finally {
+    view.unmount();
+    await discardAll(artifact.id);
   }
 });
 

@@ -967,8 +967,9 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // The document each row this page saves names, as it stands when this effect run starts: every
-  // connection of the run (a readmission's too) names it, and a rename reconnects nothing.
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
   const writerDocument = useEffectEvent(() => ({
     issue: owner.kind === "issue" ? owner.key : null,
     name: artifact.name,
@@ -979,7 +980,6 @@ export function ProofDocument({
     if (parent === null) {
       return;
     }
-    const savedDocument = writerDocument();
 
     let mounted = true;
     let document: DocumentConnection | undefined;
@@ -1311,9 +1311,12 @@ export function ProofDocument({
             },
             // Each row this page saves names the signed-in login, whose rows alone, with the rows
             // of no login, it restores and counts, and the document, so the row can be named once
-            // the document is gone.
+            // the document is gone. The store keeps this object for the connection's life and reads
+            // `document` at each save, so the getter gives the name the document has then.
             writer: {
-              document: savedDocument,
+              get document() {
+                return writerDocument();
+              },
               login: userRef.current.login,
             },
             onSynced: () => {
