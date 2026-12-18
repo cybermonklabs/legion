@@ -1159,9 +1159,9 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the registered server processes: %v", err)
 	}
-	if got, want := forms[""], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with no commit, registers version forms %v in server_process_version_forms; want %v: %v",
-			builds.currentName(), got, want, forms)
+	if got, want := forms[builds.executable.stamp], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
+		t.Errorf("the %s's process, registered with commit %q, registers version forms %v in server_process_version_forms; want %v: %v",
+			builds.currentName(), builds.executable.stamp, got, want, forms)
 	}
 	if got, want := forms[builds.build.commit], []string{previousForms}; !slices.Equal(got, want) {
 		t.Errorf("the %s's process, registered with commit %s, registers version forms %v in server_process_version_forms; want %v: %v",
