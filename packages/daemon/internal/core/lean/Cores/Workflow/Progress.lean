@@ -314,8 +314,10 @@ holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, res
 states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []` (`ledger_unheld`), and no
 write makes them. An agent held by children leaves its held start unreleased, but M2 still reads it as a move (nothing
 holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
-is reached only through a hand-off `HandOffNotStale` already excludes. HoldsRemoval removes these holds from the copy;
-this exclusion then goes. -/
+that a re-admission makes its task's only current start leaves the task waiting with no held start M2 reads; the
+hand-off of its start changes nothing (its loop meets that start before the free branch), so the part
+`w.childrenHeld = false` is what excludes that fact (`ProgressHolds.lean`, `stale_children_excluded`). HoldsRemoval
+removes these holds from the copy; this exclusion then goes. -/
 def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
     (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
