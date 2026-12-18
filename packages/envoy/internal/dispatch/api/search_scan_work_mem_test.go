@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// searchTransactionBegins and searchTransactionEnds say whether sql, one statement a traced pool
-// sent, begins or ends a transaction. A rollback to a savepoint ends none.
-func searchTransactionBegins(sql string) bool {
-	text := strings.ToLower(strings.TrimSpace(sql))
-	return text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction")
-}
-
-func searchTransactionEnds(sql string) bool {
-	switch strings.ToLower(strings.TrimSpace(sql)) {
-	case "commit", "rollback", "end", "abort":
-		return true
-	}
-	return false
-}
-
 // onlySettings is whether sql holds nothing but `set local` commands, joined with "; " as
 // beginSearchScan and readBM25 join theirs: such a statement plans nothing that work_mem bounds.
 func onlySettings(sql string) bool {
@@ -138,7 +123,11 @@ func countWorkMemFaults(seen []backendStatement, check int, names map[string]str
 			faults = append(faults, fmt.Sprintf("%s ran at work_mem %s, want %s", name, got, want))
 		}
 	}
-	if want := min(len(countAt), 1); counts != want {
+	want := 0
+	if countAt != "" {
+		want = 1
+	}
+	if counts != want {
 		faults = append(faults, fmt.Sprintf("%s ran %d times, want %d", searchCountName, counts, want))
 	}
 	if pages == 0 {

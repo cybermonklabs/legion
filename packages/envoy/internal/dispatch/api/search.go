@@ -1389,9 +1389,9 @@ func (p searchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-// countScan is what the capped count of a search of the present runs under, set right before it
-// and set back right after it (countBM25): searchCountWorkMem for a search that names a project or
-// several, and nothing, the server's default, for a search of every project.
+// countScan is what the capped count of a search of the present runs under (countBM25):
+// searchCountWorkMem where the search names a project or several, else nothing, the server's
+// default.
 func (p searchParameters) countScan() []string {
 	if !p.namesProjects() {
 		return nil
@@ -1407,8 +1407,7 @@ func (p searchParameters) countScan() []string {
 // search of every project keeps the default and the memory it can take.
 const searchCountWorkMemSize = "16MB"
 
-// searchCountWorkMem is the setting of searchCountWorkMemSize, made right before the capped count,
-// and searchCountWorkMemReset sets work_mem back to the server's default right after it (countBM25).
+// searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
 // Both are `set local`, so neither outlasts the transaction, even where the reset never runs.
 const (
 	searchCountWorkMem      = `set local work_mem = '` + searchCountWorkMemSize + `'`
@@ -3250,7 +3249,6 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		// The count's time is the statement step's.
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

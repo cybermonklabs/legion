@@ -721,6 +721,21 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	}
 }
 
+// searchTransactionBegins and searchTransactionEnds say whether sql, one statement a traced pool
+// sent, begins or ends a transaction. A rollback to a savepoint ends none.
+func searchTransactionBegins(sql string) bool {
+	text := strings.ToLower(strings.TrimSpace(sql))
+	return text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction")
+}
+
+func searchTransactionEnds(sql string) bool {
+	switch strings.ToLower(strings.TrimSpace(sql)) {
+	case "commit", "rollback", "end", "abort":
+		return true
+	}
+	return false
+}
+
 // backendStatement is one statement a traced pool started and the backend process it ran on
 // (conn.PgConn().PID()). storetest.StatementRecorder records the text alone, and which
 // transaction a statement ran in is a fact of the backend it ran on.
@@ -807,10 +822,10 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 		text := strings.ToLower(strings.TrimSpace(seen[earlier].sql))
 		switch {
-		case text == "commit" || text == "rollback" || text == "end" || text == "abort":
+		case searchTransactionEnds(text):
 			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
 				pid, text)
-		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction"):
+		case searchTransactionBegins(text):
 			if len(missing) == 0 {
 				return ""
 			}
@@ -1903,8 +1918,7 @@ func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, b
 		if event.ended || event.pid != events[at].pid {
 			continue
 		}
-		text := strings.ToLower(strings.TrimSpace(event.sql))
-		if text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction") {
+		if searchTransactionBegins(event.sql) {
 			return 0, false
 		}
 		if !strings.HasPrefix(event.sql, setting) {
