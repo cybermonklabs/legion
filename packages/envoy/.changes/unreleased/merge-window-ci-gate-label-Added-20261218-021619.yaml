@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS` whose pull
+  requests the merge window labels `merge-window:held` while their verdict is held. After each
+  decision in such a repository the window adds the label to a held pull request and removes it
+  from a free or unread one, also where another writer changed it, through the secrets broker's
+  `GITHUB_MERGE_WINDOW_LABEL` profile. The window's reconcile reads each pull request's labels into
+  its facts. Each write is journalled in `merge_window_label_writes` and read by
+  `GET /api/v2/merge-window/labels?repo=&day=`. When a repository leaves the setting, the window
+  removes each label whose last journalled write was its own add, and no other. An entry that is
+  not one of the window's repositories, or one named twice, refuses startup. The Dispatch
+  component's `mergeWindowCIGateRepos` input renders the setting and is refused the same way.
+time: 2026-12-18T02:16:19Z
+custom:
+    Issue: INFRA-7964
