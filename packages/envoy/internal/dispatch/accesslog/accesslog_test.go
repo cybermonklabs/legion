@@ -103,9 +103,9 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
-// next to each other.
+// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
+// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
+// and bytes stay next to each other.
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +117,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
@@ -424,9 +424,9 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 }
 
 // A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
-// after the run of status, elapsed_ms, bytes and the four timings, so a production look still
-// reads that run whole, and before every other field a line may carry. The last noting wins, a
-// noting on a detached context names nothing, and a request nothing was noted on carries no
+// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
+// look still reads that run whole, and before every other field a line may carry. The last noting
+// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
 // read_shape. The shape is written as every other field is: the log's text handler quotes one
 // that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
 // of the query it was read from.
@@ -464,11 +464,11 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
+			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
 			if strings.Count(got, "read_shape=") != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
@@ -920,9 +920,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
