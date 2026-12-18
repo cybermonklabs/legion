@@ -843,8 +843,10 @@ describe("dispatchToolSpecs", () => {
       expect(schema.safeParse({ ...deploy, commit }).success, `${commit.length} digits`).toBe(true);
     }
     for (const commit of ["a".repeat(39), "a".repeat(63), "a".repeat(65), "A".repeat(64)]) {
-      expect(schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message)).toEqual([
-        "commit must be 40 lowercase hexadecimal characters, or 64 in a SHA-256 repository",
+      expect(
+        schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message)
+      ).toEqual([
+        "commit must be 40 lowercase hexadecimal characters, or 64 in a repository whose objects GitHub names in SHA-256",
       ]);
     }
   });
@@ -879,7 +881,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the lowercase hex commit (40 characters, or 64 in a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the commit (40 lowercase hexadecimal characters, or 64 in a repository whose objects GitHub names in SHA-256) whose results, or with reads whose CI-results run reads, it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
     expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(

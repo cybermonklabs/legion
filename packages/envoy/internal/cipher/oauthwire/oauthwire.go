@@ -574,18 +574,12 @@ func ParseCIRun(run CIRun) (Run, error) {
 	return read, nil
 }
 
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits in a
-// repository whose objects GitHub names in SHA-1, 64 in one it names in SHA-256.
+// commitID is a commit as a run names it (contracts.CommitIDPattern).
+var commitID = regexp.MustCompile(contracts.CommitIDPattern)
+
+// isCommit reports whether text is a commit as a run names it (commitID).
 func isCommit(text string) bool {
-	if len(text) != 40 && len(text) != 64 {
-		return false
-	}
-	for i := range len(text) {
-		if c := text[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return commitID.MatchString(text)
 }
 
 // positiveDecimal is text read as a positive decimal number with no sign and no leading zero,

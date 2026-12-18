@@ -100,7 +100,7 @@ type PullRequestHead struct {
 	// or state differs from the row's leaves the row unread, unless it says merged
 	// (headReadConflict).
 	FromEvent bool
-	// Before is the head a `synchronize` push replaced, the event's 40-hex `before`, and "" for
+	// Before is the head a `synchronize` push replaced, the event's full-SHA `before`, and "" for
 	// every other write: an envelope of another action, the reconcile's refresh and a
 	// read-through, none of which names a push. A write that carries it records it as a former
 	// head of the pull request while the push belongs to the pull request's current open

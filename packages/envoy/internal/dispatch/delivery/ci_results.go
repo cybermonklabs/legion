@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -367,10 +368,12 @@ func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
 
-// isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits in a
-// repository whose objects it names in SHA-1, 64 in one it names in SHA-256.
+// commitID is a commit as GitHub names one (contracts.CommitIDPattern).
+var commitID = regexp.MustCompile(contracts.CommitIDPattern)
+
+// isCommit reports whether text is a commit as GitHub names one (commitID).
 func isCommit(text string) bool {
-	return (len(text) == 40 || len(text) == 64) && strings.Trim(text, "0123456789abcdef") == ""
+	return commitID.MatchString(text)
 }
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow

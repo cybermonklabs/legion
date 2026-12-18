@@ -141,9 +141,9 @@ Exit status:
 // lines.
 const prefix = "ci-report: "
 
-// commitSHA is the form of the commit a result is for, as Dispatch takes it: 40 lowercase hex, or
-// 64 in a repository whose objects GitHub names in SHA-256.
-var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// commitSHA is the form of the commit a result is for, as Dispatch takes it
+// (contracts.CommitIDPattern).
+var commitSHA = regexp.MustCompile(contracts.CommitIDPattern)
 
 // checkLine is the JSON line printed for one check.
 type checkLine struct {

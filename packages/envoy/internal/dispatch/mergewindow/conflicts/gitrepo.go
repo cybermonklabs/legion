@@ -443,6 +443,13 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 			}
 		}
 	}
+	if r.format.Load() == nil {
+		if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
+			if err := r.learnOriginFormat(ctx, token); err != nil {
+				return false, err
+			}
+		}
+	}
 	if err := r.create(ctx); err != nil {
 		return false, err
 	}
@@ -519,6 +526,32 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 		}
 	}
 	return true, err
+}
+
+// learnOriginFormat reads the origin's object format from the commit its first branch names, for a
+// clone that a request naming no commit is about to make, a delete of staging refs as the first
+// request after the worker starts: git fetches into no repository of another format, so the clone
+// must not take sha1 by default. It runs where no repository is, so git reads origin with none.
+func (r *repository) learnOriginFormat(ctx context.Context, token string) error {
+	if err := os.MkdirAll(r.scratch, 0o700); err != nil {
+		return fmt.Errorf("prepare the worker's git directories: %w", err)
+	}
+	g := gitRunner{repo: r, dir: r.scratch, token: token}
+	out, err := g.run(ctx, nil, "ls-remote", "--heads", "--", "origin")
+	if err != nil {
+		return fmt.Errorf("read the origin's object format: %w", err)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		// An origin with no branch has no commit to read a format from, nor a staging ref to delete.
+		return nil
+	}
+	id, _, _ := strings.Cut(string(out), "\t")
+	format := objectFormatOf(id)
+	if format == "" {
+		return fmt.Errorf("read the origin's object format: its first branch names no commit (%q)", strings.TrimSpace(string(out)))
+	}
+	r.format.Store(&format)
+	return nil
 }
 
 // create makes the clone when it has none. It initialises a repository beside the clone and

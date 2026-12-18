@@ -149,25 +149,35 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 
 // The worker answers the questions of a repository whose objects GitHub names in SHA-256, whose
 // commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
-// format, a conflicting head is a conflict and a clean one is clean.
+// format, a conflicting head is a conflict and a clean one is clean. That holds where the first
+// request the worker gets for the repository names no commit, a delete of staging refs, as the
+// merge bot's first request after the worker restarts can be.
 func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			o := mergewindowtest.NewOriginFormat(t, format)
-			server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
-			defer server.Close()
-			client := conflicts.NewClient(server.URL, server.Client())
-			r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
-				{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
-				t.Fatalf("answers %+v, want a conflict and a clean head", r.Answers)
-			}
-		})
+		for _, deleteFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/delete-first=%t", format, deleteFirst), func(t *testing.T) {
+				t.Parallel()
+				o := mergewindowtest.NewOriginFormat(t, format)
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				defer server.Close()
+				client := conflicts.NewClient(server.URL, server.Client())
+				if deleteFirst {
+					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{Repo: "o/r",
+						Refs: []string{"automation/merge-bot/01900000-0000-7000-8000-000000000000/1"}}); err != nil {
+						t.Fatalf("the delete of a staging ref: %v", err)
+					}
+				}
+				r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+					{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+					t.Fatalf("answers %+v, want a conflict and a clean head", r.Answers)
+				}
+			})
+		}
 	}
 }
 

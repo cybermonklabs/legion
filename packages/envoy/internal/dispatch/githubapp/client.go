@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -91,9 +92,8 @@ const (
 	mediaTypeSHA  = "application/vnd.github.sha"
 )
 
-// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex, 40 digits in a
-// repository whose objects GitHub names in SHA-1 or 64 in one it names in SHA-256.
-var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// commitSHA is the whole of Ref's answer: one full commit SHA (contracts.CommitIDPattern).
+var commitSHA = regexp.MustCompile(contracts.CommitIDPattern)
 
 // RequestTimeout bounds one API call -- the request and reading its body -- unless the caller's
 // own context ends sooner, which always wins. GitHub terminates a request it has spent about
@@ -1637,7 +1637,7 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // which passes through as a read error.
 // It asks for the SHA alone (`Accept: application/vnd.github.sha`), so the
 // commit's file list, which GitHub's JSON answer carries, never counts
-// against responseLimit. An answer that is not one 40-hex SHA is an error,
+// against responseLimit. An answer that is not one full SHA (commitSHA) is an error,
 // never a SHA: a Dir read at it would answer an empty model.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
@@ -1669,7 +1669,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 // `HEAD` or `refs/heads/main` would pass it and be stored as the branch, while the exact read
 // answers 404 for every one of them and for a prefix of a branch's name. 404 (no such branch,
 // or a repository GitHub cannot find or the installation cannot see), 409 (an empty repository)
-// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no 40-hex SHA, is ErrNoBranch
+// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no full SHA, is ErrNoBranch
 // too: GitHub's exact read never answers one, but the check does not trust that it cannot.
 func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {

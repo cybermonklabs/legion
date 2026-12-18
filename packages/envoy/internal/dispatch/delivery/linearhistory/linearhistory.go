@@ -17,13 +17,13 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// wholeCommit is a commit as deploys takes it: 40 lower-case hexadecimal characters, or 64 in a
-// repository whose objects GitHub names in SHA-256.
-var wholeCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// wholeCommit is a commit as deploys takes it (contracts.CommitIDPattern).
+var wholeCommit = regexp.MustCompile(contracts.CommitIDPattern)
 
 // deployCommit is the commit a deploy of the run runID at head records: head where it is a whole
 // commit (wholeCommit), else the run id in hexadecimal, padded to 40.

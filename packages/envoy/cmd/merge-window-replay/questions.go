@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -29,17 +31,10 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
+var fullSHA = regexp.MustCompile(contracts.CommitIDPattern)
+
 func isFullSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return fullSHA.MatchString(s)
 }
 
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
@@ -96,17 +91,17 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 
 	for i, b := range needed.Bases {
 		if !isFullSHA(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a 40-char lowercase hex commit SHA", i)
+			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a full lowercase hex commit SHA (%s)", i, contracts.CommitIDRule)
 		}
 		for j, q := range b.Questions {
 			if !isFullSHA(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a full lowercase hex commit SHA (%s)", i, j, contracts.CommitIDRule)
 			}
 			if !isFullSHA(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a full lowercase hex commit SHA (%s)", i, j, contracts.CommitIDRule)
 			}
 			if q.Below != "" && !isFullSHA(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a full lowercase hex commit SHA (%s)", i, j, contracts.CommitIDRule)
 			}
 		}
 	}

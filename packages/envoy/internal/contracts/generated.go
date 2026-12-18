@@ -673,6 +673,14 @@ const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 const StepTaskMax = 64
 const StepTaskRule = "lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes"
 
+// CommitIDPattern is the form of a whole commit id as GitHub names one: lowercase hexadecimal, 40
+// digits where it names a repository's objects in SHA-1 and 64 where it names them in SHA-256.
+// CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts: Dispatch refuses a commit
+// outside it in each route and record that takes one, and the tools a client calls refuse it first.
+const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+const CommitIDRule = "40 lowercase hexadecimal characters, or 64 in a repository whose objects GitHub names in SHA-256"
+
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
 // Settings name field and the dispatch command cannot drift apart.

@@ -84,6 +84,10 @@ func NewOriginFormat(t testing.TB, format string) *Origin {
 		t.Fatal(err)
 	}
 	o.shas = shas
+	o.held = make(map[string]bool, len(o.shas))
+	for _, sha := range o.shas {
+		o.held[sha] = true
+	}
 	return o
 }
 

@@ -34,14 +34,14 @@ var (
 	taskForm   = regexp.MustCompile(contracts.StepTaskPattern)
 	roleForm   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	nameForm   = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-	commitForm = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	commitForm = regexp.MustCompile(contracts.CommitIDPattern)
 )
 
 // taskRule, roleRule and commitRule are taskForm, roleForm and commitForm as a refusal states them.
 const (
 	taskRule   = contracts.StepTaskRule
 	roleRule   = "a lowercase letter, then lowercase letters, digits and hyphens, at most 32"
-	commitRule = "40 lowercase hexadecimal digits, or 64 in a repository whose objects GitHub names in SHA-256"
+	commitRule = contracts.CommitIDRule
 )
 
 var (

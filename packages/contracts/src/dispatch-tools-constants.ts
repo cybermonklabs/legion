@@ -352,3 +352,15 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 /** STEP_TASK_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
  *  `contracts.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
+
+/** The form of a whole commit id as GitHub names one: lowercase hexadecimal, 40 digits where it
+ *  names a repository's objects in SHA-1 and 64 where it names them in SHA-256. Generated into Go
+ *  as `contracts.CommitIDPattern`: Dispatch refuses a commit outside it in each route and record
+ *  that takes one (a result, a deploy, a step's commits, a read at a commit), and the tools a client
+ *  calls refuse it first. */
+export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** COMMIT_ID_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
+ *  `contracts.CommitIDRule`. */
+export const COMMIT_ID_RULE_WORDS =
+  "40 lowercase hexadecimal characters, or 64 in a repository whose objects GitHub names in SHA-256";

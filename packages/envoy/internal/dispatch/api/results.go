@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -42,12 +43,11 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it: a whole
-// commit id, 40 lowercase hex digits in a repository whose objects GitHub names in SHA-1, or 64 in
-// one it names in SHA-256. resultCommitForm says it so a refusal or a route's text can.
-var resultCommitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// resultCommitSHA is the commit a result ran at, as the column's own check spells it
+// (contracts.CommitIDPattern); resultCommitForm says it so a refusal or a route's text can.
+var resultCommitSHA = regexp.MustCompile(contracts.CommitIDPattern)
 
-const resultCommitForm = "40 lowercase hex characters, or 64 in a repository whose objects GitHub names in SHA-256"
+const resultCommitForm = contracts.CommitIDRule
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
