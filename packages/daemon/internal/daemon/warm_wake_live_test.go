@@ -332,14 +332,17 @@ func makeWarmSnapshot(ctx context.Context, roots *liveRoots, dyn dynamic.Interfa
 	if _, err := snapshots.Create(ctx, fill.Snapshot, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create the warm snapshot %s: %v", fill.Snapshot.GetName(), err)
 	}
-	var restore string
+	// The CSI snapshotter retries a snapshot its driver did not take within its timeout and records
+	// each try's error; each new error is printed once.
+	var restore, reported string
 	awaitLive(ctx, t, "the warm snapshot "+fill.Snapshot.GetName()+" to be ready to use", func() (bool, error) {
 		held, err := snapshots.Get(ctx, fill.Snapshot.GetName(), metav1.GetOptions{})
 		if err != nil {
 			return false, err
 		}
-		if message, found, _ := unstructured.NestedString(held.Object, "status", "error", "message"); found {
-			fmt.Printf("   the warm snapshot %s reports: %s\n", held.GetName(), message)
+		if message, found, _ := unstructured.NestedString(held.Object, "status", "error", "message"); found && message != reported {
+			reported = message
+			fmt.Printf("   the warm snapshot %s reports, while the snapshotter retries: %s\n", held.GetName(), message)
 		}
 		ready, _, _ := unstructured.NestedBool(held.Object, "status", "readyToUse")
 		restore, _, _ = unstructured.NestedString(held.Object, "status", "restoreSize")
