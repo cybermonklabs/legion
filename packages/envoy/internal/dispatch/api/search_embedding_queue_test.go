@@ -22,87 +22,211 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector holds the store's guard on the result
+// (embedqueue's currentQueueHash) to refusing a result for text an edit replaced while the model
+// call for it was out, in each window that guard has. Its two parts are the result's hash against
+// the one queued, and, for an issue alone, the queued hash against the issue's current text.
+//   - before-enqueue: the older result returns before upkeep enqueues the edit, so the queue still
+//     holds the result's hash and only the issue's current text refuses it;
+//   - after-enqueue: upkeep enqueues the edit before the older result returns, so the queue holds
+//     the current text and only the comparison with the result's hash refuses it;
+//   - document-block: a window edited in after-enqueue's window, where no issue clause applies.
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
 		for _, edit := range []string{"title", "spec"} {
-			t.Run(schema+"/"+edit, func(t *testing.T) {
-				const oldTitle, oldSpec = "Initial title", "Initial body."
-				const middleTitle, middleSpec = "Intermediate title", "Intermediate body."
-				const finalTitle, finalSpec = "Final title", "Final body."
-				var middle, final string
-				if edit == "title" {
-					middle, final = issueEmbeddingText(middleTitle, oldSpec), issueEmbeddingText(finalTitle, oldSpec)
-				} else {
-					middle, final = issueEmbeddingText(oldTitle, middleSpec), issueEmbeddingText(oldTitle, finalSpec)
+			for _, enqueued := range []bool{false, true} {
+				window := "before-enqueue"
+				if enqueued {
+					window = "after-enqueue"
 				}
-				basis := func(axis int) []float32 {
-					v := make([]float32, embed.Dimension)
-					v[axis] = 1
-					return v
-				}
-				queries := []string{"qxoriginal", "qxoutstanding", "qxfinal"}
-				model := &fakeEmbedder{vectors: map[string][]float32{
-					issueEmbeddingText(oldTitle, oldSpec): basis(0), middle: basis(2), final: basis(3),
-					queries[0]: basis(0), queries[1]: basis(2), queries[2]: basis(3),
-				}, documentsHeld: make(chan struct{}, 1), releaseDocuments: make(chan struct{})}
-				handler, db, _ := newTestServer(t, testServerOptions{embedder: model})
-				if schema == "contract" {
-					if _, err := db.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
-						t.Fatal(err)
-					}
-				}
-				issue := createInteractionIssue(t, handler, "EDIT", oldTitle, oldSpec)
-				processAllPending(t, db, model)
-				requireOnly := func(stage string, expected int) {
-					t.Helper()
-					for i, query := range queries {
-						answer := searchResponse(t, handler, "q="+query)
-						matched := slices.ContainsFunc(answer.Results, func(r displaymodel.SearchResult) bool { return r.ID == issue.Key })
-						if answer.Degraded != "" || matched != (i == expected) {
-							t.Fatalf("%s: query %q found issue=%t, degraded=%q; want issue=%t", stage, query, matched, answer.Degraded, i == expected)
-						}
-					}
-				}
-				change := func(title, from, to string, version int) {
-					t.Helper()
-					if edit == "spec" {
-						editToVersion(t, handler, issue.PrimaryArtifactID, version, map[string]any{"op": "replace", "find": from, "with": to})
-						return
-					}
-					if result := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": title}, "alice"); result.Code != http.StatusOK {
-						t.Fatalf("edit title: %d %s", result.Code, result.Body.String())
-					}
-				}
-				requireOnly("before the edit", 0)
-				change(middleTitle, oldSpec, middleSpec, 2)
-				applySearchUpkeep(t, db)
-				deps, release := heldSearchQueue(t, db, model)
-				defer release()
-				model.holdDocuments.Store(true)
-				type result struct {
-					stored int
-					err    error
-				}
-				finished := make(chan result, 1)
-				go func() {
-					n, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
-					finished <- result{n, err}
-				}()
-				testwait.Receive(t, "the intermediate text's model call", model.documentsHeld)
-				change(finalTitle, middleSpec, finalSpec, 3)
-				requireOnly("after the edit, before its enqueue", 0)
-				close(model.releaseDocuments)
-				if got := testwait.Receive(t, "the older text's result to return", finished); got != (result{}) {
-					t.Fatalf("the older result returned %+v, want no store", got)
-				}
-				requireOnly("after the older result returned", 0)
-				release()
-				processAllPending(t, db, model)
-				requireOnly("after the new vector was stored", 2)
-			})
+				t.Run(schema+"/"+edit+"/"+window, func(t *testing.T) {
+					editWhileOlderTextEmbeds(t, schema, edit, enqueued)
+				})
+			}
+		}
+		t.Run(schema+"/document-block", func(t *testing.T) {
+			windowEditWhileOlderTextEmbeds(t, schema)
+		})
+	}
+}
+
+type heldStore struct {
+	stored int
+	err    error
+}
+
+// editWhileOlderTextEmbeds edits an issue's title or spec while the model call for its previous
+// text is held, then returns that call's result before or after upkeep enqueues the edit.
+func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) {
+	const oldTitle, oldSpec = "Initial title", "Initial body."
+	const middleTitle, middleSpec = "Intermediate title", "Intermediate body."
+	const finalTitle, finalSpec = "Final title", "Final body."
+	var middle, final string
+	if edit == "title" {
+		middle, final = issueEmbeddingText(middleTitle, oldSpec), issueEmbeddingText(finalTitle, oldSpec)
+	} else {
+		middle, final = issueEmbeddingText(oldTitle, middleSpec), issueEmbeddingText(oldTitle, finalSpec)
+	}
+	basis := func(axis int) []float32 {
+		v := make([]float32, embed.Dimension)
+		v[axis] = 1
+		return v
+	}
+	queries := []string{"qxoriginal", "qxoutstanding", "qxfinal"}
+	model := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(oldTitle, oldSpec): basis(0), middle: basis(2), final: basis(3),
+		queries[0]: basis(0), queries[1]: basis(2), queries[2]: basis(3),
+	}, documentsHeld: make(chan struct{}, 1), releaseDocuments: make(chan struct{})}
+	handler, db, _ := newTestServer(t, testServerOptions{embedder: model})
+	if schema == "contract" {
+		if _, err := db.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
+			t.Fatal(err)
 		}
 	}
+	issue := createInteractionIssue(t, handler, "EDIT", oldTitle, oldSpec)
+	processAllPending(t, db, model)
+	requireOnly := func(stage string, expected int) {
+		t.Helper()
+		for i, query := range queries {
+			answer := searchResponse(t, handler, "q="+query)
+			matched := slices.ContainsFunc(answer.Results, func(r displaymodel.SearchResult) bool { return r.ID == issue.Key })
+			if answer.Degraded != "" || matched != (i == expected) {
+				t.Fatalf("%s: query %q found issue=%t, degraded=%q; want issue=%t", stage, query, matched, answer.Degraded, i == expected)
+			}
+		}
+	}
+	queued := func() string { return queuedHash(t, db, "issue", issue.Key) }
+	change := func(title, from, to string, version int) {
+		t.Helper()
+		if edit == "spec" {
+			editToVersion(t, handler, issue.PrimaryArtifactID, version, map[string]any{"op": "replace", "find": from, "with": to})
+			return
+		}
+		if result := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": title}, "alice"); result.Code != http.StatusOK {
+			t.Fatalf("edit title: %d %s", result.Code, result.Body.String())
+		}
+	}
+	requireOnly("before the edit", 0)
+	change(middleTitle, oldSpec, middleSpec, 2)
+	applySearchUpkeep(t, db)
+	older := queued()
+	if older == "" {
+		t.Fatal("the intermediate text is not queued")
+	}
+	deps, release := heldSearchQueue(t, db, model)
+	defer release()
+	model.holdDocuments.Store(true)
+	finished := make(chan heldStore, 1)
+	go func() {
+		n, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
+		finished <- heldStore{n, err}
+	}()
+	testwait.Receive(t, "the intermediate text's model call", model.documentsHeld)
+	change(finalTitle, middleSpec, finalSpec, 3)
+	requireOnly("after the edit, before its enqueue", 0)
+	current := older
+	if enqueued {
+		applySearchUpkeep(t, db)
+		requireOnly("after the edit's enqueue, before the older result returns", 0)
+		if current = queued(); current == "" || current == older {
+			t.Fatalf("after the edit's enqueue the queue holds %q, want the final text's hash, not the intermediate %q", current, older)
+		}
+	} else if got := queued(); got != older {
+		t.Fatalf("before the edit's enqueue the queue holds %q, want the intermediate text's %q", got, older)
+	}
+	close(model.releaseDocuments)
+	if got := testwait.Receive(t, "the older text's result to return", finished); got != (heldStore{}) {
+		t.Fatalf("the older result returned %+v, want no store", got)
+	}
+	if got := queued(); got != current {
+		t.Fatalf("after the older result returned the queue holds %q, want %q still", got, current)
+	}
+	requireOnly("after the older result returned", 0)
+	release()
+	processAllPending(t, db, model)
+	requireOnly("after the new vector was stored", 2)
+}
+
+// windowEditWhileOlderTextEmbeds edits a document window while the model call for its previous
+// text is held, and enqueues the edit before that call's result returns. The window enqueues as
+// a window writer enqueues it (embedding_windows_enqueue), not through upkeep, and search upkeep's
+// issue clause does not apply to it, so only the comparison with the result's hash refuses it.
+func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
+	model := &fakeEmbedder{vectors: map[string][]float32{}, documentsHeld: make(chan struct{}, 1), releaseDocuments: make(chan struct{})}
+	_, db, _ := newTestServer(t, testServerOptions{embedder: model})
+	ctx := t.Context()
+	if schema == "contract" {
+		if _, err := db.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applySearchUpkeep(t, db)
+	const owner, id = "edited-window", "edited-window#1"
+	enqueue := func(windows string) string {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, `select embedding_windows_enqueue('document_block', $1, $2::jsonb)`, owner, windows); err != nil {
+			t.Fatalf("enqueue the window: %v", err)
+		}
+		return queuedHash(t, db, "document_block", id)
+	}
+	storedHash := func() string {
+		t.Helper()
+		var hash string
+		if err := db.Pool.QueryRow(ctx, `select coalesce((select embedded_hash from embeddings
+			where kind = 'document_block' and id = $1 and embedding is not null), '')`, id).Scan(&hash); err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	initial := enqueue(`[{"suffix":"1","text":"The initial window.","covers":["b1"]}]`)
+	processAllPending(t, db, model)
+	if got := storedHash(); initial == "" || got != initial {
+		t.Fatalf("the initial window stored %q, want %q", got, initial)
+	}
+	older := enqueue(`[{"suffix":"1","text":"The intermediate window.","covers":["b1"]}]`)
+	if older == "" || older == initial {
+		t.Fatalf("the intermediate window queued %q, want a hash of its own", older)
+	}
+	deps, release := heldSearchQueue(t, db, model)
+	defer release()
+	model.holdDocuments.Store(true)
+	finished := make(chan heldStore, 1)
+	go func() {
+		n, _, _, _, err := embedqueue.ProcessBatch(ctx, deps)
+		finished <- heldStore{n, err}
+	}()
+	testwait.Receive(t, "the intermediate window's model call", model.documentsHeld)
+	current := enqueue(`[{"suffix":"1","text":"The final window.","covers":["b1"]}]`)
+	if current == "" || current == older {
+		t.Fatalf("after the edit's enqueue the queue holds %q, want the final window's hash, not the intermediate %q", current, older)
+	}
+	close(model.releaseDocuments)
+	if got := testwait.Receive(t, "the older window's result to return", finished); got != (heldStore{}) {
+		t.Fatalf("the older window's result returned %+v, want no store", got)
+	}
+	if got := queuedHash(t, db, "document_block", id); got != current {
+		t.Fatalf("after the older result returned the queue holds %q, want the final window's %q still", got, current)
+	}
+	if got := storedHash(); got != initial {
+		t.Fatalf("after the older result returned the window's vector is of %q, want the initial window's %q still", got, initial)
+	}
+	release()
+	processAllPending(t, db, model)
+	if got, waiting := storedHash(), queuedHash(t, db, "document_block", id); got != current || waiting != "" {
+		t.Fatalf("after the final window was processed it stored %q with %q queued, want %q stored and nothing queued", got, waiting, current)
+	}
+}
+
+// queuedHash is the hash the embedding queue holds for the item, or "" where it holds none.
+func queuedHash(t *testing.T, db *store.Store, kind, id string) string {
+	t.Helper()
+	var hash string
+	if err := db.Pool.QueryRow(t.Context(), `select coalesce((select content_hash from embedding_queue
+		where kind = $1 and id = $2), '')`, kind, id).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }
 
 func TestARestoredDumpServesTheSameReads(t *testing.T) {
