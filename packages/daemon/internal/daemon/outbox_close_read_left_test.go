@@ -554,47 +554,99 @@ func TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnsw
 	}
 }
 
-// A read of an issue's checks that fails while another read of the project answers retries on
-// the short backoff, 64 s after a 13th failure, rather than its climb to the hour: the answer says
-// the route that failed it answers again, and the sweep that answer made could not move a row
-// whose attempt was in flight. The retry is logged, naming its issue. A read that fails with no
-// answer since its attempt began keeps its climb (TestAFailingCloseReadBacksOffToAnHour).
+// A read of an issue's checks that fails after another read of the project answered during its
+// attempt retries on the short backoff, 64 s after a 13th failure, rather than its climb to the
+// hour, where that answer would have made it due: the sweep chose it, its run of failures having
+// begun after the answer before, and could not move it with its attempt in flight; or the attempt
+// is the first failure the outbox remembers of it. The retry is logged, naming its issue. A read
+// whose run of failures began before the previous answer kept failing while other reads answered,
+// and keeps the hour though another read answers during its attempt. C's read is the only one due
+// at each run; the clock steps ten seconds at a time.
 func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 	t.Parallel()
 	const a, c = closeReadLeftIssue, "LEGION-210"
 	const soon = "outbox close read failed after another read of the project answered; it retries on the short backoff"
-	clock := &closeReadLeftClock{now: closeReadLeftStart}
-	r := newCloseReadLeftRig(t, clock.Now)
-	for _, key := range []string{a, c} {
-		r.seed(r.waiting(key))
-	}
-	r.merged(a)
-	r.board.resultsErrFor = map[string]error{c: closeReadLeftTimeout(c)}
-	answeredAt := closeReadLeftStart.Add(10 * time.Second)
-	readA := r.queue(a, closeReadLeftStart.Add(time.Hour))
-	readC := r.queue(c, closeReadLeftStart)
-	r.set(readC, 12, closeReadLeftStart)
-	// C's read is the only one due; A's answers in the middle of it, ten seconds after C's began.
-	var answered bool
-	r.duringRead = func() {
-		if answered {
-			return
-		}
-		answered = true
-		clock.set(answeredAt)
-		if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: a}); err != nil {
-			t.Errorf("A's read while C's was in flight = %v, want it answered", err)
-		}
-	}
-	r.run()
-	if !answered {
-		t.Fatalf("no read of C's results ran, want C's due read")
-	}
-	if state := rowStateOf(t, r.pool, readC); state.attempts != 13 || !state.nextAt.Equal(answeredAt.Add(64*time.Second)) {
-		t.Fatalf("C's row after its read failed while A's answered = %d attempts, due %s; want 13, due %s: 64 s, the short backoff, not the hour",
-			state.attempts, state.nextAt, answeredAt.Add(64*time.Second))
-	}
-	if lines := r.logged(soon, c); len(lines) != 1 {
-		t.Fatalf("the lines naming C's short retry = %v, want one\n%s", lines, r.logs.String())
+	at := func(step int) time.Time { return closeReadLeftStart.Add(time.Duration(step) * 10 * time.Second) }
+	for _, tc := range []struct {
+		name string
+		// before is what happened to C before the run in which A answers during C's attempt, which
+		// begins at at(attempt).
+		before  func(r *closeReadLeftRig, clock *closeReadLeftClock, readA, readC int64)
+		attempt int
+		short   bool
+	}{
+		{
+			name:    "a read the answer chose with its attempt in flight",
+			attempt: 1,
+			short:   true,
+			before: func(r *closeReadLeftRig, _ *closeReadLeftClock, _, readC int64) {
+				r.run()
+				r.set(readC, 12, at(1))
+			},
+		},
+		{
+			name:    "a read whose first remembered failure comes after the answer",
+			attempt: 0,
+			short:   true,
+			before:  func(*closeReadLeftRig, *closeReadLeftClock, int64, int64) {},
+		},
+		{
+			name:    "a read whose failures began before the previous answer",
+			attempt: 2,
+			before: func(r *closeReadLeftRig, clock *closeReadLeftClock, readA, readC int64) {
+				r.run()
+				r.set(readC, 1, at(0).Add(time.Hour))
+				clock.set(at(1))
+				if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: closeReadLeftIssue}); err != nil {
+					r.t.Fatalf("A's read at t1 = %v, want it answered", err)
+				}
+				r.set(readC, 12, at(2))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := &closeReadLeftClock{now: closeReadLeftStart}
+			r := newCloseReadLeftRig(t, clock.Now)
+			for _, key := range []string{a, c} {
+				r.seed(r.waiting(key))
+			}
+			r.merged(a)
+			r.board.resultsErrFor = map[string]error{c: closeReadLeftTimeout(c)}
+			readA := r.queue(a, closeReadLeftStart.Add(24*time.Hour))
+			readC := r.queue(c, closeReadLeftStart)
+			r.set(readC, 12, closeReadLeftStart)
+			tc.before(r, clock, readA, readC)
+
+			// A's read answers ten seconds into C's attempt.
+			clock.set(at(tc.attempt))
+			answeredAt := at(tc.attempt).Add(10 * time.Second)
+			var answered bool
+			r.duringRead = func() {
+				if answered {
+					return
+				}
+				answered = true
+				clock.set(answeredAt)
+				if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: a}); err != nil {
+					t.Errorf("A's read while C's was in flight = %v, want it answered", err)
+				}
+			}
+			r.run()
+			if !answered {
+				t.Fatalf("no read of C's results ran at t%d, want C's due read", tc.attempt)
+			}
+			want, wait, lines := answeredAt.Add(time.Hour), "the hour", 0
+			if tc.short {
+				want, wait, lines = answeredAt.Add(64*time.Second), "64 s, the short backoff", 1
+			}
+			if state := rowStateOf(t, r.pool, readC); state.attempts != 13 || !state.nextAt.Equal(want) {
+				t.Fatalf("C's row after its read failed while A's answered = %d attempts, due %s; want 13, due %s: %s",
+					state.attempts, state.nextAt, want, wait)
+			}
+			if logged := r.logged(soon, c); len(logged) != lines {
+				t.Fatalf("the lines naming C's short retry = %v, want %d\n%s", logged, lines, r.logs.String())
+			}
+		})
 	}
 }
