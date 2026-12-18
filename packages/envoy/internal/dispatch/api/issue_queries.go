@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -243,7 +244,17 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // issueListFilters, which bind $1 to $issueListFiltersParameters: the pinned login and the page
 // bind the parameters after them.
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
-	param := nextParameters(issueListFiltersParameters)
+	return orderedIssueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "")
+}
+
+// orderedIssueListingQuery is issueSummaryQuery's text over filters, the where clause of
+// `filtered`, which binds $1 to $parameters, and priorityTerms, the priority filter's terms over the
+// same project arm (issuePriorityFilterTermsOver), in order over the issue aliased `i`: the pinned
+// login and the page bind the parameters after them. pageFilters, where not empty, makes the paged
+// text read its page straight from issues in order, through an index of that order, with no
+// `filtered` term to sort (rankListingTextsOf).
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
+	param := nextParameters(parameters)
 	pinnedJoin := ""
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
@@ -266,6 +277,7 @@ func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSour
 	// page's order alone for the paged one, which reads the page's issues by their keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values)
+	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin)
 	if paged {
 		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
 		limit, offset := param(), param()
@@ -277,20 +289,24 @@ func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSour
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, limit, offset)
+	)`, order, limit, offset)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
+		filteredTerms = reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms
+		if pageFilters != "" {
+			filteredTerms, columns = indexedPageTerms(filters, pageFilters, pinnedJoin, order, limit, offset, issueSummaryColumns(advancesColumns, values))
+		}
 	}
 	terms := reads.valueTerms
 	if readAdvances {
 		terms = reads.advancesTerms + `, ` + terms
 	}
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTerms + `, ` + reads.filtered(issueListFilters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
-	order by ` + issueListOrder + `
+	order by ` + order + `
 `
 }
 
@@ -987,26 +1003,32 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 	)`
 }
 
-// issuePriorityFilterTerms are the terms that answer /api/v1's listing's `priority` query key by
+// issuePriorityFilterTermsOver are the terms that answer /api/v1's listing's `priority` query key by
 // the priority each issue resolves to (J1 of dispatch://INFRA-5793), as terms computed once per
 // request rather than a read per row (issueListFilters says why): $7 is the levels the request
 // named and $8 whether it asked for the issues with none. An issue with a priority of its own
 // resolves to it, which `matched` tests on its row, so the walk climbs only from
 // `priority_candidates`, the issues with none of their own that `matched` can keep: it reads two
-// of matched's own arms, the project ($1) and `open` ($6), as the same text
-// (issueListProjectFilter, issueListOpenFilter), so it holds every such issue whatever the other
-// filters cut, and a project's listing climbs from that project's issues alone. The read is gated
-// on the request naming a priority at all: the clause holds no column, so the planner makes it a
-// one-time filter, and a listing that names none climbs from no issue and pays for no walk of the
-// filter. `priority_inherited` is refs.IssuePriorityTermsOver those candidates, the one rule every
-// issue read resolves a priority by: a row for each candidate that takes a priority from an issue
-// above it, with that priority, and none for a candidate that resolves none. /api/v2's terms are
+// of matched's own arms, the project ($1, projectFilter, issueListProjectFilter or the arm of a
+// listing in the one board order, rankListingTextsOf) and `open` ($6), as the same text
+// (issueListOpenFilter), so it holds every such issue whatever the other filters cut, and a
+// project's listing climbs from that project's issues alone. The read is gated on the request
+// naming a priority at all: the clause holds no column, so the planner makes it a one-time filter,
+// and a listing that names none climbs from no issue and pays for no walk of the filter.
+// `priority_inherited` is refs.IssuePriorityTermsOver those candidates, the one rule every issue
+// read resolves a priority by: a row for each candidate that takes a priority from an issue above
+// it, with that priority, and none for a candidate that resolves none. /api/v2's terms are
 // issuePriorityFilterTermsV2WithAccess, which descend from the priorities named.
-var issuePriorityFilterTerms = `priority_candidates as (
+func issuePriorityFilterTermsOver(projectFilter string) string {
+	return `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + issueListProjectFilter + ` and ` + issueListOpenFilter + `
+		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
 	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+}
+
+// issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing.
+var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter)
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
 // the three `advances` columns the text was built with: either the relation read's
@@ -1392,6 +1414,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	order := strings.TrimSpace(query.Get("order"))
+	if order != "" && order != issuelist.SortStatus && order != issuelist.SortRank {
+		writeError(w, r, apicode.InvalidQuery, "order must be status or rank")
+		return
+	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
@@ -1515,7 +1542,25 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var listQuery string
+	var listed *routeRoster
+	var argument []byte
 	switch {
+	case order == issuelist.SortRank:
+		source := listingAtCut
+		if !atCut {
+			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		}
+		scope := rankScopeOneProject
+		if project == "" {
+			scope = rankScopeAll
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
@@ -1527,6 +1572,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
 	// An unpaged listing of the present streams its body (streamIssues). A judged route_status
 	// keeps the buffered read: the base refuses it when the roster is unavailable only where
 	// some listed issue has a route, which a stream cannot know before it writes. A read at a
@@ -1535,7 +1583,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.streamIssues(w, r, listQuery, arguments, routeStatus)
 		return
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -1558,7 +1606,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
 // answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1572,7 +1620,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, listed)
 	return issues, total, ok
 }
 
@@ -1582,7 +1630,7 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, bool) {
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
@@ -1596,7 +1644,12 @@ func (s *server) finishIssueListing(
 			return nil, false
 		}
 	} else if issueSummariesRouted(issues) {
-		roster, ok := s.resolveRosterForListing(w, r, routeStatus)
+		roster, ok := routeRoster{}, true
+		if listed != nil { // the roster the statement judged the page's route_status by (rankListing)
+			roster = *listed
+		} else {
+			roster, ok = s.resolveRosterForListing(w, r, routeStatus)
+		}
 		if !ok {
 			return nil, false
 		}
@@ -2486,26 +2539,56 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 // no issue carries has no entry.
 func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
+	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	return issues, err
+}
+
+// loadIssueEventPayloads reads the payload of an issue.updated on each issue of keys, which names
+// each key once, as newIssueEventPayload builds one that moves no reference: the issue as
+// loadIssues reads it, with its ancestors. It reads every issue and every chain in one statement
+// (issueEventRowsStatement), rather than a read and an ancestor walk per issue, for a write that
+// appends an event on each of many issues that no one descent links (appendRankRunEvents). A key
+// no issue carries has no entry.
+func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+	payloads := make(map[string]model.IssueEventPayload, len(keys))
+	var ancestors []string
+	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		// A root's chain is the empty array, which issueAncestors answers as [], never null.
+		payload.Ancestors = ancestors
+		if payload.Ancestors == nil {
+			payload.Ancestors = []string{}
+		}
+		payloads[issue.Key] = payload
+	}, &ancestors)
+	return payloads, err
+}
+
+// readIssueRows runs statement, issueRowsStatement or a form of it with more columns after the
+// external links, over keys, and hands each issue it answers to each, once its row is scanned, its
+// links decoded and the columns after them scanned into extra.
+func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
-		return issues, nil
+		return nil
 	}
-	rows, err := q.Query(ctx, issueRowsStatement, keys)
+	rows, err := q.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
+	var links []byte
+	columns := append([]any{&links}, extra...)
 	for rows.Next() {
-		var links []byte
-		issue, _, err := scanIssueRow(rows, &links)
+		issue, _, err := scanIssueRow(rows, columns...)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return nil, fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
+			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
 		}
-		issues[issue.Key] = issue
+		each(issue)
 	}
-	return issues, rows.Err()
+	return rows.Err()
 }
 
 // issueRowStatement reads one issue with its progress, $1 its key; scanIssueRow decodes it. It
@@ -2544,6 +2627,14 @@ func issueRowStatementAt(ctx context.Context) string {
 // form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueEventRowsStatement is issueRowsStatement with each issue's ancestors after its external
+// links, parent first up to the root (refs.IssueAncestorsTerm over the issue's parent, the one
+// ancestor walk), so a write that appends an event on each of many issues reads every payload,
+// chains included, in one statement (loadIssueEventPayloads).
+var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn+`,
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,

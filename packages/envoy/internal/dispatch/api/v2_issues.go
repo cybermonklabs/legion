@@ -195,7 +195,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
+	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
+	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -231,9 +233,12 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	// Sort is status, the default, or rank, the one board order across every project
+	// (issuelist.SortRank); -status and -rank read each backwards.
+	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -700,6 +705,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads a cursor page, which takes no offset: read the next page from the page's changed_through")
 		return
 	}
+	order := v2OrderOf(filters.Sort)
+	if filters.ChangedAfter != nil && order != v2OrderStatus {
+		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
+		return
+	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
@@ -784,7 +794,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
-			filters: filterSet, common: common,
+			filters: filterSet, order: order, common: common,
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
@@ -797,12 +807,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	// A plain read that names no project, by a reader who does not see every project, names the
-	// projects it sees (viewer.Sees, every project access.ProjectClause passes for it): the project
-	// arm, which issues_project_list_order serves, then reads only those projects' issues, where the
+	// A plain read that names no project, by a reader who may not see every project (the
+	// deployment holds a private project, or the reader is a restricted member), names the projects
+	// it sees (viewer.Sees, every project access.ProjectClause passes for it): the project arm,
+	// which issues_project_list_order serves, then reads only those projects' issues, where the
 	// access clause, which no index serves, tested every issue (a reader of one small project read
-	// all 163,710 issues of the ten-times corpus for one of them). It answers the same issues.
-	if len(projects) == 0 && !viewer.All && len(viewer.Sees) > 0 {
+	// all 163,710 issues of the ten-times corpus for one of them). It answers the same issues. A
+	// reader who sees every project keeps the read of every project, which a page in the one board
+	// order reads through issues_rank_order.
+	if len(projects) == 0 && !viewer.All && len(viewer.Sees) > 0 && (viewer.AnyPrivate || viewer.Restricted) {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
@@ -821,15 +834,28 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plainPage := !filters.Pinned && routeStatus == ""
 	stored := plainPage && (namesAdvances || namesPriority) &&
 		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
-	counted := plainPage && !index && parent == "" && !namesPriority && !namesAdvances
-	s.answerPlainIssueListV2(w, r, v2PlainRead{
+	counted := plainPage && !index && parent == "" && !namesPriority && !namesAdvances && order == v2OrderStatus
+	read := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, pinned: filters.Pinned, index: index,
-			stored: stored, counted: counted,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index,
+			stored: stored, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-	})
+	}
+	// An unpinned route_status page in the one board order is cut in SQL against the roster read
+	// before its statements, so it reads that order's index to its limit (routeStatusRoster); where
+	// the roster cannot judge, it reads and judges every candidate as a page in another order does.
+	if order.rank() && !filters.Pinned && routeStatus != "" {
+		roster, argument, ok := s.routeStatusRoster(w, r, routeStatus)
+		if !ok {
+			return
+		}
+		if roster != nil {
+			read.texts.routed, read.listed, read.roster, read.routeStatus = true, roster, argument, ""
+		}
+	}
+	s.answerPlainIssueListV2(w, r, read)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
