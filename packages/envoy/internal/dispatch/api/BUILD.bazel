@@ -972,6 +972,7 @@ NORACE_COUNTED = [
 MODULE_SOURCE_GUARDS = [
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
+    "TestOwnerReadsAreTheListedRules",
 ]
 
 go_test(
@@ -1559,6 +1560,7 @@ go_test(
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
         "owner_lock_fleet_test.go",
+        "owner_rules_test.go",
         "parallel_rule_test.go",
         "parent_status_fix_test.go",
         "parent_status_rule_test.go",

@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // routeVersions is which versions of the API serve a routeRow. Its zero value is both. A route
@@ -386,6 +387,9 @@ type routeRow struct {
 	// Sight is what a caller that does not see a row the route reads or writes reaches
 	// (sightClass), at every version it is served in (routeDecl.Sight).
 	Sight sightClass
+	// OwnerRules are the owner operations the route's handler may make, at every version it is
+	// served in (routeDecl.OwnerRules).
+	OwnerRules []store.OwnerRule
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
@@ -626,7 +630,7 @@ func (route apiRoute) shape() routeShape {
 // /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,

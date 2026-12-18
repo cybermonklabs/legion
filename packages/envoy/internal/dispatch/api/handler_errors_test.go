@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -153,6 +156,53 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 	if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
 		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
+	}
+}
+
+// TestARowSecurityRefusalAnswersAsAMissingRow: a row a policy refuses is a row the caller does not
+// see, so writeHandlerError answers PostgreSQL's row-security 42501 with the very status and bytes
+// it answers pgx.ErrNoRows with on the same request; any other 42501, a grant the request role
+// lacks, answers 500 INTERNAL and logs one line, which names the table and holds nothing of the
+// error the handler wrapped it in, since a handler's wrapping can carry what the request sent.
+func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
+	t.Parallel()
+	const sent = "the comment the request sent"
+	var logged bytes.Buffer
+	s := &server{deps: Deps{Logger: slog.New(slog.NewTextHandler(&logged, nil))}}
+	answer := func(err error) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		s.writeHandlerError(response, httptest.NewRequest(http.MethodPost, "/api/v1/issues/DISP-1/comments", nil), err)
+		return response
+	}
+	missing := answer(fmt.Errorf("write the comment %q: %w", sent, pgx.ErrNoRows))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("pgx.ErrNoRows answered %d %s, want 404", missing.Code, missing.Body)
+	}
+	logged.Reset()
+
+	refused := answer(fmt.Errorf("write the comment %q: %w", sent, &pgconn.PgError{
+		Code: "42501", Message: `new row violates row-level security policy for table "comments"`,
+	}))
+	if refused.Code != missing.Code {
+		t.Fatalf("a row-security refusal answered %d %s, want %d, the status a missing row answers", refused.Code, refused.Body, missing.Code)
+	}
+	if !bytes.Equal(refused.Body.Bytes(), missing.Body.Bytes()) {
+		t.Fatalf("a row-security refusal answered %s, want %s, the bytes a missing row answers", refused.Body, missing.Body)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("a row-security refusal logged %q, want nothing, as a missing row logs nothing", logged.String())
+	}
+
+	ungranted := answer(fmt.Errorf("write the comment %q: %w", sent, &pgconn.PgError{
+		Code: "42501", Message: "permission denied for table comments",
+	}))
+	if internal := apicode.InternalError.V1Name(); ungranted.Code != http.StatusInternalServerError || !strings.Contains(ungranted.Body.String(), `"code":"`+internal+`"`) {
+		t.Fatalf("a missing grant answered %d %s, want 500 %s", ungranted.Code, ungranted.Body, internal)
+	}
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "comments") || strings.Contains(lines[0], sent) {
+		t.Fatalf("a missing grant logged %q, want one line naming the table comments and nothing of %q", lines, sent)
 	}
 }
 

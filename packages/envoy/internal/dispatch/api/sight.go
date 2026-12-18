@@ -108,18 +108,22 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 // holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
 // (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
 // viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself.
-func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+// row, or sees listed already, needs none, and the holds read viewer itself. It answers r with
+// that viewer as the one the request store's statements run under too (store.WithViewer), so the
+// write's statements see the rows its holds admit.
+func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *http.Request {
+	lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || viewerSeesEveryRow(viewer) {
-		return
+		return r
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
 	if seen {
-		return
+		return r
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
 	lazy.hold.Store(&viewer)
+	return r.WithContext(store.WithViewer(r.Context(), viewer))
 }
 
 // listedCredential is, for access.CredentialCovers, the credential of a request whose credential
@@ -132,10 +136,10 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
-// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
-// server's own viewer, and an open viewer of a deployment that holds no private project (R9).
+// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one
+// (model.Viewer.ReadsEveryRow).
 func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return viewer.ReadsEveryRow()
 }
 
 // viewerHidesRows reports whether ctx carries the viewer of a caller that does not see every row,
@@ -472,6 +476,32 @@ func viewerReadRefusal(err error) error {
 	return err
 }
 
+// viewRequest serves handler with the request's caller's viewer as the one every statement of the
+// request store runs under (store.WithViewer): the viewer requestViewerOf reads, once a request,
+// which the sight gate, the prefix layer and the handlers then read from the request (viewerFrom),
+// so one read serves them all. routeHandler mounts it on every row, inside the broker token's
+// decision and outside every layer that reads a row. A caller that does not resolve - no
+// credential, a credential refused, a read that failed - is served under model.Viewer{}, which
+// sees no project, so its statements read no row a policy holds; this layer refuses nothing, and
+// the layer or the handler that needs a caller refuses it as before.
+func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, viewer, _, _ := s.requestViewerOf(r)
+		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+	}
+}
+
+// viewSocket serves a socket's upgrade with the viewer its gate read (viewerFrom) as the one the
+// request store's statements run under for the socket's life (store.WithViewer): the live socket's
+// caller (requestViewerOf) and the document socket's person at the browser (browserViewer). A
+// socket whose gate read none is served under model.Viewer{}, which sees no project.
+func viewSocket(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		viewer, _ := viewerFrom(r.Context())
+		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+	}
+}
+
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
 // every route inside it (routeHandler), and refuses a table whose classes it cannot hold
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
@@ -516,7 +546,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				return
 			}
 			if resolved {
-				holdListedProject(r.Context(), viewer, listed)
+				r = holdListedProject(r, viewer, listed)
 			}
 			next(w, r)
 			return

@@ -1267,11 +1267,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// of the document's project (signInStillReadsRoom), and the check of the document's project
 		// at the upgrade reads that same sign-in (seenDocumentSocket). The sight gate in front of it
 		// reads what that cookie's person sees (browserViewer) and refuses a restricted member,
-		// since what the socket relays is held to no viewer yet; E3 replaces both checks.
+		// since what the socket relays is held to no viewer yet; E3 replaces both checks. The room
+		// is read under that person's viewer (viewSocket), at the upgrade and at each heartbeat.
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
 			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.refuseDocumentSocket(websocket),
-				s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket))))), s.clock(), s.deps.Logger))
+				s.refuseUnstorableParameters(pattern, viewSocket(s.seenDocumentSocket(websocket)))))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1288,8 +1289,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	// GitHub tagged as the API's (routeContext), and the caller's viewer is read once inside it
+	// for every layer, the handler and the request store (viewRequest).
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(s.viewRequest(handler))))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1353,7 +1355,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	handler := s.withinSeenDocument(route, withRouteOwnerRules(route.Method+" "+route.Pattern, route.OwnerRules, route.Handler))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1516,12 +1518,13 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its heartbeat resolves that same credential again (callerStillResolves). What the socket relays
 // is held to no viewer yet, so the sight gate refuses it to a restricted member at the upgrade and
-// admits every full member (holdUntilPrivate).
+// admits every full member (holdUntilPrivate); the socket's own reads of the request store run
+// under the viewer that gate read (viewSocket).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
 			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
-				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
+				s.refuseUnstorableParameters(liveSocketPattern, viewSocket(serve))))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1680,7 +1683,14 @@ func (s *server) signInStillReadsRoom(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if !s.roomReadBy(r, login) {
+	// The heartbeat's request was copied before the gate read the person's viewer, so it reads
+	// that viewer once here and the room under it (roomReadBy reads the same read).
+	r = requestWithViewer(r, model.BrowserActor(login))
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return err
+	}
+	if !s.roomReadBy(r.WithContext(store.WithViewer(r.Context(), viewer)), login) {
 		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
 	}
 	return nil

@@ -27,13 +27,84 @@ import (
 // A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
 // the command bar that context names (Run), so a writer that queues on it reads the run off the
 // batch rather than off a context of its own: every statement of one write phase is made for one
-// run, or for none. The zero WriteBatch is made for no run.
+// run, or for none. It carries too whether the viewer of that context reads every row
+// (ReadsEveryRow), which a writer reads off the batch in the same way. The zero WriteBatch is made
+// for no run and for no viewer that reads every row.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
-	run    string
+	// sections is where each owner section (QueueAsOwner) starts and ends: the index of its switch
+	// to the owner and of its switch back, in the order queued.
+	sections []ownerSection
+	// rules is the rule of each owner section queued since the last Send, in the order queued: a
+	// section queued inside another, and one that queued no statement, each among them. Send checks
+	// every one against the request's owner rules before it sends anything.
+	rules []OwnerRule
+	// owning is true while QueueAsOwner queues a section, so a section queued inside it is part of
+	// it.
+	owning   bool
+	run      string
+	everyRow bool
+}
+
+// ownerSection is one owner section of a write phase (QueueAsOwner): the indexes of its two
+// switches among the batch's statements.
+type ownerSection struct{ to, back int }
+
+// QueueAsOwner queues the statements queue puts on b to run as the table owner, inside the write
+// phase's own transaction and in its order: a switch to the owner before them,
+// `set_config('role', 'none', true)`, and the switch back to RequestRole after them, which reads
+// current_user again, both in the same pipelined batch. Send decides, as AsOwner does, whether the
+// transaction it is given needs the switch (switchesToOwner): only one of RequestRole whose viewer
+// does not read every row does, and on any other - the system pool's, one whose viewer reads every
+// row, one inside AsOwner's rule - Send sends neither switch, and the statements run as the
+// transaction runs. A section queued inside another is part of it.
+//
+// rule is the owner operation the section makes (OwnerRule). b keeps it, a nested section's
+// included, and Send checks each against the owner rules of the context it is given, as AsOwner
+// checks its own: where they do not name one, Send sends nothing and answers ErrOwnerRuleNotNamed,
+// before it decides on the switch.
+//
+// It is for the rows a request's own write derives from what the caller wrote, whose far end the
+// request role may not see or no row holds. No statement of a section returns a row the request
+// reads: what it writes is the hidden end's record of the caller's own write, and nothing of that
+// end comes back.
+//
+// A statement that fails aborts the transaction, so nothing after it runs, as the owner or
+// otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so
+// does any failure Send meets between a switch to the owner it sent and the switch back it has
+// read: Send then rolls the transaction back (rollbackBounded), as AsOwner does, so no later
+// statement of the caller's runs as the owner.
+func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+	b.rules = append(b.rules, rule)
+	if b.owning {
+		queue(b)
+		return
+	}
+	b.owning = true
+	section := ownerSection{to: b.batch.Len()}
+	b.Queue("run a write's derived rows as the owner", `select set_config('role', 'none', true)`)
+	queue(b)
+	b.owning = false
+	if b.batch.Len() == section.to+1 {
+		// The section holds no statement: neither switch is queued.
+		b.batch.QueuedQueries, b.builds = b.batch.QueuedQueries[:section.to], b.builds[:section.to]
+		return
+	}
+	section.back = b.batch.Len()
+	b.Queue("", `select set_config('role', $1, true), current_user::text`, RequestRole).QueryRow(func(row pgx.Row) error {
+		var back string
+		if err := row.Scan(nil, &back); err != nil {
+			return fmt.Errorf("store: put %s back after a write's derived rows run as the owner: %w", RequestRole, err)
+		}
+		if back != RequestRole {
+			return fmt.Errorf("store: after a write's derived rows run as the owner the transaction runs as %q, not %s; it is rolled back", back, RequestRole)
+		}
+		return nil
+	})
+	b.sections = append(b.sections, section)
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -56,13 +127,32 @@ func RunOf(ctx context.Context) string {
 }
 
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
-// carries (RunOf), which the batch keeps for every statement queued on it (Run).
+// carries (RunOf), which the batch keeps for every statement queued on it (Run), and it keeps
+// whether the viewer ctx carries reads every row (ReadsEveryRow).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	batch := WriteBatch{run: RunOf(ctx)}
+	if viewed, ok := ctx.Value(viewerKey{}).(*viewerContext); ok {
+		// Every form of a viewer's settings carries the same answer (newViewerContext), and a
+		// viewer whose settings cannot be sent carries none, so it answers false.
+		batch.everyRow = viewed.settings[asRequestRole].readsEveryRow()
+	}
+	return batch
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
+
+// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row
+// (model.Viewer.ReadsEveryRow), to whom every policy passes every row. It is what
+// viewerSettings.readsEveryRow answers for that viewer, which is also what switchesToOwner reads
+// off a transaction the request pool began under that context. Where it is true, Send sends no
+// switch of an owner section (QueueAsOwner) on such a transaction, or on one the system pool began,
+// which runs as the owner: each section runs as the statements around it run. So a writer that
+// puts rows in an owner section only so that no policy filters them can queue those rows in its
+// other statements on such a batch. The zero WriteBatch answers false, and so does a batch built
+// for a context with no viewer or with a viewer whose settings cannot be sent: on such a batch a
+// writer keeps those rows in their owner sections.
+func (b *WriteBatch) ReadsEveryRow() bool { return b.everyRow }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A
@@ -201,12 +291,36 @@ func (r batchRow) Scan(dest ...any) error {
 // first, so their own failure, where one fails, is the one Send returns. The round trip between
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
+//
+// A batch that holds an owner section (QueueAsOwner) checks the rule of each section first, nested
+// sections and sections that queued no statement among them, against the owner rules ctx carries
+// (WithOwnerRules): a rule they do not name fails Send with ErrOwnerRuleNotNamed, the batch sent
+// nothing and empty again. Then it asks whether tx needs the switch (switchesToOwner): where it
+// does not, the switches are dropped and nothing extra is sent; where it does, a failure between a
+// switch to the owner it sent and the switch back it read rolls tx back before Send returns it.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	if b.batch.Len() == 0 {
+	queued, builds, sections, rules := b.batch.QueuedQueries, b.builds, b.sections, b.rules
+	b.batch, b.builds, b.sections, b.rules = pgx.Batch{}, nil, nil, nil
+	for _, rule := range rules {
+		if err := checkOwnerRule(ctx, rule); err != nil {
+			return err
+		}
+	}
+	if len(queued) == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	var owned *ownedSections
+	if len(sections) > 0 {
+		switches, err := switchesToOwner(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if switches {
+			owned = watchSections(queued, sections)
+		} else {
+			queued, builds = withoutSwitches(queued, builds, sections)
+		}
+	}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
@@ -236,6 +350,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				owned.abandon(ctx, tx, end)
 				return err
 			}
 			for index := start; index < end; index++ {
@@ -243,11 +358,75 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if buildErr != nil {
+			owned.abandon(ctx, tx, end)
 			return buildErr
 		}
 		start = end
 	}
 	return nil
+}
+
+// ownedSections is the owner sections of a batch Send switches, and which of them Send has read
+// back as RequestRole.
+type ownedSections struct {
+	sections []ownerSection
+	back     []bool
+}
+
+// watchSections has each section's switch back record, once Send has read it as RequestRole, that
+// the section is closed.
+func watchSections(queued []*pgx.QueuedQuery, sections []ownerSection) *ownedSections {
+	owned := &ownedSections{sections: sections, back: make([]bool, len(sections))}
+	for index, section := range sections {
+		read := queued[section.back].Fn
+		queued[section.back].Fn = func(results pgx.BatchResults) error {
+			if err := read(results); err != nil {
+				return err
+			}
+			owned.back[index] = true
+			return nil
+		}
+	}
+	return owned
+}
+
+// abandon rolls tx back where Send fails, having sent the first sent statements of its batch, with
+// a switch to the owner among them whose switch back it has not read: tx may run as the owner, and
+// no later statement of the caller's may.
+func (o *ownedSections) abandon(ctx context.Context, tx pgx.Tx, sent int) {
+	if o == nil {
+		return
+	}
+	for index, section := range o.sections {
+		if section.to < sent && !o.back[index] {
+			rollbackBounded(ctx, tx)
+			return
+		}
+	}
+}
+
+// withoutSwitches is queued and builds without the two switches of each of sections, for a
+// transaction that needs none: filtered in place, since Send owns both slices.
+func withoutSwitches(queued []*pgx.QueuedQuery, builds []func() ([]any, error), sections []ownerSection) ([]*pgx.QueuedQuery, []func() ([]any, error)) {
+	kept, keptBuilds := queued[:0], builds[:0]
+	next, back := 0, false
+	for index, query := range queued {
+		if next < len(sections) {
+			at := sections[next].to
+			if back {
+				at = sections[next].back
+			}
+			if index == at {
+				if back {
+					next++
+				}
+				back = !back
+				continue
+			}
+		}
+		kept, keptBuilds = append(kept, query), append(keptBuilds, builds[index])
+	}
+	return kept, keptBuilds
 }
 
 // sendBound is the most argument bytes (argumentBytes) one batch of a write phase carries, past

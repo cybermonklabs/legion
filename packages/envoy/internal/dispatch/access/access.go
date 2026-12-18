@@ -47,11 +47,13 @@ const Marker = "/* project access: "
 func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, and whether
-// Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
-// none), $2 whether the credential is a broker token, whose person reads as a full member when no
-// people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
-// an agent credential rather than a browser, and $4 its list of projects (null or empty for none).
+// jsonb array, whether it is a restricted member, whether any project is private, whether Resolve
+// answers its list as Viewer.Lists, every private project it does not see as a sorted jsonb array
+// (Viewer.Hidden), and whether it sees every project (Viewer.EveryProject). Its parameters are $1
+// the person (null for a credential that names none), $2 whether the credential is a broker token,
+// whose person reads as a full member when no people row holds them (the broker signs in only
+// people of its sign-in domain), $3 whether it is an agent credential rather than a browser, and
+// $4 its list of projects (null or empty for none).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
@@ -84,21 +86,25 @@ var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 				coalesce(cardinality($4::text[]), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
-		)
-		select
-			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
+		), judged as (
+			select p.key, p.visibility, coalesce(
 				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not $3::boolean)
 					or case when viewer.restricted and viewer.listed
 						then p.key = any($4::text[])
 						else p.visibility = 'public' or coalesce(p.key = any($4::text[]), false)
-					end)), '[]'::jsonb),
+					end), false) as seen
+			from viewer, public.projects p
+		)
+		select
+			coalesce((select jsonb_agg(judged.key order by judged.key collate "C") from judged where judged.seen), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
-			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
-		from viewer
-		left join public.projects p on true
-		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
+			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted),
+			coalesce((select jsonb_agg(judged.key order by judged.key collate "C") from judged
+				where judged.visibility = 'private' and not judged.seen), '[]'::jsonb),
+			not exists (select from judged where not judged.seen)
+		from viewer`
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -550,7 +556,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	var held bool
 	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.Hidden, &viewer.EveryProject); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
@@ -602,7 +608,7 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 	}
 	var held bool
 	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &viewer.Hidden, &viewer.EveryProject); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted
