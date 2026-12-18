@@ -68,20 +68,12 @@ const STATUS_WORDS: Readonly<Record<AgentStreamToolStatus, string>> = {
 };
 const NO_ARGUMENTS = "(no arguments)";
 
-/** How long a call ran, as its header prints it: `formatDuration` in
- *  `web/src/features/agent-view/parts/duration.ts`. */
-function ranFor(durationMs: number): string {
-  const duration = Math.floor(Math.max(durationMs, 0));
-  if (duration < 1000) return `${duration}ms`;
-  if (duration < 60_000) {
-    const seconds = Math.min(Math.round(duration / 100), 599) / 10;
-    return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
-  }
-  const pad = (value: number) => String(value).padStart(2, "0");
-  const minutes = Math.floor(duration / 60_000);
-  if (minutes < 60) return `${minutes}m ${pad(Math.floor((duration % 60_000) / 1000))}s`;
-  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
-}
+/** A call's run time, which its header ends with once the call ended (`formatDuration` in
+ *  `web/src/features/agent-view/parts/duration.ts`, whose own test reads its values). The case
+ *  reads only that a time of that shape is drawn where the frames give one and none where they
+ *  give none, so its expectation holds no copy of the function. */
+const RUN_TIME = "<run time>";
+const RUN_TIME_SHAPE = / (?:\d+ms|\d+(?:\.\d)?s|\d+m \d{2}s|\d+h \d{2}m)$/;
 
 /** A tool call, opened: its header (what kind of call it is, its title, its status in words and,
  *  once it ended, how long it ran), the raw arguments its toggle shows, the output of the result
@@ -176,10 +168,7 @@ function toolCard(
   turnEnded: boolean
 ): ToolCard {
   const status = STATUS_WORDS[callStatus(call, result, turnEnded)];
-  const ran =
-    call.startedAt === undefined || result?.endedAt === undefined
-      ? []
-      : [ranFor(result.endedAt - call.startedAt)];
+  const ran = call.startedAt === undefined || result?.endedAt === undefined ? [] : [RUN_TIME];
   const output = result === undefined || result.output === "" ? null : result.output;
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
@@ -304,8 +293,8 @@ function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]
 }
 
 /** What each of `rows` shows, read as `ShownRow`s. */
-function readRows(rows: Locator): Promise<ShownRow[]> {
-  return rows.evaluateAll((elements) => {
+async function readRows(rows: Locator): Promise<ShownRow[]> {
+  const shown = await rows.evaluateAll((elements) => {
     const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
     return elements.map((element): ShownRow => {
       const row = element as HTMLElement;
@@ -355,6 +344,17 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
       return { id, kind, words: collapse(row.innerText) };
     });
   });
+  return shown.map((row) =>
+    "tools" in row
+      ? {
+          ...row,
+          tools: row.tools.map((tool) => ({
+            ...tool,
+            header: tool.header.replace(RUN_TIME_SHAPE, ` ${RUN_TIME}`),
+          })),
+        }
+      : row
+  );
 }
 
 /** The id of each of `rows`, in the order the page draws them. */
