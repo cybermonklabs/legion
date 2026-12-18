@@ -1,0 +1,35 @@
+[
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "INFO",
+    "jsonPayload": {
+      "time": "2026-12-18T17:42:34.91879045Z",
+      "message": "dispatch: request",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/references",
+      "path": "/api/v1/issues/FIXT-1/references",
+      "caller_kind": "shared-token",
+      "caller": "",
+      "host": "host-1.example.internal:16109",
+      "address": "192.0.2.1",
+      "peer": "192.0.2.1",
+      "user_agent": "curl/8.14.1",
+      "status": 503,
+      "elapsed_ms": 2024,
+      "bytes": 135,
+      "db_ms": 2023,
+      "db_calls": 7,
+      "db_wait_ms": 0,
+      "roster_wait_ms": 0
+    },
+    "timestamp": "2026-12-18T17:42:34.91879045Z"
+  }
+]

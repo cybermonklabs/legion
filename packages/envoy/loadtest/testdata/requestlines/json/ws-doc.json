@@ -1,0 +1,35 @@
+[
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "INFO",
+    "jsonPayload": {
+      "time": "2026-12-18T17:42:23.583981246Z",
+      "message": "dispatch: request",
+      "method": "GET",
+      "route": "/ws/doc/{room}",
+      "path": "/ws/doc/00000000-0000-4000-8000-000000000001",
+      "caller_kind": "user",
+      "caller": "person-1@example.com",
+      "host": "host-1.example.internal:16109",
+      "address": "192.0.2.1",
+      "peer": "192.0.2.1",
+      "user_agent": "ws-hold/1.0",
+      "status": 101,
+      "elapsed_ms": 2078,
+      "bytes": 0,
+      "db_ms": 11,
+      "db_calls": 13,
+      "db_wait_ms": 0,
+      "roster_wait_ms": 0
+    },
+    "timestamp": "2026-12-18T17:42:23.583981246Z"
+  }
+]

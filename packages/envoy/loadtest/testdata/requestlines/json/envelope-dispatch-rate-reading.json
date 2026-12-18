@@ -1,0 +1,77 @@
+[
+  {
+    "insertId": "o7ymu8m4qjm1qz8y",
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "INFO",
+    "jsonPayload": {
+      "app_id": "app_id-redacted",
+      "app_jwt_own": {
+        "api": 669,
+        "architecture_import": 144,
+        "ci_verify": 483,
+        "delivery_reconcile": 210,
+        "merge_bot": 98,
+        "merge_group_cancel": 30,
+        "merge_window": 113,
+        "proxy": 7,
+        "rate_reading": 143,
+        "results": 25,
+        "webhook_intake": 42,
+        "webhook_redelivery": 9834
+      },
+      "app_slug": "app_slug-redacted",
+      "before_reset": false,
+      "core_limit": 15000,
+      "core_own": {
+        "api": 29,
+        "architecture_import": 3,
+        "ci_verify": 308,
+        "delivery_reconcile": 3,
+        "proxy": 11,
+        "rate_reading": 4,
+        "results": 173,
+        "webhook_intake": 6
+      },
+      "core_reset": "core_reset-redacted",
+      "core_used": 1610,
+      "graphql_limit": 12500,
+      "graphql_own": {
+        "merge_window": 27
+      },
+      "graphql_points_own": {
+        "merge_window": 103
+      },
+      "graphql_reset": "graphql_reset-redacted",
+      "graphql_used": 112,
+      "installation_id": "installation_id-redacted",
+      "installations": 3,
+      "level": "level-redacted",
+      "msg": "github_rate_reading",
+      "owner": "owner-redacted",
+      "permissions": {
+        "actions": "actions-redacted",
+        "checks": "checks-redacted",
+        "contents": "contents-redacted",
+        "issues": "issues-redacted",
+        "merge_queues": "merge_queues-redacted",
+        "metadata": "metadata-redacted",
+        "pull_requests": "pull_requests-redacted",
+        "statuses": "statuses-redacted"
+      },
+      "process": "process-redacted",
+      "program": "program-redacted",
+      "project": "project-redacted",
+      "time": "2026-12-18T17:18:15.447849903Z"
+    },
+    "timestamp": "2026-12-18T17:18:15.447968423Z",
+    "receiveTimestamp": "2026-12-18T17:18:17.736003191Z"
+  }
+]

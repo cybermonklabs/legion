@@ -59,7 +59,7 @@ same step before and after its change, and compares the two rows.
 | `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the durable-latency probe (Editors, below) |
 | `rooms.go` | The document rooms' measurements: the 100 ms sampler of the connections rooms hold, and the window's readings of the proxy's wire counts, `dispatch_rooms` and `artifact_versions` (Document rooms, below) |
 | `opendocs.go` | `loadgen open-docs`, the open-documents drive: it holds a whole-number multiple of the reading file's documents open on one Dispatch, each of its row's size with its row's sockets, each socket an editor of `editors.go` that types at the drive's rate, and writes `open-docs.json` (Open documents, below) |
-| `opendocs_lines.go` | The document sockets' access lines: the parse of Dispatch's access line; the readers of Cloud Logging (`entries:list`), of the extract file (`-lines`) and of Dispatch's own stderr text (`-access-log`), each of which drops a copied entry; the extract's writer (`-lines-out`); the count of open documents by R1's rule, and a day's `peak.json` |
+| `opendocs_lines.go` | The document sockets' access lines: the parse of Dispatch's access line in either form, the JSON line or the text line; the readers of Cloud Logging (`entries:list`, its filter taking both forms), of the extract file (`-lines`) and of Dispatch's own stderr (`-access-log`), each of which drops a copied entry; the extract's writer (`-lines-out`); the count of open documents by R1's rule, and a day's `peak.json` |
 | `opendocs_monitoring.go` | Each Dispatch pod's memory over a day from Cloud Monitoring (working set, limit and restart count), the memory extract (`-memory`, `-memory-out`), and a day's memory readings each 60 s |
 | `opendocs_mix.go` | The reading file: its form, its size and socket bands, and the checks `open-docs` makes of it |
 | `opendocs_series.go` | `series.json`, the series form the judge reads, and `loadgen open-docs-series`: one run of the drive as a series each 15 s, with its completeness gate |
@@ -904,7 +904,9 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
+(`internal/dispatch/accesslog`), in either form: the JSON object the server writes,
+`"message":"dispatch: request"`, or the text line an older build wrote, `msg="dispatch: request"`,
+whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
@@ -1975,7 +1977,7 @@ and any other is `running`.
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
-| `-access-log` | (none) | `<process>=<file>`: the access lines of `<process>` from Dispatch's own stderr text in `<file>`, as `kubectl logs` and `docker logs` print it, gzip or plain. Once for each process. |
+| `-access-log` | (none) | `<process>=<file>`: the access lines of `<process>`, in either form, from Dispatch's own stderr in `<file>`, as `kubectl logs` and `docker logs` print it, gzip or plain. Once for each process. |
 | `-api` | (none) | A Google API base URL in place of Cloud Logging's, for a test server. It sends no token. |
 | `-cgroup` | (required) | The run's `cgroup.jsonl`, the sampler's 5 s samples of each container. |
 | `-drive` | (required) | The drive's report, `open-docs.json`. |
@@ -5312,11 +5314,15 @@ again without copying, after `loadgen copy -check-complete` confirms the copy id
 
 **The mix.** `loadgen mix-fetch` reads a named UTC day from the request-log view and writes the mix
 document (`mix-<day>.json` and `MIX-<day>.md`): the day's shape from 96 one-minute windows and an
-exact per-route count for the routes too rare to sample. `loadgen mix-redact` reduces a captured
-page of request lines, or a captured HTTP answer, to one redacted fixture, the way `mix-fetch`
-redacts, for the parser's test data. `loadgen route-census` reads, for each mounted workload route,
-whether the request-log view held a line of it over the days, and writes `ROUTE-CENSUS-<date>.md`
-with the mix's requests a day, so a route with no call is named.
+exact per-route count for the routes too rare to sample. It, `loadgen route-census`, `loadgen
+prod-latency` and `loadgen open-docs-day` read a request line in either form the view holds: the
+text line in `textPayload`, or the JSON line's members in `jsonPayload` (with its `severity` the
+entry's). `loadgen mix-redact` reduces a captured page of request lines, one stderr JSON line
+(`-line`), or a captured HTTP answer, to one redacted fixture, the way `mix-fetch` redacts, for the
+parser's test data, and `loadgen mix-wrap` puts a redacted JSON line in a redacted entry's envelope,
+as Cloud Logging holds it. `loadgen route-census` reads, for each mounted workload route, whether
+the request-log view held a line of it over the days, and writes `ROUTE-CENSUS-<date>.md` with the
+mix's requests a day, so a route with no call is named.
 
 **The run.** `cluster.sh replay-mix` replays the saved mix against the copy inside the run's Job: it
 runs `loadgen run -source mix` at the rate and session multiples, with `-probe one|both` for Part

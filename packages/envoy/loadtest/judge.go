@@ -89,6 +89,8 @@ type judgeInput struct {
 	DiskWriteOps          *float64
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
+	RequestLinesUnread    int
+	SampledPeaks          *sampledPeaks
 	// Fleet is the run's fleet.peers (reportFleet), carried into the report ungated; not a measure.
 	Fleet *reportFleet
 }
@@ -224,9 +226,10 @@ func diagnostic(id string, value float64, unit string) measure {
 
 // judgeDiagnostics are the ungated measures R3 asks for beside the gated verdicts: the count and
 // p50 and 5xx count of each family/kind and qualifying route, the pool-acquire p99 by pool, the
-// outbox's oldest-unsent maximum, the top statements of the window, the lock waits, Cloud SQL's
-// disk operations, the replay's offered/sent/answered/dropped per entry, and series.agreement, the
-// series' p95 beside the copy's own request lines' p95 for each family.
+// outbox's oldest-unsent maximum, the room series at their sampled peak, the top statements of the
+// window, the lock waits, Cloud SQL's disk operations, the replay's offered/sent/answered/dropped
+// per entry, series.agreement, the series' p95 beside the copy's own request lines' p95 for each
+// family, and the lines of the pods' logs that could not be read for it.
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	if !in.Window.Unmeasured {
@@ -267,6 +270,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	if in.OutboxOldestUnsentMax != nil {
 		out = append(out, diagnostic("outbox.oldest_unsent.max", *in.OutboxOldestUnsentMax, unitSeconds))
 	}
+	out = append(out, sampledPeakMeasures(in.SampledPeaks)...)
 	out = append(out, diagnostic("db.lock_waits", float64(in.LockWaits), unitCount))
 	if in.DiskReadOps != nil {
 		out = append(out, diagnostic("db.disk.read_ops", *in.DiskReadOps, unitCount))
@@ -306,6 +310,11 @@ func judgeDiagnostics(in judgeInput) []measure {
 		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
 		out = append(out, m)
 	}
+	if in.RequestLinesUnread > 0 {
+		m := diagnostic(measureRequestLinesUnread, float64(in.RequestLinesUnread), unitCount)
+		m.Reason = "lines of the pods' logs in neither form of the request line, or request lines that lack a member; series.agreement leaves them out"
+		out = append(out, m)
+	}
 	return out
 }
 
@@ -336,22 +345,39 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 	return sortedKeys(seen)
 }
 
-// requestLinesByFamily appends each request line's elapsed time (ms) from r to its family's slice:
-// a line that is not a request line or whose family is none is skipped. The Dispatch pods' logs the
-// run followed (final-metrics-<pod>.log) hold the request lines as slog text, scanned across pods.
-func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) error {
+// requestLinesByFamily appends each request line's elapsed time (ms) from r to its family's slice,
+// and returns how many lines it could not read. The Dispatch pods' logs the run followed
+// (final-metrics-<pod>.log) hold the request lines in either form (mix_line.go), the JSON form as
+// the raw line the server wrote, beside the default logger's text lines, scanned across pods. A
+// line of another message, or a request line of family none, is passed over; a line in neither
+// form, or a request line that lacks a member requestLineOf needs, is unread.
+func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) (int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
+	unread := 0
 	for sc.Scan() {
-		line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
-		if !ok {
+		text := strings.TrimSpace(sc.Text())
+		if text == "" {
+			continue
+		}
+		fields, err := parseLineFields(text)
+		if err != nil {
+			unread++
+			continue
+		}
+		if !namesRequestMessage(fields) {
+			continue
+		}
+		line, err := requestLineOf(time.Time{}, fields)
+		if err != nil {
+			unread++
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
 			byFamily[class.Family] = append(byFamily[class.Family], line.ElapsedMS)
 		}
 	}
-	return sc.Err()
+	return unread, sc.Err()
 }
 
 // requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'
@@ -368,13 +394,15 @@ func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]
 }
 
 // requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
-// family, read from one reader of the Dispatch pods' request lines (slog text).
-func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
+// family, read from one reader of the Dispatch pods' logs, and the count of its lines that could
+// not be read (requestLinesByFamily).
+func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, int, error) {
 	byFamily := map[routeFamily][]int64{}
-	if err := requestLinesByFamily(r, byFamily); err != nil {
-		return nil, err
+	unread, err := requestLinesByFamily(r, byFamily)
+	if err != nil {
+		return nil, 0, err
 	}
-	return requestLineP95OfFamilies(byFamily), nil
+	return requestLineP95OfFamilies(byFamily), unread, nil
 }
 
 // keepClass accepts a histogram series of the class (family and kind); keepFamily any kind of the
@@ -713,6 +741,11 @@ type judgeInputJSON struct {
 	// which judge-input computes from the Dispatch pods' logs (final-metrics-<pod>.log) and writes
 	// here so the Job need not ship those logs to the issue pod.
 	RequestLineP95 map[routeFamily]float64 `json:"request_line_p95,omitempty"`
+	// RequestLinesUnread is how many lines of those logs requestLinesByFamily could not read.
+	RequestLinesUnread int `json:"request_lines_unread,omitempty"`
+	// SampledPeaks are the room series at their sampled peak over every process's scrapes
+	// (sampledPeaksOf); absent where no scrape held one.
+	SampledPeaks *sampledPeaks `json:"sampled_peaks,omitempty"`
 	// Fleet is the run's fleet.peers (reportFleet), read from fleet.json (loadgen fleet-peers)
 	// when the step holds one; absent for a run with no fleet.json, when the report carries none.
 	// judge-input assembles it and the report carries it ungated, beside the run's identity.
@@ -746,6 +779,8 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Entries:               j.Entries,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
+		RequestLinesUnread:    j.RequestLinesUnread,
+		SampledPeaks:          j.SampledPeaks,
 	}
 	if cpuBytes, err := os.ReadFile(filepath.Join(step, cloudsqlCPUFileName)); err == nil {
 		var cpu cloudsqlCPUFile

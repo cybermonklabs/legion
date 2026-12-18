@@ -38,11 +38,11 @@ import (
 //                            address's -pods record ({address, start_time, ended, final_log,
 //                            unstamped}: cluster.sh's record of each Dispatch pod it saw) for the
 //                            edges the scrapes do not hold.
-//   - final-metrics-<pod>.log  each Dispatch pod's log the run followed (slog text): its process's
-//                            final metrics (cmd/dispatch's writeFinalMetrics), named by a record's
-//                            final_log and read by readFinalMetricsLog, and its request lines, which
-//                            this command reads for request_line_p95 so the Job need not ship these
-//                            logs to the issue pod.
+//   - final-metrics-<pod>.log  each Dispatch pod's log the run followed: its process's final
+//                            metrics (cmd/dispatch's writeFinalMetrics, slog text), named by a
+//                            record's final_log and read by readFinalMetricsLog, and its request
+//                            lines in either form (mix_line.go), which this command reads for
+//                            request_line_p95 so the Job need not ship these logs to the issue pod.
 //   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
@@ -170,7 +170,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	requestLineP95, err := readStepRequestLineP95(step)
+	requestLineP95, unread, err := readStepRequestLineP95(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -194,6 +194,8 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
+		RequestLinesUnread:    unread,
+		SampledPeaks:          sampledPeaksOf(procs),
 		Fleet:                 fleet,
 	}
 	return j, nil
@@ -439,29 +441,32 @@ func readStepFleet(step string) (*reportFleet, error) {
 
 // readStepRequestLineP95 is the p95 of the copy's own request lines per family, read from the
 // Dispatch pods' logs the run followed (final-metrics-<pod>.log, which hold the pods' request lines
-// as well as their final metrics); nil when the step holds no such log. judge-input writes it into
-// judge-input.json so the Job need not ship those logs to the issue pod.
-func readStepRequestLineP95(step string) (map[routeFamily]float64, error) {
+// as well as their final metrics), nil when the step holds no such log, and how many lines of those
+// logs could not be read (requestLinesByFamily). judge-input writes both into judge-input.json so
+// the Job need not ship those logs to the issue pod.
+func readStepRequestLineP95(step string) (map[routeFamily]float64, int, error) {
 	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(logs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	byFamily := map[routeFamily][]int64{}
+	unread := 0
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("the copy's request lines: %w", err)
+			return nil, 0, fmt.Errorf("the copy's request lines: %w", err)
 		}
-		err = requestLinesByFamily(f, byFamily)
+		n, err := requestLinesByFamily(f, byFamily)
 		_ = f.Close()
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, 0, fmt.Errorf("%s: %w", path, err)
 		}
+		unread += n
 	}
-	return requestLineP95OfFamilies(byFamily), nil
+	return requestLineP95OfFamilies(byFamily), unread, nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's

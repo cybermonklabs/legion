@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,38 @@ import (
 	"testing"
 	"time"
 )
+
+// TestProdLatencyReadsBothForms: prod-latency's read of the request-log view takes the family's
+// request lines in either form, the text form's textPayload and the JSON form's jsonPayload, and no
+// line of another family or of another message.
+func TestProdLatencyReadsBothForms(t *testing.T) {
+	from := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+	at := func(e loggingEntry, minute int) loggingEntry {
+		e.Timestamp = from.Add(time.Duration(minute) * time.Minute)
+		return e
+	}
+	logging := &fakeLogging{entries: []loggingEntry{
+		at(mixFixture(t, "issue-read"), 1), at(mixFixture(t, "host-tailnet"), 2), // text: 22 and 64 ms
+		at(jsonFixture(t, "issue-read"), 3), at(jsonFixture(t, "host-service"), 4), // JSON: 113 and 291 ms
+		at(mixFixture(t, "key-hole"), 5), at(jsonFixture(t, "key-hole"), 6), // the events family
+		at(jsonFixture(t, "envelope-dispatch-rate-reading"), 7),
+	}}
+	srv := httptest.NewServer(logging)
+	defer srv.Close()
+	tokens, err := cloudsqlTestTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lr := &loggingReader{client: srv.Client(), base: srv.URL, tokens: tokens, views: []string{mixTestView}}
+	elapsed, err := prodLatencyLineElapsed(context.Background(), lr, familyIssueRead, from, from.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(elapsed)
+	if want := []int64{22, 64, 113, 291}; !slices.Equal(elapsed, want) {
+		t.Errorf("the issue read's lines took %v ms, want %v, the two of each form", elapsed, want)
+	}
+}
 
 // prodLatencySelectorRoute reads the "<METHOD> <pattern>" a bucket-rate selector names from its
 // method and route labels, or the pattern alone when it names no method (a path-only mount).

@@ -24,8 +24,11 @@ commands:
   mix-fetch        read the day from -from to -to from the request-log view as this process's Google
                    identity and write the mix document mix-<day>.json and MIX-<day>.md
                    (-view, -project, -sessions-query, -prometheus-api)
-  mix-redact       reduce a captured page of request lines to one -entry, or with -answer a captured
-                   HTTP answer, and redact it to a fixture (-in, -out)
+  mix-redact       reduce a captured page of request lines to one -entry, or with -line one stderr line
+                   of the JSON form, or with -answer a captured HTTP answer, and redact it to a fixture
+                   (-in, -out)
+  mix-wrap         put a redacted stderr line of the JSON form in a redacted entry's envelope, as
+                   Cloud Logging holds it (-envelope, -line, -out)
   route-census     for each mounted workload route, read whether the request-log view held a line of it
                    over -days and write ROUTE-CENSUS-<date>.md with the mix's requests a day
                    (-view, -mix, -out)
@@ -144,6 +147,8 @@ func main() {
 		err = runMixFetch(os.Args[2:])
 	case "mix-redact":
 		err = runMixRedact(os.Args[2:])
+	case "mix-wrap":
+		err = runMixWrap(os.Args[2:])
 	case "route-census":
 		err = runRouteCensus(os.Args[2:])
 	case "seed":
