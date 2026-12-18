@@ -2465,11 +2465,13 @@ func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testin
 		t.Fatalf("the parked claim names wake %+v, want its wake %+v kept at its place", held, waiting)
 	}
 
-	h.clock.Advance(wakeInterval)
+	// The wake runs at the place it held when it joined, whatever the pacing's queues make of that
+	// place, and no later.
+	h.clock.Advance(waiting.At.Sub(h.clock.Now()))
 	parked.Wait()
 
 	h.wantStarts(thirdToken, 1)
-	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+wakeInterval.String())
+	h.wantWakeLine(thirdToken, "kind=launch", "laterThanDue=0s")
 	h.wantStarts(secondToken, 0)
 }
 
