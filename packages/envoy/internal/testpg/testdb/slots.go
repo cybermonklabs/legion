@@ -24,20 +24,21 @@ import (
 )
 
 // SlotConnections is what one slot of a server's budget stands for: one test at work on a test
-// database, 20 connections. Merge-group run 46794168303, sampled every 2 s from pg_stat_activity
-// as the race-api job samples, measured it: envoy-go-race-api's legs at -parallel 8 peaked at
-// 128, 117 and 126 client backends, about 15 a test ((128 - 5) / 8), and 20 leaves a margin;
-// envoy-go leg 3 (cmd/dispatch with up to 8 Dispatch processes beside
-// internal/dispatch/legion and 30 more packages under -p 4) peaked at 205. A Dispatch process
-// that cmd/dispatch starts is one slot too, as one api test is one Dispatch server on a test
-// database, not store.ConnectionsPerTestProcess; on smaller servers testlimits.PoolBudget scales
-// a test Dispatch process's pools down to as little as store.MinBudget() (20 connections,
-// matching this constant). Each leg's sampler prints its peak against max_connections, which
-// is what watches that count.
+// database, 20 connections. Merge-group run 46794168303 measured it, sampling pg_stat_activity
+// every 2 s: the envoy-go-race-api job's legs at -parallel 8 peaked at 128, 117 and 126 client
+// backends, about 15 a test ((128 - 5) / 8), and 20 leaves a margin; the envoy-go job's leg 3
+// (cmd/dispatch with up to 8 Dispatch processes beside internal/dispatch/legion and 30 more
+// packages under -p 4) peaked at 205. A Dispatch process that cmd/dispatch starts is one slot too,
+// as one api test is one Dispatch server on a test database, not store.ConnectionsPerTestProcess;
+// on smaller servers testlimits.PoolBudget scales a test Dispatch process's pools down to as little
+// as store.MinBudget() (21 connections, one more than this constant). No CI step samples that
+// count; a server whose connections run out logs a 53300 refusal (a Bazel target's
+// postgres-<port>.log, bazel/postgres/pg_server.sh).
 const SlotConnections = 20
 
-// OtherClients is the connections no test binary makes that the slot count leaves for: CI's
-// connection sampler and its health check's pg_isready.
+// OtherClients is the connections no test binary makes that the slot count leaves for: the
+// health checks a server answers beside the tests, a CI Postgres service's or a Bazel target's
+// pg_isready and, in a pod, legion-testpg's ensure, whose probe is a psql every 15 s.
 const OtherClients = 2
 
 // TestsAtWork is the most tests a binary counts at work when its command line names no
@@ -122,12 +123,12 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 
 // MainSlots is TakeSlots for a TestMain: it answers the take and whether the binary may run its
 // tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
-// adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no test,
-// and packages/envoy/scripts/database-skips.sh runs it in CI), it takes nothing and answers
-// processes as Processes, and true. Otherwise it answers TakeSlots's take and true, or, where
-// TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to
-// exit 1 without running its tests. storetest's Run calls it for every package that runs it, and
-// internal/dispatch/store's, internal/pgmigrate's and infra/core's natslive TestMains for theirs.
+// adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
+// test), it takes nothing and answers processes as Processes, and true. Otherwise it answers
+// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
+// answers false, for the caller to exit 1 without running its tests. storetest's Run calls it for
+// every package that runs it, and internal/dispatch/store's, internal/pgmigrate's and infra/core's
+// natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -353,8 +354,9 @@ func slotsOverride() (int, error) {
 // serverSlots reads the slot count of server and its system identifier, which names its slot
 // directory, in one statement on one connection to its postgres database, closed before any wait.
 // The count is max_connections less superuser_reserved_connections, reserved_connections and
-// OtherClients, over SlotConnections, and at least 1: 51 for CI's max_connections 1030, and 50
-// for a pod's legion-testpg at 1015. reserved_connections is PostgreSQL 16's; current_setting's
+// OtherClients, over SlotConnections, and at least 1: 52 for CI's max_connections 1055, a job's
+// Postgres service's and a Bazel target's alike, and 52 for a pod's legion-testpg at 1047, each
+// with Postgres's default reserve of 3. reserved_connections is PostgreSQL 16's; current_setting's
 // missing_ok answers null for it on a server before 16, which reserves none. pg_control_system()
 // needs no superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
 // testwait.MainGiveUpAt), and the read by the same end.

@@ -101,7 +101,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			credited := func(want uint64) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					pr, err := runner.records.PullRequestRow(ctx, tx, key)
+					pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
 					if err != nil {
 						return err
 					}

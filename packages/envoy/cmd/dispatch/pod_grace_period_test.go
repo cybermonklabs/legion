@@ -1,11 +1,5 @@
 package main
 
-// TestProfileTheColdEditOfTheHeaviestDocuments (memory_profile_test.go) reads two repository
-// documents and scripts/e2e/docs only when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets:
-// not a CI read.
-//ci:reads packages/envoy/infra/gcp/testdata/dispatch-pod.golden TestDispatchPodGracePeriodCoversStopGrace
-//ci:reads packages/envoy/infra/gcp/dispatch.go TestDispatchPodGracePeriodCoversStopGrace parses it (infraStopGraceRead) for the infra module's copy of stopGrace
-
 import (
 	"encoding/json"
 	"go/constant"

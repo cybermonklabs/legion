@@ -68,7 +68,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	}
 
 	// The block's node is written: its address fits on its own.
-	if _, held, err := graphstore.ReadNode(ctx, tx, BlockNodeKind, address); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, address); err != nil || !held {
 		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
 	}
 	// The in_document tuple is written; the mention tuple to the over-bound target is not.

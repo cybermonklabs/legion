@@ -9,8 +9,6 @@
 
 package main
 
-//ci:reads packages/contracts/fixtures/short-thumbprint.json TestTheSignInKeyPrintsInTheFixturesShortForm reads it through ../../../contracts/fixtures
-
 import (
 	"bytes"
 	"context"
@@ -1011,12 +1009,5 @@ func TestTheSignInKeyPrintsInTheFixturesShortForm(t *testing.T) {
 				t.Errorf("shortKey(%q) = %q, want %q", item.Thumbprint, got, item.Shown)
 			}
 		})
-	}
-}
-
-// TestTheApproveWaitPollsEveryFiveSecondsByDefault pins the interval without sleeping.
-func TestTheApproveWaitPollsEveryFiveSecondsByDefault(t *testing.T) {
-	if approvePollInterval != 5*time.Second {
-		t.Fatalf("approvePollInterval = %v, want 5s", approvePollInterval)
 	}
 }

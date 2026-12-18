@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,6 +17,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPost, "/priorities"),
 	WriteClass:  scopeDeployment,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: model.Priority{}, Request: createPriorityInput{},
+		Status: http.StatusCreated, Response: displaymodel.Priority{}, Request: createPriorityInput{},
 	},
 })

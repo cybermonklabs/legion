@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-const roleHolderWriteWindow = "the clear of both role-holder tables and the mark of the project, " +
+const roleHolderWriteWindow = "the clear of both role-holder tables, " +
 	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
@@ -122,8 +122,8 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	// writeNearCopyCheck): one inline write more, after its first write and so after the owner
 	// lock it takes in its read phase, where its spec's seed, task count and reference index, all
 	// of the harness's size, and its write advice run. The refusal's own write, which errs, is a
-	// statement of its own before the transaction opens (recordNearCopyRefusal), and holds no
-	// transaction id of the create's.
+	// transaction of its own before the create's opens (recordNearCopyRefusal,
+	// writeNearCopyCheckApart), and holds no transaction id of the create's.
 	{
 		name: "the issue create of a near copy whose refusal was not recorded", route: "POST /api/v1/issues past an unrecorded refusal (createIssue, writeNearCopyCheck)",
 		ready: readyIssueCreateUnrecordedNearCopy, window: xidwindowtest.XidWindowOf(11,
