@@ -1054,9 +1054,9 @@ test_suite(
 # before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
 # and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's dispatch_host fact,
 # which .github/scripts/ci-targets/targets.py reads from the tag). slow, which keeps it out of pull
-# requests: .github/ci/test-times.json measures it at 707.5 s uncached (the 90th percentile of the
-# 25 merge groups that passed from 2026-12-17T20:00Z, the longest 719.0 s), above the 600 s past
-# which a suite leaves pull requests.
+# requests: a suite leaves them on a pull-request p90 above 600 s (INFRA-6469 R4), and its p90 over
+# its 123 passing executions in the 244 pull-request runs created from 2026-12-17T20:50Z to
+# 2026-12-18T05:42Z is 702.2 s (the longest 732.4 s).
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1095,7 +1095,7 @@ step_test(
 # no row and writes under its own directory beneath e2e/test-results (--output), so it empties no
 # other target's results when it starts. It carries neither slow nor
 # merge-group-placement, so a pull request whose change reaches it runs it; :e2e_multiprocess,
-# measured above 600 s, carries slow and runs in merge groups.
+# whose pull-request p90 is above 600 s, carries slow and runs in merge groups.
 step_test(
     name = "e2e_verified_github",
     timeout = "long",

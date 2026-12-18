@@ -109,8 +109,8 @@ Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon
 the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
 four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
 run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests. None of
-these targets carries `slow`, which only a test above 600 s uncached carries: the test-times table
-measures `daemon_test` at 397.2 s and `daemon_group1_test` at 364 s, so a pull request runs them. The
+these targets carries `slow`, which takes a suite off pull requests only on a pull-request p90 above
+600 s (INFRA-6469 R4). `daemon_test` and `daemon_group1_test` carried `slow`, so no pull-request run selected them until #10338's own CI (run 50246595479), where they ran 325.3 s and 330.5 s; their merge-group p90s were 404.3 s and 423.1 s over the 40 merge groups created from 2026-12-17T20:50Z to 2026-12-18T05:42Z. A pull request now runs them. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 

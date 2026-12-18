@@ -3,8 +3,10 @@ name: Test times refresh
 # (docs/deployment.md).
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# Daily, and on a dispatch of main: measure the latest passed merge groups of ci.yaml into
-# .github/ci/test-times.json and open or refresh one pull request with the rows that moved.
+# Daily, and on a dispatch of main: measure the latest passed merge groups of ci.yaml into the
+# test-times table and keep it as this workflow's `test-times` artifact, which the targets job
+# packs legs by. The table chooses no test, and its rows may raise a leg's limits but never lower
+# them below the committed table's.
 # why: .github/ci-notes/ci-job-targets.md#the-daily-refresh-of-the-test-times-table
 on:
   schedule:
@@ -17,7 +19,7 @@ on:
         required: false
         default: ""
 
-# One refresh at a time; a second start waits for the first, which owns the branch.
+# One refresh at a time, each starting from the table the one before kept.
 concurrency:
   group: test-times-refresh
   cancel-in-progress: false
@@ -51,34 +53,22 @@ jobs:
         timeout-minutes: 5
         run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/test-times" ./bazelci/cmd/test-times
 
+      # It starts from the table the last refresh kept, else from the committed one.
       - name: Measure the latest passed merge groups into the table
-        id: measure
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/test-times-refresh.sh measure "$RUNNER_TEMP/test-times-work" "$RUNNER_TEMP/test-times"
+        run: |
+          measured=$(.github/scripts/test-times-latest.sh "$RUNNER_TEMP/test-times-measured")
+          .github/scripts/test-times-refresh.sh measure "$RUNNER_TEMP/test-times-work" "$RUNNER_TEMP/test-times" "$measured"
 
-      - name: Keep the report
-        if: always()
+      # The name the targets job downloads (test-times-latest.sh), and the longest retention the
+      # repository allows, so a table outlives a refresh that stops for weeks.
+      - name: Keep the table for the targets job
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: test-times-refresh-report
-          path: ${{ runner.temp }}/test-times-work/report.txt
-          if-no-files-found: warn
-          retention-days: 30
-
-      # why: .github/ci-notes/ci-job-targets.md#the-daily-refresh-of-the-test-times-table
-      - name: Mint the Legion App's token
-        id: app
-        if: steps.measure.outputs.changed == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.LEGION_APP_CLIENT_ID }}
-          private-key: ${{ secrets.LEGION_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      - name: Open or refresh the pull request with the new rows
-        if: steps.measure.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: .github/scripts/test-times-refresh.sh publish "$RUNNER_TEMP/test-times-work"
+          name: test-times
+          path: |
+            ${{ runner.temp }}/test-times-work/test-times.json
+            ${{ runner.temp }}/test-times-work/report.txt
+          if-no-files-found: error
+          retention-days: 90

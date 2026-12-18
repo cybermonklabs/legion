@@ -40,10 +40,11 @@ CI by being a Bazel test target, and by nothing else.
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
    - `slow`: left out of pull requests, and run on merge groups, the daily run and dispatches.
-     A test carries it only when it runs longer than 600 s uncached, as measured, for example, by
-     its row's `uncached_seconds` in the times table, `.github/ci/test-times.json`. No step holds
-     the tag to the table, and the table places no test. The placement is not tied to a fix issue
-     or an issue's state.
+     A test carries it only when its pull-request p90 is above 600 s: the nearest-rank 90th
+     percentile of its executed time over the pull-request runs that ran it (INFRA-6469 R4). The
+     times table, `.github/ci/test-times.json`, holds merge-group times that pack legs and places
+     no test, and no step holds the tag to it. The placement is not tied to a fix issue or an
+     issue's state.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
      dispatches, whatever its measured time: work that ran only in the merge group before the
      graph chose CI's work and keeps that place, such as the full browser shards, the
@@ -68,15 +69,18 @@ CI by being a Bazel test target, and by nothing else.
    a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
    `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
    artifacts and its `ci-targets` manifest, both downloaded into one directory per run
-   (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
+   (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and `-- update`
+   refreshes the committed table's rows from passed merge groups. A new test needs no hand-written
+   row: `.github/workflows/test-times-refresh.yaml` measures it daily, and the `targets` job packs by
+   that refresh's table ([the daily refresh](../../../.github/ci-notes/ci-job-targets.md#the-daily-refresh-of-the-test-times-table)).
 
 ## Listing the slow tests at a head
 
-The tests tagged `slow`, then the tests the table measures above 600 s, the only ones that may
-carry the tag ([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
+The tests tagged `slow`. A test may carry the tag only when its pull-request p90 is above 600 s,
+read from the pull-request runs' build events; the table's merge-group times do not decide it
+([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
 
     bazel query 'attr(tags, "\bslow\b", tests(//...))'
-    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | .key' .github/ci/test-times.json
 
 ## What a test does not need
 

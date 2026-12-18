@@ -34,8 +34,8 @@ type tableRuns struct {
 // run's leg kept process samples, the most cores a pack run measured it holding (the selector
 // reserves at least that many for it when it packs legs). update writes a row from passed merge
 // groups' executed attempts, or, for a target none of them executed, from the executions that
-// stored the results they took from the cache: FromCache says so, and UncachedRuns then names the
-// runs that read those stored executions.
+// stored the results they took from the cache: FromCache says so, and UncachedRuns then names, for
+// each stored execution, the earliest of the runs that read it.
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	UncachedRuns    []string `json:"uncached_runs"`

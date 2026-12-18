@@ -61,7 +61,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
      kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
-     never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
+     never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds, read
+     from the newest table the daily refresh measured where TEST_TIMES names one (read_tables); a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
      names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
@@ -138,7 +139,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+Actions sets them, CI_DAILY_PAIR, and TEST_TIMES (MEASURED_VARIABLE). A refusal prints an
 ::error:: line and exits 1.
 """
 
@@ -197,6 +198,13 @@ PULL_REQUEST_VALUES = ("LEGION_BASE_SHA", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_R
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
+# The variable through which the targets job names the newest table that
+# .github/workflows/test-times-refresh.yaml measured (.github/scripts/test-times-latest.sh downloads
+# it): select packs by that table's rows and takes its limits from TIMES, which people edit. Unset,
+# empty, naming TIMES itself or a file that is no table, select packs by TIMES alone. The table
+# chooses no test: either table gives the same selection. Its rows decide the legs' count, members
+# and predicted seconds, and may raise a leg's limits but never lower them below TIMES's (select).
+MEASURED_VARIABLE = "TEST_TIMES"
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
 EXTERNAL_TAG = "external"
@@ -574,18 +582,42 @@ def read_table(path=TIMES):
     return table
 
 
+def read_tables():
+    """The table select packs by, its name for the job's log, and the committed table, the floor of
+    every limit (select): the committed TIMES with the rows of the measured table MEASURED_VARIABLE
+    names, or TIMES alone where it names none, or names a file that is no table, which a notice
+    says. With TIMES alone, the first and the last are the same object."""
+    committed = read_table(TIMES)
+    named = os.environ.get(MEASURED_VARIABLE, "")
+    if not named or Path(named) == TIMES:
+        return committed, str(TIMES), committed
+    try:
+        measured = read_table(Path(named))
+    except Refusal as refusal:
+        measured, why = None, str(refusal)
+    else:
+        why = f"{named} does not exist"
+    if measured is None:
+        print(f"::notice::{MEASURED_VARIABLE} names no table ({why}), so the legs are packed by {TIMES} alone",
+              file=sys.stderr)
+        return committed, str(TIMES), committed
+    return ({**(committed or {}), "targets": measured["targets"]}, f"the rows of {named} and the limits of {TIMES}",
+            committed)
+
+
 def nearest_rank_p90(values):
     ordered = sorted(values)
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
 
 
-def estimates(labels, table, job):
+def estimates(labels, table, job, table_name=TIMES, quiet=False):
     """Each selected test's estimated uncached seconds. A test the table holds no row for runs: it
     is estimated at the nearest-rank 90th percentile of the job's measured tests, or of all measured
-    rows, or at 60 seconds if neither exists, and a notice names each estimated test. Before a table
-    exists each test is estimated at 60 seconds. A row whose test is gone is never selected."""
+    rows, or at 60 seconds if neither exists, and a notice names each estimated test and the table,
+    table_name, unless quiet (the committed table's estimates where a measured table packs). Before
+    a table exists each test is estimated at 60 seconds. A row whose test is gone is never selected."""
     if table is None:
-        if labels:
+        if labels and not quiet:
             print(f"::notice::{job}: no table at {TIMES}; the default estimate is 60 s for each selected test: "
                   f"{', '.join(sorted(labels))}", file=sys.stderr)
         return {label: 60 for label in labels}
@@ -611,8 +643,10 @@ def estimates(labels, table, job):
             source = "the default estimate (no measured rows)"
         for label in missing:
             times[label] = estimate
+        if quiet:
+            return times
         print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
-              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
+              f"no row in {table_name} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
               f"{source}: {', '.join(missing)}", file=sys.stderr)
     return times
 
@@ -702,6 +736,35 @@ def leg_minutes(limit, setup, expected_seconds):
     return setup + math.ceil(LEG_WORK_FACTOR * expected_seconds / 60) + LEG_BUILD_MINUTES
 
 
+def leg_limits(limit, setup, pair_limit, pair, seconds, deadlines):
+    """A leg's limit before any daily step and its daily step's limit (None on a run that owes no
+    pair), within MAX_MINUTES, from its expected test seconds, and the warnings that cap them."""
+    # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and keeps
+    # its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the deadline and the
+    # builds.
+    minutes = max([leg_minutes(limit, setup, seconds)]
+                  + [math.ceil(deadline / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
+                     for deadline in deadlines if deadline])
+    warnings = []
+    if minutes > MAX_MINUTES:
+        warnings.append(f"would need {minutes} minutes, above the {MAX_MINUTES} a hosted runner gives a job; "
+                        f"it gets {MAX_MINUTES}")
+        minutes = MAX_MINUTES
+    # On a run that owes the daily pair, its run from nothing follows the evidence step (ci-leg.sh
+    # daily), so it gets a limit of its own after the test step's: the pair limit's minutes past the
+    # ordinary run's, and at least that run's own estimate, its work twice and its builds, with no
+    # setup. The leg's limit is the two, so a cut test step and a cut daily step still leave
+    # LEG_TAIL_MINUTES for the upload and the verdict.
+    daily = None
+    if pair:
+        daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, seconds))
+        if minutes + daily > MAX_MINUTES:
+            warnings.append(f"would need {minutes + daily} minutes with its daily step, above the {MAX_MINUTES} "
+                            f"a hosted runner gives a job; it gets {MAX_MINUTES}")
+            daily = MAX_MINUTES - minutes
+    return minutes, daily, warnings
+
+
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
@@ -747,7 +810,7 @@ def select(args):
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
-    table = read_table()
+    table, table_name, committed = read_tables()
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
@@ -801,10 +864,18 @@ def select(args):
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
-        times = estimates(chosen[job], table, job)
+        times = estimates(chosen[job], table, job, table_name)
         rows = table["targets"] if table is not None else {}
         held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium"),
                              (rows.get(label) or {}).get("cores")) for label in times}
+        # Where a measured table packs, the committed table's estimates and reservations floor each
+        # leg's limits: a measured row may raise a leg's time budget, never lower it below what the
+        # committed table gives the same tests.
+        if committed is not table:
+            floor_times = estimates(chosen[job], committed, job, quiet=True)
+            floor_rows = committed["targets"] if committed is not None else {}
+            floor_held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium"),
+                                       (floor_rows.get(label) or {}).get("cores")) for label in floor_times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -842,17 +913,20 @@ def select(args):
                 "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
-            # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
-            # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
-            # deadline and the builds.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
-                             for seconds in deadlines if seconds])
-            if minutes > MAX_MINUTES:
-                print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
-                      f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
-                minutes = MAX_MINUTES
+            minutes, daily, warnings = leg_limits(limit, setup, pair_limit, pair, predicted[number - 1], deadlines)
+            if committed is not table:
+                floor_seconds = leg_seconds({label: floor_times[label] for label in part}, floor_held, exclusive)
+                floor_minutes, floor_daily, floor_warnings = leg_limits(limit, setup, pair_limit, pair,
+                                                                        floor_seconds, deadlines)
+                warnings += [warning for warning in floor_warnings if warning not in warnings]
+                minutes = max(minutes, floor_minutes)
+                if pair:
+                    # Each within MAX_MINUTES and their sum too, as the committed table's two are.
+                    daily = max(floor_daily, min(daily, MAX_MINUTES - minutes))
+                    minutes = min(minutes, MAX_MINUTES - daily)
+            for warning in warnings:
+                print(f"::warning::{job} leg {number} {warning}", file=sys.stderr)
             step = minutes - setup - LEG_TAIL_MINUTES
             # ci-leg.sh's own deadline falls 60 s before the step's limit (its
             # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
@@ -860,17 +934,7 @@ def select(args):
                 raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
                               f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
                               f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
-            # On a run that owes the daily pair, its run from nothing follows the evidence step
-            # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
-            # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
-            # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
-            # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
             if pair:
-                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
-                if minutes + daily > MAX_MINUTES:
-                    print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
-                          f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
-                    daily = MAX_MINUTES - minutes
                 if daily < 2:
                     raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
                                   f"{minutes}, within the {MAX_MINUTES} a hosted runner gives a job, where it needs 2: "
@@ -923,7 +987,7 @@ def select(args):
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes}), "
               f"packed in {packing[job] * 1000:.0f} ms", file=sys.stderr)
-    print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
+    print(f"partition: {'packed by ' + table_name if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
           file=sys.stderr)
 
 

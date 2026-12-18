@@ -17,8 +17,8 @@ It rewrites GROUPS[2:] of test_groups.bzl beside this file: --groups eight-slot 
 shared go_test_part of BUILD.bazel (daemon_group3_test, daemon_group4_test, ...), and the last list, the
 tests daemon_test keeps: every test the package declares that no other list names, those no log
 holds included. GROUPS[0] and GROUPS[1], the four-slot groups, stay as the file holds them. No
-group carries slow (only a test above 600 s uncached does), so a move changes no route's
-selection. Every other list stays as it
+group carries slow (only a suite whose pull-request p90 is above 600 s does), so a move changes no
+route's selection. Every other list stays as it
 is. It prints each group's modelled time, its longest test, and the size of daemon_test's
 -test.skip, which Linux refuses past 131,072 bytes.
 """

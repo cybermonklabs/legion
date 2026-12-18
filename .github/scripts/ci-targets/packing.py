@@ -146,7 +146,8 @@ def partition(times, held, exclusive, most, target=LEG_SECONDS):
     # Each count from the lower bound up, since a count that fits does not make the next one fit:
     # a leg may run as long as its own longest test, so repacking can move short tests off a long
     # test's leg onto a leg that then overruns the target. Four tests of 900, 350, 150 and 120
-    # seconds fit on 1, 3 and 4 legs and not on 2. At most 16 counts, each packed once.
+    # seconds fit on 1, 3 and 4 legs and not on 2. At most 18 counts (test-browser's maximum in
+    # targets.py's JOBS), each packed once.
     chosen = next((legs for legs in range(low, ceiling + 1) if within(legs)), ceiling)
     parts, predicted = packed[chosen]
     kept = [(part, seconds) for part, seconds in zip(parts, predicted) if part]

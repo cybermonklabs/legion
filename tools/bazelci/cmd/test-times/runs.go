@@ -101,7 +101,10 @@ func served(t bep.TestResult) bool {
 // with a test result for each label of its part; where it ran no test, its empty-part record. Any
 // of these missing makes the samples partial, so the run is refused rather than measured, naming
 // what is missing. Where the run's manifest predates `started`, the reason it read it as it did
-// goes to warn.
+// goes to warn. A target a leg executed in part and took from the cache in part has its executed
+// shards alone as its sample, as the table writer has always counted a run, and no stored sample:
+// such a sample is short by the served shards (none of the 26,824 attempts of the 25 merge groups
+// the committed rows come from was such a case).
 func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {

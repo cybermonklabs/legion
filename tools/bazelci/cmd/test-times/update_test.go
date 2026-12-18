@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -306,5 +307,129 @@ func TestUpdateKeepsExecutedTimesOverStoredOnes(t *testing.T) {
 	}
 	if row := updated.Targets["//:from_cache"]; row == nil || row.UncachedSeconds != 41 || row.FromCache {
 		t.Errorf("//:from_cache: want the executed 41 s in place of the cache's 40 s: %+v", row)
+	}
+}
+
+// The refresh starts from the committed table and the newest table it wrote (--measured): a measured
+// row replaces the committed one where its latest run is newer, or where the committed table has
+// none, with its run's head; a committed row measured later stays; the head, the runs and the limits
+// stay the committed table's; and a supplemental head no row names is dropped.
+func TestUpdateMergesTheMeasuredTableByTheNewerRunAndDropsUnnamedHeads(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", strings.Replace(existing, `"150": "4444444444444444444444444444444444444444"`,
+		`"150": "4444444444444444444444444444444444444444",
+    "777": "7777777777777777777777777777777777777777"`, 1))
+	f.write("measured.json", `{
+  "head": "9999999999999999999999999999999999999999",
+  "runs": {"pack": ["1"], "ordinary": [], "pair": []},
+  "supplemental_heads": {
+    "300": "3333333333333333333333333333333333333333",
+    "301": "3131313131313131313131313131313131313131",
+    "999": "9999999999999999999999999999999999999999"
+  },
+  "targets": {
+    "//:close": {"uncached_seconds": 300, "uncached_runs": ["300"]},
+    "//:fast": {"uncached_seconds": 50, "uncached_runs": ["50"]},
+    "//:only_measured": {"uncached_seconds": 7, "uncached_runs": ["301"], "from_cache": true}
+  },
+  "limits": {"test-arm64": {"ordinary_minutes": null, "pair_minutes": 999, "setup_minutes": null}}
+}
+`)
+	f.group(400, strings.Repeat("5", 40), "success", map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:other", seconds: 3}}})
+	got, status, _, stderr := f.update("--runs", "400", "--measured", filepath.Join(f.dir, "measured.json"))
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	var updated table
+	if err := json.Unmarshal([]byte(got), &updated); err != nil {
+		t.Fatal(err)
+	}
+	for label, want := range map[string]float64{"//:close": 300, "//:fast": 200, "//:only_measured": 7, "//:other": 3, "//:gone": 5} {
+		if row := updated.Targets[label]; row == nil || row.UncachedSeconds != want {
+			t.Errorf("%s: want %g s: %+v", label, want, row)
+		}
+	}
+	if row := updated.Targets["//:only_measured"]; row == nil || !row.FromCache {
+		t.Errorf("//:only_measured: want the measured row whole, from_cache with it: %+v", row)
+	}
+	if updated.Head != "2222222222222222222222222222222222222222" || updated.Limits["test-arm64"].PairMinutes == nil ||
+		*updated.Limits["test-arm64"].PairMinutes != 180 {
+		t.Errorf("want the committed head and limits: %s, %+v", updated.Head, updated.Limits["test-arm64"])
+	}
+	heads := []string{}
+	for id := range updated.SupplementalHeads {
+		heads = append(heads, id)
+	}
+	slices.Sort(heads)
+	if strings.Join(heads, ",") != "150,300,301,400" {
+		t.Errorf("supplemental heads: want 150 (//:gone), 300, 301 and 400, not 777 or 999, which no row names: %v", heads)
+	}
+}
+
+// A row from executed attempts outranks one the cache gave, whatever their runs: a newer cache-given
+// row of the earlier table leaves the committed executed row, and an older executed row of the
+// earlier table replaces the committed cache-given one. A row taken whose run is one of the earlier
+// table's own runs brings that table's head for it, and the head of a run the committed table's own
+// runs name stays though no row names it.
+func TestUpdateMergesExecutedOverCachedAndKeepsEveryNamedRunsHead(t *testing.T) {
+	f := newFixture(t)
+	committed := strings.Replace(existing, `"ordinary": [],`, `"ordinary": ["170"],`, 1)
+	committed = strings.Replace(committed, `"150": "4444444444444444444444444444444444444444"`,
+		`"150": "4444444444444444444444444444444444444444",
+    "160": "6060606060606060606060606060606060606060",
+    "170": "7070707070707070707070707070707070707070"`, 1)
+	committed = strings.Replace(committed, `    "//:gone": {`, `    "//:cached": {
+      "uncached_seconds": 40,
+      "uncached_runs": ["160"],
+      "from_cache": true
+    },
+    "//:gone": {`, 1)
+	f.write("table.json", committed)
+	f.write("measured.json", `{
+  "head": "8888888888888888888888888888888888888888",
+  "runs": {"pack": ["200"], "ordinary": [], "pair": []},
+  "supplemental_heads": {
+    "120": "1212121212121212121212121212121212121212",
+    "500": "5050505050505050505050505050505050505050"
+  },
+  "targets": {
+    "//:stale": {"uncached_seconds": 900, "uncached_runs": ["500"], "from_cache": true},
+    "//:cached": {"uncached_seconds": 45, "uncached_runs": ["120"]},
+    "//:from_pack": {"uncached_seconds": 12, "uncached_runs": ["200"]}
+  },
+  "limits": {}
+}
+`)
+	f.group(400, strings.Repeat("5", 40), "success", map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:other", seconds: 3}}})
+	got, status, _, stderr := f.update("--runs", "400", "--measured", filepath.Join(f.dir, "measured.json"))
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	var updated table
+	if err := json.Unmarshal([]byte(got), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if row := updated.Targets["//:stale"]; row == nil || row.UncachedSeconds != 29.1 || row.FromCache {
+		t.Errorf("//:stale: want the committed executed 29.1 s over the earlier table's newer cache-given 900 s: %+v", row)
+	}
+	if row := updated.Targets["//:cached"]; row == nil || row.UncachedSeconds != 45 || row.FromCache {
+		t.Errorf("//:cached: want the earlier table's executed 45 s over the committed newer cache-given 40 s: %+v", row)
+	}
+	if row := updated.Targets["//:from_pack"]; row == nil || row.UncachedSeconds != 12 {
+		t.Errorf("//:from_pack: want the earlier table's row: %+v", row)
+	}
+	for id, want := range map[string]string{
+		"120": "1212121212121212121212121212121212121212", // the earlier table's supplemental head
+		"200": "8888888888888888888888888888888888888888", // the earlier table's head, for its pack run
+		"170": "7070707070707070707070707070707070707070", // the committed table's ordinary run, no row
+	} {
+		if got := updated.SupplementalHeads[id]; got != want {
+			t.Errorf("run %s's head: want %s, got %q", id, want, got)
+		}
+	}
+	for _, id := range []string{"160", "500"} {
+		if head, ok := updated.SupplementalHeads[id]; ok {
+			t.Errorf("run %s's head %s stays, though neither a row nor the table's runs name it", id, head)
+		}
 	}
 }

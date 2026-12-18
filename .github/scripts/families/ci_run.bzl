@@ -64,16 +64,19 @@ def ci_run_targets():
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
-    # The daily refresh of the test-times table (test-times-refresh.sh measure), over a stand-in gh
-    # and the real table writer: a run read and kept only as update reads it, a run whose artifacts
-    # do not download and one whose evidence update refuses each left out by name, changed= saying
-    # whether the table moved, and an empty list or no run left failing by name.
+    # The daily refresh of the test-times table (test-times-refresh.sh measure) and the targets
+    # job's reader of it (test-times-latest.sh), over a stand-in gh and the real table writer: a run
+    # read and kept only as update reads it, a run whose artifacts do not download and one whose
+    # evidence update refuses each left out by name, the table starting from the last refresh's
+    # rows, an empty list or no run left failing by name, and the reader choosing the newest
+    # refresh's table or, with a notice saying why, the committed one.
     harness_test(
         name = "test_times_refresh_test",
         src = "test-times-refresh.test.sh",
         data = [
             "gh-read.sh",
             "test-lib.sh",
+            "test-times-latest.sh",
             "test-times-refresh.sh",
             "//tools/bazelci/cmd/test-times",
         ],
@@ -299,6 +302,7 @@ def ci_run_targets():
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
+            "ci-targets/select.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "workflow_expression_unit_cases.py",

@@ -336,6 +336,9 @@ class Graph:
         self.bazel.chmod(0o755)
         self.output = root / "github-output"
         self.out = root / "out"
+        # The newest refreshed table the targets job's fetch step names in TEST_TIMES; None names
+        # none, as where the fetch fell back to the committed table.
+        self.measured = None
 
     def change(self, path, text="# changed\n"):
         """Commits a change to path as HEAD, the change's base staying the first commit."""
@@ -344,7 +347,10 @@ class Graph:
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
     def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
-        return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
+        environ = {key: value for key, value in os.environ.items() if key != "TEST_TIMES"}
+        if self.measured is not None:
+            environ["TEST_TIMES"] = str(self.measured)
+        return {**environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
                 "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
 
@@ -1358,6 +1364,74 @@ class Partition(unittest.TestCase):
             for seconds in sorted((table["targets"][label]["uncached_seconds"] for label in leg["labels"]), reverse=True):
                 slots[slots.index(min(slots))] += seconds
             self.assertEqual(leg["predicted_test_seconds"], max(slots))
+
+    def test_the_measured_table_packs_where_named_and_the_committed_one_otherwise(self):
+        # The targets job's fetch step names the newest table the daily refresh measured in
+        # TEST_TIMES: its rows pack the legs, and the committed table keeps the limits. Named
+        # nowhere, or naming no file, the committed table packs alone, and a notice says why.
+        committed = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
+        measured = self.table(**{"//a:api_test": {"uncached_seconds": 50}})
+        measured["limits"] = {"test-arm64": {"ordinary_minutes": 400, "pair_minutes": 700, "setup_minutes": 10}}
+
+        def api_leg_seconds(graph):
+            return next(leg["predicted_test_seconds"] for leg in graph.selection()["legs"]["test-arm64"].values()
+                        if "//a:api_test" in leg["labels"])
+
+        graph = Graph(table=committed)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        self.assertGreaterEqual(api_leg_seconds(graph), 500)
+        self.assertIn("partition: packed by .github/ci/test-times.json", graph.stderr)
+
+        path = graph.tmp / "measured" / "test-times.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(measured))
+        graph.measured = path
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        self.assertLess(api_leg_seconds(graph), 500)
+        self.assertIn(f"partition: packed by the rows of {path} and the limits of .github/ci/test-times.json",
+                      graph.stderr)
+        # The measured table's ordinary limit of 400 minutes is not taken: its legs keep the
+        # committed table's 40, or a test's deadline where that is longer.
+        measured_timeouts = [minutes for leg, minutes in graph.timeouts().items() if leg.startswith("test-arm64")]
+        self.assertLess(max(measured_timeouts), 400, measured_timeouts)
+
+        graph.measured = graph.tmp / "measured" / "gone.json"
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        self.assertGreaterEqual(api_leg_seconds(graph), 500)
+        self.assertIn(f"::notice::TEST_TIMES names no table ({graph.measured} does not exist), so the legs are "
+                      f"packed by .github/ci/test-times.json alone", graph.stderr)
+
+    def test_a_measured_table_may_raise_a_legs_limits_and_never_lowers_them(self):
+        # With no ordinary or pair limit in the committed table, each leg's job, test step and daily
+        # step limits follow its estimate. A measured row below the committed one leaves the leg's
+        # three limits as the committed table gives them; one above raises them.
+        committed = self.table(**{"//a:api_test": {"uncached_seconds": 2400}})
+        committed["limits"] = {"test-arm64": {"ordinary_minutes": None, "pair_minutes": None, "setup_minutes": 10}}
+
+        def api_limits(graph, measured_seconds=None):
+            if measured_seconds is not None:
+                measured = json.loads(json.dumps(committed))
+                measured["targets"]["//a:api_test"] = {"uncached_seconds": measured_seconds}
+                measured["limits"] = {}
+                path = graph.tmp / f"measured-{measured_seconds}.json"
+                path.write_text(json.dumps(measured))
+                graph.measured = path
+            run = graph.select("full", event="schedule", ref="refs/heads/main", daily_pair="true")
+            self.assertEqual(run.returncode, 0, graph.stderr)
+            leg = next(f"test-arm64-{number}" for number, entry in graph.selection()["legs"]["test-arm64"].items()
+                       if "//a:api_test" in entry["labels"])
+            return graph.timeouts()[leg], graph.ordinary_timeouts()[leg], graph.daily_timeouts()[leg]
+
+        graph = Graph(table=committed)
+        floor = api_limits(graph)
+        # api_test's 2,400 s: 10 + ceil(2 * 2400 / 60) + 15 = 105 minutes before the daily step (above
+        # the 90 its one-hour deadline gives), whose own limit is ceil(2 * 2400 / 60) + 15 = 95; the
+        # test step's is 105 less the setup and the 5 minutes after it (LEG_TAIL_MINUTES).
+        self.assertEqual(floor, (105 + 95, 105 - 10 - 5, 95))
+        self.assertEqual(api_limits(graph, 50), floor, "a measured row below the committed one lowered a limit")
+        self.assertIn(f"packed by the rows of {graph.measured}", graph.stderr)
+        # 3,600 s: 10 + 120 + 15 = 145 before the daily step, whose limit is 135.
+        self.assertEqual(api_limits(graph, 3600), (145 + 135, 145 - 10 - 5, 135))
 
     def test_a_row_whose_test_is_gone_is_ignored(self):
         table = self.table(**{"//gone:deleted_test": {"uncached_seconds": 900}})

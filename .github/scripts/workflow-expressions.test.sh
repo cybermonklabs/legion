@@ -312,7 +312,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
         for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments"):
             self.assertGreater(names.index(reader), base_at, reader)
-            self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+            run = targets_steps(CI_DOC)[names.index(reader)]["run"]
+            # A step whose run is one of this repository's scripts reads what that script reads.
+            script = REPO / run.split()[0]
+            if run.split()[0].startswith(".github/scripts/") and script.is_file():
+                run += script.read_text()
+            self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", run, reader)
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)

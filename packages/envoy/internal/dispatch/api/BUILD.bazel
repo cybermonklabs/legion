@@ -2290,11 +2290,11 @@ go_test(
 # access-plan check out of its -test.run list wherever its group puts them, and names no
 # -test.skip: go test keeps one compiled pattern (testing/internal/testdeps.MatchString), so a
 # -test.skip beside the -test.run makes it compile the group's whole pattern again for every test
-# and subtest it matches. Tools belong to each target. Both are slow: .github/ci/test-times.json
-# measures them above 600 s uncached. cpu:4: each race binary held the runner, 2.62 and 2.50 cores
-# on average and 3.79 and 3.73 at the 90th percentile over six CI legs that sampled it, while Bazel
-# counted it as 1; api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run
-# 50030843705 after starting beside three other tests.
+# and subtest it matches. Tools belong to each target. Both carry slow from before INFRA-6469 R4
+# put placement on a pull-request p90; no pull-request p90 exists for them. cpu:4: each race binary
+# held the runner, 2.62 and 2.50 cores on average and 3.79 and 3.73 at the 90th percentile over six
+# CI legs that sampled it, while Bazel counted it as 1; api_group1_test ran past its 900 s deadline
+# in test-arm64 leg 2 of run 50030843705 after starting beside three other tests.
 # keep
 go_test_part(
     name = "api_group1_test",
