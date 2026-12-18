@@ -198,17 +198,31 @@ async function reconnect(
 ): Promise<PluginRestart> {
   const reconnectAt = Date.now();
   controlClaude(ctx, session, { subtype: "mcp_reconnect", serverName: pluginServerName(session) });
-  const fresh = await waitFor(
+  const isNew = (plugin: OwnedProcess | undefined) =>
+    plugin !== undefined && (plugin.pid !== old.pid || plugin.start !== old.start);
+  await waitFor(
     "Claude Code to start a new claude-envoy server",
-    () => {
-      const plugin = session.plugin();
-      return plugin && (plugin.pid !== old.pid || plugin.start !== old.start) ? plugin : undefined;
-    },
+    () => isNew(session.plugin()),
     60_000,
     100
   );
   await waitFor("the old claude-envoy server to end", () => !alive(old), 30_000, 100);
   await session.registered(120_000, Date.now());
+  // Claude Code may start the server through a launcher whose command line names the same
+  // script and which ends once the server runs: the server is the process that stays, named by
+  // two reads half a second apart.
+  let seen: OwnedProcess | undefined;
+  const fresh = await waitFor(
+    "the new claude-envoy server to be the one that stays",
+    () => {
+      const plugin = session.plugin();
+      const stays = isNew(plugin) && plugin?.pid === seen?.pid && plugin?.start === seen?.start;
+      seen = plugin;
+      return stays ? plugin : undefined;
+    },
+    30_000,
+    500
+  );
   const restart = {
     old,
     fresh,
