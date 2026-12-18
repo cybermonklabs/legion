@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,7 +21,7 @@ import (
 // search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
 // bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
 // only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
+// person's write (TryDrainSearchItemsQueue), and the fill, which walks every item once
 // (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
 // name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
 
@@ -342,10 +344,11 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
-// access/store.go key theirs.
+// lockSearchItemsQuery is the one lock every writer of search_items takes before it reads, held to
+// its transaction's commit: the worker's batch (TryDrainSearchItemsQueue, once it holds
+// searchItemsWorkerLease), the drain a search or a seeded database makes (DrainSearchItemsQueue)
+// and the fill's batch (fillSearchItemsBatch) alike, blocking, as a two-int key the way
+// api/issue_parent.go and access/store.go key theirs.
 //
 // Why. Both writers write a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
@@ -362,6 +365,34 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+
+// searchItemsWorkerLease is the lease a worker batch holds for its transaction alone, taken before
+// lockSearchItemsQuery (TryDrainSearchItemsQueue).
+const searchItemsWorkerLease = "search-items-worker"
+
+// SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
+// transaction, between two of its statements, before Postgres ends the session
+// (searchItemsWorkerIdleQuery). A process that freezes in the middle of a batch (stopped, starved,
+// or cut off without its socket closing) would otherwise keep the worker key and the search items
+// lock, and every process's worker would skip or wait until it came back. It is far above the
+// longest gap the client leaves between a batch's statements, the time it takes to name the items
+// a batch read and to build its write, which the two-worker measurement under load
+// (api's TestTwoSearchWorkersLockWaitsUnderLoad) read at under 2 ms. A batch that waits on a lock
+// is not idle, so a batch behind a fill batch is not ended.
+const SearchItemsWorkerIdleTimeout = 30 * time.Second
+
+// searchItemsWorkerIdleQuery sets the idle timeout ($1, in milliseconds) for the rest of the
+// transaction it runs in; the commit or the rollback ends it.
+const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
+
+// searchItemsWorkerIdle is the idle timeout a worker batch of s sets: s.SearchItemsWorkerIdle, or
+// SearchItemsWorkerIdleTimeout where that is zero.
+func (s *Store) searchItemsWorkerIdle() time.Duration {
+	if s.SearchItemsWorkerIdle > 0 {
+		return s.SearchItemsWorkerIdle
+	}
+	return SearchItemsWorkerIdleTimeout
+}
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
@@ -392,24 +423,67 @@ const deleteSearchItemsQuery = `
 // searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
-// DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
+// DrainSearchItemsQueue runs one batch of the queue's drain in a transaction of its own
+// (drainSearchItemsBatch) and answers how many queue rows it took, so the loop that calls it
+// drains again at once while a batch comes back full (SearchItemsQueueBatch).
+//
+// It waits for the shared lock whoever holds it, as the two drains that call it must: a search
+// where no worker runs drains the queue before it reads (api's drainSearchItemsBeforeSearch), and
+// a seeded database is drained before it is measured (cmd/dispatch-seed); each must see the queue
+// empty, whoever else drains it. The worker drains through TryDrainSearchItemsQueue.
+func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	return drainSearchItemsBatch(ctx, tx)
+}
+
+// TryDrainSearchItemsQueue is the worker's batch (api.RunSearchItemsWorker): DrainSearchItemsQueue
+// in a transaction that first tries for searchItemsWorkerLease. Where another process's worker
+// batch holds that lease, it ends the transaction there and answers 0, having waited on nothing;
+// where it takes the lease, it sets the transaction's idle timeout (SearchItemsWorkerIdleTimeout),
+// takes the shared lock, blocking, and makes the batch.
+//
+// Why. Every Dispatch process runs the worker, each ticking every second, and one batch drains
+// the queue's head for all of them. When each batch took the shared lock alone, a tick that came
+// while another process's batch ran waited on that lock for the batch's commit, holding a pooled
+// connection, its backend and the waiting statement's snapshot, only to drain what the other
+// batch had left. Under the lease the workers never queue on each other: the refused tick's rows
+// are taken by the next tick of either process. A worker batch still waits on the shared lock
+// behind a writer that takes it without the lease (a fill batch, a DrainSearchItemsQueue batch, a
+// previous build's worker), so the newer read is still the one written.
+// The lease is taken before the lock, nothing takes them in the other order, and a try never
+// waits, so the two cannot deadlock.
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context) (int, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if took, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !took {
+		return 0, err
+	}
+	idle := strconv.FormatInt(s.searchItemsWorkerIdle().Milliseconds(), 10)
+	if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, idle); err != nil {
+		return 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
+	}
+	return drainSearchItemsBatch(ctx, tx)
+}
+
+// drainSearchItemsBatch makes one batch of the queue's drain in tx and commits it: it takes the
 // shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
 // current row of each distinct item they name from its kind's source, writes the items a source
-// read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
-// took, so the loop that calls it drains again at once while a batch comes back full
-// (SearchItemsQueueBatch).
+// read and deletes the rows of the ones none did. It answers how many queue rows it took.
 //
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
 // again, and a write whose row was taken committed before the read, which sees it. The rows go
 // with the commit, so a batch that fails leaves them for the next one.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
+func drainSearchItemsBatch(ctx context.Context, tx pgx.Tx) (int, error) {
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
 		return 0, fmt.Errorf("take the search items lock: %w", err)
 	}
@@ -470,7 +544,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
+		return 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
 	}
 	return taken, nil
 }
