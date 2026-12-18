@@ -139,10 +139,11 @@ func GenerationConnection(physical string) string {
 // the one consumernames.FamilyNaming gives each of the daemon's logical names: fresh names
 // <logical>~<id>, each <id> a consumernames.FreshName suffix, the fixed name the logical name, the
 // metadata every consumer of a logical name carries, and the key rule that takes only
-// legion-go-<project>-<kind> of this project. The creator's Config and each create's metadata take
-// it from there, never by hand, so the creator and an operator's reader (consumernames.CheckFamily,
-// consumernames.OwnsFamily) judge a key, a record and a consumer alike. It is the same for each of
-// the project's keys; the Dispatch durable's is asked for.
+// legion-go-<project>-<kind> of this project and its hand-off consumer's legion-go-<token>-answers.
+// The creator's Config and each create's metadata take it from there, never by hand, so the
+// creator and an operator's reader (consumernames.CheckFamily, consumernames.OwnsFamily) judge a
+// key, a record and a consumer alike. It is the same for each of the project's keys; the Dispatch
+// durable's is asked for.
 func daemonNaming(project string) (consumernames.Naming, error) {
 	family, err := consumernames.DaemonFamily(project)
 	if err != nil {

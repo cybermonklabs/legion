@@ -10,11 +10,6 @@
 // reach the server is legion.yaml's `consumer_names` (config.Config.ConsumerNames,
 // ConsumerSpec.Names), which OpenConsumers and OpenHandoffs both read (openConsumerNaming):
 //
-// The daemon's rows in intake_consumers are its project's family, daemon/<P>
-// (consumernames.DaemonFamily): its sentinel is the row envoy.sentinel/daemon/<P> and each record
-// the row daemon/<P>/<logical>. Several projects' daemons share one database, and each reads only
-// its own family's rows, so one project's cutover leaves another's daemon as it was.
-//
 //   - `fixed`, the default: the four names are the consumers' own names, opened as the daemon has
 //     always opened them (openConsumer, fixed_names.go). The daemon reads its family's cutover
 //     marker at its boot and again after every reconnect of its NATS connection
@@ -35,6 +30,11 @@
 //
 // Any other value of `consumer_names` refuses the daemon's start, naming it. The daemon logs its mode
 // first at its boot, before any NATS connect (package daemon's consumerNamesLine).
+//
+// The daemon's rows in intake_consumers are its project's family, daemon/<P>
+// (consumernames.DaemonFamily): its sentinel is the row envoy.sentinel/daemon/<P> and each record
+// the row daemon/<P>/<logical>. Several projects' daemons share one database, and each reads only
+// its own family's rows, so one project's cutover leaves another's daemon as it was.
 //
 // # Checkpoints
 //

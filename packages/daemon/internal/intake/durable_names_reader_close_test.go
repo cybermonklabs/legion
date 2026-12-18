@@ -82,7 +82,7 @@ func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string
 // before this row, whose reader closed the connection under the change's read.
 func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
-	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
+	// newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the
 	// server at once, and holds a consumer info at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newReaderCloseRig(t)
 	abandoned := consumernames.FreshName(r.logical)
@@ -118,7 +118,7 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 // the change's create.
 func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
-	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
+	// newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the
 	// server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 	r := newReaderCloseRig(t)
 	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + r.logical + "~"

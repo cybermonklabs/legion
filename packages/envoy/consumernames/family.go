@@ -93,7 +93,7 @@ func checkListenerDurableKey(key string) error {
 // daemons': its fresh names are <logical>~<random>, its fixed name the logical name, each of its
 // consumers carries the logical name under LogicalMetadataKey, and its keys are the ones CheckKey
 // passes. FamilyNaming narrows the keys to the family's own: Dispatch's two durables, or a
-// daemon's legion-go-<project>-<kind>.
+// daemon's legion-go-<project>-<kind> and its hand-off consumer's legion-go-<token>-answers.
 func LogicalNaming() Naming {
 	logical := func(logical string) string { return logical }
 	return Naming{Prefix: logical, Fixed: logical, Metadata: func(logical string) map[string]string {
@@ -141,11 +141,12 @@ func daemonKey(project string) func(logical string) error {
 // FamilyNaming is the naming of logical's consumers in the store of family: in the session family's
 // store, DurableNaming for a key with DurableKey's prefix, over a listener's durable alone, and
 // SessionNaming for any other; in Dispatch's, LogicalNaming over Dispatch's two durables alone; in a
-// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project alone. A
-// family no store keeps is ErrInvalidFamily, and a key the family's CheckKey refuses ErrInvalidKey,
-// each naming it: a key of another family's (the listener's durable, another project's daemon, the
-// DurableKey of a daemon's or Dispatch's durable) or no key at all is no key of family's store,
-// however its record reads.
+// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project and
+// its hand-off consumer's legion-go-<token>-answers alone, token the project's lowercase letters and
+// digits (daemonKey). A family no store keeps is ErrInvalidFamily, and a key the family's CheckKey
+// refuses ErrInvalidKey, each naming it: a key of another family's (the listener's durable, another
+// project's daemon, the DurableKey of a daemon's or Dispatch's durable) or no key at all is no key
+// of family's store, however its record reads.
 func FamilyNaming(family, logical string) (Naming, error) {
 	if err := CheckStoreFamily(family); err != nil {
 		return Naming{}, err

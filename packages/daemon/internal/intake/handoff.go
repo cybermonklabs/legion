@@ -174,9 +174,12 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 // (consumeHandoff). raw is the hand-off as published.
 type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
 
-// Handoffs is the project's durable hand-off consumer. names selects its physical consumer under
-// the same mode and cutover marker as the intake's other durables. Its deliveries and failure
-// sweep keep the logical name, independent of which generation currently delivers them.
+// Handoffs is the project's durable hand-off consumer: the Legion project token its subjects and
+// its hand-offs name (claim.ProjectToken of the intake's project), the naming its consumer is
+// selected through (consumerNaming, under the same mode and cutover marker as the intake's other
+// durables), its consumer, and the run each of its deliveries is settled on (consumerRun), which
+// keeps its failures and its give-ups where the intake keeps its own, under the logical name
+// whichever generation delivers them. Its failure sweep runs every failureSweepEvery.
 type Handoffs struct {
 	token    string
 	names    consumerNaming
@@ -185,9 +188,17 @@ type Handoffs struct {
 }
 
 // OpenHandoffs creates or updates the project's durable hand-off consumer on
-// listenerwire.LegionHandoffSubject(<P>, ">"), P the Legion project token (claim.ProjectToken).
-// It uses spec.Names and the same cutover gates as OpenConsumers. Its deliveries are retried and
-// given up under the intake's rules, but one handling is bounded by AckWait, not HandlerLimit.
+// listenerwire.LegionHandoffSubject(<P>, ">"), P the Legion project token of spec's project
+// (claim.ProjectToken), as OpenConsumers does its own, through the same naming and cutover gates
+// (openConsumerNaming, spec.Names). On fixed names one it creates starts at the stream time pool
+// keeps for it, or at the next hand-off when it keeps none, and one that exists keeps its
+// position; on fresh names its selection record settles the name and the start, as for the
+// intake's other durables (durable_names.go). spec is the intake's own (the ConsumerSpec
+// OpenConsumers takes), so a hand-off the loop keeps failing on is handled as an intake message
+// that keeps failing is, under this consumer's own name: delivered again at the same delays, given
+// up under the same bound, kept in the same record and counted in the same notice
+// (consumeHandoff), and replayed through the loop (GiveUps). Only the bound on one handling
+// differs: AckWait, where an intake message's is HandlerLimit.
 func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) (*Handoffs, error) {
 	if pool == nil {
 		return nil, errors.New("the hand-off consumer needs the Postgres pool its failures are kept in")
@@ -228,6 +239,9 @@ func (h *Handoffs) Close() {
 	}
 }
 
+// failureSweep is the hand-off consumer's failure sweep. It reads the consumer's ack floor through
+// the naming (h.names.info): on fresh names from the consumer the record selects, on fixed names
+// from the fixed name on the stream (fixedNaming.info).
 func (h *Handoffs) failureSweep() *failureSweep {
 	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: h.names.info,
 		names: []string{handoffConsumerName(h.token)}}
