@@ -69,9 +69,12 @@ the step gives the core (`workflow.go:44-45`, `:60-62`).
    and applies its event under the key `point:<project>:<id>`, which two points of one identity
    would spend once for both (`corerun/apply.go`, `DeliverPoint`).
 
-Hypotheses of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s (Go's zero `Table` is
-empty); and the bound `wfMinted ≤ Int64.maxValue`: past it Go's `LastEffect+1`, an `int64`, wraps
-as the copy's `Int64` does (`Table.lean`, "the same `Int64` arithmetic"). Test: the comparison
+Hypotheses of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s: a project's first
+table is Go's zero `Table`, which is `Table.empty`. A table made again after the way back of
+`20261217002204` starts its `LastEffect` above every point id the runner recorded for the project
+(`LockComposition`), which this clause does not cover; `point_way_back_test.go` shows that start.
+And the bound `wfMinted ≤ Int64.maxValue`: past it Go's `LastEffect+1`, an `int64`, wraps as the
+copy's `Int64` does (`Table.lean`, "the same `Int64` arithmetic"). Test: the comparison
 `TestWorkflowStepAgreesWithLean` compares each effect's identity with the copy's. -/
 def WorkflowEffectIds (R : RouteFn) : Prop :=
   (∀ l s e, nextIds (s.table.lastEffect + (if workPointActed s e = true then 1 else 0))
@@ -98,7 +101,9 @@ nothing"). The table states the same of its own steps (`EffectsEmitted`, clauses
 `TestStepTable` "the work point goes to the core first, and its owner check tells the owner once",
 `table_test.go:185`, and "the controller point tells the controller once", `:211`).
 
-Hypothesis of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s. -/
+Hypothesis of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s, a project's first
+table; a table made again after the way back of `20261217002204` starts its counters above what
+the runner recorded (`LockComposition`), which this clause does not cover. -/
 def WorkflowActsOnce (R : RouteFn) : Prop :=
   (∀ l s e k, OnceAct k → ((R l s e).2.filter (isAct k)).length ≤ 1) ∧
   (∀ l s0 evs i j f g, s0.table = Table.empty → i < j →
