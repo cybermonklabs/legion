@@ -24,22 +24,22 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
      HEAD whose impacted targets hold no test; an empty change selects nothing and passes.
-    The widening rules, on the pull_request route. A change between --base and HEAD to a file a
-    run of ci.yaml executes reaches, through the graph, the tests that hold it, as any file does:
-    the harness that checks it, and the //:tree checks. Beside them it selects the tests whose run
-    under the change's own ci.yaml no merge group shows: those tagged merge-group-excluded, which
-    no merge group runs, and those that read a value a pull-request leg alone gives them
-    (PULL_REQUEST_VALUES, in their env_inherit or that of a rule their data reaches), which a
-    merge group runs with its own value. The merge group runs every other test under the change's
-    ci.yaml with the values it runs them with on a pull request. --execution is the JSON that
-    `bazel run //tools/bazelci/cmd/ci-executed` prints from repositoryinputs.ExecutedByCI: its
-    Files and Data, plus the source and BUILD files of the Bazel tools it runs
-    (`deps(set(<Tools>))`). Another workflow, action or script reaches only the targets that
-    declare it. A change that adds, removes or edits a line of .bazelrc, or of an rc file under
-    bazel/rc/ that it imports, that sets an option selects //..., every test the run can select,
-    and Bazel's test cache then decides what executes: such a line can change what any test runs
-    while no test's data holds the file. A change to a comment or a blank line alone widens
-    nothing.
+     The widening rules, on the pull_request route. A change between --base and HEAD to a file a
+     run of ci.yaml executes reaches, through the graph, the tests that hold it, as any file does:
+     the harness that checks it, and the //:tree checks. Beside them it selects the tests whose run
+     under the change's own ci.yaml no merge group shows: those tagged merge-group-excluded, which
+     no merge group runs, and those that read a value a pull-request leg alone gives them
+     (PULL_REQUEST_VALUES, in their env_inherit or that of a rule their data reaches), which a
+     merge group runs with its own value. The merge group runs every other test under the change's
+     ci.yaml with the values it runs them with on a pull request. --execution is the JSON that
+     `bazel run //tools/bazelci/cmd/ci-executed` prints from repositoryinputs.ExecutedByCI: its
+     Files and Data, plus the source and BUILD files of the Bazel tools it runs
+     (`deps(set(<Tools>))`). Another workflow, action or script reaches only the targets that
+     declare it. A change that adds, removes or edits a line of .bazelrc, or of an rc file under
+     bazel/rc/ that it imports, that sets an option selects //..., every test the run can select,
+     and Bazel's test cache then decides what executes: such a line can change what any test runs
+     while no test's data holds the file. A change to a comment or a blank line alone widens
+     nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
