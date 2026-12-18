@@ -28,8 +28,8 @@ import (
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
 // (the engine's start ends its issue's over runs first), else by the core's settle of the fact
 // (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is a
-// start: the tasks a move past a task's last step made ready start at the apply's settle
-// (queueReady, runReady). The wait on open children is the await_children carrier's to write, with
+// start decided here: the core's settle starts a task its needs let start (start_task, then the
+// entry of its first place), and Save writes that move as any other. The wait on open children is the await_children carrier's to write, with
 // the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
 // the spent key, the kept owed effects and the last minted id.
 func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
@@ -169,8 +169,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
 // place) writes the task free of its hold here, and leaves the rest of the release, the issue's
 // status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
+// first start of a task that waited at no act keeps for the carriers what the task kept there
+// (noteFirstStart). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {

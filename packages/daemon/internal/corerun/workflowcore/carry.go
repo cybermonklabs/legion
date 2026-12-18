@@ -316,11 +316,16 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // (acceptanceHandoff): it raises no entry and writes no completion, so the move out of it, which the
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
+// A task's first start (the core settle's startReady) follows no step, so it carries no report at
+// all, and its row is none: the engine's start of a ready task named none either.
 // Every other report is a row whose work stands as the core reads it: a completion the record
 // holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
 // the reviewer's row). A report the record does not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
+	if h == (workflow.Handoff{}) {
+		return record.PhaseRow{}, "", nil
+	}
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
 	}

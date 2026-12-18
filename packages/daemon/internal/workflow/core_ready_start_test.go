@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -12,16 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A completion the workflow core takes as the pass of its task's last step starts each task that
-// pass made ready, as the engine's own move past a task's last step does (transition, startReady):
-// a, one implementer's step, runs with its run open, and d, one implementer's step of its own agent
+// A completion the workflow core takes as the pass of its task's last step lets each task that pass
+// made ready start, and the core's settle, which ends the fact, starts it (its startReady, R7): a,
+// one implementer's step, runs with its run open, and d, one implementer's step of its own agent
 // that needs a, waits. a's implementer completes through the completion route, whose move the core
 // makes: a has passed its steps, done on a run of the earlier rule and passed on a run of task
-// attestation, where a passed need counts as done (needsDone). d then runs at its first step, its
-// start queued under its own agent's claim, and a's run ended passed, the end the core named.
+// attestation, where a passed need lets a task start (needReady). d then runs at its first step,
+// its start queued under its own agent's claim, and a's run ended passed, the end the core named.
 //
-// The fault it catches is a core move past a task's last step that starts none of the tasks it made
-// ready (its control: Save queueing no ready start, under which d waits at no act).
+// The fault it catches is a fact that starts none of the tasks a core move made ready (its control:
+// the core's settle with no start pass, under which d waits at no act).
 func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,5 +75,40 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 				t.Fatalf("the step records of %s = %+v, want a's run ended passed before d's step started", root.Key, writes)
 			}
 		})
+	}
+}
+
+// The first start of an attester whose input waits at its merge's gate, read from the record (R7;
+// LEGION's decision with CHECK of 2026-12-18 15:28Z, CHECK's note section 5b): a merges by itself
+// and waits at its merge's gate after its implementation passed at head-a; d, one tester's step that
+// needs a and so attests it, waits for its needs at no act. The fact's settle starts d through the
+// core's start pass: d runs at its first step, its Pass 0, no rejoin booked.
+//
+// What #10082's head 3e5132c7 does with such a record (measured on the core's state, 2026-12-18): its
+// settle has no start pass and reads a at its gate as no passed input, so d waits at no act until the
+// engine's startReady starts it. The fault the guard catches, on this branch before it: the settle's
+// first rejoin clause took d as an idle attester, Pass 1 and the rejoin's reason, with no start_task.
+func TestAnAttestersFirstStartReadFromTheRecordIsAStart(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1), merges: true},
+		planTask{id: "d", steps: []string{"tester"}, agents: []claim.Agent{"test-d"}, needs: []string{"a"}, state: record.TaskWaiting})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a"); err != nil {
+			return err
+		}
+		since := stepClock
+		return records.SetStepWait(t.Context(), tx, f.issue.Key, 1, "a", record.StepWaitAttestation, &since)
+	})
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.StepWait != record.StepWaitAttestation || a.PassedHead != "head-a" {
+		t.Fatalf("a before the settle = %+v, want it waiting at its merge's gate at head-a: this case proves nothing", a)
+	}
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
+	})
+	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+	if d.State != record.TaskRunning || d.Place != stepPlace(1) || d.Counts.Pass != 0 {
+		t.Fatalf("d after the settle = %+v, want it running at its first step with Pass 0: a first start is a start, not a rejoin", d)
 	}
 }

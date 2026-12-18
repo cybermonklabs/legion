@@ -457,10 +457,15 @@ const EffectAwaitAgent EffectKind = "await_agent"
 
 // agentBusy says whether the step of t at its place waits for its agent rather than starts (the
 // engine's waitForAgent): the step's claim works the step of another task, running there with no
-// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt).
+// wait, or another task already waits for that claim. A merge waits for its merger's agent as any
+// step does, also where the merge was made already: the entry asks the agent before it takes the
+// merge (LEGION's rule of 2026-12-18, agreed 03:02Z). A step its owner works reserves no agent. The
+// guard on a task with no id is a task-identity guard, not a merge rule: on a run with no plan rows
+// the loader gives the core one task whose id is "", while the record lists that run's merger among
+// the running agents as task "default" (record.RunningOf), so agentRunning, which skips only the
+// task's own id, would find the task's own merger and the task would wait for itself.
 func agentBusy(s State, t Task, step LineStep, claim string) bool {
-	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+	if t.ID == "" || claim == "" || step.Owner {
 		return false
 	}
 	identity := agentOfStep(step, claim)

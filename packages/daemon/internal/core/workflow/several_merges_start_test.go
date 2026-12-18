@@ -65,12 +65,10 @@ func TestATaskThatNeedsATaskThatMergesByItselfStartsOnceThatMergeIsOnMain(t *tes
 		t.Fatalf("with a at its merge's gate the settle started %q, c at place %d, d at place %d; want d alone started, c at 0 and d at 1; effects = %+v",
 			started, c.At, d.At, effects)
 	}
-	rejoined := slices.ContainsFunc(effects, func(f Effect) bool {
-		return f.Kind == EffectJoin && f.Join.Task == "d" && f.Join.Reason == rejoinReason
-	})
-	if d.Pass != 0 || rejoined {
-		t.Fatalf("d's first start booked Pass %d and a join with the rejoin's reason %v; want Pass 0 and no rejoin: a first start is a start; effects = %+v",
-			d.Pass, rejoined, effects)
+	joined := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin && f.Join.Task == "d" })
+	if d.Pass != 0 || joined {
+		t.Fatalf("d's first start booked Pass %d and a join of d %v; want Pass 0 and no join: a first start is a start, not a rejoin; effects = %+v",
+			d.Pass, joined, effects)
 	}
 	merged, effects := Step(startsAfterMerge(true), NewSettle(100))
 	c, _ = taskOf(merged.Tasks, "c")
