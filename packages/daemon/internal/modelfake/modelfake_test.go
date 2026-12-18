@@ -122,6 +122,10 @@ var captureRows = []captureRow{
 		Text:     "plum",
 		Thinking: &modelfake.Thinking{Signature: "dGhvdWdodC1zaWduYXR1cmU="},
 	}},
+	{file: "responses-incomplete.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{
+		Reasoning: []modelfake.Reasoning{{ID: "rs_contract_1", EncryptedContent: "ZW5jcnlwdGVkLXJlYXNvbmluZw=="}},
+		Stop:      "incomplete",
+	}},
 }
 
 // apiPath is the path a client of api adds to its base URL (modelfake.Fake.BaseURL).
@@ -809,8 +813,12 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 					Calls: []modelfake.Call{{ID: "call_contract_cut", Name: "reply", Input: `{"kind":"answered","text":"The code word is plum."}`}},
 					CutAt: 16,
 				}}, modelfake.Rule{Turn: modelfake.Turn{Text: "Stopped at the output bound."}})
-				if len(messages) == 0 || messages[0].StopReason != "length" {
-					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for length", messages)
+				// The pinned Oh My Pi reads a Responses answer that ends response.incomplete, the
+				// gateway's own end of a response cut at its bound (responses-incomplete.sse), as a
+				// tool-use stop where it holds a function call, and its arguments as unparsed.
+				want := map[modelfake.API]string{modelfake.Anthropic: "length", modelfake.Responses: "toolUse", modelfake.Chat: "length"}[o.api]
+				if len(messages) == 0 || messages[0].StopReason != want {
+					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for %s", messages, want)
 				}
 			})
 		})

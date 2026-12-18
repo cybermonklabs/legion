@@ -42,11 +42,12 @@ type Stream struct {
 }
 
 // echo is what a Responses answer echoes of its request: its tools, its tool choice, its
-// instructions, its text format, its reasoning effort and whether it is stored.
+// instructions, its text format, its output bound, its reasoning effort, whether it asked for a
+// reasoning summary, and whether it is stored.
 type echo struct {
-	tools, toolChoice, instructions, text json.RawMessage
-	effort                                string
-	store                                 bool
+	tools, toolChoice, instructions, text, maxOutput json.RawMessage
+	effort                                           string
+	summary, store                                   bool
 }
 
 // Open writes the opening of a streamed answer of api, by model, whose input and cache tokens are
@@ -454,6 +455,10 @@ func (s *Stream) response(status string, output []any, usage map[string]any) map
 	if effort == "" {
 		effort = "medium"
 	}
+	var summary any
+	if s.echo.summary {
+		summary = "detailed"
+	}
 	r := map[string]any{
 		"id": s.id, "object": "response", "created_at": s.created, "model": s.model, "status": status, "output": output,
 		"background": false, "frequency_penalty": 0.0, "presence_penalty": 0.0, "metadata": map[string]any{},
@@ -461,7 +466,7 @@ func (s *Stream) response(status string, output []any, usage map[string]any) map
 		"service_tier": "auto", "top_logprobs": 0, "input_transformations": []any{}, "prompt_cache_retention": "24h",
 		"image": map[string]any{"context_compression": "disabled"}, "access_programs": map[string]any{"cyber": "standard"},
 		"safety_identifier": "modelfake-safety-identifier",
-		"reasoning":         map[string]any{"effort": effort, "summary": "detailed", "context": "all_turns", "mode": "standard"},
+		"reasoning":         map[string]any{"effort": effort, "summary": summary, "context": "all_turns", "mode": "standard"},
 		"tool_usage": map[string]any{
 			"image_gen": map[string]any{
 				"input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
@@ -476,8 +481,13 @@ func (s *Stream) response(status string, output []any, usage map[string]any) map
 	if s.echo.instructions != nil {
 		r["instructions"] = s.echo.instructions
 	}
+	if s.echo.maxOutput != nil {
+		r["max_output_tokens"] = s.echo.maxOutput
+	}
 	if usage != nil {
 		r["usage"] = usage
+	}
+	if status == "completed" {
 		r["completed_at"] = time.Now().Unix()
 	}
 	return r
@@ -618,6 +628,9 @@ func (s *Stream) finishResponses(turn Turn) {
 	}
 	switch stop {
 	case "incomplete":
+		// The gateway's incomplete response carries no cost and no completed_at
+		// (testdata/captured/responses-incomplete.sse).
+		delete(usage, "cost")
 		r := s.response("incomplete", output, usage)
 		r["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 		s.responsesEvent("response.incomplete", map[string]any{"response": r})

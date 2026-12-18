@@ -59,10 +59,12 @@ func parse(api API, body []byte) (parsed, bool) {
 		p.prompt = joinRaw(request["instructions"], request["input"])
 		p.echo.tools, p.echo.toolChoice, p.echo.text = request["tools"], request["tool_choice"], request["text"]
 		var reasoning struct {
-			Effort string `json:"effort"`
+			Effort  string `json:"effort"`
+			Summary string `json:"summary"`
 		}
 		_ = json.Unmarshal(request["reasoning"], &reasoning)
-		p.echo.effort = reasoning.Effort
+		p.echo.effort, p.echo.summary = reasoning.Effort, reasoning.Summary != ""
+		p.echo.maxOutput = request["max_output_tokens"]
 		_ = json.Unmarshal(request["store"], &p.echo.store)
 	default:
 		var messages []struct {

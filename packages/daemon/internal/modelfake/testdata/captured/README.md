@@ -7,7 +7,7 @@ It compares the HTTP status and the `Content-Type`; the order of the events of a
 It compares no other value.
 `TestAChangedShapeFailsItsRow` changes two captures, `content_block_stop` renamed in `anthropic-thinking.sse` and `encrypted_content` taken out of `responses-reasoning-text.sse`, and shows that the comparison fails each, naming the event or the key.
 
-The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file.
+The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file, and `responses-incomplete.sse` at 07:34:22Z with the same command, which `capture.sh` now also runs.
 It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
 No key was read: each request's credential was the VM's Google identity token, fetched from the metadata server inside that request's own pipe, and never printed, written to a file or passed as an argument.
 
@@ -43,6 +43,9 @@ The stand-in answers any other key with this body, on every API: the gateway che
 The model made the call with no reasoning item before it.
 
 `responses-reasoning-text.sse` is a reasoning item with its encrypted content, then text, streamed (`requests/responses-reasoning-text.json`).
+
+`responses-incomplete.sse` is the end of a response cut at its output bound (`max_output_tokens` 40), streamed (`requests/responses-incomplete.json`): the low effort's reasoning spent the bound before the forced call began, so the answer is one reasoning item, then `response.incomplete` with the reason `max_output_tokens`, no `cost` in its usage and no `completed_at`.
+The pinned Oh My Pi reads such an end as a tool-use stop where the answer holds a function call (`TestThePinnedOhMyPiReadsEveryTurn`, its cut leg).
 
 `chat-tool-calls.sse` is a call of the one tool the request offers, by `kimi-k3.1-pro` on Chat Completions, streamed with `stream_options.include_usage`, after its reasoning as `reasoning_content` (`requests/chat-tool-calls.json`).
 
