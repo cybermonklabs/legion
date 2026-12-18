@@ -57,8 +57,12 @@ func TestTheDatabaseURLSettingNamesEachSubcommandThatReadsIt(t *testing.T) {
 		t.Fatal("no setting is DATABASE_URL")
 	}
 	listed := slices.Concat(databaseURLReaders, databaseURLNonReaders)
+	times := map[string]int{}
+	for _, name := range listed {
+		times[name]++
+	}
 	for _, command := range subcommands {
-		if count := strings.Count("\n"+strings.Join(listed, "\n")+"\n", "\n"+command.name+"\n"); count != 1 {
+		if count := times[command.name]; count != 1 {
 			t.Errorf("%s is listed %d times among the readers and the non-readers of DATABASE_URL, want once", command.name, count)
 		}
 	}
