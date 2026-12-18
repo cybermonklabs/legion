@@ -975,5 +975,10 @@
     "label": "v264t-press-floor",
     "entry": "e2e/press-floor.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264t-edit-shapes",
+    "entry": "e2e/edit-shapes.e2e.ts",
+    "titles": null
   }
 ]
