@@ -336,7 +336,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			return kinds.rowTotal() > 0
 		})
 	}
-	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, []string{"acme/window"}, nil).
+	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cistore.NewClientReader(natsClient), []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 	// Each merge_bot row but the first reads a repository no other row reads, so the client's
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.

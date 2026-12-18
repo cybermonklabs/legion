@@ -386,6 +386,8 @@ function PaintedBody({
       softBreaks,
       tracksDrawnReferences: gathered,
       taskComments,
+      // wholeText describes referenceText, while the literal paint draws markdown.
+      wholeText: wholeText && referenceText === markdown,
     }
   );
   useHoldReadsTogether(drawnReferences !== references);

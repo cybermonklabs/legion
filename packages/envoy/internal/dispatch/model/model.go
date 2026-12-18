@@ -737,10 +737,9 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
-// verified GitHub event ended the authority of one or more repositories. This release appends
-// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
-// is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub

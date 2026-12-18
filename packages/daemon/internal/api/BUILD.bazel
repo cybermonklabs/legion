@@ -99,6 +99,7 @@ go_library(
         "contract_20261214231304_repository-visibility.go",
         "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contract_20261216100342_narrowed-github-credentials.go",
+        "contract_20261217042417_failed-inputs-on-main.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
