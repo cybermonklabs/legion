@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what a
+// The claim list in docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md is what a
 // resource server writes its authorization against: it reads "An issued token carries these claims
 // and no others", and then trusts both halves of that sentence. A claim this package issues and the
 // list omits is a permission nobody downstream knows to check; a claim the list carries and the
@@ -28,9 +28,8 @@ import (
 // the author did not mean. Neither shows up in a test of the exchange itself, because the exchange
 // is right in both cases — only the document is wrong.
 //
-// This half of that guarantee does not read the guide. It reads claims_doc_extract.txt, this
-// package's own copy of that list, which internal/textcheck's TestTheClaimExtractIsTheGuidesClaimList
-// holds equal to the guide's bullets; the two together hold the guide's list to the code.
+// This test does not read the guide. It reads claims_doc_extract.txt, this package's committed
+// copy of that list, and holds the extract's claim names to the code.
 //
 // What is compared: the names the extract lists, against the keys decide writes into an exchange
 // session's extra claims, which is where this provider's opaque tokens carry them. The code's side
@@ -114,7 +113,7 @@ func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
 		t.Fatalf("%s's claim list and the claims the exchange decides on disagree:\n"+
 			"  documented: %s\n"+
 			"  issued:     %s\n"+
-			"that list is docs/kubernetes.md's, which is what a resource server writes its "+
+			"that list is docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's, which is what a resource server writes its "+
 			"authorization against",
 			claimsExtractFile, strings.Join(documented, ", "), strings.Join(issued, ", "))
 	}
@@ -328,13 +327,8 @@ func issuedClaims(t *testing.T) []string {
 // per line, with the blank lines and the `#` header passed over. A name the file carries twice is
 // returned twice, so the caller's slices.Equal fails on it rather than a set hiding it.
 //
-// The parse is a split and a filter because the extract is written to be parsed that way. It knows
-// nothing of the guide's bullets, its backticks or its em dash — reading that shape is
-// internal/textcheck's job, on the guide itself — so no reader of the guide's own shape is shared
-// between the two halves of this check, which is the parser that could agree with itself while
-// both drift. The reading of the extract itself is the same few lines in both halves
-// (internal/textcheck's extractLines): a copy rather than a shared package, since the two live in
-// different packages of this module and sharing nine lines would cost a package of its own.
+// The parse is a split and a filter because the extract is written to be parsed that way. It reads
+// the extract alone, not the guide's Markdown bullets.
 func extractedClaims(t *testing.T) []string {
 	t.Helper()
 	// Read it and fail when it cannot be read: a skip here would be an absence that reads exactly
@@ -354,7 +348,7 @@ func extractedClaims(t *testing.T) []string {
 	// An empty extract is this check failing open: the file is still there, the parse matched
 	// nothing, and every issued claim would then be reported against a list nobody is reading.
 	if len(claims) == 0 {
-		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes.md's list is gone from it, "+
+		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's list is gone from it, "+
 			"and nothing is being held to that list", claimsExtractFile)
 	}
 	return claims

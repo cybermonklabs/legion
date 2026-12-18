@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-    Send and read needs alone for issue creates and patches without falling back to blocked_by, while keeping the blocked-by flags.
-    It needs a Dispatch server that accepts and answers `needs`: an older server ignores the dependency list this command sends.
+    `dispatch issue` sends needs alone, and `dispatch issue blocker add` and `remove` print the issue's list from needs alone without falling back to blocked_by, while every command keeps its blocked-by flags.
+    It needs a Dispatch server that accepts and answers `needs`: an older server ignores the dependency list `dispatch issue` sends.
 time: 2026-12-11T18:30:37Z
 custom:
     Issue: INFRA-1098

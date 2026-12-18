@@ -1883,7 +1883,7 @@ function keepRefused(key: string, attribute: "description" | "title", text: stri
 // priority's own page takes it.
 test("a refused description of a row the table does not draw stays on the shell's line, the row drawn again takes it, and a refused title stays there", async () => {
   const user = userEvent.setup();
-  const { client } = page(FIFTEEN);
+  const { client, editors } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
@@ -1902,10 +1902,12 @@ test("a refused description of a row the table does not draw stays on the shell'
   await waitFor(() =>
     expect(row("resumed-description")).toMatchObject({ claimed: true, status: "refused" })
   );
-  // The row draws its description, closed as it is, with the reader's text beside it.
+  // The row draws its description, closed as it is, with the reader's text beside it. The test
+  // waits for that editor too, so its mount lands inside the test rather than after it.
   const kept = await screen.findByRole("alert", {
     name: "Description of #2, changed by another person",
   });
+  await editors.named("Description of #2");
   expect(within(kept).getByText("Mine.")).toBeDefined();
   expect(row("resumed-rename")).toMatchObject({ claimed: false, status: "refused" });
   expect(screen.queryByRole("alert", { name: /^Title of/ })).toBeNull();

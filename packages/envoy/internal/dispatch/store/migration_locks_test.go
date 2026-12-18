@@ -77,7 +77,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
 	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
-	// event waits on. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
+	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
+	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
@@ -117,6 +118,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210003352_events_issue_session_writes": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
+		"20261210232943_check_results_id_text": {
+			"check_results": {"ShareUpdateExclusiveLock"},
+		},
+		"20261211023000_refs_result_forms_owed": {},
+		"20261211023100_refs_forms_result_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
@@ -125,6 +133,24 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261207080201_drop_issues_in_flight": {
 			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261211035406_agent_token_scopes_issue_create": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
+		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
+		// project_rank_orders is this change's own table, so its trigger locks no existing one.
+		"20261212070412_delivery_rank_revisions":         {},
+		"20261212070437_delivery_rank_project_revisions": {},
+		"20261212070505_delivery_rank_issue_trigger": {
+			"issues": {"ShareRowExclusiveLock"},
+		},
+		"20261212070521_delivery_rank_link_trigger": {
+			"issue_links": {"ShareRowExclusiveLock"},
+		},
+		"20261212070554_delivery_rank_setting_trigger": {},
+		"20261212092902_delivery_rank_visibility_trigger": {
+			"projects": {"ShareRowExclusiveLock"},
 		},
 	}
 

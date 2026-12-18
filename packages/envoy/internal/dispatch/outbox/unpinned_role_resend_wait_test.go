@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The claimant's copy waited on an unnamed role mention; the attempt's lease lapses while still
@@ -20,7 +20,7 @@ func TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend(t *testing.T) {
 	t.Parallel()
 	const role = "unnamed-by-the-outbox"
 	const holder = "ses_claimant"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -85,7 +85,7 @@ func TestAClaimantsWaitingCopyKeepsTheOwnersEventOrder(t *testing.T) {
 	t.Parallel()
 	const role = "unnamed-by-the-outbox"
 	const holder = "ses_claimant"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -114,8 +114,8 @@ func TestAClaimantsWaitingCopyKeepsTheOwnersEventOrder(t *testing.T) {
 	})
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
-	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1 and target = $2`,
-		firstID, target); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2`,
+		firstID, target, contracts.NoLiveSession); err != nil {
 		t.Fatal(err)
 	}
 	dueNow(t, rig.database, first.ID)

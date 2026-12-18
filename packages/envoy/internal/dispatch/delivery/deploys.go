@@ -160,6 +160,21 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	return deploy, true, nil
 }
 
+// productionDeployCandidatesQuery selects completed production jobs by the same class-derived
+// literal set as shippingJobs and Production.Conclusion.
+var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
+		from delivery_runs r
+		join lateral (select j.completed_at from delivery_run_jobs j
+			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
+				and j.conclusion in (` + passingJobConclusionsSQL + `) and j.completed_at is not null
+				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))
+			order by j.completed_at, j.name limit 1) job on true
+		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
+		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
+			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
+				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
+		order by job.completed_at, r.run_id`
+
 // RecordProductionDeploys observes each successful production job in completion order. The
 // source completion is stored separately from deployed_at: a rerun of the current build must
 // be remembered without starting a new interval for its existing results. A deploy of a new build
@@ -184,18 +199,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	production := settings.Production()
 	// Production.Job selects the earliest successful production job, breaking ties by name;
 	// Production.Conclusion excludes a configured apply step that did not succeed (model.go).
-	rows, err := tx.Query(ctx, `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
-		from delivery_runs r
-		join lateral (select j.completed_at from delivery_run_jobs j
-			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
-				and j.conclusion = 'success' and j.completed_at is not null
-				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion = 'success')
-			order by j.completed_at, j.name limit 1) job on true
-		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
-		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
-				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
-		order by job.completed_at, r.run_id`, settings.DeployRepo, production.JobNames, production.ApplyStep)
+	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
 	}

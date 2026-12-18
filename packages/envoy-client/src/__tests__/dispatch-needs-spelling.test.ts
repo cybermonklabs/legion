@@ -21,16 +21,6 @@ const base = {
   due_date: null,
   external_links: [],
 };
-let dependencyAnswer: { needs?: string[]; blocked_by?: string[] } | undefined;
-
-function serverAnswer(answer: Record<string, unknown>) {
-  if (dependencyAnswer === undefined) return answer;
-  // Set the dependency members after routeAnswer fills current-server defaults.
-  const shaped = { ...answer };
-  delete shaped.needs;
-  delete shaped.blocked_by;
-  return { ...shaped, ...dependencyAnswer };
-}
 
 const server = Bun.serve({
   port: 0,
@@ -48,15 +38,7 @@ const server = Bun.serve({
       ...(body.needs === undefined ? {} : { blocked_by: body.needs }),
     };
     if (request.method === "POST" && pathname === "/api/v1/issues") {
-      return Response.json(serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201)), {
-        status: 201,
-      });
-    }
-    if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(serverAnswer({ ...base, needs: [], artifacts: [] }));
-    }
-    if (request.method === "PATCH" && pathname === "/api/v1/issues/DSP-1") {
-      return Response.json(serverAnswer(routeAnswer("PATCH /api/v1/issues/{key}", answer)));
+      return Response.json(routeAnswer("POST /api/v1/issues", answer, 201), { status: 201 });
     }
     if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
@@ -68,7 +50,6 @@ let stateDirectory = "";
 beforeEach(() => {
   stateDirectory = makeDirectory();
   requests.length = 0;
-  dependencyAnswer = undefined;
   resetAdviceMemory();
 });
 
@@ -99,61 +80,16 @@ async function run(argv: readonly string[]) {
   return { code, stdout, stderr };
 }
 
-const commands = [
-  ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"],
-  ["issue-update", "--issue", "DSP-1"],
-] as const;
+// `dispatch issue` is the one command that sends a dependency list: `issue-update` takes none, and
+// `issue blocker add` and `remove` send `needs_add` and `needs_remove` (issue-blocker.test.ts).
+const CREATE = ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"];
+const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 
-for (const command of commands) {
-  test(`${command[0]} sends needs alone`, async () => {
-    const result = await run([...command, "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
-    expect(result.code, result.stderr + result.stdout).toBe(0);
-    const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-    expect(writes[0]?.body).not.toHaveProperty("blocked_by");
-    if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
-  });
-}
-
-for (const { name, members, waits } of [
-  {
-    name: "needs alone",
-    members: { needs: ["DSP-2", "OTHER-3"] },
-    waits: ["DSP-2", "OTHER-3"],
-  },
-  {
-    name: "blocked_by alone",
-    members: { blocked_by: ["DSP-2", "OTHER-3"] },
-    waits: [],
-  },
-  {
-    name: "both naming different issues",
-    members: { needs: ["DSP-2", "OTHER-3"], blocked_by: ["DSP-9"] },
-    waits: ["DSP-2", "OTHER-3"],
-  },
-]) {
-  test(`issue-update reads needs without a blocked_by fallback: ${name}`, async () => {
-    dependencyAnswer = members;
-    const result = await run([...commands[1], "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
-    expect(result.code, result.stderr + result.stdout).toBe(0);
-    const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-    expect(writes[0]?.body).not.toHaveProperty("blocked_by");
-    expect(result.stdout).toContain(
-      waits.length === 0 ? "blocked_by cleared" : `blocked by ${waits.join(", ")}`
-    );
-    if (waits.length === 0) expect(result.stdout).not.toContain("blocked by DSP-2, OTHER-3");
-    expect(result.stdout).not.toContain("DSP-9");
-  });
-}
-
-test("issue-update clears needs without sending blocked_by", async () => {
-  const result = await run(["issue-update", "--issue", "DSP-1", "--clear-blocked-by"]);
+test("issue sends needs alone", async () => {
+  const result = await run([...CREATE, ...LINKS]);
   expect(result.code, result.stderr + result.stdout).toBe(0);
-  const body = requests.find(({ method }) => method === "PATCH")?.body;
-  expect(body?.needs).toEqual([]);
-  expect(body).not.toHaveProperty("blocked_by");
-  expect(result.stdout).toContain("blocked_by cleared");
+  const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
+  expect(writes[0]?.body).not.toHaveProperty("blocked_by");
 });

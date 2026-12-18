@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,13 +25,15 @@ import (
 )
 
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket.
+// hands t, where no earlier test made a session bucket. Its connection is a fixture's
+// (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
 func setupNATS(t *testing.T) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
@@ -582,6 +585,77 @@ func TestSessionRegistryDeleteIf_DeletesARegistrationNoNewerThanTheMoment(t *tes
 	}
 }
 
+// A stop that names both conditions, the client instance and the moment, removes the registration
+// only where both hold, as the Legion daemon's clean stop of a role's session names both at once:
+// the entry stands where either refuses it, so naming the second condition narrows what the stop
+// takes and widens nothing. The instance is compared first, so where neither holds the keep names
+// another instance's registration, as the route then words it. Control: a DeleteIf that deletes
+// where one of the two holds deletes the entry of the rows where the instance alone or the moment
+// alone holds, and those rows fail.
+func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testing.T) {
+	t.Parallel()
+	reg := openRegistryForInstanceDelete(t)
+	const (
+		registered = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		another    = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	)
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		// instance is the client instance the stop names; before is whether the moment it names
+		// comes before the registration (else it is the registration's own moment).
+		instance string
+		before   bool
+		want     DeleteOutcome
+	}{
+		{"both hold", "ses_both_hold", registered, false, EntryDeleted},
+		{"the instance alone holds", "ses_instance_alone", registered, true, EntryKeptForALaterRegistration},
+		{"the moment alone holds", "ses_moment_alone", another, false, EntryKeptForAnotherInstance},
+		{"neither holds", "ses_neither", another, true, EntryKeptForAnotherInstance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putForInstanceDelete(t, reg, tc.sessionID, registered)
+			stored, err := reg.Get(tc.sessionID)
+			if err != nil {
+				t.Fatalf("read the registration back: %v", err)
+			}
+			moment := stored.UpdatedAt
+			if tc.before {
+				moment--
+			}
+
+			outcome, err := reg.DeleteIf(context.Background(), tc.sessionID, DeleteConditions{ClientInstanceID: tc.instance, NotRegisteredAfter: moment})
+			if err != nil {
+				t.Fatalf("DeleteIf: %v", err)
+			}
+			if outcome != tc.want {
+				t.Fatalf("DeleteIf naming instance %s and moment %d over a registration of %s at %d = %s, want %s",
+					tc.instance, moment, registered, stored.UpdatedAt, outcome, tc.want)
+			}
+			bucket, err := reg.watcher.KV().Get(tc.sessionID)
+			if tc.want == EntryDeleted {
+				if !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
+				}
+				if _, err := reg.Get(tc.sessionID); err == nil {
+					t.Fatal("the cache still answers with the deleted entry")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read the registration that stayed: %v, want it still stored", err)
+			}
+			kept, err := DecodeEntry(tc.sessionID, bucket.Value())
+			if err != nil || kept.ClientInstanceID != registered || kept.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the bucket holds %+v (%v), want the registration of %s at %d as it was", kept, err, registered, stored.UpdatedAt)
+			}
+			if cached, err := reg.Get(tc.sessionID); err != nil || cached.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the cache answers %+v (%v), want the registration that stayed", cached, err)
+			}
+		})
+	}
+}
+
 // openRegistryForInstanceDelete opens a registry whose cache has caught up with its bucket, so a
 // conditional-delete test reads what it seeded and nothing else.
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
@@ -814,7 +888,9 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 }
 
 // useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on.
+// through the handle's own jetstream one, so the registry writes through kv from here on. A write
+// the registry sends under its caller's context goes through the jetstream handle, so kv's
+// jetstream twin is installed there when kv has one (watchHandleFor).
 //
 // The watcher it replaces is ended rather than stopped before this one takes its place, and the
 // field is written under r.mu: the readers of it on other goroutines - a consume's delivery
@@ -830,7 +906,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.mu.RUnlock()
 	base := previous.KV()
 	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), sessionCache{r})
+	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
 	r.mu.Lock()
 	r.watcher = rebuilt
 	r.mu.Unlock()

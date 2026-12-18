@@ -90,8 +90,8 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 						recorded, wantVersions, wantThirdSteps = third.RecordedIdentity(), []int{1, 2, 3}, 1
 					}
 					// The hook runs after each concurrent build's statement: 0001's, and 0002's where
-					// it is one. The other session writes once, after 0001's, on a pooled
-					// connection: the runner's own was hijacked out of the pool.
+					// it is one. The other session writes once, after 0001's, on another pooled
+					// connection than the runner's own.
 					builds := 0
 					store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
 						builds++

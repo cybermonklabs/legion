@@ -196,7 +196,7 @@ function PaneBody({
   pane: MachinePane | undefined;
   paneIndex: number;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(pane?.otherSessions);
   if (pane === undefined) {
     return (
       <>

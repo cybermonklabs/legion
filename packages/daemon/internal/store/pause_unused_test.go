@@ -22,7 +22,7 @@ import (
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
-	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
+	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
 	}
@@ -95,67 +95,6 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	}
 }
 
-func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	ended := heldAndResumedPod(t, st)
-	for _, c := range []supervise.Claim{
-		{Token: "legion-legion-legion-208-reviewer", Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateLaunching},
-		{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
-		{Token: "legion-legion-legion-209-reviewer", Project: "legion", Tree: rootIssue, Issue: "LEGION-209",
-			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
-	} {
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var pause int64
-	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, kind, payload, waiting string
-		wantClaimsOnly               bool
-	}{
-		{"reviewer's conflict or other role message", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, rootIssue, true},
-		{"reviewer's merge-forward row", "merge_forward", `{"role":"reviewer","step":"hold"}`, rootIssue, true},
-		{"tester's merge-forward row", "merge_forward", `{"role":"tester","step":"hold"}`, rootIssue, false},
-		{"message to this issue's tester", "role_message", `{"role":"legion-legion-legion-208-tester","body":"held work"}`, rootIssue, false},
-		{"message to another issue's reviewer", "role_message", `{"role":"legion-legion-legion-209-reviewer","body":"held work"}`, rootIssue, false},
-		{"only another issue is waiting", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, "LEGION-209", false},
-		{"held launch", "supervise", `{"op":"start","role":"reviewer"}`, rootIssue, false},
-		{"missing recipient", "role_message", `{"body":"held work"}`, rootIssue, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var id int64
-			if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-				values ($1, $2, $3::jsonb, 0, now(), '', '', $4) returning id`, tc.kind, rootIssue, tc.payload, pause).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
-					t.Error(err)
-				}
-			})
-			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting}, nil)
-			if err != nil || len(holds) != 1 {
-				t.Fatalf("read the ended pause's one standing hold: %+v, %v", holds, err)
-			}
-			hold := holds[0]
-			want := time.Time{}
-			if tc.wantClaimsOnly {
-				want = ended
-			}
-			if !hold.ClaimsOnlySince.Equal(want) {
-				t.Errorf("hold reads claims only since %s, want %s", hold.ClaimsOnlySince, want)
-			}
-		})
-	}
-}
-
 // unusedPausePod reads a claim that may still run in the pod by claimMayRun, the store's one
 // statement of such a claim, so the held pod of an ended pause reads unused exactly where
 // StoredClaimMayRun reads that the pod's one claim may not run: for every claim state, with a
@@ -201,9 +140,10 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 // pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
 // waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
 // role is none of them where it may not run and no launch is owed to it: two claims of one issue
-// can hold one role (record.WorkerClaim). Anything else that needs the pod leaves both unset: a row
-// a pause held, or a launch owed to a claim with no row, whether its role has no claim or another
-// claim of its role stands. A pod nothing needs reads unused, with neither set.
+// can hold one role, as a plan's numbered agent `implementer-2` does (record.StepRunClaim).
+// Anything else that needs the pod leaves both unset: a row a pause held, or a launch owed to a
+// claim with no row, whether its role has no claim or another claim of its role stands. A pod
+// nothing needs reads unused, with neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -369,7 +309,7 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	laterEnded := pausedAt.Add(3 * time.Minute)
 	check := func(wantUnused bool) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 		if err != nil || len(holds) != 1 {
 			t.Fatalf("holds = %+v, %v, want the original hold", holds, err)
 		}
