@@ -168,6 +168,7 @@ var digestFilterValues = map[string][2]string{
 	"changed_after": {"0", "5"},
 	"project":       {"P", "Q"},
 	"ref":           {"P-1", "owner/repo#5"},
+	"sort":          {"status", "rank"},
 }
 
 // digestPagingKeys are the keys of the two lists that page them rather than filter them, which the
