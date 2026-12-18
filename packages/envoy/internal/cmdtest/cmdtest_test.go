@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -323,4 +324,56 @@ func TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst(t *testing.T
 	if !want.MatchString(text) {
 		t.Fatalf("the child's failure names no line of cmdtest_test.go, its caller's file; its output:\n%s", text)
 	}
+}
+
+// A process that leads a process group of its own ends at its test's end with what it started that
+// is still in that group. A merge-window worker's git push whose request was cancelled is killed
+// alone (exec.CommandContext), and the git receive-pack it started keeps writing into the test's
+// origin while t.TempDir removes it ("unlinkat .../r.git: directory not empty", broad run
+// 20261218T221335Z-1cffec897e3f-396b); the kill of the worker alone at the test's end leaves it
+// running too. Here the leader is a shell whose child, the writer, keeps appending to a file in the
+// leader's test's own directory: the kill of the shell alone leaves the writer running. The writer's
+// output goes to /dev/null, as receive-pack's goes to its push and not to the worker's output, so
+// the wait for the leader's output ends once the leader has exited.
+func TestATestsEndKillsWhatIsLeftInTheProcessGroupItsProcessLeads(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "writer.pid")
+	var writer int
+	t.Run("leader", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.Command("sh", "-c", `while :; do date >>"$1/log"; sleep 0.01; done >/dev/null 2>&1 & echo $! >"$2"; wait`, "sh", dir, pidFile)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		Start(t, "the group leader", cmd)
+		writer = testwait.Until(t, "the group leader to write its writer's pid", func() (int, bool) {
+			b, err := os.ReadFile(pidFile)
+			if err != nil || !strings.HasSuffix(string(b), "\n") {
+				return 0, false
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			return pid, err == nil && pid > 0
+		})
+	})
+	// No writer outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(writer, syscall.SIGKILL) })
+	testwait.Until(t, fmt.Sprintf("the writer %d its group leader started to end with the leader's test", writer), func() (string, bool) {
+		return processEnded(writer)
+	})
+}
+
+// processEnded says whether the process pid has ended: no process has its pid, or it is a zombie
+// that has not been waited for yet, as an orphan is until its new parent waits for it.
+func processEnded(pid int) (string, bool) {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return fmt.Sprintf("signal 0 to %d: %v", pid, err), true
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return fmt.Sprintf("%d takes signal 0, and its state is unread: %v", pid, err), false
+	}
+	// The state follows the command name's closing parenthesis and a space.
+	text := string(stat)
+	if i := strings.LastIndexByte(text, ')'); i >= 0 && i+2 < len(text) && text[i+2] == 'Z' {
+		return fmt.Sprintf("%d is a zombie", pid), true
+	}
+	return fmt.Sprintf("%d runs: %s", pid, text), false
 }
