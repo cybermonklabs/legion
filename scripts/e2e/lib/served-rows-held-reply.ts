@@ -150,21 +150,60 @@ async function cardTexts(page: Page, ids: string[]): Promise<Record<string, stri
   return texts;
 }
 
+/** Why coded-gone's M0 is a message an agent sends for the person, by the code that decides each
+ *  step; the row's facts and the run record carry it. */
+const AGENT_ROOT_TRACE = {
+  inboxLists: [
+    "packages/envoy/internal/dispatch/api/replies_agent.go:127-136 (myAgentRootFilter): an Inbox agent thread's root is a message of the person's that no session accepted as a user turn; the filter reads the root alone",
+    "packages/envoy/internal/dispatch/api/replies_agent.go:191-213 (myAgentRowFacts): and only once a session wrote a reply in its thread",
+  ],
+  liveViewSendIsNoRoot: [
+    "packages/envoy/internal/dispatch/api/message_delivery.go:483-493: the session's accept of a person's Send stores accepted_as user_turn before the bridge answers it transcript_unread, so such a Send is no Inbox root",
+  ],
+  lateSendCardGetsNoCodedReply: [
+    "packages/envoy/internal/dispatch/api/message_delivery.go:478-480: a first accept past the minute with no stated reason is refused ACCEPT_STALE",
+    "packages/pi-shared/src/accept-user-turn.ts:387-416, 1136-1142: claude-envoy takes that refusal as final and keeps the frame its card",
+    "packages/claude-envoy/src/envoy-channel-server.ts:1145-1167 and packages/claude-envoy/src/legion-inbox.ts:1139-1159: a card's inbox line names no Dispatch message",
+    "packages/daemon/internal/claudebridge/native_writes.go:607-636, 664-666: at the first read's 30 s bound the bridge refuses such a line with no code and keeps it to write later, so claude-envoy's answerCardCannotTell (envoy-channel-server.ts:1843-1855) never posts its cannot-be-told reply",
+  ],
+  agentMessageRoot: [
+    "packages/envoy/internal/dispatch/api/server.go:2593-2619 (actingPerson): a message posted under the person's own agent token is the person's, with the token's act",
+    "packages/envoy/internal/dispatch/api/message_delivery.go:429-431: the accept refuses it ACCEPT_WRITTEN_BY_AGENT before any write",
+    "packages/pi-shared/src/accept-user-turn.ts:387-416, 1136-1142: claude-envoy takes that refusal as final and keeps the frame its card",
+  ],
+  sendInThread: [
+    "packages/envoy/internal/dispatch/api/message_delivery.go:151-163 (acceptDirect): F, the person's Send in M0's thread, is accepted as the session's turn, since the check reads the thread's root",
+    "packages/daemon/internal/claudebridge/native_writes.go:664-670: F's line names its message, so at its bound the bridge answers it transcript_unread",
+  ],
+};
+
 /**
  * Coded-gone and Inbox-thread: a fresh session's transcript is unreadable before its first Send,
  * so the bridge's first read of it fails, and each Send waits in the bridge's queue until its
  * 30 s bound, where the bridge answers it transcript_unread without ever handing it over; its
  * client posts the cannot-be-told reply with that reason code. The Inbox lists an agent thread
- * only for a message the session replied to, so the first Send, M0, gets the session's reply
- * after its coded one, posted as an agent's reply is; F then goes in M0's thread. F's live row,
- * card and the thread show F's not-yet-known outcome and text, the thread the lines the row
- * shows. Then the session is killed whole: Dispatch's gone-deadline pass still reaches F, whose
- * handoff was never recorded, and expires it, keeping its reply's reason, and F's row, card and
- * Inbox thread keep the reply's text above the expiry, never "Not delivered", with no Retry, also
- * after a reload. (A Send handed over has its handoff recorded, and the pass keeps such a Send
- * unexpired: an undecided Send's coded reply past the deadline is gone-replied's.)
+ * only for a root that no session took as its turn, and only once the session replied in it. So
+ * M0, the root, is a message an agent sends for the person under the person's own token: its
+ * author carries that act, so the session's accept is refused and M0 stays the session's card.
+ * M0 then gets the session's reply, posted as an agent's reply is, and F, the person's Send, goes
+ * in M0's thread. F's live row, card and the thread show F's not-yet-known outcome and text, the
+ * thread the lines the row shows. Then the session is killed whole: Dispatch's gone-deadline pass
+ * still reaches F, whose handoff was never recorded, and expires it, keeping its reply's reason,
+ * and F's row, card and Inbox thread keep the reply's text above the expiry, never "Not
+ * delivered", with no Retry, also after a reload. (A Send handed over has its handoff recorded,
+ * and the pass keeps such a Send unexpired: an undecided Send's coded reply past the deadline is
+ * gone-replied's.)
  */
 export async function codedGone(ctx: RowContext): Promise<void> {
+  ctx.facts.agentRoot = AGENT_ROOT_TRACE;
+  ctx.record.emit({
+    kind: "arrangement",
+    row: ctx.row,
+    pin: ctx.pin,
+    clause:
+      "Inbox-thread's root M0 is a message an agent sends for the person: the session never accepts it as its turn, so the Inbox lists its thread",
+    trace: AGENT_ROOT_TRACE,
+  });
   const session = await ctx.session();
   const view = await ctx.view(session);
   await waitFor(
@@ -200,9 +239,49 @@ export async function codedGone(ctx: RowContext): Promise<void> {
         90_000,
         500
       ).catch(() => undefined);
-    const m0 = await view.send(`Coded-gone row M0: reply with ${token("M0")}.`);
-    const codedM0 = await coded(m0.id);
-    const replied = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${m0.id}/reply`, {
+    const minted = await fetch(`${ctx.stack.dispatch}/api/v1/me/agent-tokens`, {
+      method: "POST",
+      headers: { "X-Dispatch-User": PERSON, "content-type": "application/json" },
+      body: JSON.stringify({ name: token("coded-gone-agent") }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const personal = field(await minted.json().catch(() => undefined), "token");
+    const sentM0 = await fetch(`${ctx.stack.dispatch}/api/v1/agents/${session.id}/messages`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${String(personal)}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        body: `Coded-gone row M0, which an agent sends for the person: reply with ${token("M0")}.`,
+        delivery: "aside",
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const storedM0: unknown = await sentM0.json().catch(() => undefined);
+    const storedId = field(storedM0, "id");
+    check(
+      minted.ok &&
+        sentM0.ok &&
+        typeof storedId === "string" &&
+        field(field(storedM0, "author"), "kind") === "user" &&
+        field(field(storedM0, "author"), "act") !== undefined,
+      "M0, sent under the person's own agent token, is stored as the person's message with that token's act",
+      { mintStatus: minted.status, sendStatus: sentM0.status, stored: storedM0 }
+    );
+    const m0 = String(storedId);
+    const acceptRoute = new RegExp(`^/api/v1/messages/${m0}/deliveries/\\d+/accept$`);
+    const accept = await waitFor(
+      "the session's accept of M0",
+      () =>
+        proxyOf(session).exchanges.find(
+          (exchange) =>
+            exchange.method === "POST" &&
+            acceptRoute.test(exchange.path) &&
+            exchange.status !== undefined
+        ),
+      60_000,
+      500
+    ).catch(() => undefined);
+    const attemptM0 = await attemptOf(m0);
+    const replied = await fetch(`${ctx.stack.dispatch}/api/v1/messages/${m0}/reply`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${readFileSync(ctx.stack.agentTokenFile, "utf8").trim()}`,
@@ -210,16 +289,21 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       },
       body: JSON.stringify({
         actor: { kind: "session", id: session.id },
-        attempt: codedM0?.attempt ?? 1,
+        attempt: attemptM0?.attempt ?? 1,
         body: "Served rows: the session's reply to M0.",
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    ctx.facts.m0 = { sent: m0, coded: codedM0, replyStatus: replied.status };
+    const factsM0 = { id: m0, accept, attempt: attemptM0, replyStatus: replied.status };
+    ctx.facts.m0 = factsM0;
     check(
-      codedM0 !== undefined && replied.ok,
-      "M0 gets the cannot-be-told reply, then the session's reply, so the person's Inbox lists its thread",
-      { coded: codedM0, replyStatus: replied.status, reply: await replied.text() }
+      accept?.status === 409 &&
+        accept.code === "ACCEPT_WRITTEN_BY_AGENT" &&
+        attemptM0 !== undefined &&
+        attemptM0.accepted_as == null &&
+        replied.ok,
+      "M0 stays the session's card, never its turn: its accept is refused ACCEPT_WRITTEN_BY_AGENT and Dispatch holds no acceptance of it; the session's reply then gives the person's Inbox its thread",
+      { ...factsM0, reply: await replied.text() }
     );
     const f = token("F");
     const posted = await fetch(`${ctx.stack.dispatch}/api/v1/agents/${session.id}/messages`, {
@@ -228,7 +312,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       body: JSON.stringify({
         body: `Coded-gone row F, in M0's thread: reply with ${f}.`,
         delivery: "steer",
-        in_reply_to: m0.id,
+        in_reply_to: m0,
       }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -255,7 +339,7 @@ export async function codedGone(ctx: RowContext): Promise<void> {
       .catch(() => view.rowOf(sent.id));
     const card = await openCard(ctx, session, sent.id);
     const cardBefore = await readUntil(card, (shown) => shown.text.includes(NOT_YET_KNOWN), 30_000);
-    const thread = await openInboxThread(ctx, m0.id);
+    const thread = await openInboxThread(ctx, m0);
     const threadBefore = await readUntil(
       thread,
       (shown) => shown.text.includes(NOT_YET_KNOWN),

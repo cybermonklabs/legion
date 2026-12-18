@@ -606,7 +606,7 @@ const ROWS: Row[] = [
     name: "coded-gone",
     check: "c-held-status-view",
     procedure:
-      "Coded-gone and Inbox-thread: a Send never handed over (the bridge's first read of the transcript failed) with its coded reply, past Dispatch's gone deadline",
+      "Coded-gone and Inbox-thread: a Send never handed over (the bridge's first read of the transcript failed) with its coded reply, in the Inbox thread of a message an agent sent for the person, past Dispatch's gone deadline",
     hooks: "no: the Send is never handed over, and the session is killed before the deadline",
     run: codedGone,
   },
