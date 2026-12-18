@@ -98,6 +98,7 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
@@ -1014,11 +1015,10 @@ type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Inp
  * through the composer's `setText` where the browser makes no native edit. `box` is the composer's
  * handle on the box, which its picks and attachments write into.
  *
- * The input's autosize measures the draft's height when the box renders, its text changes or the
- * window resizes, but not when a DOM write alone changes its width. The keyboard-up layout widens
- * it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in the narrower box would keep
- * the taller height and take the thread's room. A width change renders this box again, and only
- * it, which measures it.
+ * The box fits its height to the draft each time it renders (`FittedTextarea`), but a DOM write
+ * alone can change its width. The keyboard-up layout widens it that way (`use-keyboard-overlay.ts`),
+ * so a draft that wrapped in the narrower box would keep the taller height and take the thread's
+ * room. A width change renders this box again, and only it, which measures it.
  *
  * The input draws the composer text the store last published, and the store publishes a
  * keystroke's text only when the render that the keystroke started commits. A render of this box
@@ -1082,6 +1082,7 @@ function LiveMessageBox({
         remember(event);
       }}
       ref={attachHistory}
+      render={<FittedTextarea />}
     />
   );
 }
@@ -1463,7 +1464,6 @@ export function AgentThread({
                 // Native textarea placeholders do not reliably draw an ellipsis, so the native
                 // placeholder is empty. The visible hint below truncates as ordinary text, and the
                 // complete hint names this input. Neither can resize an empty box as the pane widens.
-                maxRows={boxTextEmpty ? 1 : undefined}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
