@@ -282,16 +282,60 @@ export type NativeCodex = {
   close(): Promise<void>;
 };
 
+async function pinnedCodexVersion(): Promise<string> {
+  const [version = ""] = (await readFile(new URL("../../../.codex-pin", import.meta.url), "utf8"))
+    .trim()
+    .split(/\s+/);
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
+    throw new Error(`.codex-pin names '${version}', not a version`);
+  }
+  return version;
+}
+
+/** How the native turn `turn` of `thread` ended, from the app server's notifications `packets` and
+ *  the thread's rollout `rows`, or undefined while it runs. A turn the app server started ends at
+ *  its `turn/completed`. Codex persists a turn it runs without inference, the realtime transcript
+ *  tail it keeps at an explicit stop, to the rollout alone, with no turn notification
+ *  (codex-rs/core/src/realtime_conversation/transcript_tail.rs:83-84 at rust-v0.171.0), so a turn
+ *  the app server never started ends at the rollout's `task_complete`. */
+export function nativeTurnEnd(
+  packets: readonly Fields[],
+  rows: readonly Fields[],
+  thread: string,
+  turn: string
+): "completed" | "failed" | undefined {
+  let started = false;
+  for (const row of packets) {
+    const params = fields(row.params);
+    if (params.threadId !== thread || fields(params.turn).id !== turn) continue;
+    if (row.method === "turn/completed") {
+      return fields(params.turn).status === "completed" ? "completed" : "failed";
+    }
+    if (row.method === "turn/started") started = true;
+  }
+  if (started) return undefined;
+  const ended = rows.find(
+    (row) =>
+      row.type === "event_msg" &&
+      fields(row.payload).type === "task_complete" &&
+      fields(row.payload).turn_id === turn
+  );
+  if (ended === undefined) return undefined;
+  const error = fields(ended.payload).error;
+  return error === undefined || error === null ? "completed" : "failed";
+}
+
 /** A scenario-owned native installation. It never reads the stack's credential file. */
 export async function startNativeCodex(options: NativeCodexOptions): Promise<NativeCodex> {
   const { rig, signal } = options;
+  const pinned = await pinnedCodexVersion();
   const selected =
     options.cli ??
     process.env.SESSION_DELIVERY_NATIVE_CODEX ??
     process.env.LEGION_TEST_CODEX ??
     Bun.which("codex");
   if (!selected)
-    throw new Error("Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex 0.154.0");
+    throw new Error(`Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex ${pinned}`);
   const binary = await nativeExecutable(selected);
   // This call's own scratch directory, the only one its cleanup removes.
   const root = await mkdtemp(join(await realpath(options.scratch), "nco."));
@@ -539,8 +583,8 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     installed = true;
     signal.addEventListener("abort", onAbort, { once: true });
     const version = await command(["--version"], "native-version");
-    if (version !== "codex-cli 0.154.0")
-      throw new Error(`Expected codex-cli 0.154.0, got ${version}`);
+    if (version !== `codex-cli ${pinned}`)
+      throw new Error(`Expected codex-cli ${pinned}, the release .codex-pin names, got ${version}`);
     const sha256 = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(binary).arrayBuffer())
       .digest("hex");
@@ -718,22 +762,14 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       return text(fields(result.turn).id);
     }
     async function completed(target: NativeCodexThread, turn: string): Promise<void> {
-      const event = await waitFor(
+      const end = await waitFor(
         "the native turn's completion",
         async () =>
-          (await packets.read()).find((row) => {
-            const params = fields(row.params);
-            return (
-              row.method === "turn/completed" &&
-              params.threadId === target.id &&
-              fields(params.turn).id === turn
-            );
-          }),
+          nativeTurnEnd(await packets.read(), await target.journal.read(), target.id, turn),
         90000,
         signal
       );
-      if (fields(fields(event.params).turn).status !== "completed")
-        throw new Error("Native turn did not complete successfully");
+      if (end !== "completed") throw new Error("Native turn did not complete successfully");
     }
     async function user(
       target: NativeCodexThread,
