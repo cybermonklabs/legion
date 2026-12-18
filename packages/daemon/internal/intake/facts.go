@@ -2513,22 +2513,18 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {

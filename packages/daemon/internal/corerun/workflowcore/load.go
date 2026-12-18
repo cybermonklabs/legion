@@ -152,6 +152,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if task, ok := settleSubject(s.Tasks); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
+	case workflow.EventBackward:
+		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
+		// open run of that run's task at the issue's generation, as the record holds it now.
+		if e.Backward.Role == workflow.Architect {
+			var open record.StepEntry
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+				s.OpenStep = StepEntryOf(open)
+			}
+		}
 	}
 	if err != nil {
 		return workflow.State{}, err

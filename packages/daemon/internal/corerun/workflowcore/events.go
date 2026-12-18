@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -125,6 +127,34 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
 	}
 	return nil
+}
+
+// Request has the core judge and apply r, a request it decides on issue (a move back, a retry of a
+// step's worker, a lost worker: workflow.NewBackward, NewRetry, NewWorkerLost), in the transaction
+// of the engine's fact, and answers the core's refusal as the fact's, with its status, code and
+// words. Each request is an apply of its own: its key is the request's kind and issue with a nonce,
+// since the fact names no id of its own and a second request alike is a request again, which the
+// core judges on the state the first left. Its source time is the engine's clock (Engine.Now). A
+// record key that is no issue key holds no state the core loads, so it answers nothing.
+func (e Events) Request(ctx context.Context, tx pgx.Tx, issue string, r workflow.Event) (intake.Result, error) {
+	if !claim.IsIssueKey(issue) {
+		return intake.Result{}, nil
+	}
+	r.At = TimeOf(e.core.flow.Now())
+	result, err := e.runner.ApplyIn(ctx, tx, issue, string(r.Kind)+":"+issue+":"+rand.Text(), Event(issue, r))
+	if err != nil {
+		return intake.Result{}, fmt.Errorf("apply the %s request to %s: %w", r.Kind, issue, err)
+	}
+	if refusal := AnswerOf(result).Refusal; refusal != nil {
+		return intake.Result{Refusal: &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words}}, nil
+	}
+	return intake.Result{}, nil
+}
+
+// StepEntryOf is the run of a step a request names (record.StepEntry: the run of accepting the
+// architect's route read, record.Store.OpenStep) as the core reads it (workflow.StepEntry).
+func StepEntryOf(e record.StepEntry) workflow.StepEntry {
+	return workflow.StepEntry{Task: e.Place.Task, Kind: e.Place.Kind, Place: int64(e.Place.Place), Starts: e.Starts}
 }
 
 // StartAnswer is what the workflow core made of a start the engine handed it (Events.Start).
