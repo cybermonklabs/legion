@@ -137,9 +137,10 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 // that names no source session and tell Dispatch the end of its copy's keep window, which
 // settles a person's delivery attempt. A keep_for (parseKeepFor) asks the listener to keep a
 // role copy for a chosen window and tell Dispatch its end by the send's dedupe key, even when
-// it names no post or source session. A send's source dispatch (sendHandler) has the session
-// read the message as Dispatch's own delivery, a person's message or comment among them. So each
-// is taken on Dispatch's verified identity alone, never on what the body, the caller's own word,
+// it names no post or source session; a Legion daemon's own token may ask for one too. A send's
+// source dispatch (sendHandler) has the session read the message as Dispatch's own delivery, a
+// person's message or comment among them. So each is taken on Dispatch's verified identity alone,
+// never on what the body, the caller's own word,
 // says of who sent it. Every other caller is refused: a session's broker token, the shared token,
 // another service's identity token, no credential, and any caller of a listener that names no
 // Dispatch principal.
@@ -156,18 +157,21 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 	return ""
 }
 
-// keepForField names the request field that lets Dispatch set a kept role copy's window.
+// keepForField names the request field that lets Dispatch or a Legion daemon set a kept role copy's
+// window.
 const keepForField = "keep_for"
 
-// parseKeepFor reads a nonempty keep time from Dispatch's verified principal alone. It checks
-// the principal first, then that the request is a role publish or a role-marked send, then
+// parseKeepFor reads a nonempty keep time from Dispatch's verified principal or a Legion daemon's
+// own broker token (daemonCaller) alone: the daemon's notice core keeps no message of its own, and
+// asks Envoy to keep each notice for its recipient's next holder for the time the core waits on it.
+// It checks the caller first, then that the request is a role publish or a role-marked send, then
 // that the duration is in whole minutes from one minute through maxRoleKeepWindow.
 // It reports whether it refused the request; zero without a refusal leaves the default window.
 func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole bool) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" {
+	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" && !daemonCaller(r) {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, keepForField)
 		return 0, true
 	}

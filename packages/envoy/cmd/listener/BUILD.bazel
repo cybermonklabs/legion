@@ -305,6 +305,7 @@ go_test(
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
+        "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",

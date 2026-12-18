@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The listener takes `keep_for` from a Legion daemon's own broker token as well as from Dispatch's
+  principal, so the daemon's notice core can ask Envoy to keep each notice for its recipient's next
+  holder for the time the core waits on it, and keeps no message of its own. Every other caller's
+  `keep_for` is still refused 403.
+time: 2026-12-18T01:59:09Z
+custom:
+    Issue: INFRA-3570
