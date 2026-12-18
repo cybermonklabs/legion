@@ -5,11 +5,8 @@
 // binary links, so a module that enters either is weighed before it ships. The decoder
 // (secrets.ParseValue) is the code each minter runs and the client calls, and the client links
 // every module the broker's secrets package needs. The broker's list is read from here, beside the
-// client's, so that one test run holds both (the //ci:builds lines below name this listing).
+// client's, so that one test run holds both.
 package main
-
-//ci:builds packages/envoy ./cmd/cipher CGO_ENABLED=0 GOOS=darwin TestTheAgentSecretsBinaryLinksItsListedModules requireModules' go list -deps . CGO_ENABLED=0 GOOS=darwin
-//ci:builds packages/envoy ./cmd/cipherd CGO_ENABLED=0 GOOS=linux TestTheBrokerBinaryLinksItsListedModules requireModules' go list -deps . in ../cipherd CGO_ENABLED=0 GOOS=linux
 
 import (
 	"debug/buildinfo"
@@ -23,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentSecretsModules is every module the agent-secrets binary links, by path without its
@@ -36,6 +34,7 @@ var agentSecretsModules = []string{
 	"cloud.google.com/go/compute/metadata",
 	"cloud.google.com/go/iam",
 	"cloud.google.com/go/secretmanager",
+	"github.com/1password/onepassword-sdk-go",
 	"github.com/aws/aws-sdk-go-v2",
 	"github.com/aws/aws-sdk-go-v2/config",
 	"github.com/aws/aws-sdk-go-v2/credentials",
@@ -54,14 +53,20 @@ var agentSecretsModules = []string{
 	"github.com/aws/smithy-go",
 	"github.com/cespare/xxhash/v2",
 	"github.com/coreos/go-oidc/v3",
+	"github.com/dylibso/observe-sdk/go",
+	"github.com/extism/go-sdk",
 	"github.com/felixge/httpsnoop",
 	"github.com/go-jose/go-jose/v4",
 	"github.com/go-logr/logr",
 	"github.com/go-logr/stdr",
+	"github.com/gobwas/glob",
 	"github.com/google/s2a-go",
 	"github.com/google/uuid",
 	"github.com/googleapis/enterprise-certificate-proxy",
 	"github.com/googleapis/gax-go/v2",
+	"github.com/ianlancetaylor/demangle",
+	"github.com/tetratelabs/wabin",
+	"github.com/tetratelabs/wazero",
 	"go.opentelemetry.io/auto/sdk",
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
@@ -69,6 +74,7 @@ var agentSecretsModules = []string{
 	"go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric",
 	"go.opentelemetry.io/otel/trace",
+	"go.opentelemetry.io/proto/otlp",
 	"golang.org/x/crypto",
 	"golang.org/x/net",
 	"golang.org/x/oauth2",
@@ -94,16 +100,23 @@ var agentSecretsModulesWithoutAWS = []string{
 	"cloud.google.com/go/compute/metadata",
 	"cloud.google.com/go/iam",
 	"cloud.google.com/go/secretmanager",
+	"github.com/1password/onepassword-sdk-go",
 	"github.com/cespare/xxhash/v2",
 	"github.com/coreos/go-oidc/v3",
+	"github.com/dylibso/observe-sdk/go",
+	"github.com/extism/go-sdk",
 	"github.com/felixge/httpsnoop",
 	"github.com/go-jose/go-jose/v4",
 	"github.com/go-logr/logr",
 	"github.com/go-logr/stdr",
+	"github.com/gobwas/glob",
 	"github.com/google/s2a-go",
 	"github.com/google/uuid",
 	"github.com/googleapis/enterprise-certificate-proxy",
 	"github.com/googleapis/gax-go/v2",
+	"github.com/ianlancetaylor/demangle",
+	"github.com/tetratelabs/wabin",
+	"github.com/tetratelabs/wazero",
 	"go.opentelemetry.io/auto/sdk",
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
@@ -111,6 +124,7 @@ var agentSecretsModulesWithoutAWS = []string{
 	"go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric",
 	"go.opentelemetry.io/otel/trace",
+	"go.opentelemetry.io/proto/otlp",
 	"golang.org/x/crypto",
 	"golang.org/x/net",
 	"golang.org/x/oauth2",
@@ -137,6 +151,7 @@ var brokerModules = []string{
 	"cloud.google.com/go/compute/metadata",
 	"cloud.google.com/go/iam",
 	"cloud.google.com/go/secretmanager",
+	"github.com/1password/onepassword-sdk-go",
 	"github.com/anthropics/anthropic-sdk-go",
 	"github.com/aws/aws-sdk-go-v2",
 	"github.com/aws/aws-sdk-go-v2/config",
@@ -162,10 +177,13 @@ var brokerModules = []string{
 	"github.com/coreos/go-oidc/v3",
 	"github.com/dgraph-io/ristretto",
 	"github.com/dustin/go-humanize",
+	"github.com/dylibso/observe-sdk/go",
+	"github.com/extism/go-sdk",
 	"github.com/felixge/httpsnoop",
 	"github.com/go-jose/go-jose/v4",
 	"github.com/go-logr/logr",
 	"github.com/go-logr/stdr",
+	"github.com/gobwas/glob",
 	"github.com/google/s2a-go",
 	"github.com/google/uuid",
 	"github.com/googleapis/enterprise-certificate-proxy",
@@ -177,6 +195,7 @@ var brokerModules = []string{
 	"github.com/grafana/ai-sdk/providers/openai-compatible",
 	"github.com/hashicorp/go-cleanhttp",
 	"github.com/hashicorp/go-retryablehttp",
+	"github.com/ianlancetaylor/demangle",
 	"github.com/invopop/jsonschema",
 	"github.com/jackc/pgpassfile",
 	"github.com/jackc/pgservicefile",
@@ -193,13 +212,14 @@ var brokerModules = []string{
 	"github.com/openai/openai-go/v3",
 	"github.com/pb33f/go-yaml",
 	"github.com/pb33f/ordered-map/v2",
-	// The census's typed parse trees (internal/pgmigrate) bring in the pg_query types; the broker
-	// links them through internal/cipher/store's migrations.
+	// The migration guardrails' typed parse trees (internal/pgmigrate) bring in pg_query types;
+	// the broker links them through internal/cipher/store's migrations.
 	"github.com/pganalyze/pg_query_go/v6",
 	"github.com/pkg/errors",
 	"github.com/santhosh-tekuri/jsonschema/v6",
 	"github.com/standard-webhooks/standard-webhooks/libraries",
 	"github.com/stretchr/testify",
+	"github.com/tetratelabs/wabin",
 	"github.com/tetratelabs/wazero",
 	"github.com/tidwall/gjson",
 	"github.com/tidwall/match",
@@ -214,6 +234,7 @@ var brokerModules = []string{
 	"go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric",
 	"go.opentelemetry.io/otel/trace",
+	"go.opentelemetry.io/proto/otlp",
 	"go.yaml.in/yaml/v3",
 	"golang.org/x/crypto",
 	"golang.org/x/net",
@@ -257,6 +278,61 @@ func TestTheAgentSecretsBinaryBuildsWithoutThePrompt(t *testing.T) {
 			cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)})
 		})
 	}
+}
+
+// databaseDrivers are the Postgres drivers the broker links and agent-secrets must not: the CLI
+// opens no database, and a store keeps what every replica shares through secretstore.Database,
+// an interface of plain Go values that names no driver's type, so that the driver stays out of
+// the CLI whatever a store needs of the broker's Postgres.
+var databaseDrivers = []string{"github.com/jackc/pgx/v5", "github.com/jackc/pgpassfile", "github.com/jackc/pgservicefile", "github.com/jackc/puddle/v2"}
+
+// TestTheAgentSecretsBinaryLinksNoDatabaseDriver: agent-secrets links none of databaseDrivers, for
+// each GOOS the release builds it for. The control is the broker, ../cipherd, which links pgx:
+// without it a run that linked nothing at all, or a list of drivers no build could ever hold,
+// would pass.
+//
+// The named revert: have a store import a driver (internal/cipher/store, say) and this fails,
+// naming the driver and the store that pulled it in.
+func TestTheAgentSecretsBinaryLinksNoDatabaseDriver(t *testing.T) {
+	t.Parallel()
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			if linked := linkedUnder(t, ".", databaseDrivers, "CGO_ENABLED=0", "GOOS="+goos); len(linked) > 0 {
+				t.Errorf("agent-secrets for %s links %q; the CLI opens no database, so no store may pull a driver into it", goos, linked)
+			}
+		})
+	}
+	control := linkedUnder(t, filepath.Join("..", "cipherd"), databaseDrivers, "CGO_ENABLED=0", "GOOS=linux")
+	if len(control) == 0 {
+		t.Error("control: the broker links none of the Postgres drivers either, so this test would pass whatever agent-secrets links")
+	}
+}
+
+// linkedUnder is each module the command in dir links, built with env, that is or lies under one
+// of paths. It reads the modules as requireModules does, with go list -deps, compiling nothing.
+func linkedUnder(t *testing.T, dir string, paths []string, env ...string) []string {
+	t.Helper()
+	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{with .Module}}{{.Path}}{{else}}std{{end}}", ".")
+	list.Dir = testcheckout.In(t, dir)
+	list.Env = append(os.Environ(), env...)
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -deps in %s with %q: %v", dir, env, err)
+	}
+	linked, err := linkedModules(string(out))
+	if err != nil {
+		t.Fatalf("go list -deps in %s: %v", dir, err)
+	}
+	var found []string
+	for _, module := range linked {
+		for _, path := range paths {
+			if module == path || strings.HasPrefix(module, path+"/") {
+				found = append(found, module)
+			}
+		}
+	}
+	return found
 }
 
 // TestTheBrokerBinaryLinksItsListedModules lists the modules the broker, ../cipherd, links for
@@ -362,7 +438,7 @@ func listModules(t *testing.T, what, dir string, env ...string) []string {
 		args = append(args, "-overlay", overlay)
 	}
 	list := exec.Command("go", append(args, ".")...)
-	list.Dir = dir
+	list.Dir = testcheckout.In(t, dir)
 	list.Env = append(os.Environ(), env...)
 	out, err := list.Output()
 	if err != nil {

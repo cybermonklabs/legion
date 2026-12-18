@@ -108,7 +108,7 @@ func TestPendingBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *test
 	if err := testwait.Receive(t, "the room's observer of alice's update to close the issue", closed); err != nil {
 		t.Fatalf("close issue DOC-1 in the database: %v", err)
 	}
-	if pending := live.PendingStats(); pending.Items == 0 {
+	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room kept nothing of alice's update pending (%+v), so no pending bytes meet the gate and nothing here is tested", pending)
 	}
 	testwait.Receive(t, "the room to fail or begin its close for its issue once the gate refused the pending bytes", decided)
@@ -139,7 +139,8 @@ func TestPendingBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *test
 var errPendingBytesAppendBroke = errors.New("the store broke while appending the pending bytes")
 
 // failingPendingBytesStore stores a document's updates as the store does, but fails every append
-// of a commit's pending bytes (AppendPendingBytes) with errPendingBytesAppendBroke, and counts
+// of a commit's pending bytes (AppendPendingBytes and AppendGuardedUpdate) with errPendingBytesAppendBroke,
+// and counts
 // those appends.
 type failingPendingBytesStore struct {
 	VersionedStore
@@ -149,6 +150,10 @@ type failingPendingBytesStore struct {
 func (s *failingPendingBytesStore) AppendPendingBytes(context.Context, string, []byte) (persistence.Version, error) {
 	s.appends.Add(1)
 	return 0, errPendingBytesAppendBroke
+}
+
+func (s *failingPendingBytesStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
+	return s.AppendPendingBytes(ctx, room, update)
 }
 
 // The gate's refusal of a commit's pending bytes (ErrIssueClosed) closes their room for its issue,
@@ -239,7 +244,7 @@ func TestPendingBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 		t.Fatalf("send alice's update that types a paragraph and leaves bytes pending: %v", err)
 	}
 	testwait.Receive(t, "the room's observer of alice's update", credited)
-	if pending := live.PendingStats(); pending.Items == 0 {
+	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room kept nothing of alice's update pending (%+v), so no pending bytes meet the store and nothing here is tested", pending)
 	}
 	testwait.Receive(t, "the room to fail or begin its close for its issue once the store failed the pending bytes' append", decided)

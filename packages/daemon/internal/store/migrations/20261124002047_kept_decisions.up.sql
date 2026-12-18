@@ -11,6 +11,12 @@
 -- tree_in_backlog_or_icebox. Every other row and value stays as it is: a tick's other reasons,
 -- and the source kept-told that marks a catch-up's telling.
 --
+-- The controller notices the daemon keeps after it publishes them (published_controller_notices,
+-- from 20261202161332) move the same two values, since the controller reads such a notice back by
+-- its key for 72 hours and this release's plugin refuses the old held reason. That table comes
+-- after this migration on a new database, which holds no row of it here, so the statements that
+-- move it run only where the table stands.
+--
 -- Migration 20261101163106 keeps its file and its text. A new database runs it, and
 -- internal/daemon's cutover test (cutover_merger_repair_test.go) holds its name to the list of
 -- migrations that legion-v19.57.3 shipped. This file renames what that migration made.
@@ -29,16 +35,25 @@
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A daemon of the
 -- release before that still runs on the database fails each read of the table after the rename,
 -- and a daemon of this release fails each read of it after the way back, so no daemon of one
--- release runs on the database while the other release's names stand. docs/kubernetes.md carries
--- the same block under "Rolling back the release that renames the kept decisions", and
--- internal/textcheck's TestTheKeptDecisionsWayBackIsOneTextInTheHeaderAndTheGuide holds the two to
--- one text.
--- internal/store's TestTheKeptDecisionsTakeTheirNamesAndTheirWayBackGivesTheOldOnesAgain runs it.
+-- release runs on the database while the other release's names stand
+-- (docs/rollbacks/20261124002047_kept_decisions.md). internal/store's
+-- TestTheKeptDecisionsTakeTheirNamesAndTheirWayBackGivesTheOldOnesAgain runs it.
 --
 -- The delete of this migration's row is owed to the roll forward. With the names moved back and
 -- the row gone, store.apply finds no row of this version and runs this file again.
 --
 -- begin;
+-- do $$ begin
+--   if to_regclass('published_controller_notices') is not null then
+--     update published_controller_notices set payload = jsonb_set(payload, '{held}', (
+--         select jsonb_agg(case when held->>'reason' = 'tree_in_backlog_or_icebox'
+--           then jsonb_set(held, '{reason}', '"tree_parked"') else held end order by place)
+--         from jsonb_array_elements(payload->'held') with ordinality as listed(held, place)))
+--       where payload @? '$.held[*] ? (@.reason == "tree_in_backlog_or_icebox")';
+--     update published_controller_notices set payload = jsonb_set(payload, '{kind}', '"parked-decision"')
+--       where payload->>'kind' = 'kept-decision';
+--   end if;
+-- end $$;
 -- update outbox set payload = jsonb_set(payload, '{held}', (
 --     select jsonb_agg(case when held->>'reason' = 'tree_in_backlog_or_icebox'
 --       then jsonb_set(held, '{reason}', '"tree_parked"') else held end order by place)
@@ -89,3 +104,14 @@ update outbox set payload = jsonb_set(payload, '{held}', (
       then jsonb_set(held, '{reason}', '"tree_in_backlog_or_icebox"') else held end order by place)
     from jsonb_array_elements(payload->'held') with ordinality as listed(held, place)))
   where kind = 'controller_notice' and payload @? '$.held[*] ? (@.reason == "tree_parked")';
+do $$ begin
+  if to_regclass('published_controller_notices') is not null then
+    update published_controller_notices set payload = jsonb_set(payload, '{kind}', '"kept-decision"')
+      where payload->>'kind' = 'parked-decision';
+    update published_controller_notices set payload = jsonb_set(payload, '{held}', (
+        select jsonb_agg(case when held->>'reason' = 'tree_parked'
+          then jsonb_set(held, '{reason}', '"tree_in_backlog_or_icebox"') else held end order by place)
+        from jsonb_array_elements(payload->'held') with ordinality as listed(held, place)))
+      where payload @? '$.held[*] ? (@.reason == "tree_parked")';
+  end if;
+end $$;

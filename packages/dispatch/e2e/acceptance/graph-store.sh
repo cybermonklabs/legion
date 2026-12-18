@@ -7,11 +7,12 @@
 # each person authored, what reached each session, that a failed or pending attempt earns no
 # tuple and that a queued one earns one, and that a failed one earns its session no node. It
 # checks the role, the session and the page, and it holds every read against a table of
-# identities a person wrote into this driver. A message earns no
-# tuple in this child - only a comment has a node on the near end of a delivery, and
-# the child that moves the inbox, the messages and the read state gives a message its own - so
-# what the driver reads of the message is the
-# role it reaches and that role's page, and that nothing stands on the message itself (G10).
+# identities a person wrote into this driver. A message is a node of its project, written with
+# its own create and carrying that node's base attributes, and earns no delivery or authorship
+# tuple in this child - only a comment has a node on the near end of a delivery, and a later
+# change gives a message those tuples - so what the driver reads of the message is its node, the
+# role it reaches and that role's page, and that no other tuple stands on the message itself
+# (G10).
 #
 # The run writes at least one tuple of every kind it holds, and G14 holds every tuple standing on
 # this run's nodes, of every kind, to the writer, the causing event and a time its record allows:
@@ -507,7 +508,9 @@ settles G5 "the store holds one delivered_to tuple of it" 1 \
      and kind = 'delivered_to' and to_kind = 'session' and to_id = '$loose_session' and asserted" \
   "A zero here is the bus before it is the store: the publisher writes this tuple only for a
      batch it delivered. Read the server's log for 'no NATS client' or 'jetstream not enabled',
-     and start the server with DISPATCH_E2E_NATS_URLS naming a nats-server run with -js"
+     and start the server with DISPATCH_E2E_NATS_URLS naming a bus that holds ENVOY_NOTIFICATIONS:
+     natsd -envoy-stream once it logs that it provisioned the stream, or a shared listener's bus
+     once that listener's /readyz answers 200"
 want_value G5 "the comment that reached nobody has no delivered_to tuple" 0 \
   "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$quiet_comment'
      and kind = 'delivered_to'"

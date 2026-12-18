@@ -508,7 +508,7 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 	ask.Answer = &model.AskAnswer{User: person.ID, Selected: []string{}, Text: &text, At: at}
 	f.exec(`update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, f.encode(ask.Answer))
 	f.event(ask.owner, "ask.answered", person, model.AskAnsweredEventPayload{
-		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}),
+		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""),
 		PreviousAnswer:  previous,
 	}, at, topics...)
 }
@@ -522,7 +522,7 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 		Kind: model.AskResolutionDeclined, Reason: note, DispatchWords: model.DeclineDispatchWords, Actor: person, At: at,
 	}
 	f.exec(`update asks set state = 'resolved', resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
-	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}), at, topics...)
+	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
 // fixtureComment is a comment the fixture writes: on the issue it names, or on document; in the
@@ -666,6 +666,42 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 	`, m.ID, delivery, session, state, at)
 }
 
+func newCommandAnswersFixture(t *testing.T) *answersFixture {
+	t.Helper()
+	return &answersFixture{t: t, database: storetest.Open(t), now: time.Now().UTC().Truncate(time.Microsecond),
+		batch: &pgx.Batch{}, seqs: map[string]int{}}
+}
+
+type commandAttempt struct {
+	mode, state, failure string
+	acceptedAt           *time.Time
+	reply                *writtenMessage
+	receiptAt            time.Time
+}
+
+// commandDelivery records the row after settlement and the dated receipt the cut must use.
+// An error callback's receipt is written by the session, not by the person who sent the message.
+func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a commandAttempt) {
+	var replyID *string
+	if a.reply != nil {
+		replyID = &a.reply.ID
+	}
+	f.exec(`
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
+		                                error, reply_id, accepted_at, accepted_as, requested_by, created_at)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
+		        case when $8::timestamptz is not null then 'user_turn' end, $9, $10)
+	`, m.ID, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
+		f.encode(m.Author), m.CreatedAt)
+	actor := m.Author
+	if a.failure != "" {
+		actor = reader
+	}
+	f.event(m.owner, "message.delivery", actor, model.MessageDeliveryEventPayload{
+		MessageID: m.ID, Attempt: attempt, Delivery: a.mode, SessionID: answersReader, State: a.state, Error: a.failure,
+	}, a.receiptAt)
+}
+
 // editComment writes its author's edit of c to body at time at, as the comment edit route writes
 // it: the row's body and edited_at, and a comment.edited event, delivered to topics.
 func (f *answersFixture) editComment(c *writtenComment, body string, at time.Time, topics ...string) {
@@ -707,5 +743,5 @@ func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Tim
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))
 	f.exec(`update asks set question = $2, edited_at = $3 where id = $1`, ask.ID, question, at)
-	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}), at, topics...)
+	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }

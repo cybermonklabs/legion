@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -172,6 +173,23 @@ func unpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 	return count
 }
 
+// TestARetryWaitingLanesWaitKeepsItsSchedule holds the schedule a lane's retries follow after its head send
+// waited for an earlier event of its comment's owner (mentionOrderRetry, which the retry reads by the
+// send's retries), through its cap twice: 50 ms doubling to 1.6 s, then 2 s and 2 s. So a wrong base
+// or cap at the mention sender fails it.
+func TestARetryWaitingLanesWaitKeepsItsSchedule(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	want := []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 2000 * ms, 2000 * ms}
+	waits := make([]time.Duration, 0, len(want))
+	for parks := 1; parks <= len(want); parks++ {
+		waits = append(waits, mentionOrderRetry.Ceiling(parks))
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("a lane parked 1 to %d times waits %v, want %v", len(want), waits, want)
+	}
+}
+
 // A session takes a mention's copy only after each earlier event of the same issue that targets
 // it, on both roads a mention's copy takes: the API's own send of the mention, and the outbox's
 // comment_fallback_copies row, which it publishes when that send does not settle. Session s1
@@ -230,12 +248,12 @@ func orderOfTheAPISend(t *testing.T) {
 	}
 	// A retry of the waiting send while event 1 is still owed waits behind it again. The fake moves
 	// to the deadline of the retry's timer, so the lane tries the send once more at once: it finds
-	// event 1 still owed and schedules the send's retry again, on a timer mentionOrderRetry(2) past
-	// the first, where a retry that did not wait would hand the listener the send. The wait ends at
+	// event 1 still owed and schedules the send again, on a timer mentionOrderRetry.Ceiling(2) past the
+	// first, where a retry that did not wait would hand the listener the send. The wait ends at
 	// either, and its reading says which.
 	firstRetry := senderClock.AwaitArmed(t, "the timer of the first retry of the mention's send behind event 1", 1)[0]
 	senderClock.Set(firstRetry)
-	next := firstRetry.Add(mentionOrderRetry(2))
+	next := firstRetry.Add(mentionOrderRetry.Ceiling(2))
 	var retried []mentionListenerSend
 	var armed []time.Time
 	testwait.Until(t, "the retry of the mention's send while event 1 is owed to schedule its retry again, or the listener to take a send", func() (string, bool) {
@@ -297,7 +315,7 @@ func orderOfTheFallbackCopy(t *testing.T) {
 	rig := newOrderRig(t, orderStart{route: "session:s1", refused: true})
 	rig.awaitFirstBackedOff(t)
 	_, release := rig.listener.stall("s1")
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	mention, comment := rig.postMention(t)
 
 	// The send is held, at the listener or before it, under the sender's live claim; a claim lease

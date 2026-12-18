@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionOwed } from "@legion/contracts/legion-api"
+import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { ActivityInput, OwedInput } from "@legion/pi-shared/daemon-client"
+import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
@@ -22,6 +22,8 @@ import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
 import { configuredValue } from "./claude-session"
+import type { BridgeStopOutcome } from "./legion-inbox"
+import { clearUpdateAnswered } from "./update-answered-marker"
 
 /**
  * The endless phase reminder's Claude Code host (INFRA-220). A Claude Code phase worker runs no Oh
@@ -56,7 +58,7 @@ import { configuredValue } from "./claude-session"
  * the report (dispatch://INFRA-4508): a refusal whose status cannot clear fails the claim at once
  * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
  * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
- * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+ * (`providerErrorRunReached` in the daemon's `workflow_supervision.go` says to whom).
  */
 
 /** The tool's name: Claude Code shows it as `mcp__legion__legion_phase_hook`, and a hook entry
@@ -71,7 +73,8 @@ export const PHASE_HOOK_REFUSAL =
   "own hooks call it with the event they fire for, and it does nothing for a call the model " +
   "makes. Do not call it."
 
-/** The events the five generated hook entries fire (`legion/hooks/hooks.json`). */
+/** The events the five generated hook entries fire (`legion/roles/<role>/legion/hooks/hooks.json`
+ * of each role's row). */
 const HOOK_EVENTS = [
   "Stop",
   "StopFailure",
@@ -121,7 +124,6 @@ function backgroundWorkRunning(tasks: string | undefined): boolean {
   return list.success && list.data.some((task) => task.status === "running")
 }
 
-/** The tool as `tools/list` declares it. */
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
@@ -142,12 +144,16 @@ export interface PhaseHookAnswer {
 export interface PhaseHookEndpoint {
   /** Answers one hook call, with the record written before the answer. */
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  /** The operator's Stop is not a Claude Code hook. Only a confirmed stop ends the turn here. */
+  readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
    * what it wants kept and waits for the process its claim runs in to be replaced, and the `Stop`
    * of the turn it answered in must block nothing: the work a continuation did would go with the
    * pod, and the daemon would see no turn end. The CallTool handler of the same server calls it
    * (`./envoy-channel-server`), as `onUpdateAnswered` does on the Oh My Pi host. */
   readonly updateAnswered: () => void
+  readonly news: (deliveryKey?: string) => Promise<void>
+  readonly waitDeclared: (id: string) => void
   /** Drops the armed timer, so a 15-minute WAITING wait never holds a shutting-down server
    * open (the server's own `stop`). */
   readonly stop: () => void
@@ -170,12 +176,20 @@ export interface PhaseHookDeps {
    * registered its step — the bridge's seeding `/rename` — signals nothing, and one after the
    * name is taken costs nothing. */
   readonly firstTurnStarted: () => void
+  /** The session's Dispatch state directory (`sessionDirectory`,
+   * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, which holds the
+   * marker a `ready_for_update` that answered leaves (`./update-answered-marker`). The endpoint
+   * removes the marker at every `UserPromptSubmit`, before the claim gate, so a pane with no claim
+   * yet and an architect's pane clear it too: a new turn is a run the turn-end stale-ask check
+   * may continue again. A throw, as a removal that fails, is logged. */
+  readonly sessionStateDirectory: () => string
   /** What this session's claim owes now (`LegionDaemonClient.owed`), the one answer that decides
    * whether a reminder goes out, aborted with `signal` once the check's bound passes
    * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
    * decide (`UNREAD_CHECK`, `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi: it reminds
    * no one. */
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
+  readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   /** Sends this session's activity report to the daemon (`LegionDaemonClient.activity`), so the
    * idle rule can decide whether the pane's pod may be released (INFRA-945). The endpoint sends one
    * at each `Stop`, with the background work that `Stop`'s `${background_tasks}` shows, and one
@@ -208,8 +222,6 @@ export function phaseStallFile(configDir: string, sessionID: string): string {
   return join(configDir, `legion-phase-stall-${sessionID}.json`)
 }
 
-/** `PhaseReminderLog` over the pane's own log (`logLegion`, `./legion-claim`): one line each,
- * with its context as JSON. */
 export function paneReminderLog(write: (line: string) => void): PhaseReminderLog {
   const line = (level: string, message: string, context?: Record<string, unknown>): void => {
     write(
@@ -262,22 +274,18 @@ export interface BackgroundReading {
    * reading of another generation describes a process the launch replaced, and no task of that
    * process outlives it. */
   readonly generation: number
-  /** Whether that launch's last turn end left background work of its own running. */
   readonly backgroundWork: boolean
   /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
    * have started a background task that only the next `Stop` can see. */
   readonly toolSince: boolean
 }
 
-/** `BackgroundReading` as the file holds it: a key of any other shape is no reading. */
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
 })
 
-/** A file this session holds no record in: a fresh session, an unreadable one, or one written by
- * a build whose state this one does not know. */
 const NO_RECORD: PhaseStallRecord = {
   entry: undefined,
   recreatedNoticeSent: false,
@@ -377,20 +385,11 @@ export function writePhaseStallRecord(
   }
 }
 
-/**
- * The endpoint the pane's `legion_phase_hook` tool calls, over this session's own record, which is
- * restored here before any hook can be answered.
- */
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
-  // The machine's entry and this host's own keys are one record, so the last entry written is
-  // kept for the writes the notice and the background reading make.
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
   let recreatedNoticeSent = restored.recreatedNoticeSent
-  /** The last background reading written to the record (`BackgroundReading`), of this launch or
-   * of the one before it: `readingOf` tells which. Undefined while none says anything
-   * (`keepReading`). */
   let reading = restored.backgroundReading
   const saveRecord = (next: PhaseStallEntry): void => {
     entry = next
@@ -411,8 +410,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(entry)
   }
 
-  /** The one timer this server has armed, or undefined when none is. One at a time: arming the
-   * next drops it, and so does the server's `stop`. */
   let timer: ReturnType<typeof setTimeout> | undefined
   const dropTimer = (): void => {
     if (timer === undefined) return
@@ -493,6 +490,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveEntry: saveRecord,
     claim: deps.claim,
     readOwed: deps.readOwed,
+    reportNews: deps.reportNews,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
     // now: a reported wake that is due and past holds the pod from its idle release. It goes on a
@@ -520,10 +518,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * INFRA-945: what this session is doing, reported to the daemon so the idle rule can decide
    * whether the pane's pod may be released. Of the hooks this host runs, Claude Code shows the
    * session's background tasks to `Stop` alone (`${background_tasks}`), so this host reports at
-   * each `Stop`, saying what that `Stop` read, and between turns only when a timer's check cleared
-   * the reminder wake (`wakeChanged`), repeating the launch's reading of what its last turn end
-   * left running (`readingOf`), since nothing between turns can read the tasks again. The one kind
-   * it can name is a Claude Code background task.
+   * each `Stop`, saying what that `Stop` read, and between turns when a timer's check cleared the
+   * reminder wake (`wakeChanged`) or a restored wait suppresses the boot timer. Those reports repeat
+   * the launch's reading of what its last turn end left running (`readingOf`), since nothing
+   * between turns can read the tasks again. The one kind it can name is a Claude Code background task.
    *
    * A report that does not reach the daemon is logged and dropped: the turn's reminder is what
    * the hook owes its worker, and a claim with no report after its last turn is held rather than
@@ -582,7 +580,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     )
   }
 
-  void deps.booted.then(() => {
+  let turnEvents = 0
+  void deps.booted.then(async () => {
     const claim = deps.claim()
     if (claim === undefined) return
     sendRecreatedNotice(claim.issue)
@@ -590,12 +589,46 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
     // that timer when a turn started meanwhile, which is exactly the case to drop — the daemon
     // re-sending an interrupted task arrives as a `UserPromptSubmit`.
-    if (claim.role !== "architect") reminder.armResumeReminder()
+    if (claim.role !== "architect") {
+      await reminder.armResumeReminder()
+      // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
+      // timer needs a boot report of its own, so a quiet claim is not left unreported.
+      if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
+        await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+      }
+    }
   })
 
+  // Neither StopFailure nor an operator's Stop carries a current background-task reading.
+  // A tool since the previous reading may have started a task that survives the turn.
+  const retainBackgroundReading = (claim: ClaimCapability): boolean => {
+    const before = readingOf(claim)
+    const backgroundWork = before.backgroundWork || before.toolSince
+    keepReading(claim, backgroundWork, false)
+    return backgroundWork
+  }
+  let closed = false
+
   return {
+    bridgeStopSettled(outcome) {
+      if (outcome !== "stopped" || closed) return
+      const claim = deps.claim()
+      if (claim === undefined || claim.role === "architect") return
+      const backgroundWork = retainBackgroundReading(claim)
+      // Settle as StopFailure does: no continuation, just the ordinary timer. The report
+      // includes that wake and runs separately so a slow daemon cannot hold the Stop answer.
+      void reminder.settle({ kind: "refused", message: "" }).then(() => {
+        if (!closed) return sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+        return undefined
+      })
+    },
     updateAnswered: () => reminder.apply({ kind: "update-answered" }),
-    stop: dropTimer,
+    news: (deliveryKey) => reminder.news(deliveryKey),
+    waitDeclared: (id) => reminder.waitDeclared(id),
+    stop() {
+      closed = true
+      dropTimer()
+    },
     handle: async (input) => {
       const parsed = hookArguments.safeParse(input)
       // An event this endpoint does not know, or none at all, is the model calling the tool
@@ -607,8 +640,20 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // claim has registered yet (the bridge's seeding `/rename` turn runs before one has) and
       // whatever role this pane holds, an architect's included. What a prompt before the boot
       // registered its step comes to is the server's to decide, not this endpoint's: it holds
-      // the step the signal runs (`src/envoy-channel-server.ts`).
-      if (event.event === "UserPromptSubmit") deps.firstTurnStarted()
+      // the step the signal runs (`src/envoy-channel-server.ts`). The same holds for the mark a
+      // `ready_for_update` left: the run this prompt starts is one the turn-end stale-ask check
+      // may continue again, in any pane.
+      if (event.event === "UserPromptSubmit") {
+        deps.firstTurnStarted()
+        try {
+          clearUpdateAnswered(deps.sessionStateDirectory())
+        } catch (error) {
+          deps.log.warn(
+            "legion: could not clear this session's ready_for_update mark for the turn-end stale-ask check",
+            { error: messageFor(error) },
+          )
+        }
+      }
       // The same gate as `phaseWorkerSession` in `packages/pi-legion/extensions/legion.ts`: the
       // machine runs for a phase worker whose claim has booted, and for nobody else. The bridge's
       // seeding `/rename` turn is what writes the transcript the claim boot waits for
@@ -616,6 +661,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // here, and is never reminded.
       const claim = deps.claim()
       if (claim === undefined || claim.role === "architect") return {}
+      turnEvents += 1
       switch (event.event) {
         case "Stop": {
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
@@ -670,8 +716,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // `worker_background_hours` the daemon tells the architect. A refused turn that ran no
           // tool started no task: its report repeats what the last turn end left running, and
           // when that was nothing, as on a fresh launch, it lets the idle release take the pod.
-          const before = readingOf(claim)
-          keepReading(claim, before.backgroundWork || before.toolSince, false)
+          retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}
         }

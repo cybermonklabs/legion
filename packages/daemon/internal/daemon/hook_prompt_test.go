@@ -178,7 +178,7 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	row.ID, row.CreatedAt = 61, time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -323,8 +323,8 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 // live session can take a publish now, so the row's first attempt publishes. The claim is one of
 // the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
 // earlier plugin contract whose stale-plugin relaunch waits its turn (delayedOverItsProcess). A row
-// held there would hold every notice, hook prompt, merge-queue removal and merge forward's message
-// to a live session behind that session's paced refresh. The negative control is
+// held there would hold every delivery wakeForDelivery wakes for to a live session behind that
+// session's paced refresh. The negative control is
 // wakeForDelivery's delay check without its first half, the claim launching with no process: each
 // row then waits for the relaunch (delayedWait) and publishes nothing.
 func TestARelaunchDelayedOverALiveProcessHoldsNoRow(t *testing.T) {
@@ -418,7 +418,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -428,7 +436,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
 // releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
@@ -512,7 +520,7 @@ const (
 	delayedTurn = 2 * time.Hour
 	// delayFound is how far ahead of the wall clock the runner's clock reads at the row's attempt
 	// that finds the delay: past the backoff the first attempt set, which is never above 64 s
-	// (record.RetryBackoff).
+	// (fault.Backoff).
 	delayFound = 2 * time.Minute
 )
 

@@ -36,10 +36,10 @@ const (
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
 
-// SessionRun is the run of the recorded session's launches since that session last finished a
-// turn (Claim.SessionRun, dispatch://INFRA-2045 R1): how many of them ended in one of the three
-// ways counted, how the last of them ended, and whether the session has finished a turn under this
-// claim at all.
+// SessionRun keeps the recorded session's profile and the run of its launches since it last
+// finished a turn (Claim.SessionRun, dispatch://INFRA-2045 R1): how many of them ended in one of the
+// three ways counted, how the last of them ended, and whether the session has finished a turn under
+// this claim at all.
 //
 // Three ends are counted (countEnd), and nothing else: a process that died, before or after its
 // agent said ready, where the machine charges the death a launch failure or a death (died); a
@@ -54,16 +54,22 @@ const (
 //
 // A finished turn starts the run again (turnEnded), and ready alone does not: a session killed
 // seconds after its agent came up would never reach two ends if its ready reset them. A forgotten
-// session takes its run with it (forgetSession), so the session after it starts with no end and no
+// session takes its run with it (forgetStored), so the session after it starts with no end and no
 // finished turn. The run is persisted with the claim, so a daemon restart between two ends reads
 // the count the daemon before it kept.
 //
-// It decides one thing, for the project's controller alone: a session that has finished a turn and
+// For the project's controller, its count decides whether a session that has finished a turn and
 // then ended controllerSessionEnds launches in a row is forgotten by the next launch, which spawns
 // a fresh agent (replaceEndedSession). A session that has never finished a turn is not replaced: a
 // fresh session that fails the same way shows the cause is not the session, and it is left to the
 // controller keeper's retries, with one Error line (sessionEnded).
 type SessionRun struct {
+	// Profile is the profile of the recorded transcript, not necessarily the last launch's:
+	// a later launch can write its row before the claim records its process, and a final from
+	// before a daemon restart can have an unknown profile. Registration writes this alongside
+	// Session/SessionFile; writeTry pins an older session's profile before a resumed process can
+	// emit a launch row. Only forgetting the session clears it; a finished turn keeps it.
+	Profile string `json:"profile,omitempty"`
 	// Ends is how many launches of the session ended in one of the three ways counted since it
 	// last finished a turn.
 	Ends int `json:"ends,omitempty"`
@@ -135,7 +141,7 @@ func diedEnding(beforeReady bool, cause string) string {
 // let the old process go (launchNow, letGo), so the launch the second end raised — the death's
 // relaunch, the relaunch of a turn ended past its bound, or the keeper's retry of a claim that end
 // failed — spawns a fresh agent, and what the old process ended is recorded before the forget, which
-// tells the fresh agent none of it (forgetSession). The fresh agent is told in its first prompt
+// tells the fresh agent none of it (forgetStored). The fresh agent is told in its first prompt
 // which session it replaces and why (abandonedTask), and one Warn line names the old session, the
 // reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old session's
 // transcript stays in its store.
@@ -177,9 +183,8 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 // one launch asks mayForget once. A launch an operator's own request raises keeps its session,
 // because the operator asked for that session: an operator's resume (RequestResume), and a task an
 // operator delivers to a suspended controller (deliverResuming). Those are the controller's two
-// exempt launches that keep a session (exemptWake; an operator's retry reaches the controller only
-// when it is held for a cyber-policy refusal, Claim.KeeperRetries, and that retry leaves the session
-// behind before its launch, freshSession; the operator's spawn route names an issue; and the
+// exempt launches that keep a session (exemptWake; an operator's retry never reaches the
+// controller, askedRetry; the operator's spawn route names an issue; and the
 // keeper's start message, the daemon's own task of no row, resumes nothing:
 // RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller through by
 // identity, so for the controller exempt is read for this rule alone. The
@@ -276,6 +281,7 @@ func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error 
 	// The end closes the turn (Claim.LastTurnEnd), as a death's does (chargeDeath): a death of the
 	// relaunched agent is then judged on the turn it finds rather than charged against this one
 	// (turnOpen).
+	m.clearTurnUndo()
 	m.claim.LastTurnEnd = now
 	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
 	switch {

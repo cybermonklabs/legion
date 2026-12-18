@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  A `sign_off` that accepts the issue, moving it into `retro`, and every `close_root` write their
-  status in Dispatch, `retro` or `done`, before the daemon records the acceptance or the close, with
+  A `sign_off` that accepts the issue, moving it into `retro` (into `merging`, for a run that walks
+  the line of the retro beside the merge), and every `close_root` write their status in Dispatch,
+  `retro` (the status of `retro` and of `merging`) or `done`, before the daemon records the acceptance or the close, with
   `refuse_open_foreign_children` set; a `sign_off` its plan moves to a later step (`implementer
   acceptance:owner reviewer` or `tester`) accepts nothing, writes nothing ahead, and is applied as
   any fact, its transition's status row writing that step's status. So the acceptance or the close

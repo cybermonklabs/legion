@@ -1,19 +1,23 @@
+/** @stack real document transport, IndexedDB recovery and read-only admissions */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
+import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { pendingEditRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
+const NOT_CONFIRMED = /edit(?:s)? saved in this browser, not confirmed by Dispatch yet\./u;
 
 /** Every fact this file polls for lands in milliseconds: Playwright's default 100/250/500/1000
  *  ladder would first see it a quarter-second late. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
- *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock. The close that
- *  arms the draw may not have reached the page when the first jump lands, so the jump repeats
- *  until the page is connected again. */
+ *  previous open (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - on the
+ *  page's own clock. The close that arms the draw may not have reached the page when the first
+ *  jump lands, so the jump repeats until the page is connected again. */
 async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Promise<void> {
   await expect
     .poll(async () => {
@@ -24,6 +28,9 @@ async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Prom
   await expect(connectedDot(page)).toHaveText("connected");
 }
 
+/** How many rows of the document `artifactId` the browser's store holds, in either key form: a
+ *  build before the kept rows keys a row by the document's id, and this tree's pages by `"\u0001"`
+ *  and the id (`packages/proof-editor/src/pending-edits.ts`). */
 async function pendingEditCount(page: Parameters<typeof documentTransport>[0], artifactId: string) {
   return page.evaluate(async (id) => {
     const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
@@ -44,14 +51,15 @@ async function pendingEditCount(page: Parameters<typeof documentTransport>[0], a
       if (!database.objectStoreNames.contains("edits")) {
         return 0;
       }
-      return await new Promise<number>((resolve, reject) => {
-        const request = database
-          .transaction("edits", "readonly")
-          .objectStore("edits")
-          .count(IDBKeyRange.bound([id], [id, []]));
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result);
+      const store = database.transaction("edits", "readonly").objectStore("edits");
+      const counts = [id, `\u0001${id}`].map((storedId) => {
+        const counted = Promise.withResolvers<number>();
+        const request = store.count(IDBKeyRange.bound([storedId], [storedId, []]));
+        request.onerror = () => counted.reject(request.error);
+        request.onsuccess = () => counted.resolve(request.result);
+        return counted.promise;
       });
+      return (await Promise.all(counts)).reduce((sum, count) => sum + count, 0);
     } finally {
       database.close();
     }
@@ -73,6 +81,9 @@ async function waitForPersistedTyping(
     .toBeGreaterThanOrEqual(text.length);
 }
 
+// SLOW(>=2s): it makes two document loads with a Yjs sync each: it severs the socket, types and
+// polls IndexedDB until it holds the typing, reloads, then polls the server's text until the edit
+// lands.
 // @webkit @firefox: IndexedDB-backed recovery, here an edit the store holds across a reload.
 test("an edit typed while the document transport is down survives a reload @webkit @firefox", async ({
   browser,
@@ -85,6 +96,8 @@ test("an edit typed while the document transport is down survives a reload @webk
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -117,13 +130,13 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
     await typeAtEnd(page, paragraph);
-    await expect(
-      page.getByRole("status", { name: /edit(?:s)? saved in this browser, not sent yet/u })
-    ).toBeVisible();
+    await expect(page.getByRole("status", { name: NOT_CONFIRMED })).toBeVisible();
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
@@ -158,9 +171,13 @@ test("two disconnected tabs restore each browser-held edit once @webkit @firefox
       firstPage.goto(`/issues/${issue.key}/spec`),
       secondPage.goto(`/issues/${issue.key}/spec`),
     ]);
+    // The dot reads connected once a socket opens, and each editor is drawn only once its socket
+    // has synced and been admitted: a tab severed before that never draws one to type in.
     await Promise.all([
       expect(connectedDot(firstPage)).toHaveText("connected"),
       expect(connectedDot(secondPage)).toHaveText("connected"),
+      expect(documentEditor(firstPage)).toBeVisible(),
+      expect(documentEditor(secondPage)).toBeVisible(),
     ]);
 
     firstTransport.hold();
@@ -203,6 +220,8 @@ test("read-only admission preserves edits until a later read-write reload @pr", 
     const transport = await documentTransport(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
+    // The editor is drawn only once the socket has synced: severed before that, it never is.
+    await expect(documentEditor(page)).toBeVisible();
 
     transport.hold();
     await transport.sever();
@@ -274,9 +293,7 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
     await typeAtEnd(page, paragraph);
     await waitForPersistedTyping(page, issue.primary_artifact_id, paragraph);
     await page.reload();
-    await expect(
-      page.getByRole("status", { name: /edit(?:s)? saved in this browser, not sent yet/u })
-    ).toBeVisible();
+    await expect(page.getByRole("status", { name: NOT_CONFIRMED })).toBeVisible();
     await transport.release();
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)
@@ -288,8 +305,15 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
 });
 
 // SLOW(>=2s): two document loads with a Yjs sync each; the row's claim is about what the second
-// one finds in the tab's store, so neither load can go.
-test("an edit applied before its acknowledgement clears its row on reload", async ({ browser }) => {
+// one does with the rows the first left in the tab's store, so neither load can go.
+// The server applies the typed paragraph while the hold keeps every acknowledgement from the
+// page, the reloaded page's included. The reloaded page loads a document that already holds the
+// paragraph, but it cannot tell the server's copy from an edit of its own that a refusal may still
+// undo, so it sends each row's own bytes again and keeps the row until the server's answer to
+// those bytes reaches it.
+test("an edit applied before its acknowledgement keeps its row across a reload until the server answers the row's bytes", async ({
+  browser,
+}) => {
   const issue = await makeIssue();
   const alice = await asUser(browser, "alice");
   const paragraph = "applied before acknowledgement";
@@ -307,10 +331,32 @@ test("an edit applied before its acknowledgement clears its row on reload", asyn
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
+    const rows = await pendingEditRows(page, issue.primary_artifact_id);
 
+    const socketBeforeReload = lastSocket(transport);
     await page.reload();
-    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
+    const reloaded = await admittedSocket(transport, socketBeforeReload);
+    // The server has answered each row's bytes the reloaded page sent, and the hold keeps every
+    // answer from the page.
+    await expect
+      .poll(
+        () => {
+          const answered = new Set(
+            socketAnswers(transport, reloaded).flatMap(({ frame, status }) =>
+              status === undefined || frame.update === undefined
+                ? []
+                : [Buffer.from(frame.update).toString("hex")]
+            )
+          );
+          return rows.filter((row) => answered.has(Buffer.from(row.update).toString("hex"))).length;
+        },
+        { ...PROBE, message: "the server answered each row's bytes on the reloaded page's socket" }
+      )
+      .toBe(rows.length);
+    expect(await pendingEditCount(page, issue.primary_artifact_id)).toBeGreaterThan(0);
+
     await transport.releaseServerFrames();
+    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(paragraph);
   } finally {
     await alice.close();

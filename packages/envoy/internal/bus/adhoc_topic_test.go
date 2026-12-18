@@ -97,7 +97,7 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	t.Parallel()
 	withDeployed := func(deployed []string) *Client {
 		client := &Client{}
-		client.deployedSubjects.Store(&deployed)
+		client.deployedSubjects.Store(&subjectsRead{subjects: deployed})
 		return client
 	}
 	type row struct {
@@ -202,7 +202,7 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 

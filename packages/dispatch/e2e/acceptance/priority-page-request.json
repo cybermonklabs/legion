@@ -1,0 +1,5 @@
+{
+  "rows": 200,
+  "path": "/api/v1/issues?advances={priority}&open=true&limit={rows}&offset=0",
+  "headers": ["Dispatch-Trees: 1"]
+}

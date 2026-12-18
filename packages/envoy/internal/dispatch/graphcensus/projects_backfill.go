@@ -41,15 +41,15 @@ type objectKind struct {
 	rows string
 	// owners answers, for a kind some writer deletes rows of, the owner each row of the ids $1
 	// stands under, as (issue, document id): the owner whose lock that writer takes before anything
-	// else (api's removeArtifact takes its document's issue's). It is empty for a kind no writer
-	// deletes a row of.
+	// else (the removal of an untouched document, which the releases before this one serve, takes
+	// its document's issue's). It is empty for a kind no writer deletes a row of.
 	owners string
 }
 
 // unmarked is the backfill's marker for these kinds, unset: the store holds no node of kind at the
 // address id, at a state but gone, that names a project or parties. The node is the marker, since
 // no row of these kinds names its node in a column of its own; one not gone, since a row whose node
-// is gone is one a build before this one created at an address this build's removal stated gone,
+// is gone is one a build before this one created at an address a release's removal stated gone,
 // and is owed a live node as much as a row with none (classGone), while a state a later release
 // adds, such as a requirement's proposed, is a node there as live is; and one naming a project or
 // parties, since a node naming neither is the census's unscoped class, which this pass cures by
@@ -63,14 +63,15 @@ func unmarked(kind, id string) string {
 const scopedNode = `(n.project_key is not null or n.parties is not null)`
 
 // unmarkedDocument is unmarked for a document, whose address a later row takes again where a
-// removal can take the row away: the store holds no node not gone naming a project or parties at
-// the row a's address that is that row's own - any such node, for a row no removal takes, and for
-// one a removal can take, one whose live statement was made for it (ownLiveStatement). A node
-// whose live statement is not the row's is a document a build before this one removed and then
-// made again at the address, and that row is owed its own live
-// statement as much as a row with none (classGone).
+// removal can take the row away: the row is not retired (retiredDocument, whose node the
+// retirement stated gone on purpose and which is owed no live one), and the store holds no node
+// not gone naming a project or parties at the row a's address that is that row's own - any such
+// node, for a row no removal takes, and for one a removal can take, one whose live statement was
+// made for it (ownLiveStatement). A node whose live statement is not the row's is a document a
+// build before this one removed and then made again at the address, and that row is owed its own
+// live statement as much as a row with none (classGone).
 func unmarkedDocument(a string) string {
-	return `not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindArtifact + `' and n.id = ` + a + `.ref_key` +
+	return `not ` + retiredDocument(a) + ` and not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindArtifact + `' and n.id = ` + a + `.ref_key` +
 		` and n.state <> '` + graphstore.StateGone + `' and ` + scopedNode + ` and (not ` + removableDocument(a) + ` or ` +
 		ownLiveStatement("n", a+".id::text", a+".issue_key") + `))`
 }
@@ -143,7 +144,7 @@ var objectKinds = []objectKind{
 // document's node reads it under the node's lock (StateOrphanedGone). An ask's and a message's row
 // is keyed by a uuid, so an id that is no uuid names no row of them; it answers false for it rather
 // than let the cast in objectKind.rows abort its caller's transaction.
-func ObjectRowStands(ctx context.Context, q graphstore.Queryer, kind, id string) (bool, error) {
+func ObjectRowStands(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
 	for _, known := range objectKinds {
 		if known.kind != kind {
 			continue
@@ -163,7 +164,7 @@ func ObjectRowStands(ctx context.Context, q graphstore.Queryer, kind, id string)
 }
 
 // readStanding reads each address of ids with the stable identity of its current row.
-func readStanding(ctx context.Context, q graphstore.Queryer, kind objectKind, ids []string) (map[string]string, error) {
+func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, kind.rows, ids)
 	if err != nil {
 		return nil, err
@@ -407,7 +408,7 @@ func writableRows(ctx context.Context, database *store.Store, kind objectKind, n
 
 // heldProjects answers, by id, the project the store holds each node of kind at ids in, for the
 // nodes that hold one.
-func heldProjects(ctx context.Context, q graphstore.Queryer, kind string, ids []string) (map[string]string, error) {
+func heldProjects(ctx context.Context, q store.Queryer, kind string, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select id, project_key from graph_nodes where kind = $1 and id = any($2) and project_key is not null
 	`, kind, ids)
@@ -535,15 +536,17 @@ func derefText(value *string) string {
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
 // (objectKind.owners) the transaction first takes the owner lock each of its rows stands under
-// (lockObjectOwners): api's removeArtifact takes the document's issue owner lock before it states
-// the node gone and deletes the row, and a removal of a build before this one takes it too and
-// states nothing. Under those locks it reads the stable identity of each row that still stands
-// (objectKind.rows), and writes only the node of the same row the batch read. A replacement
-// document has another UUID even when its created_at is identical; it is left for the next run,
-// which the report's remaining count names. A removal waiting for this batch removes a row whose
-// node is live, and this build's removal then states that node gone. The owner locks come first
-// and the nodes after them, the order every writer of these nodes takes (a document's create and
-// its removal). A kind no writer deletes a row of takes no lock and is read again the same way.
+// (lockObjectOwners): the removal of an untouched document, which the releases before this one
+// serve, takes the document's issue owner lock before it deletes the row, and states the node
+// gone under it in a release whose removal states one. Under those locks it reads the stable
+// identity of each row that still stands (objectKind.rows), and writes only the node of the same
+// row the batch read. A replacement document has another UUID even when its created_at is
+// identical; it is left for the next run, which the report's remaining count names. A removal
+// waiting for this batch removes a row whose node is live, and states that node gone where its
+// release states one, or leaves it standing behind no row, which the orphan sweep states gone
+// (OrphanedDocumentNodes, StateOrphanedGone). The owner locks come first and the nodes after
+// them, the order every writer of these nodes takes (a document's create and its removal). A kind
+// no writer deletes a row of takes no lock and is read again the same way.
 //
 // Under those locks it reads the nodes the store holds of the batch (heldNodes). One that is not
 // gone, its row's own (ownLiveStatement, for a document a removal can take; any such one for the
@@ -591,7 +594,9 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 				continue
 			}
 			stored, found := held[node.ID]
-			if found && stored.present && stored.own && stored.scoped {
+			// A document retired since the batch was read is owed no live node: its retirement
+			// stated it gone, in the transaction that retired it (retiredDocument).
+			if found && (stored.retired || stored.present && stored.own && stored.scoped) {
 				continue
 			}
 			node.Restates = found && stored.present && stored.own
@@ -659,22 +664,27 @@ func stateTuple(node graphstore.Node) graphstore.Tuple {
 
 // storedNode is what the store holds of one node of a batch: whether it is present, at any state
 // but gone, whether its live statement is its row's own, whether it names a project or parties,
-// and when its newest statement is dated.
+// whether it is the node of a retired document, and when its newest statement is dated.
 type storedNode struct {
-	present, own, scoped bool
-	newest               time.Time
+	present, own, scoped, retired bool
+	newest                        time.Time
 }
 
 // heldNodes answers, of the batch's ids, each node the store holds (storedNode). A node is its
 // row's own when, for a document a removal can take, its live statement was made for that row
 // (ownLiveStatement); any node of the other kinds, and of a document no removal takes, is its
-// row's own, since no later row takes its address.
+// row's own, since no later row takes its address. A document's node is a retired document's
+// where the row at its address is retired (retiredDocument): the retirement writes that node, gone,
+// in the transaction that retires the row, under the owner lock the batch holds by now, so a
+// retired row always has one here.
 func heldNodes(ctx context.Context, tx pgx.Tx, kind string, ids []string) (map[string]storedNode, error) {
 	rows, err := tx.Query(ctx, `
 		select n.id, n.state <> '`+graphstore.StateGone+`',
 		       coalesce((select not `+removableDocument("a")+` or `+ownLiveStatement("n", "a.id::text", "a.issue_key")+`
 		                 from artifacts a where n.kind = '`+graphstore.KindArtifact+`' and a.ref_key = n.id), true),
 		       `+scopedNode+`,
+		       coalesce((select `+retiredDocument("a")+`
+		                 from artifacts a where n.kind = '`+graphstore.KindArtifact+`' and a.ref_key = n.id), false),
 		       (select max(t.at) from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id)
 		from graph_nodes n where n.kind = $1 and n.id = any($2::text[])
 	`, kind, ids)
@@ -685,7 +695,7 @@ func heldNodes(ctx context.Context, tx pgx.Tx, kind string, ids []string) (map[s
 	var id string
 	var stored storedNode
 	var newest *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&id, &stored.present, &stored.own, &stored.scoped, &newest}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &stored.present, &stored.own, &stored.scoped, &stored.retired, &newest}, func() error {
 		stored.newest = time.Time{}
 		if newest != nil {
 			stored.newest = *newest

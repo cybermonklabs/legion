@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # packages/envoy/loadtest/run-step.test.sh
 #
-# Proves that one LOADTEST_ROOT runs one step or series at a time, without a real stack: fakes `go`
-# and `uv` on PATH. The fake `go` records each call with the name of the run that made it, and the
+# Proves, without a real stack, what run-step.sh, run-series.sh, restart-step.sh and stack.sh
+# refuse and do on a LOADTEST_ROOT: one step or series at a time per root, each step's refusals
+# before its build, the quiet-box gate, --before-window, and stack.sh's refusal of an old Postgres
+# root and its stop of that root's own postgres alone. It fakes `go` on PATH and supplies
+# PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
 #
@@ -41,7 +45,16 @@
 # the list auto gives, the step's not-run record carries that refusal, and restart-step.sh refuses
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
-# run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
+# --before-window script that exits 1 stops the step after reset and before loadgen run (which it
+# never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
+# loadgen run follow; and on stack.sh itself, (s) `stack.sh start` on a root whose data directory
+# holds PostgreSQL 16 data exits non-zero, naming that data and a fresh LOADTEST_ROOT, and leaves
+# the root's PG_VERSION and stack.json as they were; with a link to bash as the root's recorded
+# postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
+# (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
+# stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
+# pg/data) exits 0, and that process is gone.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,11 +88,32 @@ if [[ "$LOADTEST_TEST_RUN" == first ]]; then
 fi
 exit 1
 EOF
-cat >"${fake_bin_dir}/uv" <<'EOF'
+chmod +x "${fake_bin_dir}/go"
+
+# Setup checks the native installation before its build. Supply only that prerequisite metadata:
+# no database starts, and the fake go above still fails or waits at the first build.
+readonly fake_pg_bin_dir="${temporary_dir}/pg/bin"
+mkdir -p "$fake_pg_bin_dir" "${temporary_dir}/pg/share/extension" "${temporary_dir}/pg/lib"
+cat >"${fake_pg_bin_dir}/pg_config" <<'EOF'
 #!/usr/bin/env bash
-exit 1
+case ${1:-} in
+  --version) printf 'PostgreSQL 18.1\n' ;;
+  --sharedir) printf '%s/../share\n' "${0%/*}" ;;
+  --pkglibdir) printf '%s/../lib\n' "${0%/*}" ;;
+  *) exit 1 ;;
+esac
 EOF
-chmod +x "${fake_bin_dir}/go" "${fake_bin_dir}/uv"
+chmod +x "${fake_pg_bin_dir}/pg_config"
+for tool in postgres initdb psql pg_dump pg_restore; do
+  ln -s pg_config "${fake_pg_bin_dir}/$tool"
+done
+for extension in vector btree_gin pg_textsearch; do
+  : >"${temporary_dir}/pg/share/extension/${extension}.control"
+  : >"${temporary_dir}/pg/lib/${extension}.so"
+done
+printf "default_version = '1.5.1'\n" >"${temporary_dir}/pg/share/extension/pg_textsearch.control"
+: >"${temporary_dir}/pg/share/extension/pg_textsearch--1.5.1.sql"
+export LOADTEST_PG_BINDIR="$fake_pg_bin_dir"
 
 # A checkout that holds what run-step.sh and stack.sh look for before the build.
 readonly src="${temporary_dir}/src"
@@ -291,6 +325,7 @@ cat >"${relay_dir}/stack.sh" <<'EOF'
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname -- "$0")/common.sh"
+printf '%s\n' "$*" >>"${LOADTEST_ROOT}/stack-calls"
 case "$1" in
   setup)
     if [ "${LOADTEST_TEST_SETUP:-}" = refuse ]; then
@@ -568,3 +603,158 @@ generator_step gen-no-quota "$no_cgroup"
 ((rc == 0)) && [[ $gen == unset ]] ||
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
+
+# (r) --before-window runs after reset and before loadgen run: exiting 1 stops Dispatch and fails
+# the step naming the script without calling loadgen run; exiting 0 lets loadgen run follow.
+mkdir -p "${relay_root}/bin"
+printf '{"migration":1,"migrations":[1],"build_commit":"abc123"}\n' >"${relay_root}/seed.meta.json"
+printf '{"dispatch_commit":"abc123","migrations":[1]}\n' >"${relay_root}/bin/envoy-dispatch.json"
+
+readonly bw_log="${relay_root}/before-window.log"
+readonly bw_fail="${temporary_dir}/bw-fail.sh"
+cat >"$bw_fail" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'before-window %s\n' "$1" >>"${LOADTEST_ROOT}/stack-calls"
+printf '%s\n' "$1" >"${LOADTEST_ROOT}/before-window.log"
+echo "bw-fail: seeded count short" >&2
+exit 1
+EOF
+readonly bw_ok="${temporary_dir}/bw-ok.sh"
+cat >"$bw_ok" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'before-window %s\n' "$1" >>"${LOADTEST_ROOT}/stack-calls"
+printf '%s\n' "$1" >"${LOADTEST_ROOT}/before-window.log"
+exit 0
+EOF
+chmod +x "$bw_fail" "$bw_ok"
+
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args" "$bw_log"
+: >"${relay_root}/end-window"
+rc=0
+env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
+  LOADTEST_ROOT="$relay_root" LOADTEST_TEST_LOADGEN=window \
+  bash "${relay_dir}/run-step.sh" bw-fail-step "${step_args[@]}" --before-window "$bw_fail" \
+  >"${temporary_dir}/bw-fail-output" 2>&1 || rc=$?
+bw_fail_out=$(<"${temporary_dir}/bw-fail-output")
+bw_fail_calls=$(<"${relay_root}/stack-calls")
+if ((rc == 0)) || [[ -e "${relay_root}/loadgen-run-args" ]] ||
+  [[ $bw_fail_out != *"$bw_fail"* ]] ||
+  ! grep -q '^reset ' <<<"$bw_fail_calls" ||
+  ! grep -q '^before-window ' <<<"$bw_fail_calls" ||
+  ! grep -q '^stop dispatch envoy_proxy$' <<<"$bw_fail_calls" ||
+  grep -q '^loadgen run ' <<<"$bw_fail_calls"; then
+  printf '%s\n--- stack-calls ---\n%s\n' "$bw_fail_out" "$bw_fail_calls" >&2
+  printf 'FAIL: --before-window exiting 1 did not stop after reset and before loadgen run naming %s (exit %d)\n' "$bw_fail" "$rc" >&2
+  exit 1
+fi
+expect_record "a step whose --before-window script exited 1" "${relay_root}/runs/bw-fail-step.not-run.json" 1 \
+  "$bw_fail" "bw-fail: seeded count short"
+printf 'PASS: a --before-window script exiting 1 stops after reset, never calls loadgen run, stops dispatch and fails naming the script\n'
+
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args" "$bw_log"
+: >"${relay_root}/end-window"
+rc=0
+env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
+  LOADTEST_ROOT="$relay_root" LOADTEST_TEST_LOADGEN=window \
+  bash "${relay_dir}/run-step.sh" bw-ok-step "${step_args[@]}" --before-window "$bw_ok" \
+  >"${temporary_dir}/bw-ok-output" 2>&1 || rc=$?
+bw_ok_out=$(<"${temporary_dir}/bw-ok-output")
+bw_ok_calls=$(<"${relay_root}/stack-calls")
+reset_line=$(grep -n '^reset ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+bw_line=$(grep -n '^before-window ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+run_line=$(grep -n '^loadgen run ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${relay_root}/runs/bw-ok-step/summary.json" ]] ||
+  [[ -e "${relay_root}/runs/bw-ok-step.not-run.json" ]] ||
+  [[ -z $reset_line || -z $bw_line || -z $run_line ]] ||
+  ! ((reset_line < bw_line && bw_line < run_line)) ||
+  [[ "$(cat "$bw_log")" != "${relay_root}/runs/bw-ok-step" ]]; then
+  printf '%s\n--- stack-calls ---\n%s\n' "$bw_ok_out" "$bw_ok_calls" >&2
+  printf 'FAIL: --before-window exiting 0 did not run between reset and loadgen run and let loadgen run follow (exit %d)\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
+
+# (s) A root from an older Postgres must be refused without changing its data.
+native_root="${temporary_dir}/native-pg/root"
+# stack.sh on the native root, with the saved installation and no override.
+native_stack=(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
+native_bin="${temporary_dir}/native-pg/install/bin"
+mkdir -p "$native_bin" "$native_root/pg/data"
+printf '16\n' >"$native_root/pg/data/PG_VERSION"
+jq -n --arg b "$native_bin" '{pg_bindir: $b, postgres_version: "postgres (PostgreSQL) 18.1", ports: {postgres: 15432}}' >"$native_root/stack.json"
+before=$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")
+rc=0
+out=$("${native_stack[@]}" start 2>&1) || rc=$?
+if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOADTEST_ROOT"* ]] ||
+  [[ $before != "$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")" ]]; then
+  printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
+  exit 1
+fi
+# (t) A stale pidfile must not make stop signal a different root's process using the same native
+# executable.
+ln -s "$(type -P bash)" "$native_bin/postgres"
+mkfifo "${temporary_dir}/native-pg/hold"
+"$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" -D "${temporary_dir}/native-pg/other-data" &
+foreign_pid=$!
+mkdir -p "$native_root/run"
+printf '%s\n' "$foreign_pid" >"$native_root/run/postgres.pid"
+rc=0
+out=$("${native_stack[@]}" stop postgres 2>&1) || rc=$?
+alive_exe=$(readlink "/proc/$foreign_pid/exe" 2>/dev/null || true)
+kill -TERM "$foreign_pid" 2>/dev/null || true
+wait "$foreign_pid" 2>/dev/null || true
+if ((rc != 0)) || [[ $alive_exe != "$(readlink -f "$native_bin/postgres")" ]]; then
+  printf 'FAIL: stop touched another root using the same native executable: %s\n' "$out" >&2
+  exit 1
+fi
+printf 'PASS: old Postgres data is refused unchanged and stop leaves another root alone\n'
+
+# (u) The positive control of (t): stop still stops this root's own postgres, a process of the
+# recorded executable whose -D is this root's data directory, which pid_of requires of both. The
+# fake writes its pid into the pidfile as its first act, so stop runs only once the process's
+# command line is the fake's. A subshell starts it and waits on it, so SIGINT, stack.sh's stop
+# signal for postgres, ends a process that its parent reaps at once and /proc no longer holds when
+# stop_one looks; the subshell first restores SIGINT's default, which an asynchronous command
+# ignores.
+own_data="$(cd "$native_root" && pwd -P)/pg/data"
+own_pidfile="$native_root/run/postgres.pid"
+mkfifo "${temporary_dir}/native-pg/own-hold"
+(
+  trap - INT
+  # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
+  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ "$own_pidfile" \
+    "${temporary_dir}/native-pg/own-hold" -D "$own_data"
+) &
+own_parent=$!
+own_pid=""
+for ((i = 0; i < 50; i++)); do
+  own_pid=$(cat "$own_pidfile" 2>/dev/null || true)
+  [[ $own_pid =~ ^[0-9]+$ ]] && break
+  sleep 0.1
+done
+if ! [[ $own_pid =~ ^[0-9]+$ ]]; then
+  # End the fake, which may still block on own-hold, and the subshell that waits on it.
+  pkill -TERM -P "$own_parent" 2>/dev/null || true
+  kill -TERM "$own_parent" 2>/dev/null || true
+  wait "$own_parent" 2>/dev/null || true
+  printf 'FAIL: the fake postgres of this root wrote no pid into %s within 5 s\n' "$own_pidfile" >&2
+  exit 1
+fi
+rc=0
+out=$("${native_stack[@]}" stop 2>&1) || rc=$?
+if [[ -d "/proc/$own_pid" ]]; then
+  kill -TERM "$own_pid" 2>/dev/null || true
+  wait "$own_parent" 2>/dev/null || true
+  printf 'FAIL: stop (exit %d) left this root'"'"'s own postgres (pid %s, -D %s) running: %s\n' "$rc" "$own_pid" "$own_data" "$out" >&2
+  exit 1
+fi
+wait "$own_parent" 2>/dev/null || true
+if ((rc != 0)); then
+  printf 'FAIL: stop ended this root'"'"'s own postgres (pid %s) but exited %d: %s\n' "$own_pid" "$rc" "$out" >&2
+  exit 1
+fi
+printf 'PASS: stop stops this root'"'"'s own postgres\n'

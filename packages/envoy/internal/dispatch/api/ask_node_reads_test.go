@@ -49,7 +49,7 @@ func describedAnswer(answer *model.AskAnswer) string {
 // by their answer state: the issue's asks by state (listIssueAsksQueryOpen and
 // listIssueAsksQueryAnswered), the issue's ask page by state (askThreadPageQueryOpen and
 // askThreadPageQueryAnswered), the open asks of the issue's detail (the first of them) and the
-// Inbox (listInbox, askNodeStateOf). The node and the row differ only while a process of the
+// Inbox (listInbox, asks.NodeStateOf). The node and the row differ only while a process of the
 // release before has written the row and the decisions step's catch-up has not yet stated that
 // write on the node: here the catch-up stated alice's answer on both (asks.Settle with
 // asks.Recorded), and then the release before's reopen wrote the row open again, alone. Each
@@ -381,18 +381,4 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 		t.Fatalf("%s offered %v, want ask %s, which its node holds answered though its row reads open",
 			leg, crossProjectItemIDs(suggestions.OtherProjects), offered)
 	}
-}
-
-// approvalStateOf is the approval state GET /api/v1/artifacts/{id} answers.
-func approvalStateOf(t *testing.T, handler http.Handler, artifactID string) string {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/artifacts/%s: status=%d body=%s", artifactID, response.Code, response.Body.String())
-	}
-	artifact := decodeBody[model.Artifact](t, response)
-	if artifact.Approval == nil {
-		t.Fatalf("GET /api/v1/artifacts/%s answers no approval", artifactID)
-	}
-	return artifact.Approval.State
 }

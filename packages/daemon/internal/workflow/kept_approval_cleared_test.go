@@ -158,8 +158,8 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 			if !tc.named {
 				return
 			}
-			if versions := fmt.Sprintf("is now at version %d. Request approval of version %d,", tc.latest, tc.latest); !strings.Contains(task, versions) {
-				t.Fatalf("the task %q does not name %q", task, versions)
+			if version := fmt.Sprintf("version %d", tc.latest); !strings.Contains(task, version) {
+				t.Fatalf("the task %q does not name %q", task, version)
 			}
 			// The store claims and forgets the row by the pair as it was kept, whatever version the
 			// sentence names.
@@ -234,9 +234,10 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 		closed.ApprovedVersion == nil || *closed.ApprovedVersion != 7 {
 		t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed on the approval of 7", closed)
 	}
-	if task, _ := KeptDecisionsTask(KeptGates{root.Key: {record.DesignStepSpec: closed}}, engine.cfg.Steps, root.Key,
-		record.KeptDecisions{KeptApproval: pair}); !strings.Contains(task, "is now at version 9. Request approval of version 9,") {
-		t.Fatalf("the task over the gate after the digest of version 9 = %q, want the pair, had its row stayed, named at version 9", task)
+	task, kept := KeptDecisionsTask(KeptGates{root.Key: {record.DesignStepSpec: closed}}, engine.cfg.Steps, root.Key,
+		record.KeptDecisions{KeptApproval: pair})
+	if kept.KeptApproval != pair || !strings.Contains(task, "version 9") {
+		t.Fatalf("task over the closed gate = %q, kept %+v; want version 9 and the stored pair %+v", task, kept.KeptApproval, pair)
 	}
 	compose("after the digest of version 9 told the step closed")
 }

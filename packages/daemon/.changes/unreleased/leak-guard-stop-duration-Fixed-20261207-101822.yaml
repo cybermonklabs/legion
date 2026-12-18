@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The leak guard reports stop durations in whole milliseconds when rounding to milliseconds
+    leaves them below one second. Otherwise it rounds the original duration to whole seconds.
+    The transition is 999.5 ms, so 999.6 ms is reported as `1 s`. A stopped read of gh, git or curl,
+    or the shared check, can now say `gh ran 364 ms and was stopped by its bound of 364 ms`
+    instead of rounding both times to `0 s`, which could be mistaken for no bound at all.
+time: 2026-12-07T10:18:22Z
+custom:
+    Issue: leak-guard-stop-duration

@@ -208,7 +208,7 @@ func TestAPersonsActIsRecordedWhereverItWouldAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, apply := askRig(t)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 2})
-			seedIssue(t, pool, awaitingRoot(15))
+			seedAt(t, pool, awaitingRoot(15), phase.AwaitingPerson)
 			apply("act", tc.act)
 			got := mirroredAsk(t, pool, "ask-x")
 			if got == nil {
@@ -575,7 +575,7 @@ func TestALateAskCloseLeavesTheNewerKeptDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, backlogAskRoot())
+			seedAt(t, pool, backlogAskRoot(), phase.Done)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})

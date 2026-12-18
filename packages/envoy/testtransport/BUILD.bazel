@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testtransport",
+    srcs = ["testtransport.go"],
+    importpath = "github.com/sjawhar/envoy/testtransport",
+    visibility = ["//visibility:public"],
+)

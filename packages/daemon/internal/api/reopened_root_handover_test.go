@@ -38,11 +38,11 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, log)}
 	statuses := &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: handlers, Dispatch: statuses, Log: log,
-	}).Handler
+	})
 	root := statusRoot
 	h.recordIssue(record.Issue{Key: statusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot,
 		Project: testDispatchProject, Title: statusRoot, Phase: phase.Retro, Generation: 1, Status: "retro", DispatchStatus: "retro",
@@ -83,6 +83,7 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		if _, err := intake.ApplyFact(ctx, h.store.Pool(), "dispatch", id, fact, handlers...); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
+		settleOwedPasses(t, h.store.Pool(), handlers...)
 	}
 
 	// A person closes the accepted root by hand, and its tree lingers.
@@ -98,6 +99,13 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 			statusChild, got)
 	}
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17 of the done-by-checks plan) is what lets the todo below take today's re-admission.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().ConfirmNeverMerged(ctx, tx, statusRoot)
+	}); err != nil {
+		t.Fatalf("confirm that the work of %s never merged: %v", statusRoot, err)
+	}
 	// A person reopens the root inside its linger: the tree is Legion's again, at a new generation.
 	apply("root-reopened", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: statusRoot, Rank: "A", HandedOver: true})

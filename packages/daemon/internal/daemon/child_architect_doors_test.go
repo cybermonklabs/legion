@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -101,7 +101,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.terminal)
@@ -113,10 +113,11 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
 			dispatch: client, notices: published, handlers: handlers, now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+			acts: outboxActs{
+				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+				},
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 }
@@ -139,10 +140,7 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 // transaction keyed by its id.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.handlers...)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
@@ -152,7 +150,7 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue)
+	event := intake.OwnStatusWrite(issue, "", "")
 	fact := intake.ObservedIssue(issue)
 	fact.Delivered = &event
 	r.apply(id, fact)
@@ -164,6 +162,8 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	for range 8 {
+		settleOwedPasses(r.t, r.pool, r.handlers...)
+		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
@@ -294,6 +294,9 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Run("rerun_child", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
+		// The child closed with no merge in its record: an architect's rerun runs it as today only
+		// on a person's confirmation that its work never merged (D17).
+		confirmOutboxNeverMerged(t, rig.pool, doorChild)
 		rig.written("rerun", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})

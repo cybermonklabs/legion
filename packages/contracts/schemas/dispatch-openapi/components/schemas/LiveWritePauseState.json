@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "paused": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "paused"
+  ],
+  "type": "object"
+}

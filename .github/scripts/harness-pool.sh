@@ -41,7 +41,7 @@
 #     step still running 7.5 s after its INT cannot cut the report short. A TERM that reaches
 #     the wait while it still waits ends it at once, with status 143 and no report, as a TERM
 #     ends the shell of a plain step. The runner records no exit status for a step it stopped
-#     itself, so .github/scripts/runner-shutdown.sh can read a shutdown only where a TERM from
+#     itself, so a step's status shows a shutdown only where a TERM from
 #     outside the runner ended the step before the runner cancelled it; a wait that trapped that
 #     TERM would print its report and exit 1, and the shutdown of a job whose suites the pool
 #     runs would read as a failure of the change. --now prints the same report at once and
@@ -113,7 +113,7 @@
 # seconds. It is a seam for harness-pool.test.sh alone, which stops a harness at its bound in a
 # few seconds rather than in minutes; no workflow sets it.
 #
-# Its tests are in harness-pool.test.sh, which ci.yaml's test job runs.
+# Its tests are in harness-pool.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -128,9 +128,7 @@ if ! [[ $seconds_per_minute =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" >&2
   exit 2
 fi
-# How often the harness next in line for a slot, and the wait, look again. Not part of any verdict.
 poll=${HARNESS_POOL_POLL:-0.5}
-# The stamper the recorder starts beside each harness, on the harness's log (header above).
 line_times=${HARNESS_POOL_LINE_TIMES:-$(dirname "${BASH_SOURCE[0]}")/harness_line_times.py}
 
 # proc_start <pid>: sets `pstart` to the process's start time (field 22 of /proc/<pid>/stat), or
@@ -492,7 +490,7 @@ wait_all() {
   # action, so a TERM ends the wait at once with 143 and no report, also while it waits on the
   # poll's sleep, as a TERM ends a plain step's shell. The runner sends an INT first on a cancel,
   # a timeout and its own shutdown, and records no exit status for a step it stopped itself, so
-  # runner-shutdown.sh can read a shutdown only where a TERM from outside the runner ended the
+  # a step's status shows a shutdown only where a TERM from outside the runner ended the
   # step before the cancel; the pool must not hide that TERM for the jobs whose suites it runs
   # (the header says more).
   trap 'stopped=1' INT
@@ -532,8 +530,6 @@ wait_all() {
         continue
       fi
       if [[ -e $base.ended ]]; then
-        # Its harness has ended and its recorder was draining the stamper (drain_stamper) when
-        # the wait was stopped: the harness ran for a known time, and its status is not written.
         read -r ended_at 2> /dev/null < "$base.ended" || ended_at=""
         wall=$(awk -v a="$(< "$base.started")" -v b="$ended_at" 'BEGIN { if (b == "") print "?"; else printf "%.1f", b - a }')
         echo "::group::$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log"
