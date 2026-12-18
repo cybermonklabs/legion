@@ -94,9 +94,13 @@ func recordedRun(t *testing.T, action string) []byte {
 // topology row declares it, in copies settled copies, its stream's: a pull consumer of explicit
 // acknowledgement over the CI lane, from the stream's first message, replayed at once, with no
 // redelivery limit, at most 10,000 deliveries unacknowledged, 60 s for each acknowledgement and no
-// replica count of its own.
+// replica count of its own. The listener's start made or found the durable before it served, so a
+// durable the hub lacks fails t at once; only an existing durable's copies are waited for.
 func requireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies int) {
 	t.Helper()
+	if _, err := js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t)); errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the hub holds no %s on %s after the listener's start", clickHouseDurable, ciLaneStreamName)
+	}
 	held := testnats.AwaitConsumerCopies(t, js, ciLaneStreamName, clickHouseDurable, copies).Config
 	for _, row := range []struct {
 		field     string
