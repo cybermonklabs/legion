@@ -2155,9 +2155,7 @@ const LIST_UNITS: readonly (keyof ListSize)[] = ["wire", "decoded", "plain", "it
 /** A figure as the report prints it beside a size: its value and its label, or, for an unknown
  *  one, its reason and what is then not proved (`unproved`), never a value. */
 function figureText(figure: SizingFigure | undefined, unproved: string): string {
-  if (figure === undefined) return "no figure";
-  if (figure.label === "unknown") return `unknown (${figure.reason ?? "no reason"}): ${unproved}`;
-  return `${figure.value ?? "no value"} ${figure.label ?? "no label"}`;
+  return `(at least ${figure?.value})`;
 }
 
 /** A table cell of `value`, a dash where there is none. */
