@@ -110,24 +110,20 @@ const storedVersionSQL = `
 //     standing at it, a compaction's fold included, so one stamp names one state.
 //   - A room of this process holds the document, standing at that head through its cursor
 //     (roomBehindHead's comparison), and holds no update it has not stored: an update a browser's
-//     keystroke left it is counted from the moment a drain of the room's update log classifies
-//     it (queueUpdateClass) until the room's persistence has appended it (hasPendingUpdates,
-//     hasDurableAppend), and until then the room's tree is ahead of everything durable. The
-//     tree is ahead before the count rises, too, from the commit itself: ygo logs the commit
-//     under the document's lock and runs the room's update observer only once that lock is
-//     released, and the observer's drain applies the update to the replica and measures what
-//     it changed before it classifies it (renderedReplica.takeLocked), while a read of the
-//     room answers the edit already (holdLive). So the replica is weighed too, as a read that
-//     walks it weighs it (renderedReplica.hold): no drain waits for its lock (lockForUpdate),
-//     the lock is free, and its log holds no commit. Every drain holds that lock from the log
-//     it empties to the last class it queues (observe, atPoint, drainedSeq), so a free lock
-//     over an empty log says each commit the room has taken is classified, and the counts
-//     weigh it from there. A lock another holds says nothing of the log - a drain holds it, or
-//     a read walking the replica - so the read is not served. A document no room holds is read
+//     keystroke left it is counted from the moment a drain of the room's update log delivers it
+//     to the room's classifier (classifyDrained, queueUpdateClass) until the room's persistence
+//     has appended it (hasPendingUpdates, hasDurableAppend), and until then the room's tree is
+//     ahead of everything durable. The tree is ahead before the count rises, too, from the
+//     commit itself: the room's commit note gives the commit its class under the document's
+//     write lock and ygo logs it there, so every read of the room answers the edit from then on
+//     (readLive), but ygo runs the room's update observer only once that lock is released, and
+//     the observer's drain takes the commit out of the log before it hands it to the classifier
+//     (drain, takeEntries). So the room's rendering state is weighed too: every commit it has
+//     taken must be classified (roomRendering.allClassified). A document no room holds is read
 //     as it always has been, which is the read that folds its stored history: that fold is
-//     where a history that cannot load is found, and a server that served such a document
-//     from its version would never answer DOCUMENT_UNLOADABLE for it until a write failed
-//     (api's TestAHistoryThatCannotLoadReadsAsDocumentUnloadable,
+//     where a history that cannot load is found, and a server that served such a document from
+//     its version would never answer DOCUMENT_UNLOADABLE for it until a write failed (api's
+//     TestAHistoryThatCannotLoadReadsAsDocumentUnloadable,
 //     TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt). Such a read costs the
 //     fold once a stamp all the same: the renderings it makes are cached by that stamp
 //     (documentReads), and every later read of it is already answered without rendering.
@@ -136,11 +132,11 @@ const storedVersionSQL = `
 //
 // What the room holds is weighed after the version is read, the narrower order: an update a room
 // took between the two either reached the store, which moved the stamp this read already holds,
-// or is still owed here. The replica is weighed before the counts: a drain that classifies a
-// commit meanwhile raises them before it lets go of the replica's lock, where counts read first
-// could be read before the drain raised them and the replica after it let go, the commit in
-// neither. That the room is there at all is read first, so a document no room holds costs this
-// read nothing before it goes the way it always went.
+// or is still owed here. The rendering state is weighed before the counts: a drain that delivers
+// a commit meanwhile raises them before it lets go of deliver, where counts read first could be
+// read before the drain raised them and the log after it let go, the commit in neither. That the
+// room is there at all is read first, so a document no room holds costs this read nothing before
+// it goes the way it always went.
 func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return "", "", false, nil
@@ -171,10 +167,13 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 		return "", "", false, nil
 	}
 	// A commit no drain has classified is in the room's log, or in the hands of the drain that
-	// holds the replica's lock until it has counted it. The lock is only tried, as a read that
-	// walks the replica tries it (hold): this read waits for no drain and no walk.
-	if replica := s.replicaOf(live); replica == nil || !replica.allClassified() {
+	// holds the room's deliver until it has counted it (takeEntries). deliver is only tried: this
+	// read waits for no drain.
+	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
 		return "", "", false, nil
+	}
+	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
+		(*hook)(artifactID)
 	}
 	// The counts are the room's state's, which outlives the room itself (roomState), so an
 	// update a room that has since been evicted or failed still owes keeps its document off this

@@ -16,16 +16,18 @@ import (
 // how many times the node ran, how many rows it answered on each of those runs, what it reads,
 // and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
 // tests run the statements rather than only plan them. The rows each filter threw away are what
-// the speed test counts (speedWork), and the shared buffers the node and the nodes below it
-// accessed are what it reads a scan node's own accesses from, those less its children's
-// (scanBuffers); the buffer counts are only in a plan run with BUFFERS. The direction an index scan
+// the speed test counts (speedWork), and the shared buffers the node and its descendants accessed
+// are what it reads a scan node's own accesses from, those less its children's (scanBuffers).
+// Shared and temp block counts are available with BUFFERS. The direction an index scan
 // reads its index in (an issue's entries newest first only where it is Backward), the conditions
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term. The rows an index-only scan read from the
-// heap, because the visibility map did not mark their page all-visible, are what the speed
-// corpus's settle reads (speedHeapFetches).
+// "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
+// the table's heap and each node's actual time on a loop are what a page of one priority's issues
+// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex). The rows an index-only scan
+// read from the heap, because the visibility map did not mark their page all-visible, are also what
+// the speed corpus's settle reads (speedHeapFetches).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
@@ -36,14 +38,18 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
+	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`
+	TotalTime        float64        `json:"Actual Total Time,omitempty"`
+	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
 	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`
 	RemovedByJoin    float64        `json:"Rows Removed by Join Filter,omitempty"`
 	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
 	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
 	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
-	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
+	TempReadBlocks   float64        `json:"Temp Read Blocks,omitempty"`
+	TempWriteBlocks  float64        `json:"Temp Written Blocks,omitempty"`
 	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 

@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { moveTheScroll } from "../../doc/readers-place";
-import { abortOnReaderAct } from "../reader-acts";
 
 /** A decision cell's words (`SpecFilterBody`'s `DecisionCell`), which stay at the top of the
  *  screen while the cell, as tall as its whole run of statements, runs past it. */

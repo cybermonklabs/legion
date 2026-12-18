@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "last": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "times": {
+      "type": "integer"
+    },
+    "word": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "word",
+    "times",
+    "last"
+  ],
+  "type": "object"
+}

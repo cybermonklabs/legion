@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion` tool's `stop_task` description states how an unstarted issue settles its plan: its
+  current-generation plan, or without one the project's default steps (`default`) for a next
+  change and the newest plan the owner gave or the default steps for any other run.
+time: 2026-12-11T09:21:46Z
+custom:
+  Issue: INFRA-4116

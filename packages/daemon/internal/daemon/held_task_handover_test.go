@@ -340,9 +340,9 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		log: quietLogger(), pool: pool, dispatchProject: heldTaskProject, records: records, supervisor: sup,
 		notices: &outboxPublisher{}, handlers: []intake.Handler{engine, rig.admission}, engine: engine, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
-		},
+		}},
 	}
 	rig.put(rig.root)
 	rig.put(rig.child)
@@ -533,24 +533,21 @@ func (r *heldTaskRig) pending() *supervise.Delivery {
 // would find.
 func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.Claims(r.ctx)
+	c, found, err := r.trees.ReadClaim(r.ctx, r.token)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range stored {
-		if c.Token == r.token {
-			return c.Pending
-		}
+	if !found {
+		r.t.Fatalf("%s has no stored architect claim", heldTaskRoot)
 	}
-	r.t.Fatalf("%s has no stored architect claim", heldTaskRoot)
-	return nil
+	return c.Pending
 }
 
 // restoredPending is the task a daemon that died and booted holds, rebuilt from the stored claims
 // alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.Claims(r.ctx)
+	stored, err := r.trees.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

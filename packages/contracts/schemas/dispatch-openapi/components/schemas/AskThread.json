@@ -1,0 +1,82 @@
+{
+  "properties": {
+    "answers": {
+      "items": {
+        "$ref": "#/components/schemas/AskAnswerWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "claimant": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "edits": {
+      "items": {
+        "$ref": "#/components/schemas/AskEditWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "followers": {
+      "items": {
+        "$ref": "#/components/schemas/AskFollower"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_holder": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "replies",
+    "edits",
+    "answers",
+    "followers",
+    "claimant",
+    "route",
+    "route_status",
+    "route_holder",
+    "route_status_reason"
+  ],
+  "type": "object"
+}

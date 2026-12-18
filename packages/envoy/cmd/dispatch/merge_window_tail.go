@@ -16,16 +16,18 @@ import (
 // mergeWindowTail is `envoy-dispatch merge-window-tail <owner/name>`: the one removal of the tail
 // of a repository's merge queue that comes when a queue cap first applies to it
 // (mergewindow.TailRemovals), printed from the window's facts in the database DATABASE_URL names,
-// read once, in one read-only transaction, with the repository's cap as
-// DISPATCH_MERGE_WINDOW_QUEUE_CAPS sets it (delivery.ReadWindowTail, the read GET
-// /api/v1/merge-window/repos/{owner}/{name}/tail answers too). It prints when the queue and GitHub
+// read once, in one read-only transaction, with the repository's effective cap from
+// DISPATCH_MERGE_WINDOW_QUEUE_CAPS and the recorded base-branch required checks
+// (delivery.ReadWindowTail, the read GET /api/v1/merge-window/repos/{owner}/{name}/tail answers too).
+// The effective cap is 0 when no cap is configured or those checks do not include the exact name
+// merge-window, and the command then plans no removal. It prints when the queue and GitHub
 // were last read and when it read them, the queue's length and its cap, the entries GitHub builds a
 // merge group for, front first, the entries to take out of the queue, tail first, each by its place
 // and pull request, and how to dequeue them (writeWindowTail). It writes nothing and dequeues
 // nothing: a role dequeues what it lists, reading each entry again before its dequeue and stopping
 // at the first that is no longer QUEUED behind every entry being built. Exit 0 when it lists, the
-// list empty included; 1 when the plan lists nothing (no cap, GitHub or the queue not read, an
-// entry's state not recorded, or the recorded order not GitHub's), when a setting it reads is
+// list empty included; 1 when the plan lists nothing (no effective cap, GitHub or the queue not read,
+// an entry's state not recorded, or the recorded order not GitHub's), when a setting it reads is
 // refused, or when the database cannot be read; 2 on a usage error.
 func mergeWindowTail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	if len(args) != 1 {

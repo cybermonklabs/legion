@@ -57,7 +57,6 @@ It compares the decoded answer with `Validate`'s success Boolean, `Decide`'s all
 The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal, both validation outcomes, and the differences introduced by the comparison's [planted faults](../testdata/mutants/).
 The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
 The `go-tests` stage runs the seed corpus, while the `fuzz` stage lets Go generate new inputs from the corpus for two minutes at `ci`.
-[The CI notes](../../../../../../.github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes) explain why the required check uses two minutes.
 `TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
 `TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
 

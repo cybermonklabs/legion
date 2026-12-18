@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -55,6 +56,9 @@ type ghRelays struct {
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
+	// writes journals the comments the call's gh posts (ghKeyedWrites), nil where the call has
+	// no agent session or state home.
+	writes *ghKeyedWrites
 
 	mu       sync.Mutex
 	dir      string
@@ -77,7 +81,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
-	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call}
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -229,32 +233,38 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
-	reservation, err := r.owner.call.budget.reserve(upstream)
-	if err != nil {
-		if !ghBudgetRefused(err) {
-			panic(http.ErrAbortHandler)
-		}
-		r.owner.call.refuse(upstream)
-		ghBudgetResponse(w, err)
+	if err := ghRelayReplayable(upstream); err != nil {
+		r.failed(upstream, err)
+		panic(http.ErrAbortHandler)
+	}
+	write := r.owner.writes.prepare(r, upstream)
+	defer write.done()
+	if write.recover(r, w, upstream) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
-		reservation.finish(0)
 		panic(http.ErrAbortHandler)
 	}
 	response, err := r.transport.RoundTrip(upstream)
-	status := 0
-	if response != nil {
-		status = response.StatusCode
-	}
-	reservation.finish(status)
 	r.owner.call.observe(r.kind, upstream, response, err)
 	if err != nil {
 		r.failed(upstream, err)
 		// Returning normally would make net/http send an empty 200. gh must see EOF so the
 		// guard can try curl, just as it did after a failure of gh's own transport.
 		panic(http.ErrAbortHandler)
+	}
+	// A 422 to a keyed dispatch may be the key's fault. The relay reads the workflow again: where
+	// it still takes the key, the 422 is the agent's own and goes to gh as it is. Otherwise that
+	// send started no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's
+	// answer to it, or, where that answer is lost or a 5xx, the relay's own that its outcome is
+	// unknown, which carries the 422's message: its body is read for that, then closed.
+	if write.refusedForKey(response.StatusCode) {
+		if stale, shown := write.staleKey(r, upstream); stale {
+			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
+			response.Body.Close()
+			response = write.refused(r, upstream, refusal, shown)
+		}
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
@@ -291,6 +301,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			if capture != nil {
 				_, _ = capture.Write(buffer[:n])
 			}
+			write.observe(buffer[:n])
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
@@ -298,6 +309,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			}
 			break
 		}
+	}
+	if write != nil {
+		// A keyed write is answered only once GitHub's whole answer has left for gh.
+		if err := controller.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		write.answered(upstream.Context(), response.StatusCode)
 	}
 	// net/http can hold a known-length tail until this handler returns.
 	// Deliver it before a contended cache store waits for its finalization deadline.
@@ -311,6 +329,58 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
+}
+
+// 1 MiB holds a 65,536-character text body even after JSON escaping. Larger bodies, including
+// uploads and caller-supplied GraphQL requests, stream without replay.
+const ghRelayReplayBound = 1 << 20
+
+// The read's own error is not wrapped: it can quote a trailer line gh sent.
+var errGhRelayBodyUnread = errors.New("read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed")
+
+// ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
+// Go's HTTP/2 transport can send the request again after the server refused its stream
+// (REFUSED_STREAM) or closed the connection before processing it (GOAWAY). A longer body streams:
+// the bytes already read go first, then the rest. A request with no body is left as it is.
+func ghRelayReplayable(request *http.Request) error {
+	if request.Body == nil || request.Body == http.NoBody || request.ContentLength > ghRelayReplayBound {
+		return nil
+	}
+	var read []byte
+	var err error
+	if request.ContentLength > 0 {
+		read = make([]byte, request.ContentLength)
+		_, err = io.ReadFull(request.Body, read)
+	} else {
+		read, err = io.ReadAll(io.LimitReader(request.Body, ghRelayReplayBound+1))
+	}
+	if err != nil {
+		return errGhRelayBodyUnread
+	}
+	if len(read) > ghRelayReplayBound {
+		request.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(read), ghRelayStreamedBody{request.Body}), request.Body}
+		return nil
+	}
+	request.ContentLength = int64(len(read))
+	request.Body = io.NopCloser(bytes.NewReader(read))
+	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(read)), nil }
+	return nil
+}
+
+// ghRelayStreamedBody is the rest of gh's body past ghRelayReplayBound, which the transport reads
+// as it sends it and whose read error it returns from RoundTrip. That error can quote a trailer
+// line gh sent, so any read error but io.EOF is errGhRelayBodyUnread.
+type ghRelayStreamedBody struct{ body io.Reader }
+
+func (b ghRelayStreamedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if err != nil && err != io.EOF {
+		err = errGhRelayBodyUnread
+	}
+	return n, err
 }
 
 func ghRelayStripHopHeaders(header http.Header) {

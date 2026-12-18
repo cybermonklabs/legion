@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"database whichever build this process serves, and its bytes are the JSON the web build wrote, which " +
 			"names each source by its path from the repository's root and holds no source text. Content-Type " +
 			"application/json, Cache-Control private, no-cache, and an ETag that is the quoted lower-case hex " +
-			"SHA-256 of the map's bytes; If-None-Match naming that tag answers 304 and no body. 404 " +
+			"SHA-256 of the map's bytes; If-None-Match naming that tag answers 304 and no body. A person adds a map " +
+			"in a browser's developer tools at https://<Dispatch>/api/v2/source-maps/<chunk>.js.map, and an agent " +
+			"reads one with its own token, through dispatch proxy among other ways. 404 " +
 			"SOURCE_MAP_NOT_FOUND for a name that is no chunk's map and for one no build stored. A process reads " +
 			"at most 4 maps at once; a read that cannot start within 3 s, and one whose read of the database does " +
 			"not end within 3 s, answer 503 SOURCE_MAPS_BUSY with Retry-After: 1.",

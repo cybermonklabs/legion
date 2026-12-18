@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The daemon state and issue record readers accept the optional `phaseEntry`, `givenEntry` and `phaseEntryRole` on each task, and the optional `phaseEntryRole` on the issue.
+  A response from an earlier daemon still parses without them.
+time: 2026-12-14T07:33:54Z
+custom:
+    Issue: pr6145

@@ -106,12 +106,12 @@ func (taken takenRole) requireReachedNext(t *testing.T, next, eventID string) {
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, after another
 // session took the role over. The send route reads the claim from the leader before the send's
 // target (answerRoleSend) and finds that session, and its resolution of that holder
-// (handOffOrKeepRoleSend) reads the claim from the leader too. So the send is kept for that
-// session, 202 kept, the kept lane's handover gives it to the session, and the stopped agent's
-// daemon is handed nothing. When the resolution read the claim with a direct get, a copy behind
-// the takeover named the stopped agent, which is not live, and the send was handed to its daemon,
-// 200: the session that took the role never received it. Control: with a current copy the same
-// send is kept for that session and reaches it.
+// (resolveRoleHolderFromLeaders, in answerRoleSend) reads the claim from the leader too. So the
+// send is kept for that session, 202 kept, the kept lane's handover gives it to the session, and
+// the stopped agent's daemon is handed nothing. When the resolution read the claim with a direct
+// get, a copy behind the takeover named the stopped agent, which is not live, and the send was
+// handed to its daemon, 200: the session that took the role never received it. Control: with a
+// current copy the same send is kept for that session and reaches it.
 func TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheClaimsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
