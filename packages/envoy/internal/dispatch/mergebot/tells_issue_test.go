@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func issueTellingRig(t *testing.T, key string) *stagingRig {
+// wireIssueTeller gives r's bot the API's Teller, over a project TEST with the issue TEST-1.
+func wireIssueTeller(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r := newStagingRig(t)
 	for _, sql := range []string{
 		`insert into projects(key,name,default_assignee) values('TEST','Test','alice')`,
 		`insert into issues(key,project_key,number,title,status,created_by,rank) values('TEST-1','TEST',1,'A change','todo','{"kind":"user","id":"alice"}','U')`,
@@ -30,6 +30,12 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+}
+
+func issueTellingRig(t *testing.T, key string) *stagingRig {
+	t.Helper()
+	r := newStagingRig(t)
+	wireIssueTeller(t, r)
 	r.group.Members[1].Head = strings.Repeat("b", 40)
 	r.group.Members[1].Rank.IssueKey = key
 	r.recordGroup(t)
