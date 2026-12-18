@@ -118,8 +118,11 @@ test(
   rowLimit("listing")
 );
 
-/** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
-const laneBudget = 350;
+/** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). The two
+ *  rows above 350 are `e2e/priority-work-many.stub.e2e.ts`'s, one of the stubbed projects each
+ *  (INFRA-5939): a stubbed row the lane must schedule, since every stubbed row carries `@pr`
+ *  (the row below), and its two take 1.5 s apiece in replay. */
+const laneBudget = 352;
 /** Of those, the number that may drive the real stack. */
 const realStackBudget = 150;
 
