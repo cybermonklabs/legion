@@ -18,8 +18,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,6 +34,23 @@ import (
 type replayInput struct {
 	first, second string
 	quotes        []string
+}
+
+// blockPointerAttribute is a typed block's attribute that names blocks of documents by their
+// dispatch:// address (serves, needs, parent), as a directive's opening line writes it.
+var blockPointerAttribute = regexp.MustCompile(` (serves|needs|parent)="[^"]*"`)
+
+// withoutBlockPointers is text with every block pointer attribute taken off its typed blocks: they
+// name blocks of documents the replay's database does not hold, which an upload refuses, and the
+// replay is of the blocks and their text, which keep their places and their words.
+func withoutBlockPointers(text string) string {
+	lines := strings.Split(text, "\n")
+	for index, line := range lines {
+		if strings.HasPrefix(line, ":::") {
+			lines[index] = blockPointerAttribute.ReplaceAllString(line, "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func readReplayInput(t *testing.T) replayInput {
@@ -47,7 +66,7 @@ func readReplayInput(t *testing.T) replayInput {
 		}
 		return string(bytes)
 	}
-	input := replayInput{first: read("first.md"), second: read("second.md")}
+	input := replayInput{first: withoutBlockPointers(read("first.md")), second: withoutBlockPointers(read("second.md"))}
 	for line := range strings.SplitSeq(read("quotes.txt"), "\n") {
 		if line != "" {
 			input.quotes = append(input.quotes, line)
@@ -65,10 +84,11 @@ func readReplayInput(t *testing.T) replayInput {
 	return input
 }
 
-// replayBlock is one block of a document's text read with blocks=true: its id and its type, and
-// the markdown its range indexes, which is what it holds.
+// replayBlock is one block of a document's text read with blocks=true: its id and its type, the
+// markdown its range indexes, which is what it holds, and holder, the id of the innermost typed
+// block that holds it, "" for one no typed block holds.
 type replayBlock struct {
-	id, kind, markdown string
+	id, kind, markdown, holder string
 }
 
 // readReplayBlocks is every block of the document as the text route answers it with blocks=true.
@@ -91,20 +111,41 @@ func readReplayBlocks(t *testing.T, p *dispatchProcess, artifactID string) []rep
 		t.Fatalf("the text of %s lists no block", artifactID)
 	}
 	blocks := make([]replayBlock, 0, len(answer.Blocks))
+	// The typed blocks whose range holds the block read now, innermost last: the list names each
+	// block in document order, and a block's range holds every block inside it.
+	type typed struct {
+		id string
+		to int
+	}
+	var open []typed
 	for _, block := range answer.Blocks {
 		if block.From < 0 || block.To > len(answer.Markdown) || block.From > block.To {
 			t.Fatalf("the block %s of %s ranges [%d, %d) over %d bytes", block.ID, artifactID, block.From, block.To, len(answer.Markdown))
 		}
-		blocks = append(blocks, replayBlock{id: block.ID, kind: block.Type, markdown: answer.Markdown[block.From:block.To]})
+		for len(open) > 0 && open[len(open)-1].to <= block.From {
+			open = open[:len(open)-1]
+		}
+		holder := ""
+		if len(open) > 0 {
+			holder = open[len(open)-1].id
+		}
+		markdown := answer.Markdown[block.From:block.To]
+		blocks = append(blocks, replayBlock{id: block.ID, kind: block.Type, markdown: markdown, holder: holder})
+		if strings.HasPrefix(markdown, ":::") {
+			open = append(open, typed{id: block.ID, to: block.To})
+		}
 	}
 	return blocks
 }
 
-// uniqueContents is the id of each block whose type and markdown no other block of blocks holds.
+// uniqueContents is the id of each block whose type, markdown and holder no other block of blocks
+// shares. The holder is part of what a block is: a typed block whose markdown names another id is
+// another block (pmdoc's carryKept), and a block the upload put inside it is one of its own, so
+// a paragraph moved into a new typed block is no block both texts hold.
 func uniqueContents(blocks []replayBlock) map[string]string {
 	ids, seen := map[string]string{}, map[string]int{}
 	for _, block := range blocks {
-		key := block.kind + "\x00" + block.markdown
+		key := block.holder + "\x00" + block.kind + "\x00" + block.markdown
 		seen[key]++
 		ids[key] = block.id
 	}
@@ -114,6 +155,28 @@ func uniqueContents(blocks []replayBlock) map[string]string {
 		}
 	}
 	return ids
+}
+
+// settledReplay is settledDocument with a bound a document of a megabyte settles within: its
+// settlement reads, stamps and indexes every block of the text, which can take minutes in a slow
+// pod where a small document takes a second.
+func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		time.Sleep(2 * oneAnswerSettleDelay)
+		p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+		var owed bool
+		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
+		}
+		if !owed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still owes a settlement after 15m", artifactID)
+		}
+	}
 }
 
 // replayFindings is what a replay found against one build: each block both texts hold, once
@@ -162,7 +225,7 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 	if artifactID == "" {
 		t.Fatal("the first upload answers no artifact id")
 	}
-	settledDocument(t, ctx, p, database, artifactID)
+	settledReplay(t, ctx, p, database, artifactID)
 	comments := make([]string, 0, len(input.quotes))
 	for index, quote := range input.quotes {
 		body := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", encodeJSON(t, map[string]any{
@@ -177,13 +240,13 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		}
 		comments = append(comments, comment.ID)
 	}
-	settledDocument(t, ctx, p, database, artifactID)
+	settledReplay(t, ctx, p, database, artifactID)
 	before := uniqueContents(readReplayBlocks(t, p, artifactID))
 
 	if again := upload(input.second); again != artifactID {
 		t.Fatalf("the second upload wrote the artifact %s, want %s", again, artifactID)
 	}
-	settledDocument(t, ctx, p, database, artifactID)
+	settledReplay(t, ctx, p, database, artifactID)
 	blocks := readReplayBlocks(t, p, artifactID)
 	after := uniqueContents(blocks)
 
@@ -195,8 +258,8 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		}
 		found.kept++
 		if got != id {
-			kind, markdown, _ := strings.Cut(key, "\x00")
-			found.lost = append(found.lost, fmt.Sprintf("the %s %.60q took %s in place of %s", kind, markdown, got, id))
+			parts := strings.SplitN(key, "\x00", 3)
+			found.lost = append(found.lost, fmt.Sprintf("the %s %.60q took %s in place of %s", parts[1], parts[2], got, id))
 		}
 	}
 	for index, quote := range input.quotes {
