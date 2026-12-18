@@ -168,9 +168,12 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        st := clearReruns st ti
-      st := returnWork st ti r.returnTo carried "" ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
@@ -571,9 +574,12 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOnMovedBack st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        st := clearReruns st ti
-      st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := settleRoundMovedBack st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti

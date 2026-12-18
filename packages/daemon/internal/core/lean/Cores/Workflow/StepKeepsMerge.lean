@@ -23,7 +23,7 @@ rerun (`Holds`). Every function of the copy keeps it, with three call-site facts
 - a move (`moveOn`) and a return (`returnWork`) of the task at an index need that task free of reruns where it has the
   tracked id (`MergeKept.FreeOf`): a report moves only a task that does not stand at its merge (`notAt_*`), the
   pull-request event only one that implements, the attestations' settle skips a task at its merge that owes a rerun
-  (Step.lean, the skip of 17:0xZ), and a settled round moves only off a review step (`free_rejected`,
+  (Step.lean, the skip that applies LEGION's 16:27Z rule), and a settled round moves only off a review step (`free_rejected`,
   `free_approved`);
 - an entry's take of a merge already made (`takeMerge`) only happens owing no rerun (`takesMergeNow`, LEGION 16:27Z);
 - an ended approval (`endApproval`) writes the reruns only of the task the event names, which still stands where the
@@ -957,7 +957,7 @@ theorem loop_rejoin {L : List Task} {j : Nat} {y : Stepping} (h : LoopInv id L j
   exact hD k (by omega) hk'
 
 /-- The move in the settle's loop of the task at `j`: the guard read the task as `L` holds it, running and not at its
-merge owing a rerun (Step.lean's skip of 17:0xZ), so where it has the tracked id it owes no rerun. -/
+merge owing a rerun (Step.lean's skip, LEGION's 16:27Z rule), so where it has the tracked id it owes no rerun. -/
 theorem loop_move {L : List Task} {j : Nat} {y : Stepping} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : LoopInv id L j y) (hyl : j < y.s.tasks.length) (hNy : (y.s.tasks.map (·.id)).Nodup)
     (hid : (y.s.tasks.getD j default).id = (L.getD j default).id)
@@ -1010,7 +1010,7 @@ theorem loop_step {x : Stepping} {L : List Task} (hL : L = (finishAttested x).s.
     | (refine loop_move h hyl hNy hid ?_ ?_ <;> simp_all)
 
 /-- The attestations' settle keeps the walk: its loop moves a task only where the task does not stand at its merge
-owing a rerun (Step.lean's skip of 17:0xZ). The task ids are distinct. -/
+owing a rerun (Step.lean's skip, LEGION's 16:27Z rule). The task ids are distinct. -/
 theorem Stays.settleAttestations {x : Stepping} (h : Stays id x) (hN : (x.s.tasks.map (·.id)).Nodup) :
     Stays id (settleAttestations x) := by
   rw [SettleAttest.settleAttestations_eq]
@@ -1427,7 +1427,7 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
 
 set_option maxHeartbeats 1000000 in
 /-- S3's widened `pull_request` event: the review event, the comparison's answer or the change, from the input's tasks
-(`AllAt`), then the round. -/
+(`AllAt`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1437,8 +1437,14 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
   · exact hS
   · split
     · exact stays_pullRequestEvent hS
-    · show Stays id (roundAfter _ _ _)
-      refine Stays.roundAfter ?_
+    · have hE : ∀ (Y : Stepping) (c : Prop) [Decidable c] (by_ : String), Stays id Y →
+          Stays id (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by
+        intro Y c _ by_ hY
+        split
+        · exact hY
+        · exact Stays.roundAfter hY
+      show Stays id (ite _ _ (roundAfter _ _ _))
+      refine hE _ _ _ ?_
       split
       · exact Stays.reviewOn (x := { s, effects := [], «at» := t }) hA
       · split

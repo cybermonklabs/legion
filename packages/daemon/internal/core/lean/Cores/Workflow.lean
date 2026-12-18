@@ -144,6 +144,8 @@ import Cores.Workflow.MergedNeverBackReport
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.MergedSentBack
 import Cores.Workflow.Witnesses.Round
+import Cores.Workflow.Faults.MergedSentBackS3
+import Cores.Workflow.Witnesses.LinkedOldHead
 import Cores.Workflow.Round
 import Cores.Workflow.Faults.RoundEarlierRun
 import Cores.Workflow.Faults.RoundMergeUnapproved

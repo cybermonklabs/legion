@@ -686,8 +686,8 @@ const ObligationStep = "step"
 const ObligationComparison = "comparison"
 
 // OpenedKinds is every obligation kind this core opens: the step obligation of an owed task, the
-// start obligation of a busy agent's held start, and the comparison of a forward merge. The composed
-// step holds each until the core closes or withdraws it, so each needs a production event that ends
-// it (the adapter's closing-event check, corerun/workflowcore
+// start obligation of a busy agent's held start, and the comparison of a forward merge (S3). The
+// composed step holds each until the core closes or withdraws it, so each needs a production event
+// that ends it (the adapter's closing-event check, corerun/workflowcore
 // TestEveryKindTheCoreOpensHasAProductionCloser).
 var OpenedKinds = []string{ObligationStep, "start", ObligationComparison}

@@ -655,6 +655,8 @@ theorem din_reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : AllDoneIn X s
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
          | ((rw [(decideEach_frame _ _ _ _ _ _ _ _).1]) <;>
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
+         | ((rw [tellRejection_tasks]) <;>
+             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
          | (refine (forIn_tasks ?_).trans ?_
             · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
             · first | rfl | (split <;> rfl)))
@@ -680,7 +682,8 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
     | exact hw _ h.doneSince
     | exact hw _ (settleRound_doneSince (NoNew.same h rfl rfl) hti)
 
-/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round. -/
+/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round, which
+a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -696,9 +699,13 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     · exact doneOut_pullRequestEvent _ _ _ hN
     · try dsimp only
       have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
-          ∀ by_, DoneOut s ((roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
-            (roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
-        fun Y hk hd by_ => doneOut_of (roundAfter_doneSince (NoNew.doneIn h0 hk hd) (by rw [hk.2.2.2.1]; exact hti))
+          ∀ by_ (c : Prop) [Decidable c],
+          DoneOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
+            (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
+        fun Y hk hd by_ c _ => by
+          split
+          · exact doneOut_of (NoNew.doneIn h0 hk hd).doneSince
+          · exact doneOut_of (roundAfter_doneSince (NoNew.doneIn h0 hk hd) (by rw [hk.2.2.2.1]; exact hti))
       apply hY
       · split
         · exact KeepsDone.reviewOn hk0 hti

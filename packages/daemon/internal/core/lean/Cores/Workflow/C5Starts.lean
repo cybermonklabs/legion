@@ -1134,7 +1134,8 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
        repeat' keeps_step)
 
 set_option maxHeartbeats 1000000 in
-/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round. -/
+/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round,
+which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : KeptBy s (roundEvent s t p) := by
   unfold roundEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
@@ -1142,8 +1143,11 @@ theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : K
   · exact keptBy_same rfl
   · split
     · exact keptBy_pullRequestEvent _ _ _
-    · exact keptBy_of (KeepsStarts.roundAfter (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _))
-        (keeps_ite (KeepsStarts.forwardOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _))))) rfl
+    · exact keptBy_of (keeps_ite
+        (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _))
+          (keeps_ite (KeepsStarts.forwardOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _))))
+        (KeepsStarts.roundAfter (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _))
+          (keeps_ite (KeepsStarts.forwardOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _)))))) rfl
 
 theorem keptBy_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) :
     KeptBy s (pullRequestStep s t p) := by

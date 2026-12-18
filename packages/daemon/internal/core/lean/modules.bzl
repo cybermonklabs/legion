@@ -506,6 +506,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedRejection",
         "Cores.Workflow.Faults.MergedReturns",
         "Cores.Workflow.Faults.MergedSentBack",
+        "Cores.Workflow.Faults.MergedSentBackS3",
         "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
@@ -613,6 +614,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.LinkedOldHead",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
@@ -812,6 +814,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.MergedSentBack": [
         "Cores.Workflow.MergedNeverBackStep",
+    ],
+    "Cores.Workflow.Faults.MergedSentBackS3": [
+        "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.MergedStands": [
         "Cores.Workflow.Proofs",
@@ -1274,6 +1280,9 @@ MODULES = {
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.LinkedOldHead": [
+        "Cores.Workflow.Rows.Fixtures",
+    ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
     ],
@@ -1426,6 +1435,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.MergedSentBack",
+            "Cores.Workflow.Faults.MergedSentBackS3",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.RoundEarlierRun",
             "Cores.Workflow.Faults.RoundEndedWaits",
@@ -1462,6 +1472,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.StepKeepsMerge",
+            "Cores.Workflow.Witnesses.LinkedOldHead",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],

@@ -740,3 +740,59 @@ func TestLean_Faults_MergedSentBack_copy_refuses_main(t *testing.T) {
 func TestLean_Faults_MergedSentBack_control(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.control")
 }
+
+var saMergedSentBackS3 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedSentBackS3",
+	"Workflow.Faults.MergedSentBackS3.twin_review", "Workflow.Faults.MergedSentBackS3.review_fires",
+	"Workflow.Faults.MergedSentBackS3.copy_review", "Workflow.Faults.MergedSentBackS3.review_refuted",
+	"Workflow.Faults.MergedSentBackS3.twin_rerun", "Workflow.Faults.MergedSentBackS3.rerun_fires",
+	"Workflow.Faults.MergedSentBackS3.copy_rerun", "Workflow.Faults.MergedSentBackS3.rerun_refuted",
+	"Workflow.Faults.MergedSentBackS3.twin_round", "Workflow.Faults.MergedSentBackS3.round_fires",
+	"Workflow.Faults.MergedSentBackS3.copy_round", "Workflow.Faults.MergedSentBackS3.round_refuted",
+	"Workflow.Faults.MergedSentBackS3.control")
+
+func TestLean_Faults_MergedSentBackS3_twin_review(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.twin_review")
+}
+func TestLean_Faults_MergedSentBackS3_review_fires(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.review_fires")
+}
+func TestLean_Faults_MergedSentBackS3_copy_review(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.copy_review")
+}
+func TestLean_Faults_MergedSentBackS3_review_refuted(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.review_refuted")
+}
+func TestLean_Faults_MergedSentBackS3_twin_rerun(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.twin_rerun")
+}
+func TestLean_Faults_MergedSentBackS3_rerun_fires(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.rerun_fires")
+}
+func TestLean_Faults_MergedSentBackS3_copy_rerun(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.copy_rerun")
+}
+func TestLean_Faults_MergedSentBackS3_rerun_refuted(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.rerun_refuted")
+}
+func TestLean_Faults_MergedSentBackS3_twin_round(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.twin_round")
+}
+func TestLean_Faults_MergedSentBackS3_round_fires(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.round_fires")
+}
+func TestLean_Faults_MergedSentBackS3_copy_round(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.copy_round")
+}
+func TestLean_Faults_MergedSentBackS3_round_refuted(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.round_refuted")
+}
+func TestLean_Faults_MergedSentBackS3_control(t *testing.T) {
+	saMergedSentBackS3.Check(t, "Workflow.Faults.MergedSentBackS3.control")
+}
+
+var saLinkedOldHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.LinkedOldHead",
+	"Workflow.Witnesses.LinkedOldHead.keeps_marks")
+
+func TestLean_Witnesses_LinkedOldHead_keeps_marks(t *testing.T) {
+	saLinkedOldHead.Check(t, "Workflow.Witnesses.LinkedOldHead.keeps_marks")
+}

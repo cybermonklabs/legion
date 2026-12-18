@@ -1154,6 +1154,7 @@ func TestLean_PullRequestRules_own_iff(t *testing.T) {
 }
 
 var s1WorkflowPullRequestOwn = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestOwn",
+	"Workflow.PullRequestOwn.changeOn_foreign",
 	"Workflow.PullRequestOwn.own_only",
 	"Workflow.PullRequestOwn.changes_only_own",
 	"Workflow.PullRequestOwn.case_own",
@@ -1163,6 +1164,10 @@ var s1WorkflowPullRequestOwn = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.PullRequestOwn.case_stale_head_untold",
 	"Workflow.PullRequestOwn.case_closed",
 	"Workflow.PullRequestOwn.case_none_recorded")
+
+func TestLean_PullRequestOwn_changeOn_foreign(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.changeOn_foreign")
+}
 
 func TestLean_PullRequestOwn_own_only(t *testing.T) {
 	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.own_only")

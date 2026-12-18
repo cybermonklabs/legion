@@ -88,31 +88,13 @@ theorem mout_settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) (
 
 namespace MergedNeverBack
 
-/-- A task that stands at a phase of a step stands at a place of its line (`Proofs.stepAt_ok_of_standing`, which this
-module does not import). -/
-theorem stepAt_ok_of_standing {T : Task} {X : Phase} (h : standing T = X) (hX : X ≠ Admitted) (hH : X ≠ Held)
-    (hA : X ≠ AwaitingChildren) (hV : X ≠ Verifying) (hD : X ≠ Done) : (stepAt T T.«at»).2 = true := by
-  unfold standing at h
-  split at h
-  · rcases hs : stepAt T T.«at» with ⟨step, ok⟩
-    rw [hs] at h
-    cases ok
-    · exact absurd h.symm hX
-    · rfl
-  · split at h
-    · exact absurd h.symm hH
-    · split at h
-      · exact absurd h.symm hA
-      · split at h
-        · exact absurd h.symm hV
-        · exact absurd h.symm hD
-
 /-- The report's task runs at a step of its line: what a move of it needs (`KeepsMerged.moveOn`). -/
 def Moves (s : State) (r : Report) : Prop :=
   (Case.task s r).state = TaskRunning ∧ (stepAt (Case.task s r) (Case.task s r).«at»).2 = true
 
 /-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not
-merged to main. -/
+merged to main. Since S3 a report of a stale step that runs again at the merge passes it (`rerunPassed`) or, on work not
+on main, clears the task's reruns and returns it (`rerunReturn`); a reviewer's round ends with its wait on GitHub. -/
 inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → MReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
@@ -120,9 +102,15 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Moves s r →
       onMainByOwnPullRequest (Case.task s r) = false → C5Reach.Pre s t r st →
       MReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
-  | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
+  | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
-      MReach s t r (settleRound st (Case.index s r) row before at' c n w)
+      MReach s t r (settleRound st (Case.index s r) row by_ at' c n w)
+  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
+      MReach s t r (rerunPassed st (Case.index s r) place w)
+  | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+      onMainByOwnPullRequest (Case.task s r) = false → C5Reach.Pre s t r st →
+      MReach s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
+  | waitOnGitHub {st : Stepping} : MReach s t r st → MReach s t r (waitOnGitHub st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → MReach s t r st → MReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : MReach s t r a → MReach s t r b →
       MReach s t r (if p then a else b)
@@ -209,8 +197,12 @@ elab "mreach_step" : tactic => do
     | some ``ite, false => `(tactic| refine mreach_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply MReach.moveOn)
-    | some ``Workflow.returnWork, false => `(tactic| apply MReach.returnWork)
+    | some ``Workflow.returnWork, false =>
+      if (x.getArg! 0).isAppOf ``Workflow.clearReruns then `(tactic| apply MReach.rerunReturn)
+      else `(tactic| apply MReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply MReach.settleRound)
+    | some ``Workflow.rerunPassed, false => `(tactic| apply MReach.rerunPassed)
+    | some ``Workflow.waitOnGitHub, false => `(tactic| apply MReach.waitOnGitHub)
     | _, false => `(tactic| apply MReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -240,6 +232,39 @@ theorem moves_of_two {s : State} {r : Report} (hg : ((Case.task s r).state == Ta
   · exact moves_of_one hg h hp
   · exact moves_of_one hg h hq
 
+/-- A rerun's report (S3): its task runs at its merge, a step of its line. -/
+theorem moves_of_rerun {s : State} {r : Report} (h : Case.rerun s r = true) : Moves s r := by
+  simp only [Case.rerun, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1.1.1.2, stepAt_ok_of_standing h.1.1.1.1.1 (by decide) (by decide) (by decide) (by decide) (by decide)⟩
+
+/-- The fail of a rerun the fixed copy returns (S3): its task is not on main, so not merged to main (LEGION 2026-12-18
+15:32Z (b): on work on main the run passes). -/
+theorem notMerged_of_rerun {s : State} {r : Report} (h1 : ¬ (Case.rerun s r && onMain (Case.task s r)) = true)
+    (h2 : Case.rerun s r = true) : onMainByOwnPullRequest (Case.task s r) = false := by
+  rw [h2, Bool.true_and] at h1
+  exact own_false (Bool.eq_false_iff.mpr h1)
+
+/-- The phase a report moves at (S3: a rerun's step's phase, else the phase its task stands at), off a rerun: the task's
+own phase. -/
+theorem stand_of_phase {s : State} {r : Report} {X p : Phase} (hn : ¬ Case.rerun s r = true)
+    (h : ((if Case.rerun s r = true then X else standing (Case.task s r)) == p) = true) :
+    (standing (Case.task s r) == p) = true := by
+  rw [if_neg hn] at h; exact h
+
+theorem stands_of_phase {s : State} {r : Report} {X p q : Phase} (hn : ¬ Case.rerun s r = true)
+    (h : ((if Case.rerun s r = true then X else standing (Case.task s r)) == p ||
+      (if Case.rerun s r = true then X else standing (Case.task s r)) == q) = true) :
+    (standing (Case.task s r) == p || standing (Case.task s r) == q) = true := by
+  rw [if_neg hn] at h; exact h
+
+/-- A reviewer's completion that settles the round: its task runs at a step of its line, at its review or at its review
+step's rerun at its merge. -/
+theorem moves_of_review {s : State} {r : Report} (hg : ((Case.task s r).state == TaskPassed) = false) {X : Phase}
+    (h : ((if Case.rerun s r = true then X else standing (Case.task s r)) == Reviewing) = true) : Moves s r := by
+  by_cases hr : Case.rerun s r = true
+  · exact moves_of_rerun hr
+  · exact moves_of_one hg (stand_of_phase hr h) (by decide)
+
 /-- A current failure of a task's own test or step that the copy takes names a task not merged to main: the fixed copy
 refuses it otherwise (`ownOnMainFailure`, LEGION's rule of 2026-12-17 22:52Z). -/
 theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (hC : Case.current s r = true)
@@ -252,7 +277,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
     refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
     have hO : Case.current s r = true ∧ AttestRules.OwnOnMain (Case.task s r) (Case.row s r) r := by
       simp only [Bool.or_eq_true, beq_iff_eq] at hs hv
-      exact ⟨hC, hm, Or.inl ⟨hs, hv⟩⟩
+      exact ⟨hC, by unfold onMain; rw [hm]; rfl, Or.inl ⟨hs, hv⟩⟩
     show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) ≠ ""
     unfold AttestRules.attestCode
@@ -260,7 +285,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
     · decide
     · exact absurd hO ‹_›
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 4000000 in
 /-- A taken report of the task's current run: an `MReach` stepping, settled. -/
 theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
     MFinishes s t r (report s t r) := by
@@ -277,16 +302,19 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
+    C5Reach.returnWork_ite]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
   all_goals first
     | (apply C5Reach.Pre.base'; rfl)
-    | exact moves_of_one g3 ‹_› (by decide)
-    | exact moves_of_two g3 ‹_› (by decide) (by decide)
-    | skip
-  all_goals exact notMerged_of_fail hR fc ‹_› ‹_›
+    | exact moves_of_rerun ‹_›
+    | exact moves_of_one g3 (stand_of_phase ‹_› ‹_›) (by decide)
+    | exact moves_of_two g3 (stands_of_phase ‹_› ‹_›) (by decide) (by decide)
+    | exact moves_of_review g3 ‹_›
+    | exact notMerged_of_rerun ‹_› ‹_›
+    | exact notMerged_of_fail hR fc (stands_of_phase ‹_› ‹_›) ‹_›
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
@@ -372,9 +400,16 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     obtain ⟨hti, -, -, -⟩ := move_facts hc hO hm hp
     have hk := pre_keeps hc.1 hp
     exact KeepsMerged.returnWork hk hti (by rw [onMain_kept (hk.task _).1]; exact hnm)
-  | settleRound row before at' c n w hm hp =>
+  | settleRound row by_ at' c n w hm hp =>
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     exact KeepsMerged.settleRound (pre_keeps hc.1 hp) hti hl hok hN
+  | rerunPassed place w hp => exact KeepsMerged.rerunPassed (pre_keeps hc.1 hp)
+  | rerunReturn c reason n w hnm hp =>
+    have hk := pre_keeps hc.1 hp
+    have hC := KeepsMerged.clearReruns (ti := Case.index s r) hk
+    exact KeepsMerged.returnWork hC (KeepsMerged.lt (KeepsMerged.refl _ hc.1) hC (C5Frames.taskIndex_found hO).1)
+      (by rw [onMain_kept (hC.task _).1]; exact hnm)
+  | waitOnGitHub _ ih => exact KeepsMerged.waitOnGitHub ih
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl
@@ -426,16 +461,18 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   exact mout_keeps (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns (KeepsMerged.settleAttestations (KeepsMerged.refl _ hc.1) hc.2.2)))))
 
-theorem low_of_merged_guard {T : Task} (h : ¬ (onMainByOwnPullRequest T && stepsPassed T) = true) :
+theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMainByOwnPullRequest T = true → stepsPassed T = false := by
-  intro hm; simpa [hm] using h
+  intro hm
+  have ho : onMain T = true := by simp [onMain, hm]
+  simpa [ho] using h
 
 /-- What a move of the task an own pull request's event names reads: it stands in the list at its implementation step,
 so at a step of its line, and the reference does not hold it merged and passed. -/
 theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     (h1 : ¬(!(taskIndex s.tasks id).snd || standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing) =
       true)
-    (h2 : ¬(onMainByOwnPullRequest (s.tasks.getD (taskIndex s.tasks id).fst default) &&
+    (h2 : ¬(onMain (s.tasks.getD (taskIndex s.tasks id).fst default) &&
         stepsPassed (s.tasks.getD (taskIndex s.tasks id).fst default)) = true) :
     (taskIndex s.tasks id).1 < s.tasks.length ∧ Low s (taskIndex s.tasks id).1 ∧
       (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
@@ -468,6 +505,49 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
 
+/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: at implementing the gate's own
+event; elsewhere the review event, the comparison's answer or the change, then the round after it, which skips a passed
+task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z), so the round reads the reference's `Low` of its task. -/
+theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
+    MOut s (roundEvent s t p) := by
+  have hN := hc.1
+  have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
+  unfold roundEvent
+  rcases hT : taskIndex s.tasks p.task with ⟨ti, found⟩
+  have hfound : found = true → ti < s.tasks.length := fun hf => by
+    have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
+    rwa [hT] at this
+  simp only [Id.run_pure, Id.run_bind]
+  cases found
+  · simp only [Bool.not_false, ↓reduceIte]
+    exact mout_same hN []
+  have hti := hfound rfl
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact mout_pullRequestEvent s t p hc
+  have hE : ∀ X : Stepping, KeepsMerged { s, effects := [], «at» := t } X → ∀ by_ : String,
+      KeepsMerged { s, effects := [], «at» := t }
+        (if (onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default)) = true then X
+         else roundAfter X ti by_) := by
+    intro X hX by_
+    split
+    · exact hX
+    · exact KeepsMerged.roundAfter hX (KeepsMerged.lt hk hX hti) (low_of_merged_guard ‹_›) hc.2.2
+  refine mout_keeps (t := t) (hE _ ?_ _)
+  split
+  · exact KeepsMerged.reviewOn hk hti
+  · split
+    · exact KeepsMerged.forwardOn hk
+    · exact KeepsMerged.changeOn hk
+
+/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
+theorem mout_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
+    MOut s (pullRequestStep s t p) := by
+  unfold pullRequestStep
+  split
+  · exact mout_pullRequestEvent s t p hc
+  · exact mout_roundEvent s t p hc
+
 /-- R7's refusal in the copy: a current report it judges, whose failure names only tasks merged to main, is refused
 (the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION 2026-12-17 22:48Z). -/
 theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workflow.Judged s r)
@@ -489,7 +569,7 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
       simp only [hg.1, hg.2, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
     have hall' : AttestRules.AllOnMain s
         (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := by
-      rw [← hnames]; exact ⟨hn, hall⟩
+      rw [← hnames]; exact ⟨hn, fun id h => by unfold onMain; rw [hall id h]; rfl⟩
     show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) ≠ ""
     unfold AttestRules.attestCode

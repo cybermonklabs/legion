@@ -801,10 +801,11 @@ macro "fixed_fields" : tactic => `(tactic| (
 
 set_option maxHeartbeats 4000000 in
 /-- A review event keeps the invariant: a dismissal takes back decisions and may end the approval; a review of an
-earlier run decides nothing; a request for changes after the round, at the merge, ends the approval, leaves the
-merge's reruns and returns the task (`returnWork_keeps`); else the decision is written and the approval starts. The
-choices are split first (`inv_ite`, as `C5.reviewOn_ids` splits them); each leaf is a record of the input, a loop of
-such records, a decision written, an approval started, an approval ended or a return. -/
+earlier run decides nothing; a request for changes after the round, at the merge, tells the reviewer on work on main
+(`tellRejection`), else ends the approval, leaves the merge's reruns and returns the task (`returnWork_keeps`); else the
+decision is written and the approval starts. The choices are split first (`inv_ite`, as `C5.reviewOn_ids` splits them);
+each leaf is a record of the input, a loop of such records, a decision written, an approval started, an approval ended,
+a tell or a return. -/
 theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (reviewOn st ti rv).s := by
   have hF : ∀ X : Stepping, Fixed st.s X.s → AgentInv X.s := fun X hX => hX.keeps h
@@ -834,6 +835,9 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
     | (with_reducible refine (fixed_decideEach _ _ _ _ _ _ _ _).keeps ?_
        refine hF _ ?_
        fixed_fields)
+    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+       refine hF _ ?_
+       fixed_fields)
     | (refine hF _ (fixed_loop _ _ ?_ _ _ fun _ _ b hb => ?_)
        · fixed_fields
        · dsimp only [Id.run]
@@ -857,7 +861,7 @@ theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < s
         (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
 
 /-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review, the
-comparison's answer or the change, then the round after it. -/
+comparison's answer or the change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
 theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (roundEvent s at_ p).1 := by
   unfold roundEvent
@@ -878,13 +882,25 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
     simp only [List.length_map] at this
     rw [this]
     exact hti
+  have hE : ∀ (Y : Stepping), AgentInv Y.s → Y.s.tasks.map (·.id) = s.tasks.map (·.id) → ∀ (by_ : String)
+      (c : Prop) [Decidable c], AgentInv (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s := by
+    intro Y hY hids by_ c _
+    split
+    · exact hY
+    · exact roundAfter_keeps _ _ _ (hlen _ hids) hY
   split
   · exact pullRequest_keeps s at_ p h
-  · split
-    · exact roundAfter_keeps _ _ _ (hlen _ (reviewOn_ids _ _ _ h.2.2 hti)) (reviewOn_keeps _ _ _ hti h0)
+  · refine hE _ ?_ ?_ _ _
     · split
-      · exact roundAfter_keeps _ _ _ (hlen _ (forwardOn_ids _ _ _)) (forwardOn_keeps _ _ _ h0)
-      · exact roundAfter_keeps _ _ _ (hlen _ (changeOn_ids _ _ _)) (changeOn_keeps _ _ _ h0)
+      · exact reviewOn_keeps _ _ _ hti h0
+      · split
+        · exact forwardOn_keeps _ _ _ h0
+        · exact changeOn_keeps _ _ _ h0
+    · split
+      · exact reviewOn_ids _ _ _ h.2.2 hti
+      · split
+        · exact forwardOn_ids _ _ _
+        · exact changeOn_ids _ _ _
 
 /-- Go's `Step` at a `pull_request` event keeps the invariant: the implementing gate's own event, or S3's widened one. -/
 theorem pullRequestStep_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
