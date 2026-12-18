@@ -472,6 +472,7 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 			" GROUP BY owner_id ORDER BY owner_id")
 		if got != want {
 			t.Errorf("%s: first way: events.%s's rows written since the publish began do not carry exactly the insert times of its copies in events.bus, so a copy the stream delivered again did not reach it.\nwant (owner id, insert times):\n%s\ngot:\n%s", name, table, want, got)
+			continue
 		}
 		owners, fewest := 0, 0
 		for line := range strings.Lines(want) {
@@ -484,6 +485,7 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 		}
 		if fewest < 2 {
 			t.Errorf("%s: first way: an owner id of events.%s carries %d insert time; a message delivered again carries at least 2:\n%s", name, table, fewest, want)
+			continue
 		}
 		t.Logf("%s: first way: events.%s: %d owner ids, each carrying exactly the insert times of its copies, at least %d", name, table, owners, fewest)
 	}
