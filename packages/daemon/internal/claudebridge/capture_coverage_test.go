@@ -1440,8 +1440,8 @@ func checkManaged(run *coverageRun, version string, records []JournalRecord, _ *
 }
 
 // checkProbe holds the Send's hand-over to Probe: it names capture, "" where none started, and
-// version, the one the bridge's probe read from Claude Code's --version, which is what
-// c-no-redelivery-local's version gate reads.
+// version, the one the bridge's probe read from Claude Code's --version, which is what the
+// bridge's version gate reads.
 func checkProbe(run *coverageRun, version, capture string, records []JournalRecord) {
 	t := run.t
 	t.Helper()
