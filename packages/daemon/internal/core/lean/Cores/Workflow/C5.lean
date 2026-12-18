@@ -2653,7 +2653,7 @@ theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (sett
   have hg' : st.s.attests = true := by
     cases ha : st.s.attests <;> simp_all
   have hids := (SettleFrame.settled_pass st hN).2.2.1
-  refine ⟨by rw [hids]; exact hN, fun _ _ T hT hs hwa => ?_⟩
+  refine ⟨by rw [hids]; exact hN, fun _ T hT hs hwa => ?_⟩
   obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT
   have hget : (settlePass st).s.tasks.getD j default = T := by
     simp [List.getD_eq_getElem?_getD, hj, hjT]

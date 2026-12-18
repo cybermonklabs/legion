@@ -43,8 +43,9 @@ theorem SettlePos.move {st0 y : Stepping} {n : Nat} (h : SettlePos st0 n y) (hn 
   have hm : MoveStands y n := fun _ => by rw [hyn]; exact hs
   exact h.step (SettleFrame.moveOn_frame y n c e w hyl h.1.ids).1 (CK.moveOn h.1 hm hyl)
 
-theorem CK.settleAttestations {x : Stepping} (h : CK x) : CK (Workflow.settleAttestations x) := by
-  unfold Workflow.settleAttestations
+/-- One pass of the settle of the attestations keeps the contract. -/
+theorem CK.settlePass {x : Stepping} (h : CK x) : CK (Workflow.settlePass x) := by
+  unfold Workflow.settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -73,6 +74,11 @@ theorem CK.settleAttestations {x : Stepping} (h : CK x) : CK (Workflow.settleAtt
       | with_reducible exact hy.rejoin
       | (rename_i hrow _ _ _
          exact hy.move hn hr (stands_of_r1 (Bool.eq_false_iff.mpr hrow)) _ _ _)
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing (LEGION, 2026-12-18 01:41Z), keeps
+the contract, as each pass does. -/
+theorem CK.settleAttestations {x : Stepping} (h : CK x) : CK (Workflow.settleAttestations x) :=
+  SettleRepeat.settle_inv CK (fun _ hy => CK.settlePass hy) x h
 
 theorem CK.returnLacking {x : Stepping} (h : CK x) : CK (Workflow.returnLacking x) := by
   rw [returnLacking_eq]
