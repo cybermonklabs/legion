@@ -68,7 +68,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	harness := newListenerDeliveryHarness(t)
 	holdHarnessDeliveryBounds(t, &harness)
 	storeSessionHeartbeat(t, harness.client, holder, harness.sessionClock.Now().Add(-since))
-	if _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
+	if _, _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	forwards := make(chan *natsgo.Msg, 4)
@@ -117,7 +117,7 @@ func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason stri
 		if err := json.Unmarshal(message.Data, &exception); err != nil {
 			t.Fatalf("decode the delivery exception envelope: %v", err)
 		}
-		var payload deliveryExceptionPayload
+		var payload listenerwire.RoleLaneException
 		if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
 			t.Fatalf("decode the delivery exception payload: %v", err)
 		}

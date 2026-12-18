@@ -9,7 +9,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, a role claim's request and answer (`src/role-claim.ts`), the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.

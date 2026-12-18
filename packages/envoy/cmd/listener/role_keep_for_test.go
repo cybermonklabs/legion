@@ -359,7 +359,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	const lapsedRole = "connected-only-lapsed"
 	const liveRole = "connected-only-live"
 	const holder = "ses_connected_only_holder"
-	if _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
+	if _, _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
 		t.Fatalf("create the lapsed role's claim: %v", err)
 	}
 	frames := startStandIn(t, testnats.URL(t), holder)

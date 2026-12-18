@@ -27,6 +27,7 @@ export * from "./legion-roles";
 export * from "./reference-spans";
 export * from "./related-forms";
 export * from "./repo";
+export * from "./role-claim";
 export * from "./slack";
 export * from "./step-answers";
 export * from "./subject";

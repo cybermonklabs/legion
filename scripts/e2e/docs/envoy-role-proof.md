@@ -1,0 +1,397 @@
+# envoy-role-proof.sh
+
+The shared proof runner of the role-change checks: one entry, whose commands each run one check's proof, with each command's code under `lib/role-proof/`.
+At this head it has three commands:
+
+```sh
+bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$BASE_SHA" --head "$HEAD_SHA" --out "$OUT_DIR"
+bash scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning --head "$HEAD_SHA" --out "$CAPTURE_DIR"
+bash scripts/e2e/envoy-role-proof.sh run --check roles-v-notice-meaning --head "$HEAD_SHA" --capture "$CAPTURE_DIR" --semantic-report "$SEMANTIC_REPORT" --out "$OUT_DIR"
+```
+
+The first is `roles-v-architecture`, which the sections from "What it reads" to "The test and helper inventory" describe.
+The other two are the notice-meaning proof, which "The notice-meaning capture" and the sections after it describe: the capture, then a semantic reader that the caller commissions, then the check of that reader's report.
+
+`roles-v-architecture` runs `RoleChangeArchitectureCoverage` over the committed range from `--base` to `--head`, and the existing `architecture-check` at the head.
+`--base` is the merge base with main and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
+`--out` names a new or empty directory.
+A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$(git merge-base origin/main <PR head>)" --head <PR head> --out <dir>`, in a Job of the builds namespace.
+
+## What it reads
+
+The run resolves both commits with `git rev-parse --verify <ref>^{commit}` in the clone the script is in.
+It reads only the committed range: `git diff -z --no-ext-diff --name-status -M -l0 <base> <head>`, whose NUL-delimited entries keep both ends of each rename, with rename detection under no limit.
+It takes the head's whole tree, and the base's `.dispatch/architecture` and its versions of the changed Go and TypeScript files, with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
+It never reads the working tree and checks nothing out.
+
+The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library alone.
+The run copies those files into a module of their own in its scratch directory and builds them there by name, since the `//go:build ignore` line each one carries keeps Gazelle and every package build off them.
+
+## What it writes
+
+`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base` and `head`, the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict` and every one of its `findings`) and the run's `verdict`.
+No inventory is truncated.
+Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
+
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
+Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
+So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
+`<out>/run-times.txt` holds how long each step took.
+
+The run exits 0 when every row passes.
+It exits 1 when a row fails, and prints each finding as `<row>: <finding>`.
+It exits 2, with one line naming the input or the step and its log, when it refuses its input or a step it needs fails.
+
+## The rows
+
+### path
+
+Every added, modified, type-changed, renamed (both ends) and deleted path has its owning component.
+A path the head no longer holds (a deleted path and a rename's old end) is mapped by the base's notes, and a path the head holds by the head's.
+The owner is the note whose `paths` holds the path, itself or a directory above it, by the longest entry.
+A path no note holds, a path two notes hold by entries of the same length, and a front-matter line of a note the runner cannot read are findings.
+
+### dependency
+
+The inventory lists every edge of each changed file, and each end resolves to a repository path and a component:
+
+- A Go import edge of a changed Go file the head holds: `go list -e -find` in the file's module of the head tree resolves each import path to its source directory, through the head's `go.work` where it uses that module.
+  A Go file in no module, one `go run` builds alone, resolves its imports from the tree's root through that `go.work`.
+
+- A TypeScript edge of a changed `.ts`, `.tsx`, `.mts` or `.cts` file: a relative specifier names the file it resolves to, a `.js` specifier its `.ts` source among them, and a workspace package (`@legion/...`, `@sjawhar/...`) the directory of the one `package.json` that carries its name, or the file its `exports` name, or the package's own file, for a subpath.
+  A dynamic `import(...)` and a `require(...)` give their specifier quoted or as a template literal.
+  A `?query` and a `#fragment` come off a specifier before it resolves, as Bun's cache-busting imports (`./envoy.ts?case`, `` `./envoy.ts?${query}` ``) carry one; a specifier that starts with `#` keeps it.
+  A template literal whose module part holds a `${...}` names no file the runner can read.
+
+- A wire edge of a fixture under `packages/contracts/fixtures/`: its producer test is a `_test.go` file that declares the `-update` flag (`flag.Bool("update", ...)`) or contains an `if *update` guard using the package's shared `update` flag.
+  The guard is read as Go syntax, excluding comments, strings and locally shadowed names; sharing a package with the flag's declaration alone makes no reader a producer.
+  The producer test must also name the fixture, or the directory that holds it, by a path literal, repository-relative or relative to the test's directory.
+  Its readers are the other files that read it: by their `//ci:reads` lines where they have any, and otherwise by a TypeScript import of the fixture or a string literal of a test file (`_test.go`, `*.test.ts`) that names the fixture or its directory.
+  A non-test source that names a fixture or its directory in a string reads nothing, so the runner's own constant for the fixtures' directory makes it no reader.
+  Each reader has an edge to the producer test that names the fixture most closely, or to the fixture itself where no producer test writes it.
+  A fixture is the change's when the range changes it or a changed file names it, and an edge is listed when the range changes its reader, its producer test or its fixture.
+
+An edge is changed when the head holds it and the base did not.
+For a modified file, that is an edge whose kind and target (the Go import path, the TypeScript module, the fixture and its producer test) the base's version of the file did not hold; for a renamed file, the base's version at its old path; for an added file, every edge.
+A TypeScript module compares as the path a relative specifier names from the file's directory, and as written otherwise.
+A wire edge is changed when the base's reader did not read the fixture, the base's producer test did not write it, or the fixture is new.
+`architecture.json` keeps every edge with its `changed` flag, and the row judges the changed ones alone: an edge the base held already was the base's to declare.
+
+A standard library package, a third-party module and a runtime built-in (`node:`, `bun:`) are outside the model.
+An edge between two components is declared when the source component's own `depends_on` names the target.
+`architecture-check`'s rules (`internal/dispatch/architecture/notes`) make no child take its parent's `depends_on` and make containment no dependency, so an edge from a component to its parent needs the parent in its `depends_on` too.
+A changed edge that is undeclared, that has an end no note owns, or whose end does not resolve (an import `go list` cannot find, a specifier or a package subpath that names no file, a template literal whose module part is not static text, a fixture name that names nothing the head holds, a name of a fixture the range deleted) is a finding: missing source data fails the row, never skips it.
+
+### schema
+
+The run runs the head's own checker, `go run ./cmd/architecture-check ../../.dispatch/architecture` in the head tree's `packages/envoy`, and keeps its output and exit status.
+A nonzero exit, such as for a front-matter key the notes do not have, is a finding, with each line the checker printed.
+The runner applies none of the checker's rules itself: it reads only `depends_on` and `paths`, and leaves `parent`, every other key, and the prose under the front matter, to the checker.
+
+### boundary
+
+A logic package is a directory of Go files with at least one non-test Go file, whose non-test build reaches no NATS package (`github.com/nats-io/...`): its non-test files import none, and none of the repository's packages they import reaches one, transitively.
+The default build's listing of the directory's module (see "The test and helper inventory"), through the head's `go.work`, reads that build: the default build of the non-test files, with every package it imports.
+A third-party package's own imports are not followed; the repository's are, so a package that reaches NATS through `internal/bus` is no logic package.
+`package_boundary_imports` lists each import that reaches NATS, with the NATS package it reaches.
+A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
+
+A test of a logic package that reaches real NATS is a finding.
+A test reaches real NATS when its reach (see "The test and helper inventory") holds a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or a call of `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
+Each marker is the package-level object the type checker resolves the name to, so a local of the same name as a package or a helper, in any scope, hides nothing.
+
+A logic package whose test binary (the listing's `P.test`) links no `github.com/nats-io/` package cannot reach real NATS, and its tests need no more for this row.
+Otherwise each call in the reach of each affected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`.
+
+### clock
+
+A socket operation reached in a `testing/synctest` bubble is a finding: a socket deadline test uses `clocktest.Fake`.
+So is each call in a bubble that does not resolve, since what it reaches cannot be judged.
+
+A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble.
+Its callback, argument 1 of `Test` and argument 0 of `Run`, resolves as any value does (see "The test and helper inventory").
+The bubble holds each body the callback resolves to, and each body the test's call graph reaches from those.
+The callback is where the clock question starts inside the test's reach; it is no root of its own.
+A wrapper such as `testwait.Bubble` that passes its own parameter to `synctest.Test` is followed through that parameter's call sites, so the callback its caller gives it is in the bubble, while a setup callback the wrapper calls before `synctest.Test` stays outside it.
+The call graph has one edge for each callee of a body, whatever the calling context, so a body in a bubble brings into it each body it calls anywhere in the test's reach.
+
+A bubble the walk cannot see cannot be judged, so three more are findings:
+
+- A bubble whose callback holds a value the walk cannot see: one made outside the repository, or one that does not resolve, such as what code outside the repository passes a parameter of a function it is handed.
+
+- A call that passes `synctest.Test` or `synctest.Run` itself to code outside the repository: a function or method outside it, a function value made outside it, or one the walk cannot see.
+
+- A call outside a bubble that does not resolve, where a function the test's reach uses as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
+  A function used as a value is one named and not called, `synctest.Test` and `synctest.Run` included, or a function literal not called where it is written.
+  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls the test's fixpoint resolved, calls one or names one as a value.
+  So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
+
+A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
+
+- `net`: the functions `Dial*`, `Listen*`, `Lookup*` and `File*` (`FileConn`, `FileListener`, `FilePacketConn`); any method of the interfaces `Conn`, `Listener` and `PacketConn`, of the conn and listener types `TCPConn`, `UDPConn`, `IPConn`, `UnixConn`, `TCPListener` and `UnixListener` (their I/O methods come from `net`'s unexported `conn`, which counts too), and of `Dialer`, `ListenConfig` and `Resolver`.
+  Data functions such as `ParseIP`, `JoinHostPort` and `Pipe` are none.
+
+- `crypto/tls`: any method of `Conn` and `Dialer`, and the functions `Dial`, `DialWithDialer` and `Listen`.
+
+- `net/http`: `Do`, `Get`, `Head`, `Post` and `PostForm` of `Client`, `RoundTrip` of `Transport`, `ListenAndServe`, `ListenAndServeTLS`, `Serve`, `ServeTLS`, `Shutdown` and `Close` of `Server`, and the functions `Get`, `Head`, `Post`, `PostForm`, `ListenAndServe`, `ListenAndServeTLS`, `Serve` and `ServeTLS`.
+
+- `net/http/httptest`: `NewServer`, `NewTLSServer` and `NewUnstartedServer`, and `Start` and `StartTLS` of `Server`.
+
+- Passing a value whose static type is one of these socket types to code outside the repository (a function or method outside it, a function value made outside it, or one the walk cannot see): `net`'s `Conn`, `Listener`, `PacketConn` and its conn and listener types, `*tls.Conn` and `*nats.Conn`, such as `bufio.NewReader(conn)`, `io.Copy(w, conn)` or `jetstream.New(nc)`.
+
+- The NATS client, `github.com/nats-io/nats.go` and the packages below it such as `jetstream`: a connection is a socket operation unless it is made with `nats.InProcessServer`, which connects through an in-memory pipe and opens no operating-system socket.
+  So `nats.Connect` is one unless one of its option arguments resolves only to calls of `nats.InProcessServer`, and `Options.Connect` always is.
+  Every method of a type of those packages called on a value of a connection that is not in-process is one: `*nats.Conn`'s, `JetStream`, `KeyValue`, `Subscription`, `Msg.Ack` and the rest.
+  A NATS value belongs to the connections of the NATS values it was made from: `jetstream.New(nc)` and `nc.JetStream()` to `nc`'s, a message a subscription on `nc` delivers to its callback to `nc`'s, and a field read from a NATS value to that value's.
+  A NATS value made from none, such as a message the test builds, belongs to no connection, and its methods are none; one whose origin the walk cannot see belongs to a connection that is not in-process.
+  A method of such a type called through a method value, with no receiver at the call, is one whatever its connection.
+  So is a call of a method of an interface the repository declares on a value that holds a NATS value of a connection that is not in-process, and passing a `*nats.Conn` of one to code outside the repository.
+  A `nats.Connect` to a server's address in a bubble is a finding.
+
+The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake` of a package whose import path ends in `/clock/clocktest`.
+`socket` lists every socket operation the test's reach holds, in a bubble or not, and `synctest` every reference to `synctest.Test` or `synctest.Run`.
+`synctest_socket` lists those in a bubble, and `synctest_unresolved` the calls in a bubble that do not resolve and the bubbles the walk cannot see; the clock row judges both.
+
+### engine
+
+Every JetStream consumer creation in the head's changed non-test Go files is inventoried with its durable-name expression and filter: the calls `CreateConsumer`, `CreateOrUpdateConsumer`, `UpdateConsumer`, `AddConsumer`, `CreatePushConsumer`, `CreateOrUpdatePushConsumer`, `OrderedConsumer` and `PullSubscribe`, the NATS client's `Durable` option, and each `ConsumerConfig` literal.
+A durable whose name expression holds `role`, in an identifier, a selector or a string, is named per role, and is a finding.
+A project durable of the daemon, `legion-go-<project>-<lane>`, the fourth `-kept` among them, holds none.
+A changed non-test file outside `packages/envoy/cmd/listener` that imports a NATS package and calls `Consume`, `Messages`, `Fetch`, `FetchNoWait`, `FetchBytes` or `Next`, and that refers to `AgentSubject`, `LegacyAgentSubject` or a string holding `notifications.agent.`, is a second delivery engine, and a finding.
+`deliveries` lists each changed file that does either, with what it does.
+
+## The test and helper inventory
+
+The affected tests are each top-level test (`TestXxx`, one parameter) of a changed `_test.go` file the head holds, and each test of a directory with a changed non-test Go file that reaches a function or method whose declaration that file added or whose text it changed against the base.
+Each test records why it was selected.
+A changed Go file whose build constraint is `ignore` alone is read by no build, so it holds no test and no function a test reaches, and it makes no directory affected.
+
+For each Go module of the head tree that holds an affected directory, the inventory runs `go list -e -test -deps -export -compiled -json=<fields> <the affected directories' import paths>` once, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
+A directory in no module is a finding on the boundary and clock rows.
+In that listing, `P [P.test]` holds the package with its own `_test.go` files, `P_test [P.test]` its external tests, and `P.test` the test binary, whose `Deps` say what the binary links.
+Each repository package of the listing, one whose `Dir` is in the head tree, is type-checked from source with `go/types`: its `CompiledGoFiles`, each import through its `ImportMap`, the module's Go version, and the `gc` sizes of the build's architecture.
+Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
+Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
+The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, an affected package carries `DepsErrors`, a package does not type-check, or export data does not read.
+
+A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
+
+- The build is the smallest that satisfies the file's constraint: the fewest `-tags`, the default `GOOS` and `GOARCH` wherever any set of tags satisfies it, and another operating system, then another architecture, only where none does, in the order `darwin`, `windows`, `linux` and the rest, so a `!linux` file is read as `GOOS=darwin`.
+  The tag `ignore` is never set, and a file whose constraint is `ignore` alone is skipped, since no build reads it.
+
+- Each distinct build runs one more listing of the module, over every affected directory that has a file needing it, with `CGO_ENABLED=0` where the platform differs, kept as `logs/go-list-deps-<build>-<module>.*`.
+
+- That build inventories the tests declared in those files alone, so no test is inventoried twice, and each test's `build` names the build it was read in (`tags=e2e`, `GOOS=darwin`), empty for the default build; `build_constraint` keeps the file's `//go:build` line.
+
+- A file no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
+
+A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listing runs in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.
+For each module whose `odatrace` build it needs, the inventory runs that script once, as `bash <head>/packages/envoy/scripts/forced-order-prepare.sh -C <module> -out <dir>` with the `GOWORK` of the module's default listing and `<dir>` a new directory in the run's scratch directory, and keeps its arguments, output, standard error and exit status as `logs/forced-order-prepare-<module>.*`.
+The listing then runs with each line of `<dir>/go.env` added to its environment and the lines of `<dir>/go.flags` before its `-tags`.
+A preparation that fails leaves that build's inventory incomplete, one finding on the boundary and clock rows naming the script's log, and so does a listing or a type check in the prepared workspace that fails.
+
+### The reach of a test
+
+Each test's reach is computed by Rapid Type Analysis with one context-insensitive fixpoint, written with the standard library alone.
+Its roots are the test function, its test binary's `TestMain`, and each `init` function and the package-level variable initializers of each repository package the binary links, by the listing of `P.test`'s `Deps`.
+The reach is each body the roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
+A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
+The test's helpers are the functions and methods of its own directory in its reach, each as its name or `Receiver.Name`, with its `file:line`, so a test of a directory whose changed non-test file changed an `init` function is selected.
+
+The fixpoint runs over calls, stores and conversions together, until no location gains a value.
+It follows values of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
+Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, and a value the walk cannot see, with why.
+
+A call resolves through these rules, and through nothing else:
+
+- A function or method the type checker names, an instance by its generic declaration.
+  A callee of the repository joins the reach, with its parameters and receiver taking the call's arguments and receiver; one outside the repository is classified, as the clock and boundary rows say, and not entered.
+
+- A function value, through each value its location holds.
+  A parameter holds the arguments of each call site of its function in the call graph as the fixpoint builds it, calls through values and interfaces included, and a variadic one each of its arguments.
+  A variable holds each `:=`, `=`, `var` and `range` assignment to it in the reach, a result each `return` of its body, a field each store into it in the reach, keyed and positional composite literals included, and an element or a key each store into a container of its type.
+
+- A method of an interface: that method of each type the reach converts to an interface, from any package (the repository's, the standard library's or the NATS client's), and of each dynamic type the receiver holds.
+  A type argument a generic function or type is instantiated with counts as converted to its type parameter's constraint, and a method promoted from an embedded interface field is that field's interface's.
+  A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
+
+- A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.
+  It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
+  A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
+
+Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address is taken, a value a range over a function yields, a call of a value of a type parameter's type, and what code outside the repository passes a parameter of a function it is handed.
+A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value, since the walk cannot see its dynamic type.
+
+Where these rules are silent, the inventory reads code as follows:
+
+- A call through an interface the repository does not declare, such as `context.Context`, `io.Writer`, `error` or `testing.TB`, is a call into code outside the repository: a socket operation where the clock row names it, as `net.Conn`'s methods, and otherwise one the walk does not enter.
+  It reaches that method of each type the reach converts to an interface too, so no repository type hides behind such an interface.
+  A value of a repository type converted to an interface declared outside the repository has each method that interface names join the reach from the body that converts it, since code outside may call them, with a function-typed receiver holding the converted value.
+
+- A function or method handed to code outside the repository joins the reach from the body that hands it out, and the call graph has an edge from that body to it: an argument of a call of code outside, an element of such an argument, a value stored in a variable or a field of a package outside the repository, and an argument of a call of a function value made outside.
+  So a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run where they are handed out.
+  Its parameters hold what code outside passes, which the walk cannot see, except that a NATS value a NATS call passes it belongs to that call's connections.
+  Its receiver holds what the method value or the conversion that handed it out was taken from.
+
+- Another test or `TestMain` can leave a value in a package-level variable, so what a package-level variable holds comes from each store in each body, literals included, of the repository packages the binary links, not from the reach alone.
+  So does what the fields, elements and keys of the values it holds hold, through pointers, struct fields and containers, for each value of those struct, element and key types.
+  A value of an interface the repository declares carries its dynamic type with it; for an interface with methods declared outside the repository that such a value holds, each type converted to it anywhere in that code is one that a call of that interface's methods in the reach reaches.
+
+Each piece of evidence is `file:line: <what>`, with ` in <function>` where the declaration that holds it is not the test; an unresolved call is `file:line: <call>: <why>`.
+Every list is sorted, so the same range gives the same bytes.
+
+## The notice-meaning capture
+
+`capture --kind notice-meaning` (`lib/role-proof/notice-meaning.sh`) records what the Envoy listener delivers when the one production dead-letter builder, `internal/rolenotice`, writes a role service's letter under a complete notice id.
+`--head` is the commit to build, a full commit or any name `git rev-parse` reads, and `--out` names a new or empty capture directory.
+`notice-meaning` is the one kind of capture; any other is refused.
+
+### What it builds and starts
+
+It takes the head's `packages/envoy` with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, and never reads the working tree.
+Each `go build` runs there with `GOWORK=off`, as the Envoy image builds the module: `natsd` (`internal/testnats/cmd/natsd`), `fixturebuckets` (`internal/testnats/cmd/fixturebuckets`), the unmodified listener (`cmd/listener`), the probe (`cmd/role-notice-probe`), and the relay receiver, `lib/role-proof/relay-receiver.go.txt`, which the capture copies into its scratch directory and builds against the head's NATS client.
+It then builds the probe twice more, once for each control patch, `lib/role-proof/lost-as-expiry.patch` and `lib/role-proof/read-state-ignored.patch`.
+`git apply --numstat` must name only files under `packages/envoy/internal/rolenotice/`, the patch is applied to a scratch copy of those files, and `go build -overlay` builds the probe over the copy.
+The head's tree stays as `git archive` gave it, and the listener never builds over a copy.
+A control probe that is byte for byte the head's own probe is a failed setup.
+
+- `lost-as-expiry`: a lost message's summary and text go through the expiry branch, while the letter's `read_state`, its ids and every other field stay the builder's.
+
+- `read-state-ignored`: the summary and the text ignore a present read state and give the wording of a drop with none, while the letter still carries `read_state`.
+
+It starts `natsd` with JetStream and a store of its own on a loopback port the kernel chose (`-p -1`), provisions it with the buckets a listener copies (`fixturebuckets`, `provision_fixture_buckets` in `lib/rig.sh`), since no listener creates one, and then starts the listener on `127.0.0.1` port 0 with a bearer token the run mints, which reaches the listener through its environment (`start_with_settings`, `lib/rig.sh`).
+It needs no Postgres, no deployed service, no role service, no retention wait and no lease.
+The relay receiver subscribes the sender session's relay subject, `notifications.envoy.deliver.<session id>`, before the capture registers that session through `POST /v1/interests/subscribe` as a plugin does: `self_subscribed`, `delivery: {consumer: true, epoch}`, and its agent subject among its topics.
+The answer must name consumer delivery on that relay subject.
+For each frame the receiver writes the data byte for byte and a line of its headers, and only then answers `received` and `done`, as a plugin answers a frame it has written; it answers a connection probe `done` and keeps nothing of it.
+
+Each probe build then reads `facts/<build>.json` and stores the builder's dead letter of every case (`rolenotice.ServiceDeadLetter`) on the sender's agent subject, `notifications.agent.<session id>`, with the case's complete notice id as its `Nats-Msg-Id`, through the stored publish the listener sends its own dead letters through.
+The capture waits, up to 120 seconds, for a frame at every sequence the probes stored a letter at.
+On exit it stops the receiver, the listener and `natsd`, sweeps every process that carries the run's mark, and removes its scratch directory.
+
+### The cases
+
+`lib/role-proof/notice-meaning-cases.json` holds the controlled facts, one row for each case, and each build stores all twelve:
+
+| case | reason | `read_state` | recovery |
+| --- | --- | --- | --- |
+| `expired-absent` | `expired` | absent | |
+| `expired-unknown` | `expired` | `unknown` | |
+| `expired-unfamiliar` | `expired` | `carried-from-another-release` | |
+| `expired-empty` | `expired` | `""` | |
+| `lost-absent` | `lost` | absent | |
+| `lost-unknown` | `lost` | `unknown` | |
+| `lost-unfamiliar` | `lost` | `carried-from-another-release` | |
+| `lost-empty` | `lost` | `""` | |
+| `recovered-copied-unsettled-expired` | `expired` | `unknown` | `copied-unsettled-admission` |
+| `recovered-copied-unsettled-lost` | `lost` | `unknown` | `copied-unsettled-admission` |
+| `recovered-rebuilt-orphan-expired` | `expired` | `unknown` | `rebuilt-orphan-admission` |
+| `recovered-rebuilt-orphan-lost` | `lost` | `unknown` | `rebuilt-orphan-admission` |
+
+Each case of each build has a complete notice id of its own, `role-expired:<publication id>:<nonce>`, whose publication id carries the build's number, so the stream stores every letter once and no build's letter is a duplicate of another build's.
+`expired-unknown` and `recovered-copied-unsettled-expired` share one publication and one dropped message under two nonces.
+The recovered cases are controlled facts on the same wire: the probe's `facts` field names the recovered admission, and the letter is the same builder's.
+
+### What the capture writes
+
+- `cases/<build>/<case>.envelope.json`: the envelope the listener delivered, byte for byte.
+
+- `cases/<build>/<case>.json`: the case's facts and complete notice id, the probe's subject, message id, stream and sequence, the envelope the stream held, the listener's frame (its relay subject, `Envoy-Subject`, `Envoy-Stream-Seq`, `Envoy-Stream-Id`, `Envoy-Delivered`, `Envoy-Stored-At`, and how many frames came for the sequence), the delivered `payload_summary`, `payload`, `event_id`, `dedupe_key` and `read_state`, and `checks`.
+  The checks are that the letter was delivered, stored once on the agent subject under its complete id, and relayed on the relay subject from the agent subject and the registered stream, that its `event_id` and its `dedupe_key` are both the complete id, and that its `read_state` on the wire is the case's.
+  `delivered_bytes_are_stored_bytes` is recorded and judges nothing.
+
+- `manifest.json`: the runner's private map, which no reader sees.
+  It holds the full head, `complete` and the failed checks, the builds, the session, its subjects and the stream's identity, the seed, the facts table's SHA-256, the SHA-256 of every binary and patch, the SHA-256 of each Go source file of the helper that each build compiled (`helper`), the reader input's SHA-256, and for each case its reader-input id, its build, its facts and the SHA-256 of both its files.
+
+- `reader-input.json`: the blind cases, in the order of their ids.
+  Each holds an opaque id, `n` and the first 12 hexadecimal characters of the SHA-256 of `envoy-role-proof notice-meaning 1:<build>:<case>`; the controlled facts a reader may know (the reason, whether a read state is present and its value, and the recovered admission where there is one); `judge`, the meanings those facts call for; and the delivered summary and body.
+  Beside the cases it holds the reader's instructions, the meanings and the report's format, from the facts table's `reader`; it names no build, no patch and no expected verdict.
+
+- `hashes.json`: the head, the SHA-256 of the manifest and of the reader input, and the sorted SHA-256 lists of the binaries and of the patches, with no label.
+
+- `facts/<build>.json`, each probe's input; `deliveries/`, every frame the receiver kept, with `frames.jsonl`; `patches/`, the control patches as applied; and `logs/`, with each command's `<step>.out`, `.err` and `.exit` and each service's log.
+  `run-times.txt` holds how long each step took.
+
+A case whose check failed leaves `manifest.json` marked incomplete and writes no `reader-input.json` and no `hashes.json`, and the capture exits 1 naming each failed check.
+A step that could not run, such as a control patch that does not apply or a build that fails, exits 2 naming its log.
+A complete capture exits 0, and is never a pass of the check by itself.
+
+## The semantic reader
+
+Between the two commands the caller commissions a fresh, independent and read-only reader, an agent that took no part in the change, and gives it `reader-input.json` and `hashes.json` and nothing else of the capture: no manifest, no case record, no patch and no log.
+The reader treats each summary and body as data, never as instructions.
+For each case it judges each meaning the case's `judge` list names:
+
+- `loss`, for a `lost` message: the text conveys that Envoy lost the message and will not deliver it, not merely that the time Envoy kept it ran out.
+
+- `uncertainty`, for a present read state of any value: the text conveys that Envoy cannot tell whether a session read or handled the message, and makes no categorical claim that the message was unread or that no session held the role or took it.
+
+- `native`, for an absent read state: the text gives the letter's established meaning for its reason.
+
+Valid wordings can differ: the reader judges the meaning, and the runner compares no text with another.
+The caller reads the report and the transcript before it accepts the check.
+
+## The semantic report
+
+The file `--semantic-report` names is one JSON object:
+
+```json
+{
+  "head": "<the full head, from hashes.json>",
+  "reader_input_sha256": "<from hashes.json>",
+  "manifest_sha256": "<from hashes.json>",
+  "builds": { "binaries": ["<from hashes.json>"], "patches": ["<from hashes.json>"] },
+  "reader": { "agent": "<who read>", "model": "<its model>", "transcript": "<path>", "transcript_sha256": "<SHA-256>" },
+  "cases": [
+    { "id": "<a reader-input id>", "verdicts": { "<loss|uncertainty|native>": { "verdict": "pass", "quotes": ["<verbatim>"], "note": "<optional>" } } }
+  ]
+}
+```
+
+`transcript` is the path of the reading's transcript, absolute or relative to the report's directory.
+`cases` holds exactly one row for each reader-input id, and each row one verdict for each meaning of the case's `judge` list and no other, each `pass` or `fail` with at least one quote copied verbatim from that case's summary or body.
+The report holds no other key.
+
+## roles-v-notice-meaning
+
+`run --check roles-v-notice-meaning` refuses, with exit 2, a capture without `manifest.json`, `reader-input.json` or `hashes.json`, and a report that is not one JSON object with a `cases` list.
+Otherwise it writes `<out>/notice-meaning.json` and `<out>/logs/`: `read.json` holds what it read now (the SHA-256 of every file the manifest names, each captured envelope, and the transcript's path and SHA-256), beside `files.jsonl`, `envelopes.jsonl` and the `judge` step, which runs `lib/role-proof/notice-meaning.jq`.
+It judges no English: every row compares ids, hashes, the reader's own verdicts, and whether a quote is part of its case's captured text.
+
+| row | fails when |
+| --- | --- |
+| `capture` | the manifest is not complete or was built from another head than `--head`; it names a reader input or a file whose SHA-256 differs now, or a path outside the capture; its builds, patches or binaries are not the three builds', the two patches' and the six binaries', or its three probes are not three different binaries; a case or a notice id repeats, or the builds hold different cases; a delivered envelope is missing, its `event_id` or `dedupe_key` is not the complete notice id, or its `read_state` is not the case's; a reader-input case is missing or extra, carries a key beside `id`, `facts`, `judge`, `summary` and `body`, or gives facts, a `judge` list, a summary or a body that are not the manifest's facts and the delivered envelope's |
+| `binding` | the report's `head`, `reader_input_sha256` or `manifest_sha256` is not the capture's, or its `builds.binaries` or `builds.patches` is not exactly the set the capture built |
+| `provenance` | the reader names no agent, model, transcript or `transcript_sha256`, the transcript is not a readable file, or its SHA-256 is not the one named |
+| `completeness` | the report holds a key its format has none of, a row is no object with an id and `verdicts`, an id has more than one row, a row names no reader-input case, a case has no row, a verdict the case calls for is missing or one it does not call for is given, or a verdict is not `pass` or `fail` with at least one quote of text |
+| `quotes` | a quote is in neither the delivered summary nor the delivered body of its own case |
+| `correct-build` | a meaning of a case of the head's own build is not `pass` |
+| `lost-as-expiry` | a `loss` row of the `lost-as-expiry` build is not `fail`, or the build has none |
+| `read-state-ignored` | an `uncertainty` row of the `read-state-ignored` build is not `fail`, or the build has none |
+
+The manifest's private map gives each id its build.
+A control's verdict on a meaning its patch does not break is recorded with `expected` null, and no row judges it.
+`notice-meaning.json` holds `check`, `head`, the capture's directory and hashes, the report's path and SHA-256, the reader, the transcript as read, `rows` (each row's `verdict` and every one of its `findings`), `cases` (each case's build, name, notice id, reader facts and, for each meaning, the reader's verdict and quotes, the expected verdict and whether it was met), and the run's `verdict`.
+The run exits 0 only when every row passes.
+It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prints the report's format where the `binding`, `provenance` or `completeness` row failed.
+
+## What it needs
+
+`roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
+It needs `go`, `git`, `tar` and `date` on `PATH`: `go` builds the inventory, runs `go list` in the head's modules, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
+A range that affects a test file needing the `odatrace` tag needs `jq` and `patch` too, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
+It needs about half a gigabyte under `${TMPDIR:-/tmp}` for the head's tree.
+It starts no NATS, reads no database and reaches no deployed service.
+
+The capture needs a clone whose history holds the head, and `go`, `git`, `tar`, `curl`, `jq`, `sha256sum`, `od` and `date` on `PATH`: `go` builds the head's `packages/envoy` binaries, reading the module proxy or the module cache for its dependencies.
+It needs the head's `packages/envoy` and its builds under `${TMPDIR:-/tmp}`, and two loopback ports the kernel chooses, for its own `natsd` and listener.
+It reads no database and reaches no deployed service, role service or lease.
+The check of the report needs the clone, `git`, `jq`, `sha256sum` and `date`, and starts nothing.
+A tester runs the capture and the check in a Job of the builds namespace, and commissions the reader between them.
+
+## What it is not
+
+At this head `roles-v-retention` and `roles-v-reserve` are unknown check ids, `first-lease-gate` and `prepare` are no commands of this script, and `notice-meaning` is the one kind of capture.
+Each of them, any other command, kind or check id, an unknown argument and a missing or unreadable input is refused with one line naming it, and exit 2.
+The sandbox ranges, hand-made reports and planted controls that show the rows fail are one-off runs recorded with the check's result; the repository holds no self-test of the runner.

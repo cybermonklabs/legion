@@ -51,6 +51,29 @@ export const EnvelopeSchema = z.object({
    */
   kept_at: z.number().int().optional(),
   /**
+   * The holder epoch of the role claim whose holder this message was forwarded to, present only on
+   * a role message the listener stored for a role's holder on the holder's own agent subject. It
+   * is a clock reading in microseconds that only a change of the role's holder raises, so it is
+   * never 0; a message with no epoch omits the field, and a copy on a role's kept lane carries none.
+   */
+  holder_epoch: z.number().int().positive().optional(),
+  /**
+   * The holder generation of the role's lease, beside `holder_epoch`: the epoch is the pair
+   * (`holder_generation`, `holder_epoch`), compared in that order, and only a recovery that can
+   * lose the lease's writes raises the generation. The listener writes none. A reader that passes
+   * an envelope on keeps it as it came, and a reader that interprets an epoch reads an absent
+   * generation as 0, below the generation of every lease.
+   */
+  holder_generation: z.number().int().nonnegative().optional(),
+  /**
+   * What the writer of a notice knows of whether its message was read before the message ended:
+   * `unknown` where it cannot tell, as for a message it imported or recovered, and any other
+   * string a later writer adds. It is an open string: a reader keeps a present value verbatim,
+   * the empty string included, apart from an absent field, which is the native path. A present
+   * value never shows that nobody read the message, and it decides no reader's outcome.
+   */
+  read_state: z.string().optional(),
+  /**
    * `mention_dedupe_keys` holds, per mentioned session id, the dedupe key that session's own
    * send of this comment went under - the key `agent.<session>.<comment>:<target>:<the mention's
    * mode>` its host claims when the mention's send lands - for every session of the comment

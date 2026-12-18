@@ -26,6 +26,10 @@ const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
+const roleClaimOutputs = [
+  resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+];
 const historicalTreeShapesOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
@@ -40,6 +44,7 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  ...roleClaimOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
 ];

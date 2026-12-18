@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // refusedPublish is an envelope of the shape the publish route builds for a role-lane publish,
@@ -38,11 +39,11 @@ func refusedPublish(payload string) contracts.Envelope {
 	}
 }
 
-// exceptionPayloadOf decodes the exception's own payload, the shape the Legion daemon's consumer
-// reads (packages/daemon/internal/daemon/notice_exceptions.go, roleLaneException).
-func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) deliveryExceptionPayload {
+// exceptionPayloadOf decodes the exception's own payload, the shared body the Legion daemon's
+// consumer reads (listenerwire.RoleLaneException, packages/daemon/internal/daemon/notice_exceptions.go).
+func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) listenerwire.RoleLaneException {
 	t.Helper()
-	var payload deliveryExceptionPayload
+	var payload listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
 		t.Fatalf("decode the exception payload: %v", err)
 	}

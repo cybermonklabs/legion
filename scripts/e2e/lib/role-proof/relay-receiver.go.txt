@@ -1,0 +1,138 @@
+// Command relay-receiver is the sender session of envoy-role-proof.sh's notice-meaning capture
+// (lib/role-proof/notice-meaning.sh): it takes what the listener relays to one registered session,
+// as that session's plugin does, and keeps each frame byte for byte.
+//
+//	relay-receiver -url <nats url> -subject <relay subject> -dir <directory>
+//
+// It subscribes the session's relay subject (notifications.envoy.deliver.<session id>) over core
+// NATS and then writes <dir>/ready. For each frame it writes the frame's data, unchanged, to
+// <dir>/frame-<n>.data, then appends one JSON line to <dir>/frames.jsonl: the frame's number, its
+// subject, every header (Envoy-Subject, Envoy-Stream-Seq, Envoy-Stream-Id, Envoy-Delivered,
+// Envoy-Stored-At), the data file, its size and its SHA-256. Only then does it answer the frame on
+// its reply subject, received and then done, as a plugin answers a frame it has written, so the
+// listener acks the message once its bytes are on disk. A connection probe (the Envoy-Probe header,
+// no frame) is answered done and written nowhere, as a plugin answers it. It runs until SIGTERM or
+// SIGINT, and exits 1 when a frame cannot be written.
+//
+// The file is Go kept as text, so that neither Gazelle, the inventory build of
+// lib/role-proof/*.go nor a package build reads it: the capture copies it into its scratch
+// directory and builds it with the head's packages/envoy module, whose NATS client it uses.
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/nats-io/nats.go"
+)
+
+// probeHeader is the one header of the listener's connection probe on a relay subject
+// (bus.ConnectionProbeHeader), with the value "1": a request that carries no frame.
+const probeHeader = "Envoy-Probe"
+
+// frameLine is the line relay-receiver appends to frames.jsonl for each frame it took.
+type frameLine struct {
+	Index   int                 `json:"index"`
+	Subject string              `json:"subject"`
+	Headers map[string][]string `json:"headers"`
+	Data    string              `json:"data"`
+	Bytes   int                 `json:"bytes"`
+	SHA256  string              `json:"sha256"`
+	Replied bool                `json:"replied"`
+}
+
+func main() {
+	url := flag.String("url", "", "the NATS server's client URL")
+	subject := flag.String("subject", "", "the session's relay subject")
+	dir := flag.String("dir", "", "the directory the frames are written to")
+	flag.Parse()
+	if *url == "" || *subject == "" || *dir == "" || flag.NArg() != 0 {
+		fail(fmt.Errorf("usage: relay-receiver -url <nats url> -subject <relay subject> -dir <directory>"))
+	}
+	index, err := os.OpenFile(filepath.Join(*dir, "frames.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		fail(err)
+	}
+	defer index.Close()
+	nc, err := nats.Connect(*url, nats.Name("envoy-role-proof relay receiver"),
+		nats.MaxReconnects(-1), nats.ReconnectWait(250*time.Millisecond))
+	if err != nil {
+		fail(fmt.Errorf("connect to %s: %w", *url, err))
+	}
+	encoder := json.NewEncoder(index)
+	encoder.SetEscapeHTML(false)
+	failed := make(chan error, 1)
+	taken := 0
+	// The callback of one subscription runs on one goroutine, so frames are numbered and written in
+	// the order they arrive.
+	_, err = nc.Subscribe(*subject, func(msg *nats.Msg) {
+		if msg.Header.Get(probeHeader) == "1" {
+			if msg.Reply != "" {
+				_ = msg.Respond([]byte("done"))
+			}
+			return
+		}
+		taken++
+		name := fmt.Sprintf("frame-%04d.data", taken)
+		sum := sha256.Sum256(msg.Data)
+		line := frameLine{
+			Index: taken, Subject: msg.Subject, Headers: msg.Header, Data: name,
+			Bytes: len(msg.Data), SHA256: hex.EncodeToString(sum[:]), Replied: msg.Reply != "",
+		}
+		if err := os.WriteFile(filepath.Join(*dir, name), msg.Data, 0o644); err != nil {
+			report(failed, fmt.Errorf("write frame %d: %w", taken, err))
+			return
+		}
+		if err := encoder.Encode(line); err != nil {
+			report(failed, fmt.Errorf("write the line of frame %d: %w", taken, err))
+			return
+		}
+		if err := index.Sync(); err != nil {
+			report(failed, fmt.Errorf("sync the line of frame %d: %w", taken, err))
+			return
+		}
+		if msg.Reply != "" {
+			_ = nc.Publish(msg.Reply, []byte("received"))
+			_ = nc.Publish(msg.Reply, []byte("done"))
+		}
+	})
+	if err != nil {
+		fail(fmt.Errorf("subscribe %s: %w", *subject, err))
+	}
+	if err := nc.Flush(); err != nil {
+		fail(fmt.Errorf("flush the subscription of %s: %w", *subject, err))
+	}
+	if err := os.WriteFile(filepath.Join(*dir, "ready"), []byte(*subject+"\n"), 0o644); err != nil {
+		fail(err)
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	select {
+	case <-signals:
+	case err := <-failed:
+		nc.Close()
+		fail(err)
+	}
+	_ = nc.Drain()
+}
+
+// report hands the first failure to main, which exits with it.
+func report(failed chan<- error, err error) {
+	select {
+	case failed <- err:
+	default:
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintf(os.Stderr, "relay-receiver: %v\n", err)
+	os.Exit(1)
+}
