@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -577,38 +578,40 @@ const (
 // So the budget bounds the time a start spends in attempts that time out and in the pauses
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
-// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and its
-// retry returns within deadlineCleanup (8 s) after that; where its waits hold none, it keeps each
-// wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build or
-// drop), and the diagnosis after it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In
-// both cases the rollback follows, and in Dispatch the advisory key's release. The deploy's Pulumi
-// apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's default
-// progressDeadlineSeconds, which Dispatch's Deployment in
-// packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
-// that deadline itself, since the runner does not enforce it.
+// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, after any
+// dial and failed reading from the cut on (cancelWaitQuery), and its retry returns within
+// deadlineCleanup (8 s) after that; where its waits hold none, it keeps each wait up to its own
+// bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the close
+// of the watch's connection (watchCloseTimeout, 1 s) and the diagnosis after it follow
+// (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback follows, and in
+// Dispatch the advisory key's release. The deploy's Pulumi apply waits for the Deployment's roll up
+// to its progress deadline of 600 s (Kubernetes's default progressDeadlineSeconds, which Dispatch's
+// Deployment in packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run
+// long must fit that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute
 
-// deadlineCancelTimeout bounds each of the lock watch's readings from an attempt's cut on
-// (budgetCut, cancelWaitQuery), the dial of the watch's connection included where it has none
-// yet, on the wall clock, as the watch's close is (watchCloseTimeout). A reading that cannot be
-// had then must not hold the start past the cut; a second is far longer than one round trip on a
-// connection open to the database.
+// deadlineCancelTimeout bounds the query of each of the lock watch's readings from an attempt's
+// cut on (budgetCut, cancelWaitQuery), from the moment the watch has a connection, on the wall
+// clock, as the watch's close is (watchCloseTimeout). A reading that cannot be had then must not
+// hold the start past the cut; a second is far longer than one round trip on a connection open to
+// the database. It does not bound a dial: cancelWaitQuery says what does.
 const deadlineCancelTimeout = 1 * time.Second
 
 // deadlineInterval is how often, at most, the lock watch reads from an attempt's cut on: every
 // min(watchInterval, deadlineInterval), 100 ms where the wait's own interval is longer. A
 // reader-holding wait that begins after the cut — such as a second statement's wait in a
 // transaction that already holds ACCESS EXCLUSIVE — is then seen, and cancelled, within one such
-// interval of its start.
+// interval of its start, after the reading then in flight, which its own bound ends
+// (deadlineCancelTimeout).
 const deadlineInterval = 100 * time.Millisecond
 
 // deadlineCleanup is the sum of this package's bounds on the path from an attempt's cut to the
 // failed attempt's return from its retry: the reading that cancels the wait
 // (deadlineCancelTimeout, 1 s), the close of the watch's connection (watchCloseTimeout, 1 s) and
 // the holders' diagnosis after the attempt has returned (LockTimeout, 5 s, and
-// diagnosisCleanupTimeout, 1 s), 8 s in all. A reading the watch takes once a reading's row has
-// said the backend was signalled, while the runner's statement has yet to return, ends at the
-// watch's stop (watch.run), so the stop waits out no second reading. The rollback of the
+// diagnosisCleanupTimeout, 1 s), 8 s in all. The stop ends a reading the watch has in flight when
+// the runner's statement returns, rather than wait a second one out, except where that reading's
+// row can still change what the error says (stop). The rollback of the
 // attempt's transaction comes on top: one round trip on the attempt's open connection, of a
 // transaction the cancel has already aborted, which no constant of this package bounds, since the
 // transaction is the caller's. A failed concurrent build or drop has no transaction:
@@ -1116,7 +1119,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts)
 	err := fn(ctx)
-	wait, cancelled, watchErr := watch.stop()
+	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
 		return nil
 	}
@@ -1124,7 +1127,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if !errors.As(err, &pgErr) {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
-	deadlineCut := cancelled && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
+	deadlineCut := cancelled && mayBeTheCutsCancel(err)
 	if pgErr.Code != lockNotAvailable && !deadlineCut {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
@@ -1149,6 +1152,13 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 // than a cancel signal (pg_cancel_backend). Both carry SQLSTATE 57014.
 func isStatementTimeout(pgErr *pgconn.PgError) bool {
 	return pgErr.Code == queryCanceled && strings.Contains(pgErr.Message, "statement timeout")
+}
+
+// mayBeTheCutsCancel reports whether err, from the runner's statement, may be the cancel a cutting
+// reading sent (cancelWaitQuery): SQLSTATE 57014, other than statement_timeout.
+func mayBeTheCutsCancel(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
 }
 
 // DiagnoseLockTimeout runs the diagnosis of the holders that err's *LockTimeoutError names, once,
@@ -1585,13 +1595,23 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 //
 // The race it leaves: Postgres can grant the lock between the statement's read of pg_locks and the
 // moment the cancel takes effect. The cancel then interrupts the statement's own work, rolling a
-// transactional attempt back so the next start runs the migration again. The guarantee holds while
-// the watch can read: each reader-holding lock wait the watch sees from the cut on is cancelled,
-// failing the start by the cut + deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout
-// and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the
-// advisory key's release); where the watch cannot read at all past the cut (the dial or the query
-// fails), nothing cancels the wait. It is not a promise that no work of the migration is ever
-// interrupted.
+// transactional attempt back so the next start runs the migration again. Each reader-holding lock
+// wait the watch sees from the cut on is cancelled, failing the start by the cut +
+// deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout and the close of its connection
+// for a build or a drop, plus the rollback (and, in Dispatch, the advisory key's release).
+//
+// Two things the watch meets from the cut on come before that cancel and add their time. Each dial
+// the watch makes (the first, where it has no connection at the cut; one after a failed reading,
+// which closed its connection; or one after a failed dial) lasts until it connects, fails, or the
+// watch stops: the stop, the caller's own context, which the watch's is built on, pgx's
+// ConnectTimeout, and the caller's own bound where it gives the watch its connection
+// (Locking.WatchConn) end it, and nothing else, so in practice the wait's own bound
+// caps it. A dial bounded like a reading would be begun again from nothing at each reading, and on
+// a machine that dials slower than that bound no reading would ever come. And each cutting reading
+// that fails before the one that cancels (its query ran out of deadlineCancelTimeout, or the
+// transport broke) adds that bound, the close of its connection (watchCloseTimeout) and the dial
+// after it. Where no reading past the cut succeeds, nothing cancels the wait, and it keeps its own
+// bound. It is not a promise that no work of the migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (
@@ -1623,17 +1643,23 @@ const watchCloseTimeout = 1 * time.Second
 // Under a run's budget (Locking.ForRun), a timer on the same Clock fires at the attempt's cut
 // itself (budgetCut), not at the next tick. Each earlier reading, including its dial, is bounded
 // by the cut. From the cut on, readings run cancelWaitQuery, first at once and then every
-// min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout; once one's row has
-// said it signalled the backend, the stop ends those after it too.
+// min(watchInterval, deadlineInterval); cancelWaitQuery says what bounds them, and stop which of
+// them it ends.
 type watch struct {
 	cancel context.CancelFunc
-	done   chan struct{}
+	// abandon ends the cutting readings the watch's own cancel does not end (watch.run's read).
+	// stop calls it where it ends such a reading, and once the watch has ended, to release it.
+	abandon context.CancelFunc
+	done    chan struct{}
 	// wait, err and cancelled are written by the watch's goroutine alone and read by stop once it
 	// has ended. cancelled is true once a reading from the cut on has signalled the backend, or
 	// sent cancelWaitQuery and its Scan failed so Postgres may have signalled it.
 	wait      *LockWait
 	err       error
 	cancelled bool
+	// named is true once the watch has recorded a wait (observe). The watch's goroutine sets it
+	// and stop reads it while that goroutine runs, so it is atomic, unlike wait beside it.
+	named atomic.Bool
 	// heldBack is true exactly when the latest reading observed was held back: an empty reading of
 	// the recorded wait, taken just after a reading that was not held back.
 	// Only the watch's goroutine touches it.
@@ -1644,12 +1670,15 @@ type watch struct {
 // each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
 func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) *watch {
 	ctx, cancel := context.WithCancel(ctx)
-	w := &watch{cancel: cancel, done: make(chan struct{})}
-	go w.run(ctx, c, interval, dial, pid, cut, cuts)
+	readings, abandon := context.WithCancel(context.WithoutCancel(ctx))
+	w := &watch{cancel: cancel, abandon: abandon, done: make(chan struct{})}
+	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts)
 	return w
 }
 
-func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) {
+// run is the watch's goroutine. ctx ends at the stop; readings is the context a cutting reading's
+// query runs under until a row has said the backend was signalled, which only abandon ends.
+func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) {
 	defer close(w.done)
 	var conn *pgx.Conn
 	// release is what dial answered with conn, called once conn is closed (Locking.WatchConn).
@@ -1673,39 +1702,40 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 	// it: that query may never have reached Postgres, and the reading after it may be the one that
 	// signals.
 	backendSignalled := false
-	// read takes one reading with query on queryCtx (and dials on dialCtx where the watch has no
-	// connection yet); cancels says the query is cancelWaitQuery, whose last column says whether
-	// it signalled the backend. Until a reading's row has said so (backendSignalled), a cutting
-	// reading's queryCtx is detached from the watch's own cancel and bounded by
-	// deadlineCancelTimeout, so the stop that follows a fast cancel (Postgres answers the runner's
-	// statement before the reading's row is read) does not abort the Scan that says the backend was
-	// signalled. A cutting reading that fails after its query was sent (its bound ran out, or the
-	// transport broke) may have signalled the backend, so it counts as a cancel: the runner's 57014
-	// that follows is then the cut, with the last wait the watch read, and not a plain error that
-	// names no lock. Once a row has said the backend was signalled, a later cutting reading reads
-	// the wait again, and signals again while the backend still waits; but the stop comes only once
-	// the runner's statement has returned, when nothing is left to signal, so such a reading runs
-	// on the watch's own context: the stop ends it, rather than wait its bound out past what
-	// deadlineCleanup counts, and the watch records no error for it.
-	read := func(dialCtx, queryCtx context.Context, query string, cancels bool) {
-		if conn == nil {
-			dialed, given, err := dial(dialCtx)
-			if err != nil {
-				if ctx.Err() == nil && (cancels || dialCtx.Err() == nil) {
-					w.err = err
-				}
-				return
-			}
-			conn, release = dialed, given
+	// connect gives the watch a connection where it has none, dialing on dialCtx, and says whether
+	// the watch has one. A dial that the watch's stop, or the pre-cut reading's bound, ended is no
+	// watch failure.
+	connect := func(dialCtx context.Context) bool {
+		if conn != nil {
+			return true
 		}
+		dialed, given, err := dial(dialCtx)
+		if err != nil {
+			if ctx.Err() == nil && dialCtx.Err() == nil {
+				w.err = err
+			}
+			return false
+		}
+		conn, release = dialed, given
+		return true
+	}
+	// read takes one reading with query on queryCtx, on the connection connect gave the watch;
+	// cancels says the query is cancelWaitQuery, whose last column says whether it signalled the
+	// backend. A cutting reading's queryCtx is detached from the watch's own cancel until a
+	// reading's row has said the backend was signalled (backendSignalled), and runs on the watch's
+	// own context after that: stop says why, and which readings it ends. A cutting reading that
+	// fails after its query was sent (its bound ran out, or the transport broke) may have signalled
+	// the backend, so it counts as a cancel: the runner's 57014 that follows is then the cut, with
+	// the last wait the watch read, and not a plain error that names no lock.
+	read := func(queryCtx context.Context, query string, cancels bool) {
 		if ctx.Err() != nil {
 			return
 		}
 		if cancels && queryCtx.Err() != nil {
-			// The dial used the reading's bound up, or the stop ended a reading on the watch's own
-			// context after the check above: nothing was sent, so nothing was signalled, and only
-			// the bound running out is a watch failure.
-			if ctx.Err() == nil {
+			// Nothing was sent, so nothing was signalled. The stop ended the reading (a cancel),
+			// which is no watch failure; or the goroutine stalled past the reading's own bound
+			// before the query went out, which is.
+			if !errors.Is(queryCtx.Err(), context.Canceled) {
 				w.err = queryCtx.Err()
 			}
 			return
@@ -1724,9 +1754,8 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			backendSignalled = backendSignalled || signals
 		case errors.Is(err, pgx.ErrNoRows):
 			w.observe(nil)
-		case cancels && backendSignalled && ctx.Err() != nil:
-			// A reading after a row said the backend was signalled, which the stop ended: it lost
-			// nothing.
+		case cancels && errors.Is(queryCtx.Err(), context.Canceled):
+			// The stop ended the reading, which lost nothing (stop).
 			closeConn()
 		case cancels:
 			w.cancelled = true
@@ -1772,22 +1801,27 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		ticks.Took()
 		switch {
 		case cutting:
-			readingEnd := time.Now().Add(deadlineCancelTimeout)
-			dialCtx, cancelDial := context.WithDeadline(ctx, readingEnd)
-			queryParent := context.WithoutCancel(ctx)
-			if backendSignalled {
-				queryParent = ctx
+			// cancelWaitQuery says what bounds a dial here, and the query's bound begins once the
+			// watch has a connection.
+			if connect(ctx) {
+				queryParent := readings
+				if backendSignalled {
+					queryParent = ctx
+				}
+				queryCtx, cancelQuery := context.WithTimeout(queryParent, deadlineCancelTimeout)
+				read(queryCtx, cancelWaitQuery, true)
+				cancelQuery()
 			}
-			queryCtx, cancelQuery := context.WithDeadline(queryParent, readingEnd)
-			read(dialCtx, queryCtx, cancelWaitQuery, true)
-			cancelQuery()
-			cancelDial()
 		case cuts:
 			readCtx, cancel := c.WithDeadline(ctx, cut)
-			read(readCtx, readCtx, lockWaitQuery, false)
+			if connect(readCtx) {
+				read(readCtx, lockWaitQuery, false)
+			}
 			cancel()
 		default:
-			read(ctx, ctx, lockWaitQuery, false)
+			if connect(ctx) {
+				read(ctx, lockWaitQuery, false)
+			}
 		}
 		ticks.Next()
 	}
@@ -1811,13 +1845,29 @@ func (w *watch) observe(wait *LockWait) {
 	w.heldBack = len(wait.Holders) == 0 && sameLock && !w.heldBack
 	if !w.heldBack {
 		w.wait = wait
+		w.named.Store(true)
 	}
 }
 
-// stop ends the watch and returns the last wait it saw, whether a reading from the cut on
-// signalled the backend, and the last error its reads met.
-func (w *watch) stop() (wait *LockWait, cancelled bool, err error) {
+// stop ends the watch once the runner's statement has returned with err, and returns the last wait
+// it saw, whether a reading from the cut on signalled the backend, and the last error its reads
+// met. A cutting reading runs detached from the stop so that the stop that follows a fast cancel
+// (Postgres answers the runner's statement before the reading's row is read) does not abort the
+// Scan whose row says the backend was signalled, which makes err the cut. The stop ends a cutting
+// reading still in flight, which records nothing, where no row of it can change what the error
+// says: a reading's row has already said the backend was signalled (the reading then runs on the
+// watch's own context), or err cannot be the cut's cancel (mayBeTheCutsCancel) and the watch has
+// already named a wait, where it abandons the reading. Where it has named none, that reading may
+// be the only one that ever names the wait the error reports, and the holders it diagnoses, so it
+// is let finish within its own bound (deadlineCancelTimeout), as it is for a cut.
+func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error) {
+	// The watch's own cancel comes first, so no tick that falls due between the two starts a
+	// reading, or a dial, after the runner's statement has returned.
 	w.cancel()
+	if !mayBeTheCutsCancel(err) && w.named.Load() {
+		w.abandon()
+	}
 	<-w.done
+	w.abandon()
 	return w.wait, w.cancelled, w.err
 }
