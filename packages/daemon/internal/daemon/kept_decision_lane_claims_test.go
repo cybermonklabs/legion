@@ -229,19 +229,23 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 	subtests := []struct {
 		name string
 		run  func(t *testing.T, sites *keptAuditedSites)
-		// runs is how many runs of the model the subtest makes: one, which ends with its
-		// function, or the hand-over seeds', subtests of their own that run after its function
-		// returns and count themselves once each ends (keptAuditHandOverSeeds).
-		runs int
+		// seeds marks the row whose runs of the model are the hand-over seeds: subtests of their
+		// own, which run after its function returns and count themselves once each ends
+		// (keptAuditHandOverSeeds). Each other row makes one run, which ends with its function.
+		seeds bool
 	}{
-		{"two lifecycle rows of one issue", keptAuditTwoLifecycleRows, 1},
-		{"a crashed row before its lapse", keptAuditCrashedRow, 1},
-		{"a start behind an older issue_branch row at quiesce", keptAuditStartBehindABranch, 1},
-		{"the hand-over seeds", keptAuditHandOverSeeds, len(keptHandOverSeeds)},
+		{"two lifecycle rows of one issue", keptAuditTwoLifecycleRows, false},
+		{"a crashed row before its lapse", keptAuditCrashedRow, false},
+		{"a start behind an older issue_branch row at quiesce", keptAuditStartBehindABranch, false},
+		{"the hand-over seeds", keptAuditHandOverSeeds, true},
 	}
 	runs := 0
 	for _, subtest := range subtests {
-		runs += subtest.runs
+		if subtest.seeds {
+			runs += len(keptHandOverSeeds)
+		} else {
+			runs++
+		}
 	}
 	sites := &keptAuditedSites{ran: map[string]int{}}
 	// A test's cleanup runs once every subtest of it has ended, parallel ones included, so this is
@@ -261,7 +265,7 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
 			subtest.run(t, sites)
-			if subtest.runs == 1 {
+			if !subtest.seeds {
 				sites.done.Add(1) // not reached by a run that skipped or stopped (runtime.Goexit)
 			}
 		})
