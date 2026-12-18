@@ -626,11 +626,12 @@ const (
 // session, and `system` Dispatch itself (its document settlement among them). Every Dispatch event
 // carries one. ActsFor is the person a session acts for, where its credential held the person scope
 // (PersonScope): Dispatch counts such a session as its person for every right, so the daemon reads
-// its status writes as that person's. It is "" for every other actor.
+// its status writes as that person's. It is "" for every other actor, and then left out of the
+// actor's encoding, which the client's recorded reads keep as they were before it.
 type Actor struct {
 	Kind    string
 	ID      string
-	ActsFor string
+	ActsFor string `json:",omitempty"`
 }
 
 // PersonScope is Dispatch's OAuth scope of a credential that acts as its person (its
