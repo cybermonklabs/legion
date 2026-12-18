@@ -2896,7 +2896,7 @@ var wtobFxDocumentOwners = map[string]struct {
 	"reference_excerpt_freshness": {idColumn: "artifact_id"},
 	"artifact_versions":           {idColumn: "artifact_id"},
 	"search_term_queue":           {idColumn: "artifact_id"},
-	"refs_grammar_owed":           {kindColumn: "kind", kind: "artifact", idColumn: "id"},
+	"refs_grammar_owed":           {kindColumn: "kind", kind: "scope", idColumn: "id"},
 	"search_items":                {kindColumn: "kind", kind: "document", idColumn: "id"},
 	"graph_nodes":                 {kindColumn: "kind", kind: "artifact", idColumn: "id", byRefKey: true},
 	"graph_tuples":                {kindColumn: "from_kind", kind: "artifact", idColumn: "from_id", byRefKey: true},
@@ -2945,7 +2945,7 @@ func wtobFxDeletionMark(row r4TableRow, doc string, restore bool, actor any, win
 
 // wtobFxDeletedOnW are the tables whose rows of the deleted document W's delete removes.
 var wtobFxDeletedOnW = []string{
-	"artifacts", "question_version_revisions", "doc_updates", "document_block_versions", "document_indexed_versions", "document_search",
+	"artifacts", "doc_updates", "document_block_versions", "document_indexed_versions", "document_search",
 	"reference_excerpt_freshness", "refs_grammar_owed", "search_items", "search_term_queue", "artifact_versions",
 }
 
@@ -2954,7 +2954,10 @@ var wtobFxDeletedOnW = []string{
 // deletion mark it inserts in its own table and the question_document_revisions row the mark's
 // trigger writes (api/artifact_removal.go:114-116,219-223 at B). The mark's deleted_by is the actor
 // of the artifact.removed event the delete appends to its document's owner (wtobFxDocumentEvent),
-// whose issue B's closing artifacts row of the document names.
+// whose issue B's closing artifacts row of the document names. Each build seeds a document of its
+// own, so W's rows are bound to the document W's own request deleted. B's revision row is B's alone
+// only where W's window added no question_document_revisions row of its document; otherwise the two
+// builds' revision folds are compared row for row.
 func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
 		return nil
@@ -2964,9 +2967,13 @@ func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !ok || doc == "" {
 		return nil
 	}
+	var wDoc string
+	if c.W.Sent != nil {
+		wDoc, _ = wtobFxParam(identifierWToBRequest{Pattern: c.W.Sent.Pattern, Path: c.W.Sent.Path}, "id")
+	}
 	refKey := ""
 	for _, row := range w.Tables["artifacts"] {
-		if before := wtobFxImage(row, "before"); wtobFxOperation(row) == "deleted" && wtobFxText(before["id"]) == doc {
+		if before := wtobFxImage(row, "before"); wtobFxOperation(row) == "deleted" && wDoc != "" && wtobFxText(before["id"]) == wDoc {
 			refKey = wtobFxText(before["ref_key"])
 		}
 	}
@@ -2977,11 +2984,13 @@ func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 			var of bool
 			switch {
 			case slices.Contains(wtobFxDeletedOnW, table):
-				of = op == "deleted" && wtobFxOfDocument(table, before, doc, refKey)
+				of = op == "deleted" && wtobFxOfDocument(table, before, wDoc, refKey)
+			case table == "question_version_revisions":
+				of = (op == "deleted" && wtobFxOfDocument(table, before, wDoc, refKey)) || (op == "added" && wtobFxOfDocument(table, after, wDoc, refKey))
 			case table == "graph_nodes":
-				of = op == "changed" && after["state"] == "gone" && wtobFxOfDocument(table, after, doc, refKey)
+				of = op == "changed" && after["state"] == "gone" && wtobFxOfDocument(table, after, wDoc, refKey)
 			case table == "graph_tuples":
-				of = op == "added" && after["kind"] == "state" && after["to_kind"] == "value" && after["to_id"] == "gone" && wtobFxOfDocument(table, after, doc, refKey)
+				of = op == "added" && after["kind"] == "state" && after["to_kind"] == "value" && after["to_id"] == "gone" && wtobFxOfDocument(table, after, wDoc, refKey)
 			case table == "search_coverage_counts":
 				items, _ := wtobFxInt(after["items"])
 				was, _ := wtobFxInt(before["items"])
@@ -2990,6 +2999,11 @@ func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 			if of {
 				taken = append(taken, row.Key)
 			}
+		}
+		if table == "refs_grammar_owed" && len(taken) != 1 {
+			// The delete forgets the document's one owed scope (refs.ForgetDocument,
+			// refs/documents.go:47-56 at W); any other count stays a difference.
+			continue
 		}
 		if len(taken) > 0 {
 			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-14c", Source: "a row W's delete removes", Side: 0, Table: table, Rows: taken})
@@ -3023,9 +3037,12 @@ func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 			out.TakeOuts = append(out.TakeOuts, take)
 		}
 	}
+	wRevised := slices.ContainsFunc(wtobFxAdded(w, "question_document_revisions"), func(row r4TableRow) bool {
+		return wDoc != "" && wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == wDoc
+	})
 	var revisions []string
 	for _, row := range wtobFxAdded(b, "question_document_revisions") {
-		if wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == doc {
+		if !wRevised && wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == doc {
 			revisions = append(revisions, row.Key)
 		}
 	}
@@ -3195,7 +3212,7 @@ func wtobWB15DeliveryRetry(c *identifierWToBCase, w, b *identifierRequestEffectD
 	if len(wakes) != 1 {
 		return fmt.Errorf("W's window holds %d wake reports where B's holds none, want the delivery target's one", len(wakes))
 	}
-	if report := wtobFxWakeReport(identifierPublishEnvelope(w.Calls["nats"][wakes[0]])); report["kind"] != "agent" || report["session"] != session {
+	if report := wtobFxWakeReport(identifierPublishEnvelope(w.Calls["nats"][wakes[0]])); report["kind"] != identifierAgentWakeKind || report["session"] != session {
 		return fmt.Errorf("W's wake report is not the agent wake of the delivery's target")
 	}
 	var copies []identifierStoredWake
@@ -3267,6 +3284,11 @@ type identifierStoredWake struct {
 	Subject  string `json:"subject"`
 	MsgID    string `json:"msg_id"`
 }
+
+// identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
+// report of a message sent to a session that has no record (wakeKindAgent,
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B b8d58194).
+const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
 // the subject, the Nats-Msg-Id, the report's kind and session, and the stream's reply, which

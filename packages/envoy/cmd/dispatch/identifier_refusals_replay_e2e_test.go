@@ -885,19 +885,10 @@ func famReplaySeedT29(r *famReplayRig) {
 			"capabilities": []string{"aside"},
 			"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + holder},
 		})
-		req, err := http.NewRequest(http.MethodPost, r.stack.Listener.url("/v1/interests/subscribe"), bytes.NewReader(regBody))
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+idRefListenerAPIToken)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			r.t.Fatalf("register T29 holder: %v", err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			r.t.Fatalf("register T29 holder: status=%d", resp.StatusCode)
+		reg := doHTTPRequest(r.t, r.stack.DirectHTTP, http.MethodPost, r.stack.Listener.url("/v1/interests/subscribe"), "",
+			http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + idRefListenerAPIToken}}, string(regBody))
+		if reg.status != http.StatusOK {
+			r.t.Fatalf("register T29 holder: status=%d", reg.status)
 		}
 		key := r.newIssue(nil)
 		r.seedAgent(http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{"actor": famReplayActor(holder)}, http.StatusOK)

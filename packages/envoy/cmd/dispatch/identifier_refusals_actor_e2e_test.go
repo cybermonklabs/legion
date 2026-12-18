@@ -1172,8 +1172,8 @@ func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (
 // (identifierDeliveryTargetStep), has the stack's listener reap actorRowOtherSession before the
 // case's seeds, and answers where the seeds' sends begin; any other case it leaves alone. It
 // registers the target first, so it holds a record and a consumer whatever an earlier case left,
-// has the listener reap it (lapseListenerSession) and logs that wait on one line. It fails the
-// case, naming the stack, where the registry read with include=unresponsive, which reads as the
+// has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
+// the case, naming the stack, where the registry read with include=unresponsive, which reads as the
 // send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
 // :2426-2432 at B b8d58194), still finds the target. It then forgets the registration
 // registerListenerSession remembers, so a later case registers the target again.
@@ -1183,8 +1183,9 @@ func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 		return identifierWakeMark{}
 	}
 	c.postListenerSession(c.t, actorRowOtherSession, actorRowListenerBody(c.t, actorRowOtherSession, []string{}), false)
-	waited := c.stack.lapseListenerSession(c.t, actorRowOtherSession)
-	c.t.Logf("target-lapse: role=%s case=%s/%s reap_wait=%s", c.stack.Role, c.entry.ID, c.form, waited.Round(time.Millisecond))
+	lapse := c.stack.lapseListenerSession(c.t, actorRowOtherSession)
+	c.t.Logf("target-lapse: role=%s case=%s/%s consumer_wait=%s reap_wait=%s relay_restarts=%d", c.stack.Role, c.entry.ID, c.form,
+		lapse.consumerWait.Round(time.Millisecond), lapse.reapWait.Round(time.Millisecond), lapse.restarts)
 	if status, _ := c.registryAnswer(c.t, actorRowOtherSession, "unresponsive"); status != http.StatusNotFound {
 		c.t.Fatalf("%s listener's registry answers %d for the lapsed target of %s/%s, want 404", c.stack.Role, status, c.entry.ID, c.form)
 	}
