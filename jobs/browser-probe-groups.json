@@ -980,5 +980,10 @@
     "label": "v264t-edit-shapes",
     "entry": "e2e/edit-shapes.e2e.ts",
     "titles": null
+  },
+  {
+    "label": "v264t-typing-mid",
+    "entry": "e2e/live-typing-mid.e2e.ts",
+    "titles": null
   }
 ]
