@@ -522,28 +522,28 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-// refusingStagingChanges reads each member's changed files once, for the access its staging push
-// takes, and refuses every later read, which only the run's cause-finding makes.
+// refusingStagingChanges answers each read of a member's changed files made before the staging's
+// push, the reads that decide the access its writes take, and refuses every read after it, which
+// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
-	mu   sync.Mutex
-	read map[int]bool
+	builder *stagingBuilder
 }
 
-func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.read[n] {
+func (g refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	g.builder.mu.Lock()
+	pushed := len(g.builder.sent) > 0
+	g.builder.mu.Unlock()
+	if pushed {
 		return mergebot.MemberChange{}, errors.New("changes unavailable")
 	}
-	g.read[n] = true
 	return g.stagingReads.Changes(ctx, repo, n, head)
 }
 func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = &refusingStagingChanges{stagingReads: r.g, read: map[int]bool{}}
+	r.b.StagingGitHub = refusingStagingChanges{stagingReads: r.g, builder: r.builder}
 	r.step(t)
 	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
 		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())

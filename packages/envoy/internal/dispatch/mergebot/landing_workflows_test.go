@@ -32,8 +32,8 @@ func (c landingChanges) Changes(ctx context.Context, repo string, n int, head st
 	return c.landingGitHub.Changes(ctx, repo, n, head)
 }
 
-// restartReading is r's bot as a new process builds it, which has read no member's change list,
-// reading them through changes.
+// restartReading is r's bot as a new process builds it, reading the members' change lists through
+// changes.
 func restartReading(r *stagingRig, changes landingChanges) {
 	b := r.b
 	r.b = &mergebot.Bot{Modes: b.Modes, GroupSizes: b.GroupSizes, Store: b.Store, GitHub: b.GitHub, Stagings: b.Stagings,

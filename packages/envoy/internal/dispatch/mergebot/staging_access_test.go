@@ -81,20 +81,24 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 	}
 }
 
-// A head's change list is read once: a later write for the same member head takes the decision the
-// first complete read made, and a read that failed is not kept, so the next write reads again.
-func TestMergeBotWorkflowsDecisionIsReadOncePerHead(t *testing.T) {
+// Each decision reads the members' change lists again: GitHub lists a pull request's files as a
+// diff against its base, which can change while its head does not, so a head whose list gains a
+// workflow file after its base changed takes the workflows access at the next write. A read that
+// fails decides nothing, so the next write reads again.
+func TestMergeBotWorkflowsDecisionIsReadForEachWrite(t *testing.T) {
 	reads := 0
-	changes := memberChanges{changes: map[int]MemberChange{1: {Files: []string{".github/workflows/ci.yaml"}}}, reads: &reads}
-	b := &Bot{StagingGitHub: changes}
+	changes := map[int]MemberChange{1: {Files: []string{"README.md"}}}
+	b := &Bot{StagingGitHub: memberChanges{changes: changes, reads: &reads}}
 	members := []Member{{Number: 1, Head: "aaaa"}}
-	for range 3 {
-		if workflows, err := b.membersChangeWorkflows(t.Context(), "acme/widgets", members); err != nil || !workflows {
-			t.Fatalf("workflows = %v, %v; want true", workflows, err)
-		}
+	if workflows, err := b.membersChangeWorkflows(t.Context(), "acme/widgets", members); err != nil || workflows {
+		t.Fatalf("workflows = %v, %v; want false", workflows, err)
 	}
-	if reads != 1 {
-		t.Fatalf("one head's change list was read %d times; want once", reads)
+	changes[1] = MemberChange{Files: []string{"README.md", ".github/workflows/ci.yaml"}}
+	if workflows, err := b.membersChangeWorkflows(t.Context(), "acme/widgets", members); err != nil || !workflows {
+		t.Fatalf("the same head, its list now holding a workflow file, decided workflows = %v, %v; want true", workflows, err)
+	}
+	if reads != 2 {
+		t.Fatalf("two decisions read the head's change list %d times; want twice", reads)
 	}
 	failing := &Bot{StagingGitHub: memberChanges{err: errors.New("GitHub answered 502"), reads: &reads}}
 	reads = 0

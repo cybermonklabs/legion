@@ -155,10 +155,6 @@ type Bot struct {
 	Intervals Intervals
 
 	stagingLogs stagingLogState
-	// workflowHeads is whether each member head read changes a workflow file, by
-	// "repo#number@head" (membersChangeWorkflows): a head's change list never changes, so one
-	// complete read decides it for every later write.
-	workflowHeads sync.Map
 
 	once sync.Once
 	wake chan struct{}
