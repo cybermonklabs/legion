@@ -232,9 +232,21 @@ export function ProofDocument({
     () => blockAsksOf(asksQuery.data, artifact.id),
     [asksQuery.data, artifact.id]
   );
-  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
+  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`), made once per
+  // block for each read of the asks and the live text it is made from: a card keeps its served ask
+  // across every draw of the document that reads neither again - a redraw of another block's view,
+  // a reference's title - so those draw no card again (`AskBlockCard`). A new read of the asks
+  // makes every block's served ask anew.
+  const servedAsk = useMemo(() => {
+    const asks = asksQuery.data ?? [];
+    const byBlock = new Map<string, ServedAsk | undefined>();
+    return (blockId: string): ServedAsk | undefined => {
+      if (!byBlock.has(blockId)) {
+        byBlock.set(blockId, servedAskOfBlock(asks, liveTextQuery.data, artifact.id, blockId));
+      }
+      return byBlock.get(blockId);
+    };
+  }, [artifact.id, asksQuery.data, liveTextQuery.data]);
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
   // Whether the document is drawn: set as it is drawn and cleared as it goes, so a name whose
   // read is in only after the reader left (`nameOnceRead`) reads it.
