@@ -252,12 +252,14 @@ type State struct {
 	// (Store.Record, Store.RecordSuite), and a read of the head written into the record keeps it.
 	// Only a record with it carries its head on by itself (carries), since only then do webhooks
 	// keep it as the head's CI changes. A record without it is read again by Dispatch's pass on a
-	// wait of its own while the pull request is open at that commit, and the listener asks no read
-	// of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose webhooks
-	// name no pull request and which the listener drops, and one last written by a listener or a
-	// Dispatch that does not know the field, which drops it -- every record in the bucket when this
-	// release is deployed, and one a writer of the release before writes again during the roll. The
-	// snapshot (Hash) leaves it out.
+	// wait of its own while the pull request is open at that commit, unless the pass's read shows
+	// that the listener's webhooks name the pull request in its own repository and the record
+	// waits on no end, or GitHub answered nothing (cireconcile's takeUpHead), and the listener asks
+	// no read of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose
+	// webhooks name no pull request and which the listener drops, and one last written by a
+	// listener or a Dispatch that does not know the field, which drops it -- every record in the
+	// bucket when this release is deployed, and one a writer of the release before writes again
+	// during the roll. The snapshot (Hash) leaves it out.
 	Webhook bool `json:"webhook,omitempty"`
 	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
 	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it

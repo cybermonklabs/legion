@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -119,11 +121,81 @@ func (h pullHead) repository() string {
 const errTooManyPages = githubapp.PageLimitError(maxPages)
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
-// and its commit statuses where the read took them and GitHub answered them.
+// and its commit statuses where the read took them and GitHub answered them. What takeUpHead
+// stamps a head by reads the answer through three questions: whether it names the head's pull
+// request in the repository the pass read (namesPull: a run or a suite listing that pull request
+// with that base repository, or a suite on refs/pull/<number>/head), whether it holds nothing at
+// all (empty: no run, no suite and no status), and whether a status it holds is pending (pending).
 type headAnswer struct {
 	runs     []github.CheckRun
 	suites   []github.CheckSuite
 	statuses []github.RepoStatus
+	// statusesUnread says the token holds Commit statuses and the status listing failed, so
+	// statuses is nil though GitHub may hold some (readWhole, statusesUnread).
+	statusesUnread bool
+}
+
+// namesPull reports whether GitHub's answer shows the listener's webhook route of repository
+// owner/repo attributing this head's later check deliveries to its pull request number: a check run
+// or a check suite that lists a pull request of that number whose base repository is owner/repo, or
+// a check suite whose head branch is refs/pull/<number>/head, a ref only the pull request's own base
+// repository holds. That is the listener's attribution rule (contracts' githubCIPullRequests and
+// githubCIHeadBranchPullRequest), narrowed to the repository read: on a fork GitHub lists the
+// parent repository's pull request on the fork's suites, and no delivery of the parent reaches the
+// listener, so only a pull request whose base is the repository the pass read counts. owner/repo is
+// the name GitHub gives the repository (learnGitHubName); a base is compared with it without
+// letter case, and a pull request with no base repository URL does not count.
+func (a headAnswer) namesPull(owner, repo string, number int) bool {
+	for i := range a.runs {
+		if listsPullOf(a.runs[i].PullRequests, owner, repo, number) {
+			return true
+		}
+	}
+	branch := "refs/pull/" + strconv.Itoa(number) + "/head"
+	for i := range a.suites {
+		if a.suites[i].GetHeadBranch() == branch || listsPullOf(a.suites[i].PullRequests, owner, repo, number) {
+			return true
+		}
+	}
+	return false
+}
+
+// listsPullOf reports whether pulls, the pull requests GitHub listed on a check run or a check
+// suite, holds pull request number of repository owner/repo: one of that number whose base
+// repository's API URL has a path that ends /repos/<owner>/<repo>, compared without letter case.
+func listsPullOf(pulls []*github.PullRequest, owner, repo string, number int) bool {
+	suffix := "/repos/" + owner + "/" + repo
+	for _, pull := range pulls {
+		if pull.GetNumber() != number {
+			continue
+		}
+		base, err := url.Parse(pull.GetBase().GetRepo().GetURL())
+		if err != nil {
+			continue
+		}
+		if path := base.Path; len(path) >= len(suffix) && strings.EqualFold(path[len(path)-len(suffix):], suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// empty reports whether GitHub answered no check run, no check suite and no commit status. A
+// failed status listing is takeUpHead's own condition (statusesUnread), not empty's.
+func (a headAnswer) empty() bool {
+	return len(a.runs) == 0 && len(a.suites) == 0 && len(a.statuses) == 0
+}
+
+// pending reports whether a commit status GitHub answered is pending: an end the record does not
+// hold, since the record keeps no pending status (recordStatuses), and which no webhook brings,
+// since the listener records no status.
+func (a headAnswer) pending() bool {
+	for i := range a.statuses {
+		if a.statuses[i].GetState() == "pending" {
+			return true
+		}
+	}
+	return false
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
@@ -157,6 +229,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 		}
 		r.statusesUnread(ctx, head, err)
 		answer.statuses = nil
+		answer.statusesUnread = true
 	}
 	return answer, nil
 }

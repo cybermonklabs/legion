@@ -3165,9 +3165,15 @@ tells nothing: that completion decides the issue.
     request, held on a workflow run waiting for approval or not, and a head whose record a
     listener of a release before #6376 wrote, until a webhook of a listener that marks records
     marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
-    that commit. Beside a listener that marks records it reads it 10 minutes after its first read
-    and then on a wait that doubles up to 6 hours, and writes `ci reconcile reads a head again
-    later: its record carries nothing on by itself` with `retry_in` at each read. Beside a listener
+    that commit. Beside a listener that marks records it does so only while its read shows that no
+    webhook of the repository names the pull request (no check run or suite lists that pull
+    request of the repository read, and no suite is on `refs/pull/<number>/head`, as for a fork's
+    pull request), the head's CI still runs, a commit status is pending or its status listing
+    failed; otherwise it stamps the head, also where GitHub answered nothing at all, and writes
+    `ci reconcile stamped a head from its read` with `answer` and `expires`, the time it reads the
+    head again. A head it does read itself it reads 10 minutes after its first read and then on a
+    wait that doubles up to 6 hours, and writes `ci reconcile reads a head again later: its record
+    carries nothing on by itself` with `retry_in` at each read. Beside a listener
     of the release before, which marks no record, it reads every open head again in turn, stamped
     or not, those it has not read first, the newest event first, and then those it read longest
     ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener

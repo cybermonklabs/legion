@@ -15,14 +15,23 @@
 //     looked at since that event moved the head. Once the head's webhooks have had a grace to
 //     arrive (UnreadGrace), a pass asks the CI bucket whether the head's record carries it on by
 //     itself, which is no GitHub call: where it does, the pass stamps the head read; where it does
-//     not, the pass reads the head from GitHub whole and records what it read. A head whose record
-//     no webhook has marked (cistore's State.Webhook) -- a fork's head, whose webhooks name no pull
-//     request, and a head whose record a listener that does not mark records wrote last, until a
-//     webhook of the head marks it -- is read again while its pull request is open at that commit
-//     (waits.go), on a schedule set by the listener the pass runs beside, which it tells by the
-//     newest webhook mark the CI bucket's records hold, with no setting (besideMarks). Beside a
-//     listener that marks records, which marks every record it writes and asks for reads of the
-//     heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
+//     not, the pass reads the head from GitHub whole and records what it read. Beside a listener
+//     that marks records, a read whose answer shows that later CI reaches the head without a read
+//     stamps it too, though no webhook marked its record (takeUpHead): the record waits on no end,
+//     the read was whole and holds no pending status, and GitHub lists the head's pull request of
+//     the repository read on a check run or a suite, or a suite on refs/pull/<number>/head, so the
+//     listener's webhooks of that repository bring the head's later check runs, or GitHub answered
+//     nothing at all. Its deadline is the record's expiry, or the database's now() plus the
+//     bucket's MaxAge where the bucket holds no record (stampAnswered), when the pass reads it
+//     again. Any other head whose record no webhook has marked (cistore's State.Webhook) -- a
+//     fork's head, whose webhooks name no pull request, a head named only by another repository's
+//     pull request, a head whose CI still runs or posts statuses, and a head whose record a
+//     listener that does not mark records wrote last, until a webhook of the head marks it -- is
+//     read again while its pull request is open at that commit (waits.go), on a schedule set by the
+//     listener the pass runs beside, which it tells by the newest webhook mark the CI bucket's
+//     records hold, with no setting (besideMarks). Beside a listener that marks records, which
+//     marks every record it writes and asks for reads of the heads it holds (below), such a head is
+//     read on the pass's own doubling wait. Beside a
 //     listener that writes no mark and asks for no read, the pass reads every open head again at
 //     each pass in turn, where the process knows which listener ran in the last hour, as the pass
 //     that listed every open pull request did, those stamped beside a listener that marks records

@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Beside a listener that marks records, Dispatch's CI reconcile now stamps a head from its own read
+  where GitHub's answer shows that later CI reaches the head without a read, though no webhook
+  marked its record: the read was whole, no commit status in the answer is pending, the record
+  waits on no end after the read, and either a check run or a check suite lists the head's pull
+  request with the repository the pass read as its base (or a suite is on
+  `refs/pull/<number>/head`), or GitHub answered no check run, no check suite and no commit status.
+  Before, a read could never stamp such a head, so each open head was read again on an in-process
+  wait that every restart forgot: on 17 Dec 20:00-24:00Z the pass read 3,141 heads with 10,594
+  REST requests and changed 34 records.
+
+  The stamp's deadline is the record's expiry, or, where the bucket holds no record, the database's
+  `now()` plus the bucket's `MaxAge`, so the head is read once more at that deadline and survives a
+  restart. A fork's head, a head named only by another repository's pull request, a head whose CI
+  still runs, and a head with a pending status, a failed status listing or statuses alone keep the
+  wait. Each stamp writes `ci reconcile stamped a head from its read` at INFO with `repository`,
+  `pr`, `sha`, `answer` (`names_pull_request` or `empty`) and `expires`; the pass line gains
+  `heads_answered`, and `heads_waiting` no longer counts those heads.
+time: 2026-12-18T03:48:46Z
+custom:
+    Issue: INFRA-3663
