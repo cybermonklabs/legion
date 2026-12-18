@@ -1,17 +1,27 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 
-# The rows whose bound is on time, which dispatch_alone_test runs with nothing beside them.
+# The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
+# transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
+# nothing beside them.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
+    "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
+    "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
+    "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
+    "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
+    "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
+    "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
+    "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
 ]
 
 # The rows that build envoy-dispatch with the declared go in the tree of the files their part
@@ -111,6 +121,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -143,6 +154,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -169,6 +181,9 @@ go_library(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/projectowners",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
@@ -193,7 +208,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_kimmachinegun_automemlimit//memlimit",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
     ],
 )
@@ -375,6 +389,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -408,6 +423,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
@@ -537,7 +553,7 @@ go_test_part(
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
 # packages among it, and the scripts the staging check runs: merge-group-entries.sh, and the
-# edited-migrations-base.sh and fetch-depth-if-shallow.sh it calls.
+# edited-migrations-base.sh it calls.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -550,7 +566,6 @@ go_test_part(
         ":commands_go_srcs",
         "//:.github/workflows/ci.yaml",
         "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:merge-group-entries.sh",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
@@ -608,14 +623,16 @@ go_tagged_inner(
 
 # The previous release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
-# first-rollout build for the one row that reads it and the keyed-write rollback build
-# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback.
+# first-rollout build for the one row that reads it, the keyed-write rollback build
+# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
+# and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
         "DISPATCH_PREVIOUS_BUILD": "previous",
+        "DISPATCH_RANK_FIRST_BUILD": "rank-first",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "retry-rollback",
     },
     data = _TWO_BUILD_DATA,
@@ -676,8 +693,8 @@ dispatch_build_test(
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
 # it rather than once a release carries that change. The first-rollout row skips here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the two owner lock gate rows, by the protocol
-# this tree's build registers.
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
+# is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
@@ -799,4 +816,14 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: the control patch of issue-create-receiver.sh that mutates this command, applied
+# to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_unknown_off",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":dispatch_lib",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
 )

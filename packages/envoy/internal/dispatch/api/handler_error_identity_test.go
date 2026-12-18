@@ -54,8 +54,8 @@ func refuseInserts(t *testing.T, database *store.Store, table, when string) (all
 // records the database's SQLSTATE without its message or the caller: no person's email and no
 // session id a credential proved, each of which a request header carries
 // (CodeQL go/clear-text-logging). The steps are recording the person a header names
-// (store.PgPeopleStore.Record), reading the session generation a cookie's person holds
-// (store.PgSessionStore.CurrentSessionGeneration), and following an ask as the session a
+// (peoplestore.PgPeopleStore.Record), reading the session generation a cookie's person holds
+// (peoplestore.PgSessionStore.CurrentSessionGeneration), and following an ask as the session a
 // broker-issued token proved, both on the follow route (asks.Follow) and as the follow an ask that
 // session opens queues (asks.PlanFollowNewAsk, PlannedFollow.Queue).
 func TestAStepKeyedByItsCallerLogsItsFailureWithoutTheCaller(t *testing.T) {

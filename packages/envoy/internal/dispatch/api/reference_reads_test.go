@@ -229,11 +229,12 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 }
 
 // A read of several records its client closes while a member reads is no server fault, as a single
-// read its client closed is not: no member writes the ERROR line a failure writes, and the request's
-// line reads 499. Each member runs on a goroutine of its own, so a member only reads the close from
-// the request (accesslog.Part) and the request's handler marks the line once the members are done.
-// The first member's stand-in read closes the request and fails with the cancel it met; the second
-// meets the closed request too.
+// read its client closed is not: no member writes the ERROR line a failure writes, the request's
+// line reads 499, and each member is answered as its single read answers a call that ended, 503
+// DOC_SERVICE_UNAVAILABLE (writeHandlerError). Each member runs on a goroutine of its own, so a
+// member only reads the close from the request (accesslog.Part) and the request's handler marks the
+// line once the members are done. The first member's stand-in read closes the request and fails
+// with the cancel it met; the second meets the closed request too.
 func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
@@ -274,8 +275,9 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		t.Fatalf("answered %s, want both members", response.Body.String())
 	}
 	for _, member := range answer.Items {
-		if member.Status != http.StatusInternalServerError {
-			t.Errorf("member %s answered %d, want the 500 its single read answers a cancel with", member.Read, member.Status)
+		if member.Status != http.StatusServiceUnavailable || !strings.Contains(string(member.Body), "DOC_SERVICE_UNAVAILABLE") {
+			t.Errorf("member %s answered %d %s, want the 503 DOC_SERVICE_UNAVAILABLE its single read answers a cancel with",
+				member.Read, member.Status, member.Body)
 		}
 	}
 }

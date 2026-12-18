@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) that its
+  caller leaves before it ends now keeps what GitHub already told it. Each pull-request answer for
+  a result commit that arrived before the caller left is stored and settled as a completed read
+  would store and settle it. A read cut short used to keep none of these answers. Its next ask then
+  asked GitHub for the same commits again, so a read that needed longer than its caller's timeout
+  never ended. INFRA's daemon asked about INFRA-4333's 210 result commits every 74 s, about 98
+  GitHub calls for each ask. The kept answers make no new GitHub call, and a read-only caller's read
+  keeps none.
+
+  A writer's stored answer for a result commit now holds every Dispatch process off GitHub, not
+  only its own: the read records it in `commit_pull_reads`, which every results read reads before
+  it plans its GitHub calls. The read records the hour of a settled answer, or the five minutes of
+  any other answer.
+time: 2026-12-17T17:18:27Z
+custom:
+    Issue: INFRA-3663

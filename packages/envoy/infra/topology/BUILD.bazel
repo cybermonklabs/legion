@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "topology",
-    srcs = ["command.go"],
+    srcs = [
+        "command.go",
+        "list.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
     deps = [
@@ -18,7 +21,10 @@ go_library(
 
 go_test(
     name = "topology_test",
-    srcs = ["command_test.go"],
+    srcs = [
+        "command_test.go",
+        "list_test.go",
+    ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 1800,  # keep
     # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,

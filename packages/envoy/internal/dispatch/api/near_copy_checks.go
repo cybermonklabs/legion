@@ -214,7 +214,7 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
 // answers then. A create's row follows the create's own commit, which has marked the key already.
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutCallerWriteDeadline(store.WithoutBeforeCommit(ctx)))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}

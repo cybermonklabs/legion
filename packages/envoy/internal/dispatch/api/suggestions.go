@@ -832,7 +832,7 @@ func (s *server) relatedKeywordSearch(
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx, false)
+	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

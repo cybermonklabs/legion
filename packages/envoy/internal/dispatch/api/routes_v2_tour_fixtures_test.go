@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -103,9 +104,18 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		ciStamps:                 stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
+	// tourPrincipalLogin signed in at a browser, and a sign-in records its person, so the person is
+	// recorded before any request, as production finds it: the cookie identity records no person on
+	// a request. The header identity records each person it resolves, and a write resolves its
+	// caller before its query is decoded (holdWriteLimit), so without this the tour's refused write
+	// as that person would record the person and read as a change.
+	if err := principals.header.People.Record(context.Background(), tourPrincipalLogin); err != nil {
+		t.Fatalf("record the tour's signed-in person: %v", err)
+	}
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {
@@ -121,6 +131,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for

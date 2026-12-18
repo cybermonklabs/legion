@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -24,9 +24,9 @@ import (
 // held. The refresh is one flight for every request that finds the confirmation lapsed
 // (identity.Membership.Confirm), so it is the server's own work: it takes the starter's mark and
 // write limiter off where it starts, and the end of the sign-in it writes under the domain rule
-// (store.PgPeopleStore.EndSubject) takes no slot. A flight that kept the starter's limiter would
-// wait for a slot until the request's wait bound (docs.WriteWaitBound) and answer the caller 503
-// SERVICE_BUSY, with the person still signed in.
+// (peoplestore.PgPeopleStore.EndSubject) takes no slot. A flight that kept the starter's limiter
+// would wait for a slot until the request's wait bound (docs.WriteWaitBound) and answer the caller
+// 503 SERVICE_BUSY, with the person still signed in.
 func TestACallerWhoseIdentityRefreshesWhileEveryWriteSlotIsHeldIsAnswered401(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,8 +38,8 @@ func TestACallerWhoseIdentityRefreshesWhileEveryWriteSlotIsHeldIsAnswered401(t *
 	issuer.FailToken(http.StatusBadRequest, "invalid_grant")
 
 	database := storetest.Open(t)
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	sessions := store.NewPgSessionStore(database.Pool)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	if err := rule.WriteSignIn(ctx, people, email, subject, "refresh-token", ""); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}

@@ -41,6 +41,7 @@ var allowedPrivateTypes = map[string]string{
 	"*" + daemonModule + "internal/wakepace.keptToken": "a kept token is a runtime pacing handle",
 	"*" + daemonModule + "internal/wakepace.Pacer":     "a pacer is a runtime pacing handle",
 	"*" + daemonModule + "internal/supervise.Machine":  "the holder is a runtime machine identity, not stored text",
+	"*" + daemonModule + "internal/supervise.sending":  "a send is the runtime identity of one attempt, compared by pointer, not stored text",
 }
 
 type textWalker struct {
