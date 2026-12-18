@@ -225,9 +225,10 @@ func stateProject(publish telemetrytest.Publish) string {
 }
 
 // publishRequest is the body of POST /v1/messages/publish for publish as the daemon's notice
-// publisher (packages/daemon's notify.HTTPPublisher) sends it: the topic, the summary, the payload
+// publisher (packages/daemon's notify.HTTPPublisher) builds it: the topic, the summary, the payload
 // as a JSON document in a string, the dedupe key (or, for the control, the idempotency key in its
-// place) and keep and handoff false, with the case's source and no dispatch_post.
+// place) and keep and handoff false, with no source and no dispatch_post. The case's source names
+// the daemon; the daemon's publisher sends none, and the route refuses a source it does not know.
 func publishRequest(t testing.TB, publish telemetrytest.Publish, idempotencyKey string) string {
 	t.Helper()
 	var payload bytes.Buffer
@@ -236,7 +237,7 @@ func publishRequest(t testing.TB, publish telemetrytest.Publish, idempotencyKey 
 	}
 	text := payload.String()
 	request := listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Source: publish.Source, Message: publish.Message, Payload: &text, DedupeKey: publish.DedupeKey, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{Message: publish.Message, Payload: &text, DedupeKey: publish.DedupeKey, Handoff: new(false)},
 		Topic:       publish.Topic,
 		Keep:        new(false),
 	}
@@ -391,8 +392,9 @@ func (l *listenerSender) sendsOf(path string) []routedSend {
 
 // requireDaemonRoute holds the daemon's state message to its route as the daemon sends it: under
 // its dedupe key legion-outbox:31, each of its two sends is answered duplicate false and stores one
-// message; the stream holds two envelopes under that key, with two event ids, the case's source
-// and the sender the route stamped; and events.legion_state_events holds 3 rows for the project
+// message; the stream holds two envelopes under that key, with two event ids and the sender the
+// route stamped, and the source the route gave them is logged, as the daemon names none
+// (publishRequest); and events.legion_state_events holds 3 rows for the project
 // before the message of one content and a new seq, and 4 after it, which the second sends keep.
 func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
@@ -425,10 +427,10 @@ func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.S
 			t.Errorf("the stream holds envelope %s under legion-outbox:31, which neither send answered", envelope.EventID)
 			continue
 		}
-		if envelope.Source != "legion" || !reflect.DeepEqual(envelope.Sender, send.stamped) {
-			t.Errorf("the stored envelope %s carries source %q and sender %+v, want legion and the sender the route stamped, %+v", envelope.EventID, envelope.Source, envelope.Sender, send.stamped)
+		if !reflect.DeepEqual(envelope.Sender, send.stamped) {
+			t.Errorf("the stored envelope %s carries sender %+v, want the sender the route stamped, %+v", envelope.EventID, envelope.Sender, send.stamped)
 		}
-		t.Logf("the stream holds envelope %s under legion-outbox:31: source %s, sender %+v, the one the route stamped", envelope.EventID, envelope.Source, envelope.Sender)
+		t.Logf("the stream holds envelope %s under legion-outbox:31: source %q, which the route gave it, and sender %+v, the one the route stamped", envelope.EventID, envelope.Source, envelope.Sender)
 	}
 	seq10 := l.sendsOf(filepath.Join("daemon-state", "02-same-content-new-seq.json"))
 	if len(seq10) != 2 {
@@ -508,7 +510,7 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 func (l *listenerSender) requireUncapturedRefused(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	topic := "notifications.envoy.refused_message_end.ses_" + id.New()
-	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", Source: "envoy", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
+	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
 	status, answer := l.postPublish(t, publishRequest(t, publish, ""))
 	t.Logf("POST /v1/messages/publish to %s answered %d %s", topic, status, strings.TrimSpace(answer))
 	if status != http.StatusBadRequest || !strings.Contains(answer, "no stream subject captures") {
