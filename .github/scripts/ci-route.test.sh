@@ -1645,7 +1645,8 @@ class Gate(unittest.TestCase):
         cases = {case.name: case for case in CASES}
         return {name: self.concurrency(document, cases[name]) for name in (
             "pull request", "pull request opened", "pull request ready for review", f"pull request labeled {HELD}",
-            f"pull request unlabeled {HELD}", "pull request labeled another label", "merge group")}
+            f"pull request unlabeled {HELD}", "pull request labeled another label", "draft pull request",
+            "draft pull request labeled another label", "merge group")}
 
     def test_each_pull_request_run_is_grouped_by_its_head(self):
         push = (f"ci-42-{HEAD_SHA}", True)
@@ -1654,18 +1655,27 @@ class Gate(unittest.TestCase):
             f"pull request labeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
             f"pull request unlabeled {HELD}": (f"ci-42-{HEAD_SHA}-held", True),
             "pull request labeled another label": (f"ci-42-label-{RUN_ID}", False),
+            # A draft's run, which tests nothing, has a group of its own: neither it nor its re-run
+            # cancels the head's ready run (#10405: a re-run of the draft's run cancelled the ready
+            # run before its gate decided, and the approved head went untested).
+            "draft pull request": (f"ci-42-{HEAD_SHA}-draft", True),
+            "draft pull request labeled another label": (f"ci-42-label-{RUN_ID}", False),
             "merge group": ("ci-" + "c" * 40, False)})
         # The closed pull request's workflow joins its head's push group, which it cancels.
         closed = load((REPO / ".github/workflows/tests-closed.yaml").read_text())
         evaluator = Evaluator(next(case for case in CASES if case.name == "pull request").context(load(CI_TEXT)))
         self.assertEqual(interpolate(closed["concurrency"]["group"], evaluator), push[0])
-        # The control: the group of the pull request's number alone, as before, puts the label runs
-        # and every head in one group, where a late run of one cancels the run another needs.
+        # The controls: the group of the pull request's number alone, as before, puts the label runs
+        # and every head in one group, where a late run of one cancels the run another needs; and a
+        # draft's run keyed by its head alone joins the ready run's group and cancels it.
         broken = mutate(("format('{0}-{1}', github.event.pull_request.number, github.event.label.name && "
                          "(github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) "
-                         "|| format('label-{0}', github.run_id)) || github.event.pull_request.head.sha)",
+                         "|| format('label-{0}', github.run_id)) || github.event.pull_request.draft && "
+                         "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
                          "github.event.pull_request.number"))
         self.assertEqual(len({group for group, _ in list(self.groups(broken).values())[:6]}), 1)
+        draftless = mutate((" || github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha)", ""))
+        self.assertEqual(self.groups(draftless)["draft pull request"], push)
 
     def test_another_labels_run_starts_nothing(self):
         document = load(CI_TEXT)
