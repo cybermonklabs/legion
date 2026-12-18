@@ -97,10 +97,8 @@ func TestTheLogLeavesOutTheFreezesVacuumAlone(t *testing.T) {
 	sleptPID, otherPID := named.PgConn().PID(), other.PgConn().PID()
 	slept, vacuumed := make(chan error, 1), make(chan error, 1)
 	go func() {
-		// No argument, as the pass sends its VACUUM: one simple-protocol statement, whose candidate
-		// takes the call's exemption. A call with arguments prepares its statement on its first run,
-		// and the watch clears the call's exemption at the ReadyForQuery that ends that prepare's
-		// candidate (watchedConn.finish), so the statement itself would run watched whatever the rule.
+		// No argument, as the pass sends its VACUUM: one simple-protocol statement, so the case
+		// meets the rule the way the pass's own statement does.
 		_, err := named.Exec(ctx, "select pg_sleep("+strconv.FormatFloat(freezeLogHold.Seconds(), 'f', -1, 64)+")")
 		slept <- err
 	}()

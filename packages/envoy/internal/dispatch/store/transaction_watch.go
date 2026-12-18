@@ -268,16 +268,19 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql strin
 	state.calledAt = time.Now()
 }
 
-// untraced is a traced call's end, on ctx with err. A call that leaves its connection closed ends
-// the candidate's span there (lost), and retires the observer's own connection
-// (watchedConn.retire): pgx sends nothing on it again, and a FATAL answer closes it with no
-// Terminate for terminating to see.
+// untraced is a traced call's end, on ctx with err. The call's exemption ends here, and not with a
+// candidate: a call with arguments that pgx prepares first opens two, its prepare's and its
+// statement's, and both are the call's. A call that leaves its connection closed ends the
+// candidate's span there (lost), and retires the observer's own connection (watchedConn.retire):
+// pgx sends nothing on it again, and a FATAL answer closes it with no Terminate for terminating to
+// see.
 func (w *transactionWatch) untraced(ctx context.Context, conn *pgx.Conn, err error) {
 	state, _ := conn.PgConn().CustomData()[transactionWatchKey].(*watchedConn)
 	if state == nil {
 		return
 	}
 	state.calledAt = time.Time{}
+	state.exempt.Store(false)
 	if (state.own || w.spansAfter > 0) && conn.IsClosed() {
 		state.lost(ctx, err)
 		if state.own {
@@ -395,7 +398,8 @@ type watchedConn struct {
 	// multi is whether a Query of more than one statement is unanswered: its transactions after
 	// the first carry the xact_start of the message, which then bounds their start from below only.
 	multi atomic.Bool
-	// exempt is whether the latest traced call's context carried withoutTransactionWatch's mark.
+	// exempt is whether the traced call in progress is exempt (traced), until the call ends
+	// (untraced): every candidate the call opens takes it, and none opened after it does.
 	exempt atomic.Bool
 	// errored, lastTag and lastReady are what the reader saw since the last boundary: an
 	// ErrorResponse, the last COMMIT or ROLLBACK, and the last ReadyForQuery's status. quiet is
@@ -601,7 +605,6 @@ func (c *watchedConn) finish() {
 	}
 	c.cand.open = false
 	c.active.Store(false)
-	c.exempt.Store(false)
 }
 
 // fire is the timer: a read of the backend is due.

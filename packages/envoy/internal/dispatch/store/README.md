@@ -352,7 +352,8 @@ The candidate ends only once a read finds that backend's pid gone or held by a b
 Its `own read` and `failed` records stay, it writes unresolved coverage where it ended past 5 s, and an acknowledgement after its end counts nothing incomplete.
 
 **The watch leaves out the work the 5 s rule's non-goals name.**
-A call under `withoutTransactionWatch` opens an exempt candidate, which the observer never reads and the log never records: the migration runner's statements and a concurrent index build's call.
+A call under `withoutTransactionWatch` opens exempt candidates, which the observer never reads and the log never records: the migration runner's statements and a concurrent index build's call.
+Every candidate the call opens before it returns is exempt, the prepare pgx sends first for a statement with arguments and the statement itself alike (`TestAnExemptCallWithAnArgumentLogsNothingPast5s`).
 So does one statement with no mark, the HNSW freeze's VACUUM (`hnswFreezeVacuum`), left out as autovacuum is: `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` of one quoted heap and nothing after it, on a backend whose `application_name` is `dispatch-hnsw-freeze` (`HNSWFreezeApplicationName`, `HNSWFreezeVacuum`).
 Every other statement of the freeze's connection stays watched, and so does that statement on a connection of any other name (`hnswfreeze.TestTheLogLeavesOutTheFreezesVacuumAlone`).
 
