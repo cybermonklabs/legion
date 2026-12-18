@@ -198,6 +198,51 @@ class Check(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("line 1 is no JSON", err)
 
+    def test_a_bracket_inside_a_string_does_not_end_the_call(self):
+        self.write("b/BUILD.bazel", '''\
+            sh_test(
+                name = "string_test",
+                before = """
+            echo )
+            """,
+                timeout = "long",  # it starts a cluster
+            )
+            ''')
+        status, out, _ = self.run_check(
+            [rule("//b:string_test", "short")],
+            [rule("//b:string_test", "long", location=f"{self.root}/b/BUILD.bazel:1:1")])
+        self.assertEqual(status, 0, out)
+        self.assertIn("with its reason at b/BUILD.bazel:6", out)
+
+    def test_a_timeout_inside_a_nested_call_is_not_the_setter(self):
+        self.write("b/BUILD.bazel", """\
+            sh_test(
+                name = "nested_test",
+                config = struct(
+                    timeout = "short",  # an unrelated reason
+                ),
+                timeout = "long",
+            )
+            """)
+        status, out, _ = self.run_check(
+            [rule("//b:nested_test", "short")],
+            [rule("//b:nested_test", "long", location=f"{self.root}/b/BUILD.bazel:1:1")])
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=b/BUILD.bazel,line=6:://b:nested_test", out)
+
+    def test_a_hash_inside_a_string_is_no_reason(self):
+        self.write("b/BUILD.bazel", """\
+            sh_test(
+                name = "hash_test",
+                timeout = "long", tags = ["#not-a-comment"],
+            )
+            """)
+        status, out, _ = self.run_check(
+            [rule("//b:hash_test", "short")],
+            [rule("//b:hash_test", "long", location=f"{self.root}/b/BUILD.bazel:1:1")])
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=b/BUILD.bazel,line=3:://b:hash_test", out)
+
 
 if __name__ == "__main__":
     unittest.main()

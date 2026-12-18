@@ -27,11 +27,13 @@ Exits 0 on a pass, 1 when a raise has no reason, 2 on a usage error or an answer
 """
 
 import argparse
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 ORDER = ["short", "moderate", "long", "eternal"]
@@ -78,21 +80,48 @@ def tests(lines):
     return found
 
 
-def call_block(lines, start):
-    """The lines of the call whose first line is lines[start]: to where its parentheses close."""
+def direct_timeout(lines, start):
+    """(line number, has reason) of the `timeout =` keyword argument given directly to the call that
+    opens on lines[start] (0-based), or None. Starlark's strings and comments are Python's, so
+    Python's tokenizer reads them: a bracket inside a string, or a `timeout =` inside a nested
+    call (`struct(timeout = ...)`), is not the call's. The reason is a comment token on the setter's
+    line, or a line above it that holds only a comment."""
+    source = io.StringIO("\n".join(lines[start:]) + "\n")
     depth = 0
-    opened = False
-    for index in range(start, len(lines)):
-        code = re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', lines[index]).split("#", 1)[0]
-        depth += code.count("(") + code.count("[") + code.count("{") - code.count(")") - code.count("]") - code.count("}")
-        opened = opened or "(" in code
-        if opened and depth <= 0:
-            return start, index
-    return start, len(lines) - 1
+    pending = None
+    setter_row = None
+    comments = {}
+    try:
+        for token in tokenize.generate_tokens(source.readline):
+            kind, text, (row, _), _, _ = token
+            if kind == tokenize.COMMENT:
+                comments[row] = text
+                continue
+            if kind in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
+                continue
+            if pending is not None:
+                if kind == tokenize.OP and text == "=" and setter_row is None:
+                    setter_row = pending
+                pending = None
+            if kind == tokenize.OP and text in "([{":
+                depth += 1
+            elif kind == tokenize.OP and text in ")]}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1 and kind == tokenize.NAME and text == "timeout":
+                pending = row
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    if setter_row is None:
+        return None
+    above = setter_row - 1
+    reason = setter_row in comments or (above in comments and lines[start + above - 1].lstrip().startswith("#"))
+    return start + setter_row, reason
 
 
 def setter(root, frames):
-    """(path, line number, text, the line above) of the line that sets the timeout, or None."""
+    """(path, line number, has reason) of the line that sets the timeout, or None."""
     seen = set()
     for frame in frames:
         match = FRAME.match(frame)
@@ -113,18 +142,10 @@ def setter(root, frames):
             text = path.read_text().splitlines()
         except OSError:
             continue
-        first, last = call_block(text, int(match["line"]) - 1)
-        for index in range(first, last + 1):
-            if re.match(r"^\s*timeout\s*=", text[index]):
-                above = text[index - 1] if index > 0 else ""
-                return str(relative), index + 1, text[index], above
+        found = direct_timeout(text, int(match["line"]) - 1)
+        if found is not None:
+            return str(relative), found[0], found[1]
     return None
-
-
-def has_reason(line, above):
-    code_and_comment = line.split("#", 1)
-    trailing = len(code_and_comment) == 2 and code_and_comment[1].strip()
-    return bool(trailing) or bool(re.match(r"^\s*#\s*\S", above))
 
 
 def head_answer(root, saved):
@@ -174,7 +195,7 @@ def main(argv):
             faults += 1
             print(f"::error::{what}, and no `timeout =` line of its BUILD call or the .bzl calls under it sets it: "
                   f"give `timeout = \"{timeout}\",  # <why it needs that long>` in its call")
-        elif not has_reason(found[2], found[3]):
+        elif not found[2]:
             faults += 1
             print(f"::error file={found[0]},line={found[1]}::{what} at {found[0]}:{found[1]}, which says no reason: "
                   "add a comment on that line, or on the line above it, that says why it needs that long")
