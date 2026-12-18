@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -40,7 +41,7 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	if err != nil {
 		t.Fatalf("parse agent token: %v", err)
 	}
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
@@ -121,6 +122,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
 		"notifications.role.answer-reviewer",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
@@ -163,6 +165,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
 				"notifications.role.answer-reviewer",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 		{
@@ -171,6 +174,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.dispatch.issue.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {

@@ -22,20 +22,26 @@ import (
 // PoolImage is ghcr.io/cybermonklabs/legion/ci, the copy of PgBouncer 1.25.2 (.github/ci-images.yaml),
 // the pool TestEveryPoolPinsItsSearchPath starts in transaction mode in front of its test server.
 // 1.25.2 refuses search_path as a startup parameter, and 1.26.0 and later accept it, so it stays
-// at 1.25.2 while a pool the session database is reached through does. CI's daemon-go job pulls it
-// before its tests run (.github/actions/pull-test-images reads this constant).
+// at 1.25.2 while a pool the session database is reached through does. ci.yaml's test-x86_64 legs
+// pull it before their tests run (.github/actions/pull-test-images reads this constant).
 const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340"
 
 // Postgres16Image is ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 16.16
-// (.github/ci-images.yaml, its postgres-3950ad7c row), the server TestTheClientHoldsUnderEveryLeftSetting
-// starts with docker, directly and behind PoolImage. 16.4 is the first 16 release with
+// (.github/ci-images.yaml, its postgres-3950ad7c row), the server the session-client container tests
+// start with docker, directly and behind PoolImage. 16.4 is the first 16 release with
 // restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go job pulls it before its tests run (.github/actions/pull-test-images
-// reads this constant).
+// at 16.4 or later. ci.yaml's test-x86_64 legs pull it before their tests run
+// (.github/actions/pull-test-images reads this constant).
 const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
 
+// Postgres18Image is the already mirrored PostgreSQL 18.6 pgvector image. The owned opening
+// and left-setting fixtures run initdb themselves and preload no extension. No step of ci.yaml
+// pulls it ahead of the tests (.github/actions/pull-test-images reads PoolImage and
+// Postgres16Image, not this constant), so docker run pulls it when a test first starts it.
+const Postgres18Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+
 // containerReadiness bounds the wait for a server the test started with docker, the pool or
-// PostgreSQL 16, to answer a connection once docker started it.
+// PostgreSQL, to answer a connection once docker started it.
 const containerReadiness = 60 * time.Second
 
 // noDocker is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
@@ -386,7 +392,7 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 
 // Every transaction of the package reads search_path as pinnedPath, on a direct connection and
 // through PgBouncer 1.25.2 in transaction mode, the pool the pods reach the session database
-// through: inTransaction's first statement is SET LOCAL search_path = pg_catalog, pg_temp.
+// through: inTransaction's one whole opening pins search_path = pg_catalog, pg_temp before work.
 // TestNoStatementRunsOutsideTheHelper holds every statement to that helper, so this read covers
 // each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
 // reusing, which keeps one server connection, after a client of the same login left search_path =
@@ -394,10 +400,12 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 // server session, with its setting, to the second.
 //
 // The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
-// test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
-// rather than skips without docker (dockerFor). Every other test of the package runs in a pod as
-// usual.
+// test skips, saying so, and its pooled legs run in CI, in ompsessions_test on a test-x86_64 leg of
+// ci.yaml, where the test fails rather than skips without docker (dockerFor). The owned-server
+// opening and left-setting proofs use that same rule; the other database tests use
+// LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
+	t.Parallel()
 	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
 	// a database does. Where there is one and no docker, the test skips outside CI and fails on
 	// GitHub Actions (dockerFor).

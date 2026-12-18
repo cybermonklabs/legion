@@ -35,7 +35,7 @@ import (
 const (
 	StatusClean        = 0 // the write is clean
 	StatusSetupFailure = 2 // a check could not run or finish, or a 404 for the destination
-	StatusRefused      = 3 // the write names something private
+	StatusRefused      = 3 // the write was refused
 	checkWantsStdin    = 4 // the gh call reads standard input; buffer it and ask again
 )
 
@@ -289,7 +289,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 const PrivateCopyBase = "/var/run/legion/private"
 
 // RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
-// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// PrivateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
 // directory, which `legion launcher role-init` binds back at this path inside that role's own
 // mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
 // pod reaches it, though every role runs as one user; the controller's pod mounts its one role's

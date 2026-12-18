@@ -36,7 +36,7 @@ func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *te
 	}
 	const topic = "notifications.github.sjawhar.legion.push"
 	bustest.NarrowStream(t, js, nil)
-	bustest.AwaitDeployedCapture(t, client, topic, false, 15*time.Second)
+	bustest.AwaitDeployedCapture(t, client, topic, false)
 	before, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the narrowed stream: %v", err)

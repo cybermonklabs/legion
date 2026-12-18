@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -40,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/logtest"
 )
 
@@ -224,7 +224,7 @@ func skippedChecks(capture *logtest.Recorder) []map[string]string {
 // for, and a key of this test's own, which the minter signs its App JWT with.
 func standInAppValue(t *testing.T) string {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatalf("encode the github-app secret: %v", err)

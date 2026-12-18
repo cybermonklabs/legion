@@ -17,7 +17,8 @@ import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -47,11 +48,17 @@ export interface PhoneMore {
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
-      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
+      className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+      ) : row.kind === "answered" ? (
+        <AskOwnerLink
+          elementTiming="inbox-content"
+          fitStrip
+          owner={row.answered.entries[0].owner}
+        />
       ) : (
         <ThreadOwnerLine
           className="min-w-0 truncate text-sm font-semibold"
@@ -208,6 +215,9 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
+      // The answer keeper's correction holds the answer under the reader's pointer, so it is no
+      // move of theirs to slide the strip for.
+      if (theAnswerKeeperMovedIt(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
@@ -292,12 +302,16 @@ export function PhoneReadingView({
       {selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
+      {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+          Chromium and WebKit do not: -1 takes that stop away, while each control the menu holds
+          still takes the focus by Tab and is scrolled into view. */}
       <div
         className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
+        tabIndex={-1}
       />
       <div
         className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}

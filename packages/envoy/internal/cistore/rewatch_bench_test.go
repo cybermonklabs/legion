@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -170,7 +171,7 @@ func BenchmarkRewatch(b *testing.B) {
 
 func benchmarkStoreRewatch(b *testing.B, keys int) {
 	_, uri := testnats.Start(b)
-	conn := testnats.Connect(b, uri)
+	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
 	// The legacy JetStream context EnsureKeyValue takes waits on the test binary's deadline
 	// (testnats.MaxWait), not on nats.go's default, and the ensure itself on the call context.

@@ -79,9 +79,9 @@ func captureDefaultLogs(t *testing.T) *lockedBuffer {
 // supposed to keep this process from spending on the installation's rate limit.
 type countingGitHub struct{ calls atomic.Int64 }
 
-func (g *countingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g *countingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.calls.Add(1)
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (g *countingGitHub) Redeliver(context.Context, int64) error {
@@ -179,9 +179,9 @@ func (e *sweepEvents) count(name string) int {
 // recordingGitHub is a GitHub with no failed delivery that records each listing.
 type recordingGitHub struct{ events *sweepEvents }
 
-func (g recordingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g recordingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.events.add("list")
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (recordingGitHub) Redeliver(context.Context, int64) error { return nil }

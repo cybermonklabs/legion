@@ -35,6 +35,7 @@ go_library(
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/requests",
@@ -89,18 +90,21 @@ go_test(
         "proxy_test.go",
         "refusal_record_test.go",
         "rig_test.go",
+        "scope_token_test.go",
         "slack_test.go",
         "trailer_test.go",
         "upgrade_test.go",
         "webhook_deliveries_test.go",
         "zone_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":proxy"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",

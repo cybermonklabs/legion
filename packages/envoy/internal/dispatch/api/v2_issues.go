@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -70,6 +72,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
+		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -172,7 +175,9 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
+	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
+	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
@@ -198,9 +203,12 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	// Sort is status, the default, or rank, the one board order across every project
+	// (issuelist.SortRank); -status and -rank read each backwards.
+	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -340,7 +348,8 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -439,7 +448,7 @@ type referenceRowV2 struct {
 // from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
@@ -549,7 +558,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -634,6 +643,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 		login = actor.ID
 	}
+	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -676,12 +686,49 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	// The project route carries its project in the path, and ref= supplies keys outside the
+	// query's membership filter. Neither can use the single-priority statement.
+	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+		// The decoder records only the keys the request gave, including false and empty values.
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
+			if source, served := s.priorityPageSource(r.Context()); served {
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				if !ok {
+					return
+				}
+				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+				return
+			}
+		}
+	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	var listed *routeRoster
+	var argument []byte
+	switch {
+	case filters.Sort.Field == issuelist.SortRank:
+		scope := rankScopeOf(len(projects))
+		if scope == rankScopeOneProject {
+			arguments[0] = projects[0]
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
+	case filters.Sort.Descending:
+		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
+	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -831,7 +878,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
-		valid, err := validDesignGates(*body.DesignGates)
+		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -975,6 +1022,8 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 // that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
 // the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
+// A document its delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the
+// /api/v1 keep refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -992,6 +1041,10 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if refusal := artifactDeletedError(document); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if decision.TextSHA256 != body.TextSHA256 {
@@ -1137,16 +1190,15 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
+// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
+	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -1154,19 +1206,36 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// unsubscribe DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held to exist first; the {session_id} keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
+// issue held first to exist for a caller that removes as a person (subscriberIssueProject), and
+// to exist and be of a project the caller sees for every other caller (requireSeenIssue), by the
+// writer subscriptionRemover resolves from the body the decoder read, a
+// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	person, ok := s.removesAsPerson(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	var project string
+	if person {
+		project, ok = s.subscriberIssueProject(w, r, key)
+		if ok && project == "" {
+			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+			return
+		}
+	} else {
+		project, ok = s.requireSeenIssue(w, r, key)
+	}
+	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
@@ -1195,15 +1264,20 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(body.Reason)
+	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
+	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
 	if body.Reason == "" {
 		writeError(w, r, apicode.RetractionInput,
 			"reason says why the result is wrong, and the retraction keeps it for every later reader")
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
+		// The standing reason is compared with line feeds alone too, as every reader of it reads
+		// it, so a reason an earlier write stored with its carriage returns is still the reason
+		// sent again.
 		present := body
-		present.Reason = standing.Reason
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
 		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
@@ -1305,6 +1379,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
 	if sent.StartedAt != nil {
@@ -1368,6 +1443,9 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
+	// The reason is compared as the write stores it, with line feeds alone
+	// (putIssueStepRatingFrom), with the record's reason read the same way (ratingHeld).
+	body.RatingReason = lineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(body, ratingHeld(body, stored), noSetterRecorded, "")
 	})
@@ -1375,13 +1453,16 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 // ratingHeld is the record stored in the rating body's own type, as stepHeld writes a step body:
 // the run's fields as stepHeld holds them, and the rating and its reason, which the body always
-// sends, as the record holds them, none where it holds no rating.
+// sends, as the record holds them, none where it holds no rating. The reason is read with line
+// feeds alone (pmdoc.LineFeeds), as the write stores it, so a reason an earlier write stored with
+// its carriage returns is still the reason sent again.
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		held.Rating, held.RatingReason = &stored.Rating.Rating, &stored.Rating.Reason
+		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held
 }

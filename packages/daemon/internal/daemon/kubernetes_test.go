@@ -25,9 +25,12 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -558,8 +561,59 @@ func TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater(t *tes
 	}
 }
 
-// The configured sandbox selects the canary separately and leaves every pod in gVisor when
-// no sandbox block is configured.
+// Every Oh My Pi resume in a pod carries --resume-in-cwd, so the image probe requires the image's
+// Oh My Pi to take it wherever a role runs on Oh My Pi: under the default backends, and where
+// every phase worker runs on Claude Code, since the architect runs on Oh My Pi alone. A regression
+// that required it for the reviewer alone would let a deployment boot on an image whose resumed
+// architect or worker stops at the flag, and would leave the pods' maker record no evidence that
+// their Oh My Pi takes it.
+func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
+	t.Parallel()
+	claudeWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		claudeWorkers[role] = runtime.BackendClaude
+	}
+	for name, backends := range map[string]map[claim.Role]runtime.Backend{
+		"the default backends":              nil,
+		"every phase worker on Claude Code": claudeWorkers,
+		"the reviewer alone on Claude Code": {claim.RoleReviewer: runtime.BackendClaude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.WorkerBackends = backends
+			probe, err := imageProbe(cfg, promptrefs.New())
+			if err != nil {
+				t.Fatalf("imageProbe: %v", err)
+			}
+			if !probe.RequireResumeInCWD {
+				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
+			}
+		})
+	}
+}
+
+// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// The resume threshold must not move to this release's entry, nor to the floor, and discard those
+// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
+// until the update round its floor drift opens replaces it.
+func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
+		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	}
+	if contracts.ResumeInCWD >= contracts.Floor {
+		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
+	}
+}
+
+// runtime.kubernetes.sandbox reaches sandbox.Options member for member: the type, the canary list
+// and the microvm block with its ComputeClass, its RuntimeClass, its guest memory, its storage
+// class (the one the loader settled, runtime.kubernetes.storage_class where the file names none),
+// its keep_volume and its metadata endpoint, while leaving the block out runs every pod in gVisor.
+// The block's runtime class and guest memory are values no default gives, so neither a member
+// dropped on the way nor one put back to its default passes here.
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}

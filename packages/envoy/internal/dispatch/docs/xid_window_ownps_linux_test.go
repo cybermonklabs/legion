@@ -29,9 +29,9 @@ import (
 // made time leaves their waits out - so UNKNOWN alone made the verdict depend on the load: 18 of
 // 400 runs broke D6 so, the go test pinned to 8 CPUs with 8 busy loops on each (2026-11-21). The
 // decision itself is storetest's xidRuntimeWaitProblem; that analyzeXidWindows applies it is shown
-// only by this row's runs that reach the UNKNOWN branch, which log it: envoy-go-alone's step "Test
-// the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs this
-// file's tests with -v, so its log says which branch ran. Taking the wait out as the
+// only by this row's runs that reach the UNKNOWN branch, which log it: docs_alone_test
+// (BUILD.bazel) runs this file's tests with -v, alone on its runner, so its log says which branch
+// ran. Taking the wait out as the
 // runtime's, the rig before this row read such a gap - a reviewer's forcing of 145 workers at
 // 72 Ps, 50.125 ms on the clock and 1.826 ms of the thread's CPU - as 0.159 ms made, and the
 // window kept D6 (2026-11-21).

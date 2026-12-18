@@ -38,7 +38,7 @@ func TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 	calls := quickAppMints()
 	daemonSeed, daemonUser := testnkeys.User(t)
 	paneSeed, paneUser := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, daemonUser)
+	url := testnats.StartNkeyAuthorizedInProcess(t, daemonUser)
 	user, err := nkeys.FromSeed([]byte(daemonSeed))
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			cfg.NatsDaemonNkeySeedFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
@@ -267,7 +267,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			cfg.NatsDaemonServiceTokenFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))

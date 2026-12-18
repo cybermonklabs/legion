@@ -36,7 +36,7 @@ func coldFeedDisplayCache(filler json.RawMessage, round int) {
 // coldFeedAnswers empties the answers the two lists keep, which a restart empties and which any
 // write to the issue invalidates: a feed read after either is an answer encoded and compressed
 // again.
-func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache() }
+func coldFeedAnswers(s *server) { s.listAnswers = newListAnswerCache(listAnswerCacheBytes) }
 
 // coldFeedUnstoredTrees empties the table of stored trees, which is the state of a deployment
 // between the migration and the end of the fill pass (texttreefill): the read finds no tree,
@@ -48,10 +48,10 @@ func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 	}
 }
 
-// coldFeedFiller is the value coldFeedDisplayCache empties the display cache with: the longest
-// tree the cache keeps at all, which with its key and its entry is charged exactly the cache's
-// bound. Its array is made exactly that long, so its capacity is that length.
-func coldFeedFiller() json.RawMessage { return make(json.RawMessage, pmdoc.DisplayTreeLongestKept) }
+// A value charged exactly the cache's bound evicts every other tree.
+func coldFeedFiller() json.RawMessage {
+	return make(json.RawMessage, pmdoc.DisplayTreeLongestKept())
+}
 
 // BenchmarkTheActivityFeedsColdRead measures GET /api/v1/issues/{key}/events as a server answers
 // it when nothing it kept is there to answer from. Every arm goes through the mux Register
@@ -77,6 +77,9 @@ func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	target := benchmarkCommentFeed(b, handler, coldFeedComments)
+	// The writes hand the stores of their trees to the server's detached work (storeTreesDetached),
+	// which has run before the table is read.
+	server.detached.Wait()
 	filler := coldFeedFiller()
 	for _, read := range []struct {
 		name     string
@@ -127,6 +130,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	handler, database, _, server := newRegisteredTestServer(b, testServerOptions{})
 	benchmarkFeedProject(b, database, "FEED")
 	key := benchmarkColdFeedIssue(b, handler)
+	server.detached.Wait()
 	ctx := b.Context()
 	events, err := server.readEvents(ctx, model.Actor{}, issueOwner(key), eventListOptions{descending: true, limit: coldFeedComments})
 	if err != nil {

@@ -149,6 +149,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.PodSessionRegistered = want.Locator.Incarnation
 	want.Pending = &supervise.Delivery{
 		ID:          "delivery-1",
 		Task:        "implement the plan",
@@ -493,10 +494,10 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 }
 
 // The phase a task was queued for is what says the task is still the work to do, and it has to
-// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under a
-// new id, and a restart then reads the delivery back from this table. A phase lost on either side
-// of that round trip brings back the drop this column exists to make: the daemon would send a
-// finished phase's task to a worker that had moved on, silently, after every restart.
+// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under its
+// id, unconfirmed, and a restart then reads the delivery back from this table. A phase lost on
+// either side of that round trip brings back the drop this column exists to make: the daemon would
+// send a finished phase's task to a worker that had moved on, silently, after every restart.
 func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -510,19 +511,61 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// What promptFailed does: the same task under a new id, unconfirmed.
-	rotated := queued
-	rotated.ID = "S4YXQ2F7TDNX"
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("re-put the delivery under its new id: %v", err)
+	// What promptFailed does: the same task re-put under its id, unconfirmed and unread.
+	retaken := queued
+	retaken.Prompted = true
+	if err := store.PutDelivery(ctx, c.Token, retaken); err != nil {
+		t.Fatalf("re-put the delivery: %v", err)
 	}
 
 	read := onlyClaim(t, store)
 	if read.Pending == nil {
 		t.Fatal("the restarted daemon read no pending delivery")
 	}
-	if read.Pending.ID != rotated.ID || read.Pending.Phase != phase.Implementing {
-		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, rotated.ID, phase.Implementing)
+	if read.Pending.ID != queued.ID || read.Pending.Phase != phase.Implementing {
+		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, queued.ID, phase.Implementing)
+	}
+}
+
+// A delivery's row keeps what its last write knew of the shim's record of its id
+// (supervise.Delivery.ShimRecord): the news every prompt of the id carried, unknown news, and none,
+// each as written. A row an older daemon wrote another delivery over without naming the column
+// holds a record of the earlier delivery's id, which reads as none.
+func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
+	for _, record := range []supervise.ShimRecord{
+		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true},
+		{Generation: 3},
+		{},
+	} {
+		d.ShimRecord = record
+		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+			t.Fatalf("put the delivery recording %+v: %v", record, err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
+			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
+		}
+	}
+
+	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
+		return err
+	}); err != nil {
+		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
+		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
 	}
 }
 
@@ -530,7 +573,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
 // what the provider-errors notice is counted from, and neither a restart nor a re-put of the
-// delivery under a new id may lose either.
+// delivery may lose either.
 func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -722,9 +765,8 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
-// (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
-// process runs reads them back, and with them where the reviewer's own clone stands, so the
-// reviewer's next task goes to the process it found when the head has not moved. A claim written
+// (ReviewLaunchGeneration) survive a daemon restart. An unchanged recorded head can continue in
+// the process the daemon found. A claim written
 // with no reviewer's launch reads back with neither, "" at generation 0.
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -1396,7 +1438,7 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 // on the claim rather than on the delivery, and the daemon answers them in opposite ways. The
 // row holds no delivery at all: the retirement this caller already committed, whose answer a
 // broken connection lost, which supervise reads as its own write made good. Or the row holds a
-// delivery under another id: a write that rotated the id committed after its answer was cut
+// delivery under another id: a write of another delivery committed after its answer was cut
 // off, which is no retirement of anything and fails the decision. Only the row can tell them
 // apart, so the store does, in the transaction the delete found nothing in, and the second
 // refusal names both ids — the one asked for and the one the row holds — since an operator
@@ -1418,11 +1460,11 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("the refusal of a row holding nothing also reads as one holding another delivery: %v", err)
 	}
 
-	// The rotation committed after its answer was cut off: the row holds the new delivery while
-	// the caller is retiring the old one.
-	rotated := supervise.Delivery{ID: "delivery-rotated", Task: "review it again", QueuedAt: at(8)}
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("put the rotated delivery: %v", err)
+	// The write of another delivery committed after its answer was cut off: the row holds that
+	// delivery while the caller is retiring the one it holds.
+	other := supervise.Delivery{ID: "delivery-other", Task: "review it again", QueuedAt: at(8)}
+	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
+		t.Fatalf("put the other delivery: %v", err)
 	}
 
 	err = store.RetireDelivery(ctx, c, "delivery-old")
@@ -1432,7 +1474,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 	if errors.Is(err, supervise.ErrNoSuchDelivery) {
 		t.Fatalf("the refusal reads as a retirement already made, which would drop the delivery its caller holds: %v", err)
 	}
-	for _, want := range []string{"delivery-old", rotated.ID} {
+	for _, want := range []string{"delivery-old", other.ID} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}
@@ -1440,7 +1482,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 
 	// Neither refusal wrote anything: the claim it carried went back with the delete, and the
 	// delivery the row holds is where it was.
-	c.Pending = &rotated
+	c.Pending = &other
 	sameClaim(t, onlyClaim(t, store), c)
 }
 
@@ -1512,6 +1554,35 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	claims, _ = everyStoredClaim(ctx, s)
 	if claims[0].Enrollment != nil {
 		t.Fatalf("a cleared enrollment read back as %+v", claims[0].Enrollment)
+	}
+}
+
+// The registration marker is not an enrollment: replacing it, clearing an enrollment, and an
+// older daemon leaving a marker of another incarnation must each round-trip without inference.
+func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	for _, marker := range []string{"", c.Locator.Incarnation, "an-older-incarnation", ""} {
+		c.PodSessionRegistered = marker
+		c.Enrollment = &supervise.Enrollment{ID: "enr-1", Incarnation: c.Locator.Incarnation}
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		sameClaim(t, onlyClaim(t, s), c)
+		supervise.ClearEnrollment(&c)
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		sameClaim(t, onlyClaim(t, s), c)
+		var stored *string
+		if err := s.pool.QueryRow(ctx, `select agent_secrets_registered_incarnation from claims where token = $1`, string(c.Token)).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if marker == "" && stored != nil || marker != "" && (stored == nil || *stored != marker) {
+			t.Fatalf("marker %q stored as %v, want empty as NULL and nonempty unchanged", marker, stored)
+		}
 	}
 }
 
@@ -2422,11 +2493,11 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
-// apart from the claim's task (QueuedAt), and the reading dates a starting claim by its start only
-// where nothing else of it holds a time (record.HolderClaimFacts), as an architect retried or
-// woken with no task stands: a claim starting with a handshake time is dated by that time, and one
-// whose role's start the outbox holds by that start row (StartQueuedAt), though each began its
-// start before.
+// apart from the claim's task (QueuedAt), and the reading takes the oldest of the claim's start,
+// any pending task it holds, and any start row or wake of its role on its way
+// (record.HolderClaimFacts): an earlier entry's handshake never dates anything, a start row queued
+// after the claim's start leaves the claim's own start as the oldest, and a start row queued
+// before it dates the holder at that older start row.
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -2474,12 +2545,12 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		return at
 	}
 	_, start = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	handshake := start.Add(time.Minute)
+	handshake := start.Add(-time.Minute)
 	read, _ := putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, func(c *supervise.Claim) {
 		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
 	})
-	if at := since(read); !read.QueuedAt.Equal(handshake) || !read.StartingSince.Equal(start) || at == nil || !at.Equal(handshake) {
-		t.Errorf("a claim starting since %v with a handshake queued at %v reads its task at %v and its start at %v and is dated %v, want the handshake's, its start's and the handshake's",
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with an older handshake queued at %v reads its task at %v and its start at %v and is dated %v, want none, its start's and its start's",
 			start, handshake, read.QueuedAt, read.StartingSince, at)
 	}
 	if _, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -2487,8 +2558,17 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		t.Fatalf("queue a start of the architect: %v", err)
 	}
 	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(read.StartQueuedAt) {
-		t.Errorf("a claim starting since %v with no task and no handshake whose role's start the outbox holds reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
-			start, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with a newer start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and its start's",
+			start, read.StartQueuedAt, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	}
+	earlier := start.Add(-time.Minute)
+	if _, err := st.Pool().Exec(t.Context(), `update outbox set created_at = $1 where issue = 'ACME-1'`, earlier); err != nil {
+		t.Fatalf("backdate the architect's start row: %v", err)
+	}
+	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || !read.StartQueuedAt.Equal(earlier) || at == nil || !at.Equal(earlier) {
+		t.Errorf("a claim starting since %v with an older start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
+			start, earlier, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
 	}
 }

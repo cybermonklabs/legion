@@ -37,6 +37,9 @@ go_test(
         "workspace_work_test.go",
         "writer_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":shimwire"],
-    deps = ["//packages/envoy/testtmp"],
+    race = "on",  # keep
+    tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testtmp"],
 )

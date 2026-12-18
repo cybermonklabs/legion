@@ -20,10 +20,10 @@ import (
 const checkerWords = "You are the checker. Run the checks and report pass or fail."
 
 // bootedChecker is the specs a daemon launches with (launchSpecs, as openSupervision builds them,
-// on a runtime that provisions each claim's workspace itself and with no experiment) once boot has
-// read its configuration and written its copies (prepare), for a deployment whose `roles` defines
-// checker, of the type testing and the model checker-model, whose prompt file holds checkerWords;
-// and the path of that prompt file.
+// on a runtime that provisions each claim's workspace itself, with no experiment and no reader of
+// a plan's roles) once boot has read its configuration and written its copies (prepare), for a
+// deployment whose `roles` defines checker, of the type testing and the model checker-model, whose
+// prompt file holds checkerWords; and the path of that prompt file.
 func bootedChecker(t *testing.T) (specs, string) {
 	t.Helper()
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -36,7 +36,7 @@ func bootedChecker(t *testing.T) (specs, string) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	s := launchSpecs(cfg, &p, quietLogger(), false, nil, nil)
+	s := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
 	return s, promptFile
 }
 
@@ -50,25 +50,24 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 	return s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 }
 
-// A role the deployment defines launches with the daemon's copy of its prompt file between the
-// headless mechanics and Legion's worker part (prompts.Composer.ComposeStep), its words in a
-// paragraph of their own, and with the model its settings give it; a role the deployment does not
-// define is refused, with no prompt and no panic. The test
-// plants a marker in its own snapshot of go/worker-common.md, the part whose SEPARATE-POD line
-// tells a phase worker of its own pod, and finds that marker in the checker's prompt as a live
-// launch composes it (runtime.ComposePrompt): a planted string, so the test quotes no phrase of
-// Legion's own text.
+// A deployment-defined role runs its own words between rebuilt shared guidance, using its
+// configured model; a role neither the deployment nor the issue's plan defines is refused, with no
+// prompt and no panic. The test plants text in state-local fragments and uses the launch assembler.
 func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	s, _ := bootedChecker(t)
-	const marker = "planted-worker-common-marker-4333-b7e1"
-	part, err := os.OpenFile(s.prompts.Part("worker-common.md"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = part.WriteString("\n" + marker + "\n")
-	if err := errors.Join(err, part.Close()); err != nil {
-		t.Fatal(err)
+	beforePath, afterPath := s.prompts.Part("pod.md"), s.prompts.Part("core/common.md")
+	const before = "planted-before-marker-4333-b7e1"
+	const after = "planted-shared-marker-4333-b7e1"
+	for path, marker := range map[string]string{beforePath: before, afterPath: after} {
+		part, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = part.WriteString("\n" + marker + "\n")
+		if err := errors.Join(err, part.Close()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	spec, err := launchOf(t, s, "S1-2", "checker")
@@ -82,18 +81,13 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt, checkerWords) {
-		t.Errorf("the checker's composed prompt lacks the text of its own prompt file:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "\n\n"+checkerWords) {
-		t.Errorf("the checker's own prompt joins the paragraph before it, the last of mechanics/headless.md: want a blank line before %q:\n%s", checkerWords, prompt)
-	}
-	if !strings.Contains(prompt, marker) {
-		t.Errorf("the checker's composed prompt lacks the marker planted in go/worker-common.md, the part that tells a phase worker of its own pod:\n%s", prompt)
+	start, own, end := strings.Index(prompt, before), strings.Index(prompt, "\n\n"+checkerWords), strings.Index(prompt, after)
+	if start < 0 || own <= start || end <= own {
+		t.Fatalf("checker prompt does not put its own paragraph between the selected shared guidance")
 	}
 
-	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), `unsupported role "ghost"`) {
-		t.Errorf("the ghost's spawn spec = %v, want the refusal %q", err, `unsupported role "ghost"`)
+	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), "neither the deployment nor the plan of S1-4 defines the role ghost") {
+		t.Errorf("the ghost's spawn spec = %v, want the refusal %q", err, "neither the deployment nor the plan of S1-4 defines the role ghost")
 	}
 }
 

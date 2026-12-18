@@ -86,8 +86,9 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	// Shorten the wait for the second sweep from the production interval of two minutes.
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "100ms"
+	// The process with no App took the bus first, and the harness provisioned the stream for it.
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey, Env: env,
+		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
 	})
 	process.waitHealthy(t)
 
