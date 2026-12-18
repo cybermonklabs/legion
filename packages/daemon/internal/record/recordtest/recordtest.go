@@ -464,6 +464,11 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	if s.state == record.TaskStopped {
 		want.StoppedReason = "task " + task.Task + " of " + issue.Key + " was stopped by its owner"
 	}
+	if stored.TaskAttestations && task.PassedHead == "" && pastItsPass(want, steps) {
+		// A run that takes task attestations writes the head of the pass of the task's last
+		// implementation step on the way past it (record.Store.PassStep).
+		want.PassedHead = "head-" + task.Task
+	}
 	if err := PutTasks(ctx, tx, records, time.Now().UTC(), []record.PlanTask{want}); err != nil {
 		return err
 	}
