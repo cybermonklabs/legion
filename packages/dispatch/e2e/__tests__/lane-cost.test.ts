@@ -582,7 +582,7 @@ test("a record with no blob report makes the figures UNKNOWN, with a report or w
     suites: whole.suites.filter((suite) => (suite as { title: string }).title !== "c.stub.e2e.ts"),
   }));
   for (const extra of [["--report", partial], []]) {
-    const { err, status } = run([
+    const { err, out, status } = run([
       "--population",
       population,
       "--records",
@@ -594,6 +594,10 @@ test("a record with no blob report makes the figures UNKNOWN, with a report or w
     expect(err.join("\n")).toContain(
       `UNKNOWN: ${shard2} left no blob report in ${join(recordOf(noBlob, 2, "e2e_full_shard_2"), "test.outputs", "blob-report")}, so its rows are not known`
     );
+    expect(err).toContain(
+      `budget --budget 18: UNKNOWN, 16.8 row-seconds were read, and the rows of ${shard2}, which left no blob report, are not known`
+    );
+    expect(out.join("\n")).not.toContain("budget --budget 18: met");
     expect({ extra, status }).toEqual({ extra, status: 2 });
   }
 });

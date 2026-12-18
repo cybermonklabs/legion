@@ -268,6 +268,8 @@ interface Figures {
   readonly seed: SeedFigures | undefined;
   /** Rows of the records' blob reports that the report lacks. */
   readonly missingRows: number;
+  /** Targets whose record holds no blob report, so their rows are not known. */
+  readonly blobless: readonly string[];
 }
 
 /** Where the tool's lines go: stdout and stderr, or a test's lists. */
@@ -1252,12 +1254,20 @@ function judgeBudgets(options: Options, figures: Figures): Budget[] {
   const { rows, totalMs, seed } = figures;
   const timing = figures.timing ?? [];
   const known = rows.length > 0;
-  // A report that lacks rows the run's blob reports hold gives too few row-seconds, so a figure
-  // over them is not met, and a share over them is not passed either.
+  // A report that lacks rows the run's blob reports hold, or a record with no blob report, gives
+  // too few row-seconds, so a figure over them is not met, and a share over them is not passed
+  // either.
   const lacking =
-    figures.missingRows > 0
-      ? `the report lacks ${plural(figures.missingRows, "row")} the records' blob reports hold`
-      : undefined;
+    [
+      figures.missingRows > 0
+        ? `the report lacks ${plural(figures.missingRows, "row")} the records' blob reports hold`
+        : "",
+      figures.blobless.length > 0
+        ? `the rows of ${figures.blobless.join(", ")}, which left no blob report, are not known`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(", and ") || undefined;
   const budgets: Budget[] = [];
   const say = (name: string): string => options.spelled[name] ?? "";
   if (options.budget !== undefined) {
@@ -1634,6 +1644,7 @@ function measure(options: Options, output: Output): number {
   const haveRecords = options.records !== undefined || options.requests !== undefined;
 
   const blobAttempts: BlobAttempt[] = [];
+  const blobless: string[] = [];
   for (const record of [...records.values()].sort((a, b) => a.label.localeCompare(b.label))) {
     const dir = join(record.dir, "test.outputs", "blob-report");
     const zips = isDirectory(dir)
@@ -1644,11 +1655,13 @@ function measure(options: Options, output: Output): number {
     // A record with no blob report is a target that ran no row the tool can read (a group whose
     // server never started writes test.xml and no blob): its rows would count 0, so the figures
     // are UNKNOWN, with a report or without.
-    if (zips.length === 0)
+    if (zips.length === 0) {
+      blobless.push(record.label);
       findings.note(
         `UNKNOWN: ${record.label} left no blob report in ${dir}, so its rows are not known`,
         true
       );
+    }
     for (const zip of zips) blobAttempts.push(...readBlob(join(dir, zip), record));
   }
 
@@ -1671,6 +1684,7 @@ function measure(options: Options, output: Output): number {
     bySpec: groupRows(rows, (row) => row.spec),
     byStack: groupRows(rows, (row) => row.stack ?? "UNKNOWN"),
     byTarget: groupRows(rows, (row) => row.target ?? "UNKNOWN"),
+    blobless,
     missingRows: missing,
     rows,
     seed:
