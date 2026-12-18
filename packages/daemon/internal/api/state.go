@@ -2185,6 +2185,9 @@ type WaitingLineView struct {
 	// put it in the line and when, where it stands in its own part, and what that place means
 	// for the slot it waits for. A member the last decision does not rank is told it waits for
 	// the next decision, and where no decision ranks the line, why nothing starts from it.
+	// Where Dispatch serves no delivery-rank route (record.LineFacts.RankFallback), every member
+	// is told instead that the line takes the order before the reader release and what that
+	// order is, with no place in its part (projection's waitingWithNoRankRoute).
 	Reason string `json:"reason,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
