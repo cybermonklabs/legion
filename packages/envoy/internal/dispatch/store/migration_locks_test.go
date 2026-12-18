@@ -18,8 +18,9 @@ import (
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration files and SHA-256 digests from testdata/older_migrations.txt, selects every
 // embedded migration whose file name is absent from that file or whose digest differs from it,
-// and applies each selected migration in version order over a fresh store that ran every other
-// embedded migration, as a deployed database of the older release meets them as pending. It
+// but for a correction of comments alone that commentCorrections names, and applies each selected
+// migration in version order over a fresh store that ran every other embedded migration, as a
+// deployed database of the older release meets them as pending. It
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
@@ -55,13 +56,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	// corrected is each embedded migration a database of the older release has applied though its
+	// file's text differs from the one the fixture lists: a correction of comments alone.
+	corrected := commentCorrectedMigrations(t, older, embeddedByName)
+
 	// allMigrations is in version order, so pending keeps that order.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
 		oldSum, ok := older[m.Name]
-		if ok && oldSum == m.Checksum {
+		if ok && (oldSum == m.Checksum || corrected[m.Name]) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
@@ -461,6 +466,52 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 		older[name] = sum
 	}
 	return older
+}
+
+// commentCorrections names each file identity testdata/older_migrations.txt lists whose embedded
+// file a later change edited in its comments alone, with the sha256 (pgmigrate.Checksum) of the
+// listed text's statements (pgmigrate.Statements), joined by line feeds. A database of the older
+// release recorded that identity and applied that text, and the runner applies the edited file
+// nowhere its version is recorded, so the test prepares such a migration with the rest rather than
+// select it: selected, it would be left out of the preparation, and the later migrations that build
+// on its schema would find nothing to build on. An entry's statements digest is read from the text
+// the fixture lists, at the commit its header names (git show <commit>:<path>).
+var commentCorrections = map[pgmigrate.Identity]string{
+	// Its rollback comment printed the drops and the delete of
+	// 20261125125702_after_merge_states.down.sql as separate statements to copy (INFRA-7885).
+	{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}: "475c93dcd200678aba3b7166b51d5c7ec246799f96edcab295d4228f1edcec10",
+}
+
+// commentCorrectedMigrations answers the names of the embedded files commentCorrections names. It
+// fails the test on an entry that does not hold: the fixture must list the entry's identity, so a
+// database of the older release recorded it; the embedded file must differ from that text; the
+// runner must accept that database's row, the identity with that text applied, against the file
+// (pgmigrate.Reconcile), as the file's replaces line makes it; and the file's statements must be
+// the listed text's, so the edit changed comments alone.
+func commentCorrectedMigrations(t *testing.T, older map[string]string, embedded map[string]pgmigrate.Migration) map[string]bool {
+	t.Helper()
+	corrected := make(map[string]bool, len(commentCorrections))
+	for listed, statementsSum := range commentCorrections {
+		if older[listed.Name] != listed.Checksum {
+			t.Fatalf("commentCorrections names %s, which testdata/older_migrations.txt does not list", listed)
+		}
+		m, ok := embedded[listed.Name]
+		if !ok {
+			t.Fatalf("commentCorrections names %s, whose file migrations/ does not hold", listed)
+		}
+		if m.Checksum == listed.Checksum {
+			t.Fatalf("commentCorrections names %s, which migrations/ holds unedited", listed)
+		}
+		applied := pgmigrate.Recorded{Version: m.Version, Identity: listed, Applied: listed.Checksum}
+		if _, err := pgmigrate.Reconcile([]pgmigrate.Migration{m}, []pgmigrate.Recorded{applied}); err != nil {
+			t.Fatalf("commentCorrections names %s, and the runner refuses a database that applied it against %s: %v", listed, m.Identity(), err)
+		}
+		if got := pgmigrate.Checksum([]byte(strings.Join(pgmigrate.Statements(m.SQL), "\n"))); got != statementsSum {
+			t.Fatalf("commentCorrections names %s, whose statements hash to %s, and %s's hash to %s: its edit changed more than comments", listed, statementsSum, m.Name, got)
+		}
+		corrected[m.Name] = true
+	}
+	return corrected
 }
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
