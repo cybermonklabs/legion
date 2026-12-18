@@ -2,19 +2,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { DecisionEntry, IssueDecisions } from "../../api/types";
+import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
+  applyDecisionKeep,
   changeSubject,
   changeWordsOf,
   changeWrite,
   decisionBlockId,
-  keptDecisions,
 } from "./change-anchor";
 import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
@@ -28,10 +27,8 @@ import { useChangeSend } from "./useChangeSend";
  * Keep is `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep` on the decision's own block
  * (`decisionBlockId`) of the document it stands in, with the sum of the text the card showed, so
  * a decision the agent changed since is refused (`409 DECISION_CHANGED`) rather than agreed with.
- * Its answer is written over any read of the decisions still out, which was asked before the Keep
- * and would put the decision back as waiting (`replaceQueryData`); every card that reads the
- * decisions from that key settles with it (`keptDecisions`), two copies of one decision among
- * them.
+ * Its answer is stored by `applyDecisionKeep`, so every card that reads the decisions from that
+ * key settles with it, two copies of one decision among them.
  *
  * Change is a comment of the issue anchored to the decision's words in the document its block
  * stands in (`changeCommentInput`), sent as `DecisionActions.tsx` sends it (`useChangeSend`, which
@@ -72,15 +69,15 @@ export function useDecisionWrites({
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
     onMutate: pressOfWrite,
     onSuccess: (kept, _input, press: WritePress) => {
+      // Not `applyDecisionKeep` for a Keep that landed with no answer (`null`): it drops the
+      // re-read's promise, which the hold needs.
       if (kept === null) {
         return holdThroughRead(
           queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey }),
           press
         );
       }
-      replaceQueryData<IssueDecisions>(queryClient, decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
   });
   const send = useKeyedWrite({
