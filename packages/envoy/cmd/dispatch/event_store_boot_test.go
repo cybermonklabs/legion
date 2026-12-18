@@ -441,6 +441,17 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 			if msgID == "" {
 				t.Fatalf("%s: the outbox's copy on %s carries no Nats-Msg-Id", publish.Path, copy.Subject)
 			}
+			// The outbox republishes a copy, after a crash between its publish and its mark, under
+			// the copy's own message id: its event's dedupe key, dispatch-<event id>, and the subject
+			// it is stored on (bus.ForwardMsgID). A copy sent under another event's id would be a
+			// new message to the stream, and this send would check nothing of it.
+			var own contracts.Envelope
+			if err := json.Unmarshal(copy.Data, &own); err != nil {
+				t.Fatalf("%s: read the copy on %s: %v", publish.Path, copy.Subject, err)
+			}
+			if want := "dispatch-" + own.SourceEventID + ":" + copy.Subject; msgID != want {
+				t.Errorf("%s: the copy on %s is event %s, and the second send publishes it under Nats-Msg-Id %s, not its own %s", publish.Path, copy.Subject, own.SourceEventID, msgID, want)
+			}
 			ack, err := s.JS.PublishMsg(&natsgo.Msg{Subject: copy.Subject, Data: copy.Data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{msgID}}})
 			if err != nil {
 				t.Fatalf("%s: publish the copy on %s again under %s: %v", publish.Path, copy.Subject, msgID, err)
