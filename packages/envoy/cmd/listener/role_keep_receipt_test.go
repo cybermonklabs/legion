@@ -103,7 +103,9 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 // a sender maps either one to the message it published by that field and not by the letter's
 // text: a Legion daemon's notice core finds the notice it published under that key. Each row
 // reads the field off the JSON the listener stores, for a copy the publish route kept and for a
-// takeover's copy, whose own dedupe key is not the sender's and whose message id keeps it.
+// takeover's copy, whose own dedupe key is not the sender's and whose message id keeps it. The
+// control is the dead letter of a copy whose sender asked for no receipts: it carries no key, so a
+// caller that only named a daemon's session and an outbox key has no letter read as the daemon's.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
 	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"
@@ -142,9 +144,15 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
 		owed := keptCopyReceipt(role, bus.ForwardMsgID(tc.item.DedupeKey, contracts.LegacyAgentSubject(holder)), held, tc.item)
-		receipt, _ := keptRoleReceipt(owed, tc.item, holder, at)
+		receipt, _ := keptRoleReceipt(owed, tc.item, holder, stored.Time, at)
 		if got := field(t, "receipt", receipt); got != idempotencyKey {
 			t.Errorf("%s: the receipt's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
+		}
+		unasked := held
+		unasked.Keep.Receipts = false
+		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		if got := field(t, "dead letter", letter); got != "" {
+			t.Errorf("%s: the dead letter of a copy whose sender asked for no receipts carries source_dedupe_key %q, want none", tc.name, got)
 		}
 	}
 }

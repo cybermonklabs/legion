@@ -292,7 +292,7 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 				sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
 		}
 		if took {
-			settleTakenCopy(cfg, message, item, sessionID, nil)
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
 			return
 		}
 	}

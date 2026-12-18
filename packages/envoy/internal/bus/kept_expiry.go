@@ -376,9 +376,11 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 // event's delivery to the role by; for a delivery's copy, the post it delivers (DispatchPostEventID), whose attempts that
 // copy carried Dispatch settles undelivered - the Attempt it was kept for (KeptCopyAttempt), its
 // DedupeKey, the stream Sequence it was stored at on the kept lane, which is where Dispatch reads
-// the copy back, the Unix-millisecond times the stream stored it (KeptAt) and the walk dropped it
-// (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
-// confirmed that forward, so the copy may have reached the session that held the role then.
+// the copy back, the Unix-millisecond times its message was first kept (KeptAt: the copy's store
+// time, or for a takeover's copy the time the frame it copied was first kept, Keep.Since) and the
+// walk dropped it (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward
+// it and no walk confirmed that forward, so the copy may have reached the session that held the
+// role then.
 //
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.

@@ -67,3 +67,36 @@ func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 		}
 	}
 }
+
+// TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter: a takeover's copy of a
+// Legion daemon's role message, whose holder lost the role before its session answered it, that no
+// later holder takes ends one window after the message was first kept with one dead letter on the
+// daemon's agent subject and no receipt: no session answered it done. The dead letter carries the
+// key the daemon gave the message in source_dedupe_key, since the daemon asked for receipts
+// (bus.Keep.Receipts), and the daemon's notice core moves the notice on from it.
+func TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const role = "takeover-window-daemon"
+	now := time.Now()
+	frame := listenerCopy(role, receiptDaemon, "a daemon's message its holder never answered, first kept 50 minutes before")
+	millis := now.Add(-50 * time.Minute).UnixMilli()
+	frame.KeptAt = &millis
+	if _, err := keepTakenRoleFrame(rig.ctx, rig.listeners[0].cfg, role, frame, 1, bus.Keep{Receipts: true}); err != nil {
+		t.Fatalf("copy the daemon's frame to role %s's kept lane: %v", role, err)
+	}
+	rig.holdClock(now.Add(15 * time.Minute))
+	rig.sweep()
+	letters := rig.deadLetters(receiptDaemon, frame.EventID)
+	if len(letters) != 1 {
+		t.Fatalf("the daemon holds %d dead letters of the copy, want one: its hour ended before the walk", len(letters))
+	}
+	if want := strings.TrimPrefix(frame.DedupeKey, bus.PublishDedupePrefix); letters[0].SourceDedupeKey != want {
+		t.Fatalf("the dead letter's source_dedupe_key is %q, want the daemon's key %q", letters[0].SourceDedupeKey, want)
+	}
+	for _, item := range sentTo(t, rig.client(), receiptDaemon) {
+		if strings.HasPrefix(item.DedupeKey, receiptKeyPrefix) {
+			t.Fatalf("the daemon holds the receipt %+v for a copy no session took, want none", item)
+		}
+	}
+}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -17,7 +16,7 @@ import (
 // owes in (bus.KeptReceiptsHeader, bus.KeptReceiptIDHeader, bus.KeptReceiptKeyHeader,
 // bus.KeptReceiptRoleHeader), which TestAKeepCarriesItsReceiptsInItsHeaders in internal/bus pins.
 // The rows here store and read the headers by these names, as the listener that forwarded a frame
-// and the one that decides it, of the same or another release, do.
+// and the one that relays it, of the same or another release, do.
 const (
 	receiptsWire    = "Envoy-Keep-Receipts"
 	receiptIDWire   = "Envoy-Receipt-Id"
@@ -29,7 +28,7 @@ const (
 // own session, the one sender the publish route keeps the ask of (daemonSendsAsItself).
 const receiptDaemon = "legion-daemon:EXAMPLE"
 
-// The lines a receipt's send writes (sendOwedReceipt), by their wire text.
+// The lines a receipt's send writes (settleOwedReceipt), by their wire text.
 const (
 	receiptStoredLog  = "listener sent the receipt of a role message its holder's session took"
 	receiptRefusedLog = "listener refused the receipt of a role message to its sender"
@@ -74,9 +73,9 @@ func sentTo(t *testing.T, client *bus.Client, sessionID string) []contracts.Enve
 	return found
 }
 
-// countingPublish is a publish seam over Envoy's reports to a sender (holdOptions.publish) that
-// counts each publish, and fails the first fail of them with bus.ErrStreamFull, a failure that can
-// pass, before it reaches the stream.
+// countingPublish is a publish seam over Envoy's reports to a sender
+// (listenerDeliveryHandlerConfig.publishDeadLetter) that counts each publish, and fails the first
+// fail of them with bus.ErrStreamFull, a failure that can pass, before it reaches the stream.
 func countingPublish(calls *atomic.Int32, fail int32) func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
 	return func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
 		return func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -88,108 +87,63 @@ func countingPublish(calls *atomic.Int32, fail int32) func(next func(context.Con
 	}
 }
 
-// TestAFrameSendsTheReceiptItOwesOnlyOnceItsHoldersConsumerTookIt: a role message a Legion daemon
-// sent under its own session tells the daemon that a session took it only once the holder's
-// session consumer acknowledged the frame, not when the stream stored it: the listener that holds
-// the frame for that consumer (consumer_hold.go) sends the receipt the frame's headers name, on
-// the sender's agent subject, before it acknowledges the frame. A holder that lost its session
-// before its consumer took the frame sends none, and its wake is reported as before: the frame
-// goes on to the role's kept lane through the takeover, whose next forward owes a receipt of its
-// own. A receipt that failed for a reason that can pass holds the frame again, and the next
-// delivery sends it under the same id. A sender that is not one subject token is told nothing, and
-// a frame that owes no receipt sends none.
-func TestAFrameSendsTheReceiptItOwesOnlyOnceItsHoldersConsumerTookIt(t *testing.T) {
+// TestTheConsumerHoldSendsNoReceipt: the listener that holds a frame for its session's consumer
+// (consumer_hold.go) sends no receipt, though the frame owes one and the consumer's ack floor has
+// passed it, since an acknowledgement of the consumer does not mean the session received the
+// frame. The relay sends the receipt where it reads the session's done (settleOwedReceipt,
+// TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone). Each row holds a frame that owes
+// the daemon a receipt and has the consumer's floor pass it: in one the session's consumer takes
+// it; in the other the session's relay copies the frame to the role's kept lane, since the role's
+// claim names another session, and acknowledges it with no frame sent (takeOverFrame), so the
+// holder's session never receives it. The hold acknowledges each with no receipt, and the copy
+// the second leaves on the kept lane owes a receipt of its own at the role's next holder.
+func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 	t.Parallel()
-	t.Run("a frame its holder's consumer took sends its sender one receipt", func(t *testing.T) {
+	t.Run("a frame the session's consumer took", func(t *testing.T) {
 		t.Parallel()
 		const holder, role, key = "ses_receipt_hold_took", "receipt-took", "legion-outbox:13"
-		item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
-		rig := startHold(t, holder, holdOptions{item: &item, header: header})
-		first := rig.requireHeld(t, 1)
-		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
-			t.Fatalf("the sender was sent %+v before the holder's consumer took the frame, want nothing", sent)
-		}
-		rig.take(t)
-		rig.acks.redeliverNow(t, first)
-		rig.requireAcknowledged(t, 2)
-		sent := sentTo(t, rig.harness.client, receiptDaemon)
-		if len(sent) != 1 {
-			t.Fatalf("the sender's agent subject holds %+v, want the one receipt", sent)
-		}
-		receipt := sent[0]
-		if receipt.Source != "envoy" || receipt.DedupeKey != id || receipt.SourceEventID != item.EventID || receipt.SourceDedupeKey != key || receipt.SourceSession != "" {
-			t.Fatalf("the receipt is %+v, want one from envoy under %s naming event %s and the sender's key %s, with no source session", receipt, id, item.EventID, key)
-		}
-		if !strings.Contains(receipt.Payload, holder) || !strings.Contains(receipt.PayloadSummary, role) {
-			t.Fatalf("the receipt's text %q (summary %q) names neither the session that took the message nor the role", receipt.Payload, receipt.PayloadSummary)
-		}
-		if lines := deliveryRecords(t, rig.harness.logs.String(), receiptStoredLog); len(lines) != 1 || lines[0].Level != "INFO" {
-			t.Fatalf("the listener logged %+v for the receipt, want one INFO line", lines)
-		}
-		rig.requireNoWake(t)
-	})
-	t.Run("a frame whose holder lost its session before its consumer took it sends no receipt", func(t *testing.T) {
-		t.Parallel()
-		const holder, role, key = "ses_receipt_hold_lost", "receipt-lost", "legion-outbox:14"
 		item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
 		rig := startHold(t, holder, holdOptions{item: &item, header: header})
 		first := rig.requireHeld(t, 1)
-		rig.end(t, false)
+		rig.take(t)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, 2)
-		rig.requireWake(t)
 		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
-			t.Fatalf("the sender was sent %+v for a frame no session of the holder took, want nothing", sent)
+			t.Fatalf("the hold sent the daemon %+v, want nothing: the relay sends the receipt at the session's done", sent)
 		}
+		rig.requireNoWake(t)
 	})
-	t.Run("a receipt that failed for a reason that can pass is sent at the next delivery", func(t *testing.T) {
+	t.Run("a frame the session's relay copied away to the role's next holder", func(t *testing.T) {
 		t.Parallel()
-		const holder, role, key = "ses_receipt_hold_again", "receipt-again", "legion-outbox:15"
-		item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
-		var calls atomic.Int32
-		rig := startHold(t, holder, holdOptions{item: &item, header: header, publish: countingPublish(&calls, 1)})
+		const holder, next, role, key = "ses_receipt_hold_moved", "ses_receipt_hold_next", "receipt-moved", "legion-outbox:14"
+		item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
+		rig := startHold(t, holder, holdOptions{item: &item, header: header})
 		first := rig.requireHeld(t, 1)
-		rig.take(t)
-		rig.acks.redeliverNow(t, first)
-		second := rig.requireHeld(t, 2)
-		rig.acks.redeliverNow(t, second)
-		rig.requireAcknowledged(t, 3)
-		if got := calls.Load(); got != 2 {
-			t.Fatalf("the receipt was published %d times, want 2: the one that failed and the one after it", got)
+		if _, err := rig.harness.registry.SetRole(next, "test-machine", role, false); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, next, err)
 		}
-		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 1 || sent[0].DedupeKey != id {
-			t.Fatalf("the sender's agent subject holds %+v, want the one receipt %s", sent, id)
+		ctx := testwait.Context(t)
+		pull, err := rig.consumers.Pull(ctx, holder, rig.name)
+		if err != nil {
+			t.Fatalf("pull %s's session consumer as its relay does: %v", holder, err)
 		}
-	})
-	t.Run("a sender that is not one subject token is told nothing", func(t *testing.T) {
-		t.Parallel()
-		const holder, role, key, sender = "ses_receipt_hold_dotted", "receipt-dotted", "legion-outbox:16", "ses.not-one-token"
-		item, header, _ := owedFrame(role, sender, holder, key, true)
-		var calls atomic.Int32
-		rig := startHold(t, holder, holdOptions{item: &item, header: header, publish: countingPublish(&calls, 0)})
-		first := rig.requireHeld(t, 1)
-		rig.take(t)
+		msg, err := pull.Next(ctx)
+		pull.Stop()
+		if err != nil || msg.StreamSeq != rig.seq {
+			t.Fatalf("%s's consumer delivered %d (%v), want the frame at %d", holder, msg.StreamSeq, err, rig.seq)
+		}
+		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger}
+		if taken, _ := relays.takeOverFrame(ctx, holder, msg); !taken {
+			t.Fatalf("the relay did not copy the frame of %s away though the role's claim names %s", role, next)
+		}
+		awaitAcked(t, rig.consumers, holder, rig.seq)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, 2)
-		if got := calls.Load(); got != 0 {
-			t.Fatalf("the receipt was published %d times, want none: its sender names another session's subject", got)
+		if sent := sentTo(t, rig.harness.client, receiptDaemon); len(sent) != 0 {
+			t.Fatalf("the daemon holds %+v for a frame the holder's session never received, want nothing", sent)
 		}
-		if lines := deliveryRecords(t, rig.harness.logs.String(), receiptRefusedLog); len(lines) != 1 || lines[0].Level != "ERROR" {
-			t.Fatalf("the listener logged %+v for the refused receipt, want one ERROR line", lines)
-		}
-	})
-	t.Run("a frame that owes no receipt sends none", func(t *testing.T) {
-		t.Parallel()
-		const holder, role, key, sender = "ses_receipt_hold_unasked", "receipt-unasked", "legion-outbox:17", "ses_receipt_hold_agent"
-		item, header, _ := owedFrame(role, sender, holder, key, false)
-		var calls atomic.Int32
-		rig := startHold(t, holder, holdOptions{item: &item, header: header, publish: countingPublish(&calls, 0)})
-		first := rig.requireHeld(t, 1)
-		rig.take(t)
-		rig.acks.redeliverNow(t, first)
-		rig.requireAcknowledged(t, 2)
-		if got := calls.Load(); got != 0 {
-			t.Fatalf("a report was published %d times for a frame that owes no receipt, want none", got)
+		if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 1 {
+			t.Fatalf("role %s's kept lane holds %d copies of the frame, want the one the relay made", role, copies)
 		}
 	})
 }

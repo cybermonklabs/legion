@@ -387,15 +387,16 @@ receipt, is named by its event id alone. The listener also sends one when it dro
 inside its hour because the live holder does not take the message's delivery mode, and
 `envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
-A Legion daemon's role publish under its own session also asks for a receipt: once the session
-consumer of the role's holder acknowledged the message, which is the message delivered into that
-session, the listener sends the daemon's session an Envoy message on its agent subject under the
-key `envoy.receipt.<role>.<forward id>`, naming the session that took the message, the role, the
-message's event id, its first line, and when Envoy kept it and when the session took it. The
-stream storing the message for the holder is no receipt: a holder that loses the role before it
-reads the message sends none, and the message goes on to the role's next holder or to its dead
-letter. No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a
-sender tells the two apart, and each carries the key the sender gave the message in
+A Legion daemon's role publish under its own session also asks for a receipt: once the role
+holder's session answers the message done to the listener that relays it, which is the message
+delivered into that session, the listener sends the daemon's session an Envoy message on its
+agent subject under the key `envoy.receipt.<role>.<forward id>`, naming the session that took the
+message, the role, the message's event id, its first line, when Envoy kept it or stored it for
+that session, and when the session took it. The stream storing the message for the holder is no
+receipt: a holder that loses the role before its session answers the message sends none, and the
+message goes on to the role's next holder or to its dead letter. No other sender gets a receipt. A
+dead letter's key opens with `envoy.dead-letter.`, so a sender tells the two apart, and a
+daemon's dead letter and receipt each carry the key the daemon gave the message in
 `source_dedupe_key`. A copy that Dispatch answers for sends neither. A publish that repeats a
 dedupe key while its first copy is still kept stores nothing new, and is answered with that first
 copy.

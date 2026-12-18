@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -205,7 +204,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
 	}
 	if took {
-		settleTakenCopy(cfg, message, item, sessionID, timer)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
 	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
@@ -243,77 +242,6 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 func envoyReceipt(item contracts.Envelope) bool {
 	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix)
 }
-
-// settleTakenCopy ends a copy sessionID's consumer took (consumerTookCopy): it sends the receipt
-// the frame owes its sender first (sendOwedReceipt), and then acknowledges the copy as one the
-// session's consumer has (acknowledgeConsumerCopy), unless that receipt sent the copy back.
-func settleTakenCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
-	if sendOwedReceipt(cfg, message, item, sessionID) {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
-	}
-}
-
-// sendOwedReceipt sends the receipt a copy sessionID's consumer took owes its sender: the one its
-// forward named in its headers (bus.KeepOf, bus.Keep.Receipt; owedReceipt), for a frame the
-// publish route or a kept lane's walk forwarded to a role's holder. It reports whether the copy may
-// be acknowledged now. A copy that owes none, a core delivery and a durable one whose metadata will
-// not parse may be. So may one whose receipt the stream stored (counted stored on
-// envoy_role_receipts_total), or refused for good, before the publish (deadLetterRefusal: a sender
-// that is not one subject token names another session's subject, or none) or at it
-// (forwardRefused), which is logged at ERROR, counted refused and not sent again. A receipt that
-// failed for a reason that can pass, below the stream's last delivery (consumerMaxDeliver), holds
-// the copy again with its mark standing (holdForConsumer) and NAKs it for the hold, so its next
-// delivery reads the consumer again and sends the receipt again under the same id, which the stream
-// keeps once; it reports false. At the last delivery such a receipt is logged at WARN and counted
-// not_stored, and the copy is acknowledged: the stream delivers it no more.
-//
-// The publish is bounded by consumerFloorReadBound on cfg's clock, as the consumer read that
-// decided the copy is: no caller waits on it, and a publish that did not answer is one more hold.
-func sendOwedReceipt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
-	if message.msg == nil {
-		return true
-	}
-	owed := bus.KeepOf(message.msg.Header).Receipt
-	if owed.ID == "" {
-		return true
-	}
-	receipt, msgID := keptRoleReceipt(owed, item, sessionID, cfg.now())
-	attrs := []slog.Attr{slog.String("role", owed.Role), slog.String("event_id", item.EventID),
-		slog.String("source_session", item.SourceSession), slog.String("holder", sessionID), slog.String("receipt", owed.ID)}
-	err := deadLetterRefusal(item.SourceSession, receipt)
-	if err == nil {
-		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
-		err = cfg.publishDeadLetter(ctx, receipt.Topic, receipt, msgID)
-		cancel()
-		if err == nil {
-			cfg.roleReceipts.Inc([2]string{"result", "stored"})
-			cfg.logger.Info(roleReceiptStoredLine, attrs...)
-			return true
-		}
-		if !forwardRefused(err) {
-			if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
-				cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream)
-				cfg.attemptCache.Clear(item.DedupeKey, sessionID)
-				cfg.messagesNAKed.Inc()
-				message.finalizeAfter(cfg.copyHold())
-				return false
-			}
-			cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
-			cfg.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			return true
-		}
-	}
-	cfg.roleReceipts.Inc([2]string{"result", "refused"})
-	cfg.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	return true
-}
-
-// The lines a receipt's send writes (sendOwedReceipt).
-const (
-	roleReceiptStoredLine    = "listener sent the receipt of a role message its holder's session took"
-	roleReceiptRefusedLine   = "listener refused the receipt of a role message to its sender"
-	roleReceiptNotStoredLine = "listener receipt of a role message not stored"
-)
 
 // consumerTookCopy reports whether session sessionID's consumer took the stored copy at stream
 // sequence seq: the floor bus.Client.SessionReadFloor reads - the session's current consumer's

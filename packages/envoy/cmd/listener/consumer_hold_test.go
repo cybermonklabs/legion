@@ -53,9 +53,8 @@ const (
 // holdOptions are what a row changes of the rig: the session it registers, the copy's subject
 // when it is not the copy's topic (a role forward's copy), the headers the copy is stored with (a
 // forward's owed receipt), the slots the set starts with, a handler put in front of the listener's
-// that sees each delivery first, the consumer-grant answer the handler reads in place of the
-// harness's (readsSessionConsumers), and a seam over the publish of Envoy's reports to a sender
-// (listenerDeliveryHandlerConfig.publishDeadLetter).
+// that sees each delivery first, and the consumer-grant answer the handler reads in place of the
+// harness's (readsSessionConsumers).
 type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
@@ -63,7 +62,6 @@ type holdOptions struct {
 	preload int
 	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
 	grant   *consumerGrantAnswer
-	publish func(next func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error) func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 }
 
 // startHold registers target as opts says, stores the copy on target's agent subject and runs
@@ -106,9 +104,6 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	cfg.deferredUnplaceable = rig.held
 	if opts.grant != nil {
 		cfg.consumerGrant = opts.grant
-	}
-	if opts.publish != nil {
-		cfg.publishDeadLetter = opts.publish(cfg.publishDeadLetter)
 	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {

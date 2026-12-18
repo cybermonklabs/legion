@@ -853,37 +853,45 @@ it, not from the copy's own store time (`keptCopyStart`), so a message moved fro
 ends, with its dead letter, one window after its publish.
 
 A receipt tells a sender that a session of the role took its message: that the holder's session
-consumer acknowledged the frame, which is the message delivered into that session. The stream's
-acknowledgement of a forward is not one: it says the frame is on the holder's subject, which a
-holder that loses the role before it reads the frame never takes. Only a sender that asked for
-receipts gets one: a Legion daemon's role publish under its own session, on the daemon's own broker
-token (`daemonSendsAsItself`), whose notice core reads them; the publish route marks its keep and
-its frames with `Envoy-Keep-Receipts`, and every later forward of the message, from a kept lane or
-of a takeover's copy, carries the mark. Each forward of such a message that Envoy tells its sender
-the end of (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt
-it owes in its headers (`owedReceipt`: `Envoy-Receipt-Id`, `-Key` and `-Role`): the id
+answered the frame done to the relay that sent it, which is the message delivered into that
+session. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
+one: the first says the frame is on the holder's subject, and the relay acknowledges frames the
+session never receives - a frame it copies to the role's next holder because the role's claim names
+another session (`takeOverFrame`), one NATS refused as too large to relay (`passTooLarge`), and one
+an edge withholds from its socket. Only a sender that asked for receipts gets one: a Legion
+daemon's role publish under its own session, on the daemon's own broker token
+(`daemonSendsAsItself`), whose notice core reads them; the publish route marks its keep and its
+frames with `Envoy-Keep-Receipts`, and every later forward of the message, from a kept lane or of a
+takeover's copy, carries the mark. Each forward of such a message that Envoy tells its sender the
+end of (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it
+owes in its headers (`owedReceipt`: `Envoy-Receipt-Id`, `-Key` and `-Role`): the id
 `envoy.receipt.<role>.<the forward's Nats-Msg-Id>`, which names the message and the holder, the
-key the sender gave the message, and the role. The listener that holds the frame for the
-holder's session consumer (`consumer_hold.go`) sends it once it reads that the consumer took the
-frame (`settleTakenCopy`, `sendOwedReceipt`), before it acknowledges the frame: a stored envelope
-from source `envoy` on the sender's agent subject, under that id as its dedupe key and message
-id, so the stream holds one receipt for each message and holder however many listeners send it,
-with `source_event_id` naming the message and `source_dedupe_key` the sender's key. The dead
-letter carries the sender's key in `source_dedupe_key` too, and a Legion daemon's notice core
-maps each to its notice by that key, so the controller gets no copy of a notice the recipient
-took. A holder whose session the frame never reached sends no receipt: its wake is reported as
-before, and the takeover copies the frame to the role's kept lane, where the next holder's
-forward owes a receipt of its own, or the copy ends with its dead letter. A receipt the stream
-would refuse for good is not published, as a dead letter is not (`deadLetterRefusal`: a sender
-that is not one subject token names another session's subject, or none), and one the stream
-refused for good is not sent again; either is logged at ERROR. A receipt that failed for a reason
-that can pass holds the frame again for the consumer, and the next delivery sends it again; at
-the stream's last delivery it is logged at WARN and the frame acknowledged.
-`envoy_role_receipts_total{result}` counts them: `stored`, `refused` and `not_stored`. A receipt
-itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
-not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame on the
-agent subject of a session whose record names no consumer delivery, or one the deferral cap left
-unheld, sends no receipt; its sender's notice core moves it on at its own bound.
+key the sender gave the message, and the role. The relay that sends the frame to the holder's
+session sends the receipt when the session answers it done, before it acknowledges the frame
+(`settleOwedReceipt`), however long after the store that is: a stored envelope from source `envoy`
+on the sender's agent subject, under that id as its dedupe key and message id, so the stream holds
+one receipt for each message and holder however many relays send it, with `source_event_id`
+naming the message and `source_dedupe_key` the sender's key. Its text says when Envoy kept the
+message, for a frame from a kept lane, or when the stream stored it for that session, for a frame
+the publish route forwarded at once, and when the session took it. The dead letter carries the
+sender's key in `source_dedupe_key` too, for a copy whose sender asked for receipts and no other,
+and a Legion daemon's notice core maps each to its notice by that key, so the controller gets no
+copy of a notice the recipient took. A holder whose session never answers the frame sends no
+receipt; the takeover copies the frame to the role's kept lane, where the next holder's forward
+owes a receipt of its own, or the copy ends with its dead letter. A receipt the stream would
+refuse for good is not published, as a dead letter is not (`deadLetterRefusal`: a sender that is
+not one subject token names another session's subject, or none), and one the stream refused for
+good is not sent again; either is logged at ERROR and the frame acknowledged. A receipt that failed
+for a reason that can pass has the frame sent to the session again after its delay, so the
+session answers it done again, as at-least-once delivery allows (R4), and the receipt is sent
+again under the same id; at the frame's twentieth delivery (`relayReceiptDeliveries`) it is logged
+at WARN and the frame acknowledged. `envoy_role_receipts_total{result}` counts them: `stored`,
+`refused` and `not_stored`. A receipt itself wakes nobody: on the agent subject of a session with
+no record, or one whose consumer did not take it, it is acknowledged with no wake and no hand-off
+(`envoyReceipt`). A frame that no relay sends sends no receipt, and its sender's notice core moves
+it on at its own bound: a frame to a session whose record names no consumer delivery, and one to a
+session whose interest row an edge listener holds, whose frames no shared listener relays
+(`agentSubjectNeedsDelivery`) and which the edge relays only through its own socket.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
 the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
