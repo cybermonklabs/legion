@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
@@ -228,6 +229,45 @@ func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 	return crdt.EncodeStateAsUpdateV1(other, atBase)
 }
 
+// parkedDeletion is a deletion of client's first insert into the text "t", which the room never
+// received: the room's apply parks the deletion as ordinary parked bytes, since a judged apply
+// guards inserts and never a deletion (ygo crdt/guarded.go), and integrates nothing.
+func parkedDeletion(client crdt.ClientID) []byte {
+	other := crdt.New(crdt.WithClientID(client))
+	otherText := other.GetText("t")
+	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
+	inserted := other.StateVector()
+	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 4) })
+	return crdt.EncodeStateAsUpdateV1(other, inserted)
+}
+
+// storeHoldsDeletionOf reports whether a doc_updates row of the rig's document deletes a struct
+// of client.
+func (r *storeHoldRig) storeHoldsDeletionOf(client crdt.ClientID) (bool, error) {
+	rows, err := r.database.Pool.Query(context.Background(),
+		`select update from doc_updates where artifact_id = $1 order by version`, r.artifactID)
+	if err != nil {
+		return false, err
+	}
+	updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]byte, error) {
+		var update []byte
+		return update, row.Scan(&update)
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, update := range updates {
+		ids, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			return false, err
+		}
+		if slices.Contains(ids.Deletes.Clients(), client) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // integratedAndParkedEdit is a paragraph of paragraphText the room integrates, merged with an
 // edit of client 8 that only parks (parkedOnlyEdit of parkedText).
 func (r *storeHoldRig) integratedAndParkedEdit(t *testing.T, paragraphText, parkedText string) []byte {
@@ -428,6 +468,36 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 				t.Fatalf("the frame whose bytes park was answered %d once they were stored, want 1", status)
 			}
 			rig.requireStored(t, receiptParked, "no 1 before the parked bytes are in doc_updates: the frame whose bytes park was answered 1")
+		})
+	}
+
+	// A frame that deletes an item the room has not received parks its deletion as ordinary
+	// parked bytes, which no judged apply guards, so its receipt waits for the ordinary parked
+	// entry (classifyDrained), not a guarded one.
+	for _, mode := range parkedOnlyModes {
+		t.Run("a frame whose deletion parks gets 1 only once the deletion is in doc_updates, "+mode.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStoreHoldRigWith(t, func(*Deps) {}, mode.serve)
+			writer := rig.writerSocket(t)
+			answers := watchAnswers(writer)
+			rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID})
+			sendUpdate(t, writer, rig.artifactID, parkedDeletion(9))
+			rig.awaitParkedTaken(t, 1)
+			if pending := rig.service.srv.GetDoc(rig.artifactID).PendingStats(); pending.DeleteRanges == 0 || pending.Guarded != 0 {
+				t.Fatalf("the room parks %+v, want the deletion parked as ordinary bytes, so nothing here is tested", pending)
+			}
+			answers.pingAnsweredFirst(t, writer, rig.artifactID, "the writer's Ping is answered while its parked deletion's append is held",
+				"no 1 before the parked deletion is in doc_updates: the frame whose deletion parks was answered 1 while its append was held")
+			if held, err := rig.storeHoldsDeletionOf(9); err != nil || held {
+				t.Fatalf("doc_updates holds the deletion (%v) while its append is held, so the row tests nothing", err)
+			}
+			rig.switches.Set(safedeletehooks.Settings{})
+			if status := answers.awaitStatus(t, 1, "the receipt of the frame whose deletion parks"); status != 1 {
+				t.Fatalf("the frame whose deletion parks was answered %d once it was stored, want 1", status)
+			}
+			if held, err := rig.storeHoldsDeletionOf(9); err != nil || !held {
+				t.Fatalf("no 1 before the parked deletion is in doc_updates: the frame whose deletion parks was answered 1, and doc_updates holds no deletion of client 9 (%v)", err)
+			}
 		})
 	}
 
