@@ -7,7 +7,7 @@ It compares the HTTP status and the `Content-Type`; the order of the events of a
 It compares no other value.
 `TestAChangedShapeFailsItsRow` changes two captures, `content_block_stop` renamed in `anthropic-thinking.sse` and `encrypted_content` taken out of `responses-reasoning-text.sse`, and shows that the comparison fails each, naming the event or the key.
 
-The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file, `responses-incomplete.sse` at 07:34:22Z and `responses-cut-function-call.sse` at 08:44:45Z with the same command, which `capture.sh` now also runs.
+The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file; `responses-cut-function-call.sse` at 08:44:45Z, and `anthropic-tool-use-forced.json` and `responses-incomplete.sse` at 09:03:19Z and 09:03:20Z, with the same command, which `capture.sh` now also runs.
 It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
 No key was read: each request's credential was the VM's Google identity token, fetched from the metadata server inside that request's own pipe, and never printed, written to a file or passed as an argument.
 
@@ -18,7 +18,10 @@ AUDIENCE=<the audience of a Google service account's identity token, "How a call
 ```
 
 Both values are in theorem-labs/agent-infra `model-gateway/README.md`, under those section titles.
-Each file holds the body of the answer exactly as the gateway sent it, but for one value: the `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
+Each file holds the body of the answer exactly as the gateway sent it, but for two values.
+The `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
+Each `encrypted_content` and `encrypted_index` of `anthropic-web-search.json` holds, inside its base64, a protobuf header with a UUID in plain text; nobody has said what it names, so it reads `00000000-0000-4000-8000-000000000000`, the same length, and each blob stays well formed (`redact_blob_uuids`).
+The contract tests compare no value of either, and nothing replays a blob.
 `manifest.tsv` holds each file's status, its `Content-Type` and the request it answered, under `requests/`.
 Every other header was dropped.
 No request carried a key, and no answer holds one.
@@ -28,7 +31,10 @@ No request carried a key, and no answer holds one.
 `anthropic-text.sse` is a text turn of `claude-sonnet-5-5` on the Messages API, streamed (`requests/anthropic-text.json`).
 
 `anthropic-tool-use.sse` is a call of the one tool the request offers, `read_note`, streamed (`requests/anthropic-tool-use.json`).
-Its `tool_choice` is `auto`: the gateway refuses `any` and `tool` for this model with a 400 (`tool_choice: type "tool" and "any" are not supported for this model`), which is why agentloop's `refusesForcedToolUse` names it.
+Its `tool_choice` is `auto`: the gateway refuses `any` and `tool` for this model, which is why agentloop's `refusesForcedToolUse` names it.
+
+`anthropic-tool-use-forced.json` is that refusal: the request of `anthropic-tool-use.sse` with `tool_choice` `any` (`requests/anthropic-tool-use-forced.json`), answered 400 with Anthropic's `invalid_request_error` inside LiteLLM's message.
+The same request answered 400 with the same message for `claude-opus-5-5`, and 200 for `claude-fable-5` and `claude-haiku-5-5`, between 09:05:55Z and 09:05:59Z; the stand-in refuses a forced choice for the two families that refused it.
 
 `anthropic-thinking.sse` is a turn with signed thinking, then text, streamed (`requests/anthropic-thinking.json`): adaptive thinking, summarized for display, at effort `max`, as agentloop's `anthropicsdk` asks for it.
 At effort `high` and with `{"type":"enabled"}`, the model answered the same kind of question with text alone.
@@ -44,7 +50,8 @@ The model made the call with no reasoning item before it.
 
 `responses-reasoning-text.sse` is a reasoning item with its encrypted content, then text, streamed (`requests/responses-reasoning-text.json`).
 
-`responses-incomplete.sse` is the end of a response cut at its output bound (`max_output_tokens` 40), streamed (`requests/responses-incomplete.json`): the low effort's reasoning spent the bound before the forced call began, so the answer is one reasoning item, then `response.incomplete` with the reason `max_output_tokens`, no `cost` in its usage and no `completed_at`.
+`responses-incomplete.sse` is the end of a response cut at its output bound (`max_output_tokens` 40), streamed (`requests/responses-incomplete.json`): the low effort's reasoning spent the bound before the forced call began, so the answer is one reasoning item, then `response.incomplete` with the reason `max_output_tokens`, a `cost` in its usage and no `completed_at`.
+The first take of this request, at 07:34:22Z, answered with every usage count 0 and no `cost`; two takes of the same request's kind before it, and the take committed here, carry the counts and a `cost`, as the cut call below does.
 
 `responses-cut-function-call.sse` is a forced call that the output bound cuts inside its arguments (`max_output_tokens` 120, effort `low`), streamed (`requests/responses-cut-function-call.json`): one reasoning item, then the `function_call` item, its argument deltas, `response.function_call_arguments.done` with the arguments as cut, a JSON text that does not close, `response.output_item.done` with the item's status `incomplete`, and `response.incomplete` with the reason `max_output_tokens`, a `cost` in its usage and no `completed_at`.
 So the gateway finalizes a cut call's arguments: an arguments-done event does not tell a client that a call is whole.

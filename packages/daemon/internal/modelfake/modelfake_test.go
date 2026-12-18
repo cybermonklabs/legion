@@ -108,6 +108,7 @@ var captureRows = []captureRow{
 		},
 		Text: "The latest stable Go release is go1.27.5.",
 	}},
+	{file: "anthropic-tool-use-forced.json", api: modelfake.Anthropic, key: contractKey, turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
 	{file: "anthropic-error-401.json", api: modelfake.Anthropic, key: "a-key-of-another-audience", turn: modelfake.Turn{Text: "unused"}},
 	{file: "responses-function-call.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{Calls: []modelfake.Call{readNote}}},
 	{file: "responses-reasoning-text.sse", api: modelfake.Responses, key: contractKey, turn: modelfake.Turn{
@@ -151,27 +152,38 @@ func askStandIn(t *testing.T, row captureRow, request []byte) answer {
 	t.Helper()
 	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{row.api: contractKey}})
 	fake.Script(modelfake.Rule{API: row.api, Turn: row.turn})
-	req, err := http.NewRequest(http.MethodPost, fake.BaseURL(row.api, "contract")+apiPath(row.api), bytes.NewReader(request))
+	return send(t, fake, row.api, row.key, apiPath(row.api), request)
+}
+
+// send posts body to path under fake's base URL for api, with key as the API sends one (none when
+// empty), and answers what the stand-in answered.
+func send(t *testing.T, fake *modelfake.Fake, api modelfake.API, key, path string, body []byte) answer {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, fake.BaseURL(api, "contract")+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if row.api == modelfake.Anthropic {
-		req.Header.Set("x-api-key", row.key)
+	switch {
+	case key == "":
+	case api == modelfake.Anthropic:
+		req.Header.Set("x-api-key", key)
+	default:
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	if api == modelfake.Anthropic {
 		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
-		req.Header.Set("Authorization", "Bearer "+row.key)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	got, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return answer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: body}
+	return answer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: got}
 }
 
 // TestEachTurnHasTheShapeOfTheGatewaysAnswer holds the stand-in to the model gateway's answers:
@@ -197,9 +209,10 @@ func TestEachTurnHasTheShapeOfTheGatewaysAnswer(t *testing.T) {
 	}
 }
 
-// TestAChangedShapeFailsItsRow is the contract's planted fault: a capture changed in one event or
-// one key fails the comparison of TestEachTurnHasTheShapeOfTheGatewaysAnswer, which names that
-// event or key, while the capture as taken passes it.
+// TestAChangedShapeFailsItsRow is the contract's planted faults: a capture changed in one event, one
+// key, one value a decoder branches on, the order of its events or blocks, or a repeated event
+// fails the comparison of TestEachTurnHasTheShapeOfTheGatewaysAnswer, which names what changed,
+// while the capture as taken passes it.
 func TestAChangedShapeFailsItsRow(t *testing.T) {
 	captures := readCaptures(t)
 	for _, plant := range []struct {
@@ -216,6 +229,62 @@ func TestAChangedShapeFailsItsRow(t *testing.T) {
 			name: "encrypted_content taken out", file: "responses-reasoning-text.sse", names: "encrypted_content",
 			change: func(body []byte) []byte {
 				return regexp.MustCompile(`,?"encrypted_content":"[^"]*"`).ReplaceAll(body, nil)
+			},
+		},
+		{
+			name: "a text delta made a thinking delta", file: "anthropic-text.sse", names: "thinking_delta",
+			change: replace(`"type":"text_delta"`, `"type":"thinking_delta"`),
+		},
+		{
+			name: "a text block made a thinking block", file: "anthropic-text.sse", names: "content_block.type",
+			change: replace(`"content_block":{"type":"text"`, `"content_block":{"type":"thinking"`),
+		},
+		{
+			name: "every event line taken out", file: "anthropic-text.sse", names: "event:",
+			change: func(body []byte) []byte {
+				return regexp.MustCompile(`(?m)^event:.*\n`).ReplaceAll(body, nil)
+			},
+		},
+		{
+			name: "message_stop sent twice", file: "anthropic-text.sse", names: "message_stop",
+			change: repeatEvent(`"type":"message_stop"`),
+		},
+		{
+			name: "the signature delta moved before the thinking", file: "anthropic-thinking.sse", names: "signature_delta",
+			change: moveEvent(`"type":"signature_delta"`, `"type":"thinking_delta"`),
+		},
+		{
+			name: "a reasoning item made a message", file: "responses-reasoning-text.sse", names: "item.type",
+			change: replace(`"type":"reasoning"`, `"type":"message"`),
+		},
+		{
+			name: "an added call's status made completed", file: "responses-function-call.sse", names: "item.status",
+			change: func(body []byte) []byte {
+				return regexp.MustCompile(`("type":"function_call",[^{}]*"status":)"in_progress"`).ReplaceAll(body, []byte(`${1}"completed"`))
+			},
+		},
+		{
+			name: "a chunk made a whole completion", file: "chat-text.sse", names: `object: the gateway's is "chat.completion"`,
+			change: replace(`"object":"chat.completion.chunk"`, `"object":"chat.completion"`),
+		},
+		{
+			name: "a tool call's type made custom", file: "chat-tool-calls.sse", names: "tool_calls[].type",
+			change: func(body []byte) []byte {
+				return regexp.MustCompile(`("tool_calls":\[\{[^\]]*"type":)"function"`).ReplaceAll(body, []byte(`${1}"custom"`))
+			},
+		},
+		{
+			name: "the blocks in reverse order", file: "anthropic-web-search.json", names: "content: the gateway's is array of text,",
+			change: func(body []byte) []byte {
+				var answer map[string]json.RawMessage
+				var content []json.RawMessage
+				if json.Unmarshal(body, &answer) != nil || json.Unmarshal(answer["content"], &content) != nil {
+					return body
+				}
+				slices.Reverse(content)
+				answer["content"], _ = json.Marshal(content)
+				changed, _ := json.Marshal(answer)
+				return changed
 			},
 		},
 	} {
@@ -238,6 +307,39 @@ func TestAChangedShapeFailsItsRow(t *testing.T) {
 			}
 			t.Logf("%s with %s fails its row: %s", plant.file, plant.name, diffs[named])
 		})
+	}
+}
+
+// replace is a planted change that replaces each from in a capture with to.
+func replace(from, to string) func([]byte) []byte {
+	return func(body []byte) []byte { return bytes.ReplaceAll(body, []byte(from), []byte(to)) }
+}
+
+// moveEvent is a planted change that moves a stream's first event holding what to just before its
+// first event holding before; it leaves a stream where what does not follow before as it is.
+func moveEvent(what, before string) func([]byte) []byte {
+	return func(body []byte) []byte {
+		events := strings.Split(string(body), "\n\n")
+		from := slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, what) })
+		to := slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, before) })
+		if from < 0 || to < 0 || to > from {
+			return body
+		}
+		moved := events[from]
+		events = slices.Insert(slices.Delete(events, from, from+1), to, moved)
+		return []byte(strings.Join(events, "\n\n"))
+	}
+}
+
+// repeatEvent is a planted change that sends a stream's first event holding what twice.
+func repeatEvent(what string) func([]byte) []byte {
+	return func(body []byte) []byte {
+		events := strings.Split(string(body), "\n\n")
+		at := slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, what) })
+		if at < 0 {
+			return body
+		}
+		return []byte(strings.Join(slices.Insert(events, at, events[at]), "\n\n"))
 	}
 }
 
@@ -277,6 +379,142 @@ func TestAComputerCallHasTheFieldsOfOpenAIsSchema(t *testing.T) {
 	}
 	if items != 2 {
 		t.Errorf("the stream holds %d computer_call items; want the one item added and done:\n%s", items, got.body)
+	}
+}
+
+// TestTheCacheKeysOnThePrefixTheProviderReads holds the stand-in's prompt cache to the prefix each
+// provider caches. Anthropic hashes the tools, then the system prompt, then the messages, and a
+// change to the tools invalidates the whole cache
+// (https://platform.claude.com/docs/en/build-with-claude/prompt-caching); OpenAI caches the tools
+// and the structured-output format with the messages, so each must be the same for a hit
+// (https://platform.openai.com/docs/guides/prompt-caching). On each API the same request again
+// reads cached tokens, and one that changes only its tools reads none; on the two OpenAI APIs, one
+// that changes only its output format reads none.
+func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
+	const system = "You read the repository's notes with the read_note tool."
+	user := map[string]any{"role": "user", "content": "Read the note NOTES.md."}
+	request := func(api modelfake.API, tool, format string) []byte {
+		var r map[string]any
+		switch api {
+		case modelfake.Anthropic:
+			r = map[string]any{
+				"model": "claude-sonnet-5-5", "max_tokens": 64, "stream": true,
+				"tools":    []any{map[string]any{"name": tool, "description": "Read one note.", "input_schema": map[string]any{"type": "object"}}},
+				"system":   []any{map[string]any{"type": "text", "text": system, "cache_control": map[string]any{"type": "ephemeral"}}},
+				"messages": []any{user},
+			}
+		case modelfake.Responses:
+			r = map[string]any{
+				"model": "gpt-6.1-sol", "stream": true, "instructions": system,
+				"tools": []any{map[string]any{"type": "function", "name": tool, "parameters": map[string]any{"type": "object"}}},
+				"text":  map[string]any{"format": map[string]any{"type": format}},
+				"input": []any{user},
+			}
+		default:
+			r = map[string]any{
+				"model": "kimi-k3.1-pro", "stream": true,
+				"tools":           []any{map[string]any{"type": "function", "function": map[string]any{"name": tool, "parameters": map[string]any{"type": "object"}}}},
+				"response_format": map[string]any{"type": format},
+				"messages":        []any{map[string]any{"role": "system", "content": system}, user},
+			}
+		}
+		body, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, api := range []modelfake.API{modelfake.Anthropic, modelfake.Responses, modelfake.Chat} {
+		t.Run(string(api), func(t *testing.T) {
+			for _, leg := range []struct {
+				name, tool, format string
+				reads              bool
+			}{
+				{"the same request", "read_note", "text", true},
+				{"another tool", "read_file", "text", false},
+				{"another output format", "read_note", "json_object", false},
+			} {
+				if api == modelfake.Anthropic && leg.format != "text" {
+					continue // the request's format is no part of Anthropic's prefix here
+				}
+				t.Run(leg.name, func(t *testing.T) {
+					fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{api: contractKey}})
+					fake.Script(modelfake.Rule{API: api, Turn: modelfake.Turn{Text: "plum"}})
+					first := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, "read_note", "text")))
+					second := cachedTokens(t, api, send(t, fake, api, contractKey, apiPath(api), request(api, leg.tool, leg.format)))
+					if first != 0 || (second > 0) != leg.reads {
+						t.Errorf("the first request read %d cached tokens and the second %d; want none, then some: %v", first, second, leg.reads)
+					}
+				})
+			}
+		})
+	}
+}
+
+// cachedTokens are the cached tokens a streamed answer of api reports: Anthropic's
+// cache_read_input_tokens, a Responses usage's cached tokens, or a Chat usage's.
+func cachedTokens(t *testing.T, api modelfake.API, got answer) int {
+	t.Helper()
+	if got.status != http.StatusOK {
+		t.Fatalf("the stand-in answered %d: %s", got.status, got.body)
+	}
+	cached := -1
+	for _, e := range readEvents(got.body) {
+		var event struct {
+			Message  struct{ Usage map[string]any } `json:"message"`
+			Response struct {
+				Usage struct {
+					Details map[string]any `json:"input_tokens_details"`
+				} `json:"usage"`
+			} `json:"response"`
+			Usage *struct {
+				Details map[string]any `json:"prompt_tokens_details"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(e.data), &event) != nil {
+			continue
+		}
+		var n any
+		switch {
+		case api == modelfake.Anthropic && event.Message.Usage != nil:
+			n = event.Message.Usage["cache_read_input_tokens"]
+		case api == modelfake.Responses && event.Response.Usage.Details != nil:
+			n = event.Response.Usage.Details["cached_tokens"]
+		case api == modelfake.Chat && event.Usage != nil:
+			n = event.Usage.Details["cached_tokens"]
+		}
+		if f, ok := n.(float64); ok {
+			cached = int(f)
+		}
+	}
+	if cached < 0 {
+		t.Fatalf("the answer reports no cached tokens:\n%s", got.body)
+	}
+	return cached
+}
+
+// TestTheKeyIsReadBeforeTheRequest holds the stand-in to the gateway's order: the gateway checks
+// the credential before it reads anything of the request (README.md beside the captures), so a
+// request of an API with a key that carries another key, or none, is answered with the gateway's
+// refusal (anthropic-error-401.json), whatever its path or body.
+func TestTheKeyIsReadBeforeTheRequest(t *testing.T) {
+	refusal := readCaptures(t)["anthropic-error-401.json"]
+	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{modelfake.Anthropic: contractKey}})
+	valid := []byte(`{"model":"claude-sonnet-5-5","max_tokens":64,"messages":[{"role":"user","content":"Hello."}]}`)
+	for _, leg := range []struct {
+		name, key, path string
+		body            []byte
+	}{
+		{"no credential", "", "/v1/messages", valid},
+		{"another key and a body that is no JSON", "a-key-of-another-audience", "/v1/messages", []byte("no JSON")},
+		{"another key on a path the stand-in serves no call on", "a-key-of-another-audience", "/v1/nothing", valid},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			got := send(t, fake, modelfake.Anthropic, leg.key, leg.path, leg.body)
+			for _, diff := range shapeDiffs(modelfake.Anthropic, refusal.answer, got) {
+				t.Errorf("%s (%s)", diff, got.body)
+			}
+		})
 	}
 }
 
@@ -659,6 +897,12 @@ func TestAgentloopReadsEveryTurn(t *testing.T) {
 					}) {
 						t.Errorf("the step holds no reasoning block with the item's id and encrypted content: %+v", blocks)
 					}
+				default:
+					if !slices.ContainsFunc(blocks, func(b agentloop.Block) bool {
+						return b.Kind == agentloop.ThinkingBlock && b.Text == "Seventeen times twenty-three."
+					}) {
+						t.Errorf("the step holds no thinking block with the turn's reasoning_content: %+v", blocks)
+					}
 				}
 			})
 			// Row A12's legs on the last allowed call: step 1 a tool call, step 2 the last call.
@@ -819,8 +1063,12 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 					CutAt: 16,
 				}}, modelfake.Rule{Turn: modelfake.Turn{Text: "Stopped at the output bound."}})
 				// Row A12 reads a reply cut at the output bound as `length` on every API. On
-				// Responses the cut call gets no arguments-done event, as no finalized call is cut:
-				// with one, the pinned Oh My Pi takes the call as whole and the stop as a tool use.
+				// Responses the gateway sends response.function_call_arguments.done for a cut call,
+				// with the arguments as cut, then the item with status `incomplete`
+				// (testdata/captured/responses-cut-function-call.sse), and so does the stand-in. Oh My
+				// Pi 18.18.6-sami.20261215-204018 takes a call with that event as whole and reports a
+				// tool use, so this leg passes on Responses only with an Oh My Pi that reads an
+				// incomplete call as cut.
 				if len(messages) == 0 || messages[0].StopReason != "length" {
 					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for length", messages)
 				}

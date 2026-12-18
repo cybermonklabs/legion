@@ -45,6 +45,22 @@ redact_account() {
 	sed -i -E 's/"safety_identifier":"[^"]*"/"safety_identifier":"example-safety-identifier"/g' "$here/$1"
 }
 
+# redact_blob_uuids FILE replaces, in FILE, the UUID that each `encrypted_content` and
+# `encrypted_index` of a web search carries in plain text inside its base64 (a protobuf header)
+# with a made-up one of the same length, 00000000-0000-4000-8000-000000000000, so each blob
+# stays well formed. Nobody has said what that UUID names; the contract tests compare no value of
+# a blob, and nothing replays one.
+redact_blob_uuids() {
+	local file=$here/$1 blob fixed
+	while IFS= read -r blob; do
+		fixed=$(printf '%s' "$blob" | base64 -d |
+			LC_ALL=C sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/00000000-0000-4000-8000-000000000000/g' |
+			base64 -w0)
+		# A base64 text holds no character a basic sed pattern or replacement reads specially.
+		sed -i "s|$blob|$fixed|g" "$file"
+	done < <(jq -r '.. | objects | (.encrypted_content?, .encrypted_index?) | strings' "$file" | sort -u)
+}
+
 printf 'file\tstatus\tcontent_type\trequest\n' >"$manifest"
 
 anthropic=(-H 'anthropic-version: 2023-06-01')
@@ -52,6 +68,8 @@ capture anthropic-text.sse anthropic-text /v1/messages "$AUDIENCE" "${anthropic[
 capture anthropic-tool-use.sse anthropic-tool-use /v1/messages "$AUDIENCE" "${anthropic[@]}"
 capture anthropic-thinking.sse anthropic-thinking /v1/messages "$AUDIENCE" "${anthropic[@]}"
 capture anthropic-web-search.json anthropic-web-search /v1/messages "$AUDIENCE" "${anthropic[@]}"
+# A forced tool choice, which the gateway refuses for this model with a 400.
+capture anthropic-tool-use-forced.json anthropic-tool-use-forced /v1/messages "$AUDIENCE" "${anthropic[@]}"
 # A token of another audience: the one the gateway's own VM mints for its calls to Anthropic, which
 # the gateway refuses ("What is refused" in that README).
 capture anthropic-error-401.json anthropic-text /v1/messages https://api.anthropic.com "${anthropic[@]}"
@@ -70,3 +88,4 @@ redact_account responses-function-call.sse
 redact_account responses-reasoning-text.sse
 redact_account responses-incomplete.sse
 redact_account responses-cut-function-call.sse
+redact_blob_uuids anthropic-web-search.json
