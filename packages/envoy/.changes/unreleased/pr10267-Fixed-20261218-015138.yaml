@@ -6,4 +6,4 @@ body: |-
   `githubname`'s rules for a login and a repository name.
 time: 2026-12-18T01:51:38Z
 custom:
-    Issue: infra-7128-repository-name
+    Issue: pr10267

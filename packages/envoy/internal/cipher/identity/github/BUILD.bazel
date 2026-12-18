@@ -32,6 +32,7 @@ go_test(
     deps = [
         ":github",
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/githubname/githubnametest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/oauthwire",

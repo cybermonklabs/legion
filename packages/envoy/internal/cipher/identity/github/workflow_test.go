@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 )
@@ -179,20 +180,28 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 	}
 }
 
-// TestNewTakesARepositoryOnlyAsGitHubNamesOne: New reads a workflow or result entry's
-// repository as <owner>/<name>, split at its first "/", with the owner a GitHub login and the
-// name a repository's own name. A name of . or .. names no repository, since in a path it is this
-// directory or the one above, so acme/. and acme/.. are refused, as are an empty owner or name
-// and a name holding another "/". Each row is one workflow entry and one result entry, each
-// valid but for its repository, so the repository is the only thing New can refuse, and the
-// refusal names the entry and what a repository is.
-func TestNewTakesARepositoryOnlyAsGitHubNamesOne(t *testing.T) {
-	for repo, valid := range map[string]bool{
-		"acme/proofs": true, "Acme/Proofs": true, "acme/.github": true, "acme/...": true, "acme/a.b-c_d": true,
-		"mona-cat_octo/proofs": true, "x-/proofs": true,
-		"acme/..": false, "acme/.": false, "../x": false, "./x": false, "/x": false, "acme/": false, "/": false,
+// TestNewRefusesARepositoryThatGithubnameRefuses: New reads a workflow or result entry's
+// repository as githubname reads one: split at its first "/", the owner a login and the name a
+// repository's own name. It gives each row of githubname's tables (githubnametest) githubname's
+// verdict: each login with the name proofs, and the owner acme with each name. So it refuses
+// acme/. and acme/.., which name no repository in a path, a 40-character owner and a
+// 101-character name. The rows written here add a capitalized repository and the shapes that are
+// no <owner>/<name>: an empty owner or name, ../x and ./x, and a name holding another "/". Each
+// row is one workflow entry and one result entry, each valid but for its repository, so the
+// repository is the only thing New can refuse, and the refusal names the entry and what a
+// repository is.
+func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
+	repositories := map[string]bool{
+		"Acme/Proofs": true, "../x": false, "./x": false, "/x": false, "acme/": false, "/": false,
 		"": false, "acme//x": false, "acme/x/": false, "acme/x/y": false,
-	} {
+	}
+	for login, valid := range githubnametest.Logins {
+		repositories[login+"/proofs"] = valid
+	}
+	for name, valid := range githubnametest.RepositoryNames {
+		repositories["acme/"+name] = valid
+	}
+	for repo, valid := range repositories {
 		result := resultEntry(resultsPattern)
 		result.Repository = repo
 		for _, entry := range []struct {
