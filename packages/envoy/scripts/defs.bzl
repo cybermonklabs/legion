@@ -116,7 +116,9 @@ def dispatch_build_test(
         deadline = deadline,
         args = args,
         data = files,
-        env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1"),
+        # A measurement branch only, never merged: PGAPPNAME names the scenario's connections to the
+        # job's server by its label (its last 63 bytes), as the measurement does for an external Go test.
+        env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1", PGAPPNAME = ("//%s:%s" % (native.package_name(), name))[-63:]),
         env_inherit = job_url_inherit(inherited, test_tags(tags)),
         tags = test_tags(tags),
         **kwargs
