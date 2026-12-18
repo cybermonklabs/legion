@@ -36,17 +36,20 @@ namespace Close
 
 open Workflow.C5Frames (eq_of_ids_nodup)
 
-/-! ## The exclusions this part names -/
+/-! ## The exclusions this part names, and what the settle leaves -/
 
-/-- **Finding (the merge at rest on a closed pull request).** The task stands idle at its merge, the merger's report
-of its run is taken (`ReportTaken`), and the issue's own pull request is neither open nor merged: closed, or missing.
-`report` takes a merger's completion at the merge and moves nothing (`Step.lean:663-680` has no branch for `Merging`),
-the settle and `agentAvailable` do not move a task idle at its merge, and no case of `NextMove` reads that
-configuration: M8 needs the pull request open, M7's `mergedIntoIssueBase` needs it merged into another issue's branch.
-`ProgressCloseCx.lean` builds the state and the fact. -/
+/-- **Finding (the merge at rest on a pull request the record does not hold).** The task stands idle at its merge, the
+merger's report of its run is taken (`ReportTaken`), and the issue's own pull request is neither open, nor merged, nor
+closed: the record holds no pull request of the issue. `report` takes a merger's completion at the merge and moves
+nothing (`Step.lean:673-690` has no branch for `Merging`), the settle and `agentAvailable` do not move a task idle at
+its merge, and no case of `NextMove` reads that configuration: M8 needs the pull request open, M7's
+`mergedIntoIssueBase` and `closeHeld` need it merged, and M7's `pullRequestClosed` needs it closed (LEGION
+2026-12-18 08:34Z, decision 7). No counterexample is built for it: the states of `ProgressCloseCx.lean` have the
+pull request closed, where the task now has M7. Whether the engine can leave a task at its merge with no pull request
+of the issue at all is unread (`corerun/workflowcore/load.go:622-635` at daemon-cutover 3e5132c7). -/
 def MergeAtClosedPull (s : State) (t : Task) : Prop :=
   Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ s.pullRequest.state ≠ PullRequestOpen ∧
-    s.pullRequest.state ≠ PullRequestMerged
+    s.pullRequest.state ≠ PullRequestMerged ∧ s.pullRequest.state ≠ PullRequestClosed
 
 /-- The exclusion of the finding `MergeAtClosedPull`. -/
 def NoMergeAtClosedPull (s : State) : Prop := ∀ t ∈ s.tasks, ¬ MergeAtClosedPull s t
@@ -234,20 +237,30 @@ def HeadsRecorded (s : State) : Prop :=
     (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
+/-- **What the settle leaves**: the five configurations a pass of the settle moves a task out of, so the settle, whose
+result is a fixpoint of its pass (`settle_fixpoint`, `SettleFixpoint.lean`), leaves none of them. The settle's pass
+finishes a passed task that meets every finish condition (`FinishOwed`), rejoins a stale join
+(`StaleJoinUnrejoined`), rejoins or moves on a task waiting at a step whose work stands (`AttestationReleasable`), and
+rejoins an attester whose own evidence for an input it reads is stale or is no pass at that input's current passed
+head (`OwnAttestationStale`, `FailedAtHead`; the stale-evidence rule, LEGION 2026-12-18 06:36Z). `ProgressCloseFix.lean`
+proves it of the close's result. -/
+structure SettleLeft (s : State) : Prop where
+  finishOwed : ¬ FinishOwed s
+  staleJoinUnrejoined : ¬ StaleJoinUnrejoined s
+  attestationReleasable : ¬ AttestationReleasable s
+  ownAttestationStale : ¬ OwnAttestationStale s
+  failedAtHead : ¬ FailedAtHead s
+
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
-next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, `ProgressCloseCx3.lean` build each). -/
+next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` build each but `MergeAtClosedPull`, whose pull request the
+record does not hold). -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
-  ownAttestationStale : ¬ OwnAttestationStale s
-  failedAtHead : ¬ FailedAtHead s
-  finishOwed : ¬ FinishOwed s
-  staleJoinUnrejoined : ¬ StaleJoinUnrejoined s
   missingAttestationHead : ¬ MissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   approvalNotAtHead : ¬ ApprovalNotAtHead s
-  attestationReleasable : ¬ AttestationReleasable s
   gateUnreadable : ¬ GateUnreadable s
   headsRecorded : HeadsRecorded s
 
@@ -332,7 +345,10 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
         · exact NextMove.mergeQueued ⟨hi, hp, ho⟩
         · by_cases hmg : s.pullRequest.state = PullRequestMerged
           · exact merged hp hmg
-          · exact absurd ⟨hi, hTk, hp, ho, hmg⟩ (hC t ht)
+          · by_cases hcl : s.pullRequest.state = PullRequestClosed
+            · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
+                (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
+            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC t ht)
   · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
   · exact merged hm hpm
   · exact absurd ⟨hi.1, hi.2, hz⟩ hu
@@ -358,9 +374,9 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
   | _ i ih =>
     intro t ht hs hw hh
     refine NextMove.held i hs hw hh (fun a ha => ?_) (fun a ha u hu hua => ?_) (fun j hj u hu hju => ?_)
-    · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1 ha.2.2.1
+    · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1
       exact ⟨u, hu, hid⟩
-    · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1 ha.2.2.1
+    · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
       rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩

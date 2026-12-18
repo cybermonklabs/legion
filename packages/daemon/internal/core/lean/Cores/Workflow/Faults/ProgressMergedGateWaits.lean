@@ -10,11 +10,12 @@ input never gives, and the settle's last pass does not return a task whose own p
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:813-821`) is called only by
-`passAttested` (`Attest.lean:860`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`,
-`settleAttestations`, `pullRequestEvent` and `report` call; `settle` calls `settleAttestations`, and `step` calls
-`report`, `pullRequestEvent` and `settle`. So this module copies each of them over a gate `gate` (`passAttestedGate`,
-`moveOnGate`, `settleRoundGate`, `settleAttestationsGate`, `pullRequestEventGate`, `reportGate`, `settleGate`,
-`stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`, by `rfl`), and the plant `stepWith` is
+`passAttested` (`Attest.lean:860`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
+settle's pass `settlePass`, `pullRequestEvent` and `report` call; `settleRounds` repeats `settlePass` and
+`settleAttestations` runs it, `settle` calls `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
+`settle`. So this module copies each of them over a gate `gate` (`passAttestedGate`, `moveOnGate`, `settleRoundGate`,
+`settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`, `pullRequestEventGate`, `reportGate`, `settleGate`,
+`stepGate`); over the copy's gate they are the copy's step (`stepGate_copy`), and the plant `stepWith` is
 `stepGate todayGate`: the copy's step with `mergeAttested` replaced by `todayGate` and nothing else.
 
 The fact, on `Witnesses/MergedGate.lean`'s `mergedLacking` before the read's answer (copied here with the running steps
@@ -131,8 +132,8 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settleAttestations` (`Step.lean:461-498`) over the gate `gate`. -/
-def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
+/-- `settlePass` (`Step.lean`, at ce14c883: the stale-evidence rejoin) over the gate `gate`. -/
+def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -142,7 +143,7 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -152,7 +153,7 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
@@ -166,6 +167,18 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- `settleRounds` (`Step.lean`) over the gate `gate`: the pass again until a pass changes nothing. -/
+def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := settlePassGate gate st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else settleRoundsGate gate fuel next
+
+/-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
+def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
+  settleRoundsGate gate (st.s.tasks.length + 1) st
 
 /-- `pullRequestEvent` (`Step.lean:500-527`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
@@ -401,10 +414,23 @@ theorem settleRoundGate_copy : settleRoundGate mergeAttested = settleRound := by
   unfold settleRoundGate settleRound
   rw [moveOnGate_copy]
 
+theorem settlePassGate_copy : settlePassGate mergeAttested = settlePass := by
+  funext st
+  unfold settlePassGate settlePass
+  rw [moveOnGate_copy]
+
+theorem settleRoundsGate_copy : settleRoundsGate mergeAttested = settleRounds := by
+  funext n
+  induction n with
+  | zero => funext st; rfl
+  | succ n ih =>
+    funext st
+    simp only [settleRoundsGate, settleRounds, settlePassGate_copy, ih]
+
 theorem settleAttestationsGate_copy : settleAttestationsGate mergeAttested = settleAttestations := by
   funext st
   unfold settleAttestationsGate settleAttestations
-  rw [moveOnGate_copy]
+  rw [settleRoundsGate_copy]
 
 theorem pullRequestEventGate_copy : pullRequestEventGate mergeAttested = pullRequestEvent := by
   funext s at_ p

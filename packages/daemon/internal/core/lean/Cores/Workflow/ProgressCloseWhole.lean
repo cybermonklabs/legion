@@ -303,30 +303,39 @@ theorem closeRel (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s) 
   rw [he] at ha
   exact (hlp j).2 ha
 
-/-- **The close of a fact leaves a next move for each open task**, outside the excluded configurations of its
-result: `CloseProgress step` (`ProgressWhole.lean`) with `Excluded` of the result as a hypothesis. -/
+/-- **The close of a fact leaves a next move for each open task**, outside the excluded configurations of its result
+and under what the settle leaves (`SettleLeft`): `CloseProgress step` (`ProgressWhole.lean`) with those two of the
+result as hypotheses. `SettleLeft` is a fact of the close, not an exclusion: the settle's result is a fixpoint of its
+pass (`settle_fixpoint`), and its pass rejoins an attester whose evidence is stale or fails an input's current head
+(`settle_leaves_no_stale`). `settleLeft_close` proves it of the close's result, and then this hypothesis goes. -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid)) (hM : CloseOK step «at» mid s) (hX : Excluded (closeFact step s «at» mid))
+    (hL : SettleLeft (closeFact step s «at» mid))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid) t n → reaches n) :
     Progressing reaches (closeFact step s «at» mid) :=
   progressing_of_settled reaches _ hS hX.mergeAtClosedPull
-    (attestSettled_of_rel hS hX (closeRel s «at» mid hs hS hM)) hR
+    (attestSettled_of_rel hS hX hL (closeRel s «at» mid hs hS hM)) hR
 
-/-- `CloseProgress stepFn` (`ProgressWhole.lean`), with the exclusions of the close's result added. -/
+/-- `CloseProgress stepFn` (`ProgressWhole.lean`), with the exclusions of the close's result and what the settle
+leaves added. -/
 def CloseProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
     Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s → Excluded (closeFact stepFn s «at» mid) →
+    SettleLeft (closeFact stepFn s «at» mid) →
     (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) →
     Progressing reaches (closeFact stepFn s «at» mid)
 
 theorem closeProgressExcluded_step : CloseProgressExcluded step :=
-  fun reaches s «at» mid hs hS hM hX hR => close_progress reaches s «at» mid hs hS hM hX hR
+  fun reaches s «at» mid hs hS hM hX hL hR => close_progress reaches s «at» mid hs hS hM hX hL hR
 
-/-- `CloseProgress step` holds wherever the close's result holds none of the excluded configurations. -/
+/-- `CloseProgress step` holds wherever the close's result holds none of the excluded configurations and the settle
+leaves none of its five. -/
 theorem closeProgress_of_excluded (h : ∀ (s : State) («at» : Core.Time) (mid : List Act), Inv s →
-    Inv (closeFact step s «at» mid) → CloseOK step «at» mid s → Excluded (closeFact step s «at» mid)) :
+    Inv (closeFact step s «at» mid) → CloseOK step «at» mid s →
+    Excluded (closeFact step s «at» mid) ∧ SettleLeft (closeFact step s «at» mid)) :
     CloseProgress step :=
-  fun reaches s «at» mid hs hS hM hR => close_progress reaches s «at» mid hs hS hM (h s «at» mid hs hS hM) hR
+  fun reaches s «at» mid hs hS hM hR =>
+    close_progress reaches s «at» mid hs hS hM (h s «at» mid hs hS hM).1 (h s «at» mid hs hS hM).2 hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress

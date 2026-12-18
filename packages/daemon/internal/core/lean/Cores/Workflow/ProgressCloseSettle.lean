@@ -320,7 +320,8 @@ theorem stale_or_failAtHead {s : State} {t : Task} {p : Int64} {id : String} (hc
 /-- Outside the findings, an open attesting task whose own attestation does not cover reads an input of another task
 that has not passed: an input that passed at a recorded head with no cover is stale evidence (`OwnAttestationStale`)
 or a verdict other than a pass at its current head (`FailedAtHead`). -/
-theorem uncovered_input {S : State} (hI : Inv S) (hX : Excluded S) {v : Task} (hv : OpenAttesting S v)
+theorem uncovered_input {S : State} (hI : Inv S) (hX : Excluded S) (hL : SettleLeft S) {v : Task}
+    (hv : OpenAttesting S v)
     (hcov : attesterCovered S v = false) :
     ∃ w ∈ S.tasks, w.id ∈ attesterInputs S v ∧ w.id ≠ v.id ∧ stepsPassed w = false := by
   have hN := nodup_of_inv hI
@@ -342,13 +343,13 @@ theorem uncovered_input {S : State} (hI : Inv S) (hX : Excluded S) {v : Task} (h
   obtain ⟨k, hk, hp, id, hid, hc⟩ := attesterCovered_false hcov
   obtain ⟨hph, hsp⟩ := hH id (attestedInputs_sub hid)
   rcases stale_or_failAtHead hc hph hsp with h | h
-  · exact hX.ownAttestationStale ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
-  · exact hX.failedAtHead ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
+  · exact hL.ownAttestationStale ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
+  · exact hL.failedAtHead ⟨v, hv.1, hv, hH, k, hk, hp, id, hid, h⟩
 
 /-! ## The attesting tasks the close leaves -/
 
 /-- **What the close leaves of the attesting tasks**, read against the state its settle's last pass read. -/
-theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : CloseRel A S) :
+theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hL : SettleLeft S) (hR : CloseRel A S) :
     AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
@@ -371,7 +372,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
       have hrev : ¬ (phaseAt t = Reviewing ∧ onMain t = false ∧
           ¬ ((rowHere S t).decision.state = DecisionApproved ∧ (rowHere S t).decision.head = t.pullHead)) :=
         fun ⟨h1, h2, h3⟩ => hX.approvalNotAtHead ⟨t, ht, hF, hrun, hwt, h1, h2, h3⟩
-      exact hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hRd, hns, Or.inr ⟨hrev, Or.inl hmt⟩⟩
+      exact hL.attestationReleasable ⟨t, ht, hF, hrun, hwt, hRd, hns, Or.inr ⟨hrev, Or.inl hmt⟩⟩
     · obtain ⟨id, hid, hbad⟩ : ∃ id ∈ t.needs ++ implementationInputs S.tasks t,
           ¬ ((taskOf S.tasks id).2 = true ∧ stepsPassed (taskOf S.tasks id).1 = true ∧
             (taskOf S.tasks id).1.passedHead ≠ "") :=
@@ -484,7 +485,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
   have hAC : attesterCovered S t = true := by
     cases hc : attesterCovered S t
     · exfalso
-      obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hX hOA hc
+      obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hX hL hOA hc
       unfold attesterInputs at hwi
       split at hwi
       · exact hne (List.mem_singleton.mp hwi)
@@ -500,7 +501,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
       · cases hFu : Finished u
         · have hw : WaitsFor S t u := WaitsFor.attester hu hut hatu hx hxi hcu hFu
           by_cases hau : Attesting u
-          · obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hX ⟨hu, hFu, hau⟩ hcu
+          · obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hX hL ⟨hu, hFu, hau⟩ hcu
             unfold attesterInputs at hwi
             split at hwi
             · exact hne (List.mem_singleton.mp hwi)
@@ -564,7 +565,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
       cases hj : joinedCurrent S.tasks t
       · exfalso
         cases himp : implements t
-        · exact hX.staleJoinUnrejoined ⟨t, ht, hp, hF, himp, hReady, hj⟩
+        · exact hL.staleJoinUnrejoined ⟨t, ht, hp, hF, himp, hReady, hj⟩
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hOHC (Or.inl hj)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
@@ -578,21 +579,21 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
             unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hOHC (Or.inr hc)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · rfl
-    exact hX.finishOwed ⟨t, ht, hp, hF, hDone, hJCt, hTA, hAC, hCAHt, hPHC hOHC⟩
+    exact hL.finishOwed ⟨t, ht, hp, hF, hDone, hJCt, hTA, hAC, hCAHt, hPHC hOHC⟩
   · -- waiting for its attestation
     have hns : ¬ WorkUnstood S t := fun h => hX.workNotStanding ⟨t, ht, hF, hrun, hwt, h⟩
     have hrev : ¬ (phaseAt t = Reviewing ∧ onMain t = false ∧
         ¬ ((rowHere S t).decision.state = DecisionApproved ∧ (rowHere S t).decision.head = t.pullHead)) :=
       fun ⟨h1, h2, h3⟩ => hX.approvalNotAtHead ⟨t, ht, hF, hrun, hwt, h1, h2, h3⟩
     cases hm : merges t
-    · exact hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inr ⟨hrev, Or.inl hm⟩⟩
+    · exact hL.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inr ⟨hrev, Or.inl hm⟩⟩
     · -- the merge's gate
       have hAll : ∀ u ∈ S.tasks, u.id ≠ t.id → inputDone u = true := fun u hu hne => by
         cases hf : Finished u
         · exact (noEdge u (WaitsFor.gate hm hwt hu hne hf) (Or.inr (Or.inl (Or.inr ⟨hm, hne⟩)))).elim
         · exact hf
       have hGate : ¬ GateOpens S t := fun h =>
-        hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inr ⟨hrev, Or.inr h⟩⟩
+        hL.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inr ⟨hrev, Or.inr h⟩⟩
       have hOn : onMain t = false := by
         cases h : onMain t
         · rfl
@@ -615,7 +616,7 @@ theorem attestSettled_of_rel {A S : State} (hI : Inv S) (hX : Excluded S) (hR : 
         cases hj : joinedCurrent S.tasks t
         · exfalso
           cases himp : implements t
-          · exact hX.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inl ⟨himp, hOn, Or.inr (Or.inr hj)⟩⟩
+          · exact hL.attestationReleasable ⟨t, ht, hF, hrun, hwt, hReady, hns, Or.inl ⟨himp, hOn, Or.inr (Or.inr hj)⟩⟩
           · have hrl : returnsLacking A t = true := by
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hOHC (Or.inl hj)]
             rw [hRL] at hrl; exact absurd hrl (by decide)

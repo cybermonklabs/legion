@@ -12,8 +12,9 @@ it, and what it leaves of the task:
   (`Delivered`) closes the owe: the task's case is now its open run (M3).
 - M2 `held_releases` (`ProgressRelease2.lean`): the close's `AgentAvailable` releases a held start nothing blocks: the
   task waits for nothing and runs with its start owed (M1) or its merge in another issue's branch (M7), or is
-  verifying at its merge; `held_moves` reads that as a next move or a finished task. It needs
-  `NoChildrenHeldOccupant`, which `Inv` does not give (`HeldOccupantCx.cx_unreleased`, a finding).
+  verifying at its merge; `held_moves` reads that as a next move or a finished task. It needs no hypothesis beyond
+  `Inv`: `Occupants` reads every occupant (LEGION decision 11), and `HeldOccupantCx.cx_unreleased` is the state, now
+  outside `Inv`, where an occupant held for its children breaks the release.
 - M3 `report_releases`: the worker's report of the open run, where rule 17 takes it (`Taken`), is what the core's step
   answers (`report_afterTaken`, `report_taken`), its answer meets R9 read from doc.go
   (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time.

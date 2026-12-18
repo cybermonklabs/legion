@@ -97,7 +97,7 @@ the acceptance), waits for its busy agent, or enters ready; its exemption leaves
 theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
-    (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.childrenHeld = false → o.task ≠ t.id)
+    (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Keeps Q (enterRest st t mb c reason n) := by
   rcases h with hb | hI
@@ -162,7 +162,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
     (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
     mb c reason n
-  intro _ o ho hch
+  intro _ o ho
   rw [hid]
   exact hgone o (hrH ▸ ho)
 

@@ -83,10 +83,10 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
       ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
   · intro hs
     exact absurd hs (by dsimp only; decide)
-  · intro hI o ho hch hid
+  · intro hI o ho hid
     exfalso
     have hc := (invAt_iff.mp hI).1
-    obtain ⟨t, htm, htid, hti⟩ := hc.occupants.2 o ho hch
+    obtain ⟨t, htm, htid, hti⟩ := hc.occupants.2 o ho
     have he : t = st.s.tasks.getD i default := C5Frames.eq_of_ids_nodup hc.contract.nodup htm hTm (htid.trans hid)
     rw [he] at hti
     rcases hti with hti | hti
@@ -430,7 +430,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         · exact absurd (hT.1.symm.trans hs) (by decide)
         · rw [hline, hat]
           exact hT.2
-      · intro hI o ho hch hoid
+      · intro hI o ho hoid
         by_cases hr : T.state = TaskRunning
         · refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
           rcases hT with hT | hT
@@ -439,7 +439,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           · exact absurd (hT.1.symm.trans hr) (by decide)
         · exfalso
           have hc := (invAt_iff.mp hI).1
-          obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho hch
+          obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
           have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
           rw [he] at hui
           rcases hui with hui | hui
