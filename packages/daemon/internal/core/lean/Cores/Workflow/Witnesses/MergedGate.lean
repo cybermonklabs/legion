@@ -12,8 +12,7 @@ The fixture: a plan that attests; `a` implements and is done at `head-a`; `m` im
 for attestation at its implementing place 1, before its merge at place 2, its implementer's row completed at `h`, its
 pass at `h`; the read of `h` stands, and lacks `a` (`lackingRead`) or holds it (`holdingRead`). `m`'s own pull request,
 which the move into the merge reads (LEGION's rule of 2026-12-17 23:11Z: each merge from that task's own pull request),
-is #7 in the state its case names; merged to main, `h` is on main (LEGION's decision of 23:45Z). The issue's pull
-request, the event task's, is the same #7.
+is #7 in the state its case names. The issue's pull request, the event task's, is the same #7.
 
 - `merged_lacking_moves`: `m`'s pull request merged to main, the read lacking `a`: the gate lets `m` through, and its
   merge takes the merge already made: `m` is verifying at its merge, the phase-finished notice, `take_merge` of #7 and
@@ -47,14 +46,12 @@ def lackingRead : List Input := [{ key := "head:m", head := "h" }]
 def holdingRead : List Input := [{ key := "a", head := "head-a" }, { key := "head:m", head := "h" }]
 
 /-- `m` at the merge's gate, with the record `inputs`, its own pull request #7 in state `pull` at `h`, merged into
-another issue's branch where `intoBase`. Merged to main, `h` is on main (`passedHeadOnMain`, LEGION's decision of
-2026-12-17 23:45Z; the loader's contract `OwnMergeOnMain`). -/
+another issue's branch where `intoBase`. -/
 def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
     joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
-    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep], pullRepo := "o/r", pullNumber := 7,
-    passedHeadOnMain := pull == PullRequestMerged && !intoBase }
+    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep], pullRepo := "o/r", pullNumber := 7 }
 
 /-- `m`'s own pull request #7 as the issue's. -/
 def mPull (pull : String) (intoBase : Bool) : PullRequest :=
@@ -132,11 +129,10 @@ theorem merged_unread_moves :
     (mergedUnreadOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
   decide +kernel
 
-/-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch, so `head-c` is
-not on main. -/
+/-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch. -/
 def cIssueBase : State :=
   { withC lacking PullRequestMerged with
-    tasks := [aTask, { cTask lacking PullRequestMerged with pullMergedIntoIssueBase := true, passedHeadOnMain := false }] }
+    tasks := [aTask, { cTask lacking PullRequestMerged with pullMergedIntoIssueBase := true }] }
 
 def cIssueBaseOut : State × List Effect := step cIssueBase (NewSettle 100)
 

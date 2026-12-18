@@ -49,15 +49,15 @@ LEGION's 23:11Z rule that the core decides each merge from that task's own pull 
 def onMainByOwnPullRequest (t : Task) : Bool :=
   t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
-/-- Go's `onMain`: `t`'s work is already on main: its last passed head is an ancestor of the head of the issue's base
-branch (`passedHeadOnMain`, the fact the loader reads with each task from the engine's ancestry read). LEGION's
-decision of 2026-12-17 23:45Z, refining its ruling of 22:48Z: "on main" is the work being on main (R7: "a task whose
-work is already on main does not return: it merged by itself, or a person merged it outside Legion's merge"); a
-merged own pull request is the common case, and work merged inside another task's merge is on main as well. The one
-"on main" predicate: `revocable`, `standsOnMain`, the merge's gate, `onMainFailure`, `returnsLacking` and
-`rejoinsUnread` read it. -/
+/-- Go's `onMain`: `t`'s work is already on main: its own pull request merged to main (`onMainByOwnPullRequest`: not
+into another issue's branch), or its last passed head is an ancestor of the head of the issue's base branch
+(`passedHeadOnMain`, the fact the loader reads with each task from the engine's ancestry read). LEGION's decisions of
+2026-12-17 23:45Z and 2026-12-18 00:51Z (R7: "a task whose work is already on main does not return: it merged by
+itself, or a person merged it outside Legion's merge"): a squash merge leaves the passed head off main, so the merged
+own pull request counts on its own. The one "on main" predicate: `revocable`, `standsOnMain`, the merge's gate,
+`onMainFailure`, `returnsLacking` and `rejoinsUnread` read it. -/
 def onMain (t : Task) : Bool :=
-  t.passedHeadOnMain
+  onMainByOwnPullRequest t || t.passedHeadOnMain
 
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION's decision of 2026-12-17 23:45Z). -/

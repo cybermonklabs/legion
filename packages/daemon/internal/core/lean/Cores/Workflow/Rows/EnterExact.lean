@@ -26,13 +26,13 @@ def HoldingPhase (p : Phase) : Prop :=
   p = Planning ∨ p = Implementing ∨ p = Testing ∨ p = Reviewing ∨ p = StepPhase ∨ p = Accepting
 
 /-- doc.go 636-650, the second case of a move that holds the start of its place: `from` and the place's phase are
-each one of planning, implementing, testing, reviewing, step and accepting (647-648); PullRequest has not merged as
-the issue's own, merged and not MergedIntoIssueBase (648-649); ChildrenWait holds no start, its Start "" (649, 163);
-Tasks holds one task (649); OpenChildren is not empty (649-650). `from` is the phase `t` stood at (636-637), the phase
-of the move's phase-finished notice. -/
+each one of planning, implementing, testing, reviewing, step and accepting (647-648); the task's own pull request has
+not merged to main, merged and not into another issue's branch (648-649; the task's own since LEGION's rule of
+2026-12-17 23:11Z); ChildrenWait holds no start, its Start "" (649, 163); Tasks holds one task (649); OpenChildren is
+not empty (649-650). `from` is the phase `t` stood at (636-637), the phase of the move's phase-finished notice. -/
 def ChildrenHold (s : State) (t : Task) («from» : Phase) : Prop :=
   HoldingPhase «from» ∧ HoldingPhase (stepAt t t.«at»).1.phase ∧
-    ¬(s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = false) ∧
+    ¬(t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = false) ∧
     s.childrenWait.start = "" ∧ s.tasks.length = 1 ∧ s.openChildren ≠ []
 
 /-- doc.go 84-85: the agents a step runs under, under `claim`: the plan's logical agent, and the agent of the claim
@@ -205,7 +205,7 @@ theorem childrenHold_iff (st : Stepping) (t : Task) («from» : Phase) (hl : 0 <
       | nil => exact absurd h h6
       | cons _ _ => simp
     · intro hm
-      by_cases hb : st.s.pullRequest.mergedIntoIssueBase = false
+      by_cases hb : t.pullMergedIntoIssueBase = false
       · exact absurd ⟨hm, hb⟩ h3
       · simpa using hb
   · rintro ⟨⟨⟨⟨⟨h6, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩

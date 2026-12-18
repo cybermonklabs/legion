@@ -80,23 +80,14 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
     result := ResultPassed,
     record := row.record, commit := row.commit }
 
-/-- The task `T` with `pr` as its own pull request: the event's pull request is the task's own (`Own`), which the move
-reads as the loader reads the task's own row (LEGION's rule of 2026-12-17 23:11Z: each merge is decided from that
-task's own pull request). -/
-def ownPullOf (T : Task) (pr : PullRequest) : Task :=
-  { T with pullState := pr.state, pullHead := pr.head, pullMergeForward := pr.mergeForward,
-           pullMergedIntoIssueBase := pr.mergedIntoIssueBase, pullRepo := pr.repo, pullNumber := pr.number }
-
 /-- doc.go:670-672: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:555-566) from the state where
-PullRequest is p's, T's own pull request is p's (`ownPullOf`) and "MovedAt is t", carrying row's report, telling Owner
-phase-finished and ending row's run. -/
+PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. The
+move into T's merge reads T's own pull request, which the loader reads with T (the event's pull request is T's own,
+`Own`, and the event's fact wrote its row first). -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
-  let st := moveOn
-    { s := { recorded s p with movedAt := t, tasks := putTask s.tasks ti (ownPullOf T p.pullRequest) }
-      effects := []
-      «at» := t }
-    ti (carried row) (phaseFinished s T row) (rowRun s T row)
+  let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row)
+    (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
 /-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task

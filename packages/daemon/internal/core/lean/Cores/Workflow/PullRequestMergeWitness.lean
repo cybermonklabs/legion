@@ -2,12 +2,15 @@ import Cores.Workflow.Step
 
 namespace Workflow.PullRequestMergeWitness
 
+/-- Task `a` at implementing, its own pull request merged at `h` as the loader reads it at the event (the event's fact
+wrote the task's row first; the merge reads the task's own pull request since LEGION's rule of 2026-12-17 23:11Z), the
+issue's pull request the one the state held before the event. -/
 def before : State :=
   { (default : State) with
     issue := "LEG-7"
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h" }
     tasks := [{ (default : Task) with
-      id := "a", «at» := 1, state := TaskRunning
+      id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullHead := "h"
       line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
                { (default : LineStep) with phase := Merging, role := Merger }] }]
     rows := [{ (default : Row) with task := "a", place := 1, role := Implementer, commit := "h" }]

@@ -510,11 +510,6 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     if !s.lingers && letsImplementationMove pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      -- The event's pull request is the task's own (`own`): the move reads it from the task, as the loader reads the
-      -- task's own row (LEGION's rule of 2026-12-17 23:11Z: each merge is decided from that task's own pull request).
-      st := { st with s.tasks := putTask st.s.tasks ti { t with
-        pullState := pr.state, pullHead := pr.head, pullMergeForward := pr.mergeForward,
-        pullMergedIntoIssueBase := pr.mergedIntoIssueBase, pullRepo := pr.repo, pullNumber := pr.number } }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,

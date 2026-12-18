@@ -62,10 +62,10 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
     h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
       (by decide +kernel)
-  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩ | ⟨hen, -⟩
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hbase, -⟩, -⟩ | ⟨hen, -⟩
     · exact hno g hg ((hk.imp (fun h => h.1) (fun h => h.1)).imp id Or.inl)
     · exact hno g hg (Or.inr (Or.inr hk))
-    · exact absurd hbase.1 (by decide +kernel)
+    · exact absurd hbase ((by decide +kernel : ∀ t ∈ heldAndOwed.tasks, t.pullState ≠ PullRequestMerged) t ht)
     · rcases hoo with hoo | ⟨g, hg, hk, -⟩
       · exact not_entered_after o hoo (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
       · have hks : ∀ g ∈ (step heldAndOwed heldAgain).2, g.kind = EffectMoot := by decide +kernel

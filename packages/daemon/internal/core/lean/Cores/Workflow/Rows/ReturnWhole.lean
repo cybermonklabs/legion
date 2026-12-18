@@ -345,17 +345,20 @@ theorem mootOf_put (st : Stepping) (k : Nat) (u t : Task) (step : LineStep) (x :
   unfold MootOf
   rw [hid, hat]
 
-/-- Writing `u` back at its own index, with `t`'s id, line and place, changes no cause of the entry. -/
+/-- Writing `u` back at its own index, with `t`'s id, line, place and own pull request's merge, changes no cause of
+the entry. -/
 theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reason : String) (ended : Notice)
     (A : List Effect) (hX : (st.s.tasks.getD k default).id = u.id) (hid : u.id = t.id)
     (hl : u.line = t.line) (hat : u.«at» = t.«at»)
-    (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A) :
+    (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A)
+    (hps : u.pullState = t.pullState := by rfl)
+    (hpb : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) :
     EnteredAs st t c reason ended A := by
   have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
   have hCH : ChildrenHold { st.s with tasks := putTask st.s.tasks k u } u ended.phase ↔
       ChildrenHold st.s t ended.phase := by
     unfold ChildrenHold
-    rw [hs]
+    rw [hs, hps, hpb]
     simp [putTask]
   have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
     rw [EnterExact.busy_put st.s k u hX]

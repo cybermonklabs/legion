@@ -294,8 +294,8 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   let entry := Case.entry s r
   let mut st := takenSt s «at» r
   if !Case.current s r then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
+    if r.role == Merger && (stands == Verifying || stands == Done) && s.mergerOwed.contains t.id then
+      st := { st with s.mergerOwed := s.mergerOwed.erase t.id }
       st := mergerCompleted st r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
@@ -986,9 +986,13 @@ def Failed : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected
 
-/-- Group 4, rule 3: a merger's completion that serves no run repeats one its receipt says was taken. -/
+/-- Group 4, rule 3: a merger's completion that serves no run repeats one its receipt says was taken, its task
+verifying, or done at the merge that ended it (LEGION's rule of 2026-12-17 23:11Z: a merge ends its task). -/
 def RepeatsReceipt : Prop :=
-  r.role = Merger ∧ standing (s.tasks.getD (taskIndex s.tasks r.task).1 default) = Verifying ∧
+  r.role = Merger ∧
+  (standing (s.tasks.getD (taskIndex s.tasks r.task).1 default) = Verifying ∨
+    standing (s.tasks.getD (taskIndex s.tasks r.task).1 default) = Done ∧
+      (s.tasks.getD (taskIndex s.tasks r.task).1 default).line.any (fun step => step.phase == Merging) = true) ∧
   (newestReceipt s.receipts r.claim r.commit).generation ≠ 0 ∧
   (newestReceipt s.receipts r.claim r.commit).generation = s.generation
 
@@ -1085,9 +1089,10 @@ def reportStep (s : State) (t : Core.Time) (r : Report) : List Effect :=
 def receiptOf (s : State) (r : Report) : MergerReceipt :=
   { claim := r.claim, commit := r.commit, generation := s.generation, entry := (Case.entry s r).entry }
 
-/-- Group 4: the merger's completion at verifying while the issue waits for it. -/
+/-- Group 4: the merger's completion at verifying, or at done, while its task's merge waits for it (`MergerOwed` holds
+the task: LEGION's rule of 2026-12-17 23:11Z, one merge per merging task). -/
 def MergerCompletes (s : State) (r : Report) : Prop :=
-  r.role = Merger ∧ Case.stands s r = Verifying ∧ s.mergerOwed = true
+  r.role = Merger ∧ (Case.stands s r = Verifying ∨ Case.stands s r = Done) ∧ (Case.task s r).id ∈ s.mergerOwed
 
 instance (s : State) (r : Report) : Decidable (MergerCompletes s r) := by unfold MergerCompletes; infer_instance
 
@@ -1098,16 +1103,17 @@ def receiptsAfter (s : State) (r : Report) : List MergerReceipt :=
     (compare x.claim y.claim).then <| (compare x.commit y.commit).then <|
       (compare x.generation y.generation).then (compare x.entry y.entry))
 
-/-- Group 4's outcome: the merger's completion clears the wait, keeps its receipt and asks the close judged. The state
-is rule 17's taken state but for MergerOwed, cleared, and Receipts, which gains the receipt (doc.go rule 17, "Not
-current, the merger's report at verifying while MergerOwed clears MergerOwed, Receipts gains ... nothing moves"); every
-other field is as it was, the agent waits among them (doc.go:112-113: the runner keeps a core-owned await_agent until
-its Close or Moot). The whole state stands where the receipts alone stood, so a clause read by position reads the
-same parts. -/
+/-- Group 4's outcome: the merger's completion clears its task's wait, keeps its receipt and asks the close judged. The
+state is rule 17's taken state but for MergerOwed, which loses the task, and Receipts, which gains the receipt (doc.go
+rule 17, "Not current, the merger's report at verifying while MergerOwed clears MergerOwed, Receipts gains ... nothing
+moves"); every other field is as it was, the agent waits among them (doc.go:112-113: the runner keeps a core-owned
+await_agent until its Close or Moot). The whole state stands where the receipts alone stood, so a clause read by
+position reads the same parts. -/
 def MergerOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
-  s'.mergerOwed = false ∧
-  (∃ L, s' = { TakenState s t r L with mergerOwed := false, receipts := receiptsAfter s r }) ∧
+  s'.mergerOwed = s.mergerOwed.erase (Case.task s r).id ∧
+  (∃ L, s' = { TakenState s t r L with
+    mergerOwed := s.mergerOwed.erase (Case.task s r).id, receipts := receiptsAfter s r }) ∧
   Same effs (closes s r ++ [{ (default : Effect) with kind := EffectJudgeClose }] ++ reportStep s t r)
 
 /-- A report that left its phase and is no merger's completion: its row and its run's step record; nothing
@@ -2236,9 +2242,8 @@ theorem holdsStart_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
 
 theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : (enterReady st t step claim mb c reason n false default).«at» = st.«at» := by
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n ht hmb]
       dsimp only
       split <;> simp only [emit_eq, tellEnded_spec, rememberRunningAgent_at]
@@ -2911,8 +2916,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           rw [enterReady_owe ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
             reason ended ht hm] at hE
           simp only [hWst, hWcl, hWrow] at hE
-          cases hch : ((stepAt T' W.«at»).1.phase == Merging && B.s.pullRequest.state == PullRequestMerged &&
-              !B.s.pullRequest.mergedIntoIssueBase)
+          cases hch : ((stepAt T' W.«at»).1.phase == Merging && onMainByOwnPullRequest W)
           · simp only [X, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
             rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
@@ -6236,9 +6240,8 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let working := { B.s with tasks := B.s.tasks.set (Case.index s r) waiting }
   let step := (stepAt T' T'.«at»).1
   let busy := AgentBusy working T' step (claimOf working T' T'.«at»)
-  let take := step.phase == Merging && takesMergeAtMove working
-  let merged := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
-    working.pullRequest.mergedIntoIssueBase
+  let take := step.phase == Merging && takesMergeAtMove working waiting
+  let merged := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T').2 with _ | _
   · rcases hc : childrenHold B T' (ended s t r).phase with _ | _
     · by_cases ha : step.phase = Accepting
@@ -9375,9 +9378,12 @@ def Failed : Prop :=
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected
 
 /-- Rule 3 (doc.go:433-436): the merger's newest receipt at r.Commit is of s.Generation and the task r.Task names stands
-at verifying. -/
+at verifying, or at done with a merge on its line (LEGION's rule of 2026-12-17 23:11Z: a merge ends its task). -/
 def RepeatsReceipt : Prop :=
-  r.role = Merger ∧ phaseOf ((taskNamed s.tasks r.task).getD (s.tasks.getD 0 default)) = Verifying ∧
+  r.role = Merger ∧
+  (phaseOf ((taskNamed s.tasks r.task).getD (s.tasks.getD 0 default)) = Verifying ∨
+    phaseOf ((taskNamed s.tasks r.task).getD (s.tasks.getD 0 default)) = Done ∧
+      ((taskNamed s.tasks r.task).getD (s.tasks.getD 0 default)).line.any (fun step => step.phase == Merging) = true) ∧
   (newestReceipt s.receipts r.claim r.commit).generation ≠ 0 ∧
   (newestReceipt s.receipts r.claim r.commit).generation = s.generation
 
@@ -9401,8 +9407,10 @@ def Stuck : Prop :=
 /-- A valid report that moves no task. -/
 def Still : Prop := ¬ Passing s t r ∧ ¬ Failed s t r ∧ ¬ HeldImplementation s r ∧ ¬ Stuck s t r
 
-/-- Rule 17 (doc.go:525-527): the merger's report at verifying while MergerOwed. -/
-def MergerCompletes : Prop := r.role = Merger ∧ stands s r = Verifying ∧ s.mergerOwed = true
+/-- Rule 17 (doc.go:525-527): the merger's report at verifying, or at done, while MergerOwed holds its task (LEGION's
+rule of 2026-12-17 23:11Z: one merge per merging task). -/
+def MergerCompletes : Prop :=
+  r.role = Merger ∧ (stands s r = Verifying ∨ stands s r = Done) ∧ (task s r).id ∈ s.mergerOwed
 
 /-- Rule 17 (doc.go:543-548): a technical read owed, the round stuck undecided on the issue's own pull request. -/
 def DeferredRound : Prop :=

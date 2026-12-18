@@ -6,6 +6,8 @@
 package leancopy
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -97,7 +99,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	w.Int64(s.Generation)
 	w.String(s.Owner)
 	w.Bool(s.Lingers)
-	w.Bool(s.MergerOwed)
+	putMergerOwed(w, s)
 	leancodec.List(w, s.Receipts, PutMergerReceipt)
 	w.Bool(s.Attests)
 	leancodec.List(w, s.Evidence, PutAttestation)
@@ -105,7 +107,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	PutPullRequest(w, s.PullRequest)
 	w.String(s.Implementer)
 	w.Int64(int64(s.MovedAt))
-	leancodec.List(w, s.Tasks, PutTask)
+	leancodec.List(w, s.Tasks, func(w *leancodec.Writer, t workflow.Task) { putTaskIn(w, s.PullRequest, t) })
 	leancodec.List(w, s.Runs, PutRun)
 	leancodec.List(w, s.Rows, PutRow)
 	leancodec.List(w, s.Applied, PutApplied)
@@ -130,10 +132,32 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	w.Bool(s.MergeCannotLand)
 }
 
+// putMergerOwed writes the copy's State.mergerOwed, the sorted ids of the tasks whose merge waits for its merger's
+// completion (INFRA-6532, several merges: LEGION's rule of 2026-12-17 23:11Z). The Go core still keeps one bool for
+// the issue (local/several-merges-for-go.md gives the Go its []string): the wire carries, where it is true, each task
+// whose line holds the merge, the one task of a one-merge plan (the id "" where no line holds one, so the list is not
+// empty), and nothing where it is false.
+func putMergerOwed(w *leancodec.Writer, s workflow.State) {
+	var owed []string
+	if s.MergerOwed {
+		for _, t := range s.Tasks {
+			if slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
+				owed = append(owed, t.ID)
+			}
+		}
+		slices.Sort(owed)
+		if len(owed) == 0 {
+			owed = []string{""}
+		}
+	}
+	leancodec.List(w, owed, (*leancodec.Writer).String)
+}
+
 func GetState(r *leancodec.Reader) workflow.State {
 	return workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
-		Lingers: r.Bool(), MergerOwed: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
-		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
+		Lingers: r.Bool(), MergerOwed: len(leancodec.ReadList(r, (*leancodec.Reader).String)) > 0,
+		Receipts: leancodec.ReadList(r, GetMergerReceipt),
+		Attests:  r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
 		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
 		Tasks: leancodec.ReadList(r, GetTask), Runs: leancodec.ReadList(r, GetRun),
 		Rows: leancodec.ReadList(r, GetRow), Applied: leancodec.ReadList(r, GetApplied),
@@ -151,9 +175,11 @@ func GetState(r *leancodec.Reader) workflow.State {
 func MarkState(at int64, s workflow.State) workflow.State {
 	return workflow.State{Issue: leancodec.MarkString(at+1, s.Issue), Tree: leancodec.MarkString(at+2, s.Tree),
 		Generation: leancodec.MarkInt64(at+3, s.Generation), Owner: leancodec.MarkString(at+4, s.Owner),
-		Lingers: leancodec.MarkBool(at+5, s.Lingers), MergerOwed: leancodec.MarkBool(at+6, s.MergerOwed),
-		Receipts: leancodec.MarkList(at+7, s.Receipts, MarkMergerReceipt),
-		Attests:  leancodec.MarkBool(at+8, s.Attests), Evidence: leancodec.MarkList(at+9, s.Evidence, MarkAttestation),
+		Lingers: leancodec.MarkBool(at+5, s.Lingers),
+		// The copy marks its mergerOwed list element by element, which keeps whether it holds a task (putMergerOwed).
+		MergerOwed: s.MergerOwed,
+		Receipts:   leancodec.MarkList(at+7, s.Receipts, MarkMergerReceipt),
+		Attests:    leancodec.MarkBool(at+8, s.Attests), Evidence: leancodec.MarkList(at+9, s.Evidence, MarkAttestation),
 		Told: leancodec.MarkList(at+10, s.Told, MarkTold), PullRequest: MarkPullRequest(at+11, s.PullRequest),
 		Implementer: leancodec.MarkString(at+12, s.Implementer),
 		MovedAt:     core.Time(leancodec.MarkInt64(at+13, int64(s.MovedAt))),
@@ -479,6 +505,15 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 }
 
 func PutTask(w *leancodec.Writer, t workflow.Task) {
+	putTaskIn(w, workflow.PullRequest{}, t)
+}
+
+// putTaskIn writes t as the copy reads it, where pr is the state's pull request. The copy's Task.pullRepo,
+// Task.pullNumber and Task.passedHeadOnMain (INFRA-6532, several merges: LEGION's rule of 2026-12-17 23:11Z and
+// decisions of 23:45Z and 00:51Z) are not in the Go core yet (local/several-merges-for-go.md). The wire carries, for
+// the first two, pr's repository and number where pr is t's own (its Task is t's id), else none; for the third, false:
+// the copy's onMain reads t's own pull request merged to main beside it, the case the Go core reads as on main today.
+func putTaskIn(w *leancodec.Writer, pr workflow.PullRequest, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
 	w.Int64(t.At)
@@ -499,10 +534,17 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	repo, number := "", int64(0)
+	if pr.State != "" && pr.Task == t.ID {
+		repo, number = pr.Repo, pr.Number
+	}
+	w.String(repo)
+	w.Int64(number)
+	w.Bool(false)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
-	return workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
@@ -510,6 +552,11 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
+	// Task.pullRepo, Task.pullNumber and Task.passedHeadOnMain, which the Go core does not carry yet (putTaskIn).
+	_ = r.String()
+	_ = r.Int64()
+	_ = r.Bool()
+	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {

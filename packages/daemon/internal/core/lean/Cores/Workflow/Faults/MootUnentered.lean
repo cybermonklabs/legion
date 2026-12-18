@@ -4,10 +4,14 @@ namespace Workflow.Faults.MootUnentered
 
 open C5Witness
 
+/-- `a` at its merge place, its own pull request merged into another issue's branch (the merge reads the task's own
+pull request since LEGION's rule of 2026-12-17 23:11Z). -/
 def auditTask : Task :=
   { (default : Task) with
     id := "a"
     «at» := 1
+    pullState := PullRequestMerged
+    pullMergedIntoIssueBase := true
     line := [{ (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 
 def auditOwed : Owed := owedAt 1 Merger "m" "a"
@@ -36,7 +40,9 @@ def step (s : State) (e : Event) : State × List Effect :=
 def auditMoot : Effect := fabricated auditState auditOwed ((Workflow.step auditState auditEvent).1.lastEffect + 1)
 
 def auditStateTake : State :=
-  { auditState with pullRequest.mergedIntoIssueBase := false }
+  { auditState with
+    pullRequest.mergedIntoIssueBase := false
+    tasks := auditing.tasks ++ [{ auditTask with pullMergedIntoIssueBase := false }] }
 
 def fabricatedTake (o : Owed) (id : Core.EffectID) : Effect :=
   { (default : Effect) with
@@ -143,7 +149,8 @@ theorem take_mutant_appends :
 /-- The take-merge cause the statement accepted alone before it asked the event to enter the task: a take-merge of
 `a`'s merging step, of that step's role. -/
 theorem old_accepts_take : MergeTakeCause auditStateTake (stepWithTake auditStateTake auditEvent).2 auditOwed := by
-  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, auditTask, ?_, ?_, ?_, ?_⟩ <;> decide
+  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, { auditTask with pullMergedIntoIssueBase := false }, ?_, ?_, ?_, ?_⟩ <;>
+    decide
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
@@ -155,7 +162,7 @@ theorem mutant_appends :
 
 /-- The merged-into-base cause the statement accepted alone before it asked the event to enter the task. -/
 theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
-  ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
+  ⟨auditTask, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
