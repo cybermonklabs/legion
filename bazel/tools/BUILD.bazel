@@ -256,6 +256,7 @@ linux_tool(
         "lean": ["lean"],
         "nats_servers": [],
         "omp": ["omp"],
+        "own_network": [],
         "pulumi": ["pulumi"],
         "pyyaml": ["pyyaml"],
         "quint": [

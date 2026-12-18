@@ -79,6 +79,11 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # The two programs packages/dispatch/e2e/own-network.sh runs, Ubuntu 24.04's unshare and ip
+    # (bazel/deb, the util-linux and iproute2 packages): their wrappers' directories first on PATH,
+    # so the pinned builds make the network namespace a browser run gets, and each repository's
+    # host-runtime.json keys the host libraries they load.
+    "own_network": struct(path = ["@util_linux//:unshare", "@iproute2//:ip"]),
     # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
     # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
     # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
