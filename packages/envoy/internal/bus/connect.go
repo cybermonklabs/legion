@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -257,11 +258,86 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 	return nc, nil
 }
 
+// authorizationRefusals are the errors nats.go reports the server refusing a connection's
+// credential with: a credential the server does not know (nats.ErrAuthorization), or one whose
+// authorization expired or was revoked.
+var authorizationRefusals = [...]error{nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired}
+
 // authorizationRefusal reports whether err is the server refusing the connection's credential:
-// one it does not know, or one whose authorization expired or was revoked.
+// whether err or any error it wraps is one of authorizationRefusals (errors.Is).
 func authorizationRefusal(err error) bool {
-	return errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
-		errors.Is(err, nats.ErrAuthRevoked) || errors.Is(err, nats.ErrAccountAuthExpired)
+	for _, refusal := range authorizationRefusals {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// AuthorizationRefused reports whether err holds the server's refusal of the connection's
+// credential anywhere in its chain (authorizationRefusal), an earlier refusal that a start's last
+// error names beside the error its last try failed with (withLastRefusal) included. cmd/listener's
+// start records it as a refusal the start met before the main client's connect ends the start, so
+// the start's last line names the credential (connectListener, startFailureLine). Whether the
+// connect's last try was refused, which decides whether a later connect ends the start, is
+// FinalTryRefused's question.
+func AuthorizationRefused(err error) bool { return authorizationRefusal(err) }
+
+// FinalTryRefused reports whether err, the error a connect ended with, is the server refusing the
+// connection's credential at the connect's last try: whether err or an error it wraps is one of
+// authorizationRefusals, read along the connect's last try's chain (FinalTryChain). A start that
+// ended at its bound on a refusal (credentialWaitEnded) wraps that refusal alone, so it counts.
+// cmd/listener's later connects end the start on it and try every other error again by the start
+// rule (openStartConnection).
+func FinalTryRefused(err error) bool {
+	for err := range FinalTryChain(err) {
+		if refusalItself(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// FinalTryChain is err and the errors it wraps, read as errors.Is reads a chain but following only
+// the first error of an error that wraps several (Unwrap() []error). In the form a start's last
+// error takes when it names an earlier refusal beside the error its last try failed with
+// (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
+// chain. It is the one reading of "the connect's last try" the bus makes: FinalTryRefused reads it
+// for a refusal of the credential, LastTryError for the last try's error, and cmd/listener's
+// startCredentialRefused for an edge listener's read of the stream that failed at the last try.
+func FinalTryChain(err error) iter.Seq[error] {
+	return func(yield func(error) bool) {
+		for err != nil {
+			if !yield(err) {
+				return
+			}
+			switch wrapper := err.(type) {
+			case interface{ Unwrap() error }:
+				err = wrapper.Unwrap()
+			case interface{ Unwrap() []error }:
+				wrapped := wrapper.Unwrap()
+				if len(wrapped) == 0 {
+					return
+				}
+				err = wrapped[0]
+			default:
+				return
+			}
+		}
+	}
+}
+
+// refusalItself reports whether err itself, not an error it wraps, is one of
+// authorizationRefusals, matched as errors.Is matches each error of a chain: equal to it, or
+// saying so through an Is method (FinalTryRefused).
+func refusalItself(err error) bool {
+	is, hasIs := err.(interface{ Is(error) bool })
+	for _, refusal := range authorizationRefusals {
+		if err == refusal || hasIs && is.Is(refusal) {
+			return true
+		}
+	}
+	return false
 }
 
 // refusalLine is the message of the line a refused credential is reported with, at ERROR, and
@@ -516,7 +592,15 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if owner := clientOwning(nc); owner != nil {
+				if subject == sessionConsumerListSubject {
+					// The grant probe's list (SessionConsumers.ProbeConsumerCalls), or the sweep's,
+					// on a user that holds no session consumer calls: Dispatch's and every host's
+					// listener draws this refusal on purpose, and each caller reads it from its own
+					// answer (ErrConsumerNotGranted) and logs its episode once (cmd/listener's
+					// grantRefusal). This report restates it, so it is a DEBUG. Every other refused
+					// publish stays an ERROR, but for a tracked bucket's (below).
+					level = slog.LevelDebug
+				} else if owner := clientOwning(nc); owner != nil {
 					if key, tracked := owner.bucketSubjectKey(subject); tracked {
 						level = slog.LevelWarn
 						logError = owner.logBucketRefusal(key)
@@ -528,9 +612,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
 			// is connected again, nats.go resets the consumer instead. The report restates the
-			// disconnect logged above, once per watcher. The listener's durable carries no heartbeat
-			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
-			// does; a replaced connection binds the same durable again without that check.
+			// disconnect logged above, once per watcher. The listener's durable carries no heartbeat:
+			// cmd/listener's ensureListenerDurable refuses one that does before the lease holder
+			// subscribes to it.
 			level = slog.LevelWarn
 		}
 		if sub == nil && peerClosedWrite(err) {
@@ -589,9 +673,10 @@ const (
 // connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
 // the credential included, and returns the first connection that connects (connectTrying). Dial's
-// connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
-// within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
-// for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
+// connect is one, with no deadline, DialContext's another, within its caller's ctx, and a
+// replacement dial (ensureConnWithContext) another, within its caller's ctx. lines is the writer of
+// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
+// every attempt of it shares (connectTrying).
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers

@@ -7,13 +7,13 @@ import (
 )
 
 // promptListenerBuildFlags are the test-build variables every test build of the listener takes:
-// a prompt reconnect, a 100 ms startup bind interval, a discovery retry of a failed identity token
-// issuer within milliseconds (10 ms spacing, a 20 ms first wait in the background loop), and a
-// 10 ms CI summary tick. Each shortens a wait the child would otherwise spend on its own clock, and
-// changes nothing a test reads: the discovery timings act only where the test sets an issuer, and
-// the tick only where it mounts the GitHub route. They are one flag list, so each test binary
-// links this build once, whichever rows ask for it.
-const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms" +
+// a prompt reconnect, a discovery retry of a failed identity token issuer within milliseconds
+// (10 ms spacing, a 20 ms first wait in the background loop), and a 10 ms CI summary tick. Each
+// shortens a wait the child would otherwise spend on its own clock, and changes nothing a test
+// reads: the discovery timings act only where the test sets an issuer, and the tick only where it
+// mounts the GitHub route. They are one flag list, so each test binary links this build once,
+// whichever rows ask for it.
+const promptListenerBuildFlags = "-X main.promptReconnectBuild=1" +
 	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
 
 func listenerTestBinary(t testing.TB, extraFlags string) string {

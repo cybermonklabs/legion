@@ -273,7 +273,7 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // replica count, which the keeper of a ConnectOwningStream client raises back to WithReplicas'
 // count each period (keep). Each name must be a bucket the program's NATS grant covers: the
 // keeper reads and updates each one's stream. A named bucket that does not exist yet is skipped
-// until the program creates it.
+// until it is provisioned; the keeper never creates one.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
@@ -307,10 +307,11 @@ func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 }
 
 // WithLogger names the logger the client writes its lines to: its connections' lifecycle
-// (`envoy nats connected`, `envoy nats disconnected`, the throttled reconnect failure), its
-// recovery and reconnect hooks, its keeper's passes, its stream's ensure, the bucket calls made on
-// its connection (EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue and WrapKeyValue find it through
-// the connection, loggerOwning) and ConnectRoleLane's fall back to the machine's queue group.
+// (`envoy nats connected`, `envoy nats disconnected`, the throttled reconnect failure), its start's
+// waits on a refused credential (WithCredentialWait), its recovery and reconnect hooks, its
+// keeper's passes, its stream's ensure, the bucket calls made on its connection (EnsureKeyValue,
+// SetKeyValueMaxAge, RaiseMaxAge, OpenKeyValue and WrapKeyValue find it through the connection,
+// loggerOwning) and ConnectRoleLane's fall back to the machine's queue group.
 // Without it the client writes where slog.Default() points as each line is written
 // (followsDefault), as it did before it took a logger. No program passes one today, so every
 // program logs as it did; a test passes a logger over a handler of its own, so it reads the lines
@@ -442,21 +443,24 @@ func withLossAtOnce() ConnectOption {
 
 // WithCredentialWait has the constructor's start (Connect's or ConnectOwningStream's) wait out a
 // refusal of the client's NATS credential for up to bound, counted from its first try, rather than
-// fail at it: the server refusing the connect (authorizationRefusal), or refusing a request of an
-// owning client's ensure of the stream, or of the start check (WithStartCheck), under the
-// credential's grant (ErrPublishDenied). Each try dials once, and an owning client's ensures the
-// stream, and the check runs, on a client of its own, so a failed try leaves nothing running. An
-// ensure or a start check that fails for any other reason ends the start at once, with its own
-// error, as it ends a start without the option. After a refusal the start waits a second before
-// its next try and doubles each wait up to ten seconds, the last cut to end at bound; a try in
-// progress at the bound may finish, and its success counts, and no try begins after the bound on a
-// refusal (startTryLateness says what a late wake from the last wait may still begin). A dial that
-// fails for any other reason counts toward the ten tries in a row, each followed by a wait of a
-// second, the tenth too, that a start without the option makes, whatever the bound, so no start
-// ends on such dials sooner than one without the option would; a refusal ends such a row. The
-// start ends with an error at the first of the two limits, naming the last refusal when it met
-// one, and with the failed step's own error when it met none (waitOutCredentialRefusals,
-// credentialWaitEnded, withLastRefusal).
+// fail at it: the server refusing the connect (authorizationRefusal), or refusing a request of the
+// start check (WithStartCheck) under the credential's grant (ErrPublishDenied). Each try dials
+// once, and an owning client's ensures the stream, and the check runs, on a client of its own, so a
+// failed try leaves nothing running. An owning client's ensure of the stream that the grant
+// refuses (ErrPublishDenied) is no refusal of the credential: the connect got in, so the start ends
+// at once with that refusal, and the caller's own start tries again by its rule (cmd/listener's
+// connectListener keeps the pod up and names the grant at each try, as its README's start rule
+// has it for every refusal only the grant can lift). An ensure or a start check that fails for any
+// other reason ends the start at once, with its own error, as it ends a start without the option.
+// After a refusal the start waits a second before its next try and doubles each wait up to ten
+// seconds, the last cut to end at bound; a try in progress at the bound may finish, and its
+// success counts, and no try begins after the bound on a refusal (startTryLateness says what a
+// late wake from the last wait may still begin). A dial that fails for any other reason counts
+// toward the ten tries in a row, each followed by a wait of a second, the tenth too, that a start
+// without the option makes, whatever the bound, so no start ends on such dials sooner than one
+// without the option would; a refusal ends such a row. The start ends with an error at the first
+// of the two limits, naming the last refusal when it met one, and with the failed step's own error
+// when it met none (waitOutCredentialRefusals, credentialWaitEnded, withLastRefusal).
 //
 // refused, when not nil, is handed each refusal as it comes, on the constructor's goroutine, so the
 // caller can report that its start is waiting (cmd/listener's /healthz answers 503 naming it).
@@ -844,7 +848,6 @@ type Client struct {
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
-	keptBuckets                []string // immutable after construction
 	copiedBucketNoGrantBackoff time.Duration
 	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
 	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
@@ -919,6 +922,9 @@ type Client struct {
 	// answers without waiting on either: nats.go holds its connection's lock across every
 	// reconnect dial and the connect init after it, which a route that drops the process's
 	// packets leaves hanging for the connect timeout, and nats.Conn.Status waits for that lock.
+	// cmd/listener's delivery lease reads this, through ConnectedConn, from the loop that renews
+	// the machine's lease record (lease.Start's receive signal), so a read that waits stalls the
+	// renewals with it.
 	//
 	// The connection's own events are its only source: nothing asks a connection whether it is
 	// connected, since that read waits on the lock above. Every connect, reconnect, disconnect and
@@ -1060,8 +1066,15 @@ type Client struct {
 
 	// keeperDone is closed when the keeper of a ConnectOwningStream client ends (keep), nil on a
 	// client that runs none, or none yet: one that connects in the background starts it on its first
-	// reconcile (ensureStreamOnce). It is written and read under mu (startKeeper, awaitKeeper).
+	// ensure of the stream that succeeds (startKeeperOnce). It is written and read under mu
+	// (startKeeper, awaitKeeper).
 	keeperDone chan struct{}
+	// keptBuckets are the buckets the keeper raises every period, and whose refused requests the
+	// grant backoff tracks beside the copied ones (tracksBucket): the ones the program named at its
+	// connect (WithKeptBuckets) and the ones it opened since (KeepBucket). They are read and written
+	// under mu (buckets), and KeepBucket replaces the slice rather than append in place, so a pass or
+	// a lookup takes the list as it stands when it reads it.
+	keptBuckets []string
 	// keepPasses counts the keeper's passes that have ended, a pass that failed included (keep,
 	// keepPass), for a test that must know a pass ran after a change it made: a pass that finds
 	// nothing to restore logs nothing and sends no update, so the count is the one sign it ran. It
@@ -1086,6 +1099,15 @@ type Client struct {
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
+	return DialContext(context.Background(), name, urls, environment, options...)
+}
+
+// DialContext is Dial under ctx: a connect still dialling when ctx ends returns ctx's error, and a
+// connection one of its dials makes after that is closed (connectTrying), so a caller that stops
+// is not held for the connect's ten tries, and gets no connection after it stopped
+// (cmd/listener's dialLease). With WithConnectInBackground the connect returns at once, and ctx
+// bounds nothing after that.
+func DialContext(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
@@ -1106,7 +1128,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -1171,7 +1193,8 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 // wait, whatever the bound; a try whose install (an owning client's ensure of the stream among it)
 // or start check failed otherwise ends the start at once (endsStart), as such a failure ends a
 // start without the wait: no wait repairs a stream the server will not take, and the ensure's
-// hang guard has already waited out its whole bound. Every other start in the foreground is one
+// hang guard has already waited out its whole bound. So does an ensure the grant refuses
+// (startRefusal): its connect got in. Every other start in the foreground is one
 // startClient that dials up to connectTries times, connectRetryWait after each dial that fails, and
 // whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
 // admitted before newClient returns.
@@ -1232,11 +1255,24 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
 		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
-		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
+		if err != nil && failedAt != stepDial && !startRefusal(failedAt, err) {
 			return nil, endsStart{err}
 		}
 		return client, err
 	})
+}
+
+// startRefusal reports whether err, the error of a try's install or start check (failedAt), is a
+// refusal of the credential the start waits out: the server refusing it (authorizationRefusal) at
+// either step, and a request the credential's grant refuses (ErrPublishDenied) at the start check
+// alone, the one an edge listener's read of the stream makes in place of an ensure. A refusal of
+// an owning client's ensure under the grant is the grant's, which only a change of the grant lifts:
+// the connect got in, and the caller tries again by its own rule (cmd/listener's connectListener).
+func startRefusal(failedAt startStep, err error) bool {
+	if failedAt == stepInstall {
+		return authorizationRefusal(err)
+	}
+	return credentialRefusal(err)
 }
 
 // startStep is the step of a start's try that failed (startClient, checkedStart): its dial, its
@@ -1333,7 +1369,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// subjects. The keeper starts once the first ensure has succeeded (startKeeperOnce), not
 		// here: a pass before it could write back a subject the ensure replaced.
 		if ownsStream {
-			c.AddReconnectHook(c.startKeeperOnce(c.keptBuckets, opts.keepInterval))
+			c.AddReconnectHook(c.startKeeperOnce(opts.keepInterval))
 		} else {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
@@ -1379,7 +1415,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// Registered before the caller can add a hook of its own, so after a connection event the
 		// stream is ensured before the hooks that rewatch state kept on it.
 		c.AddReconnectHook(c.ensureStreamOn)
-		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
+		c.startKeeper(stream, opts.keepInterval)
 	} else {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
@@ -1537,11 +1573,11 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // ensure is made under ctx, the run's context (requestsUnder), so one sent on a connection that
 // drops ends with it, and the ensure's waits on the server end with it too. The hooks run one at a
 // time and this one runs first, so a request whose answer died with a connection that dropped again
-// mid-ensure would otherwise hold every hook after it - the KV rewatches among them - for the
-// JetStream context's whole 10 s wait. It waits for no election it did not cause (atReconnect): a
-// stream it finds with no leader is left to elect one, so the hooks after it run, unless the stream
-// must be reconciled, an update that fails at once while the cluster has no quorum; a
-// create or a raise it makes is waited out.
+// mid-ensure would otherwise hold every hook after it - the KV rewatches and the listener's receive
+// among them - for the JetStream context's whole 10 s wait. It waits for no election it did not
+// cause (atReconnect): a stream it finds with no leader is left to elect one, so the hooks after it
+// run, unless the stream must be reconciled, an update that fails at once while the cluster has no
+// quorum; a create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
@@ -1700,13 +1736,13 @@ func (c *Client) followRead(conn *nats.Conn) bool {
 
 // startKeeperOnce is the reconnect hook of an owning client that connects in the background: it
 // ensures the stream on every connection event (ensureStreamOn), and the first ensure that
-// succeeds starts the client's keeper with buckets and interval (startKeeper), where every other
-// owning client's constructor starts it. It is the client's first hook, and the hooks run one at a
-// time (rewatch), so keeping needs no lock of its own. No pass of the keeper runs before that
-// first ensure: a pass that read the stream before the ensure's write and wrote after it would put
-// back a subject the ensure replaced, and no later ensure would remove it. A client stopped before
-// then never starts one.
-func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
+// succeeds starts the client's keeper at interval (startKeeper), where every other owning client's
+// constructor starts it. It is the client's first hook, and the hooks run one at a time (rewatch),
+// so keeping needs no lock of its own. No pass of the keeper runs before that first ensure: a pass
+// that read the stream before the ensure's write and wrote after it would put back a subject the
+// ensure replaced, and no later ensure would remove it. A client stopped before then never starts
+// one.
+func (c *Client) startKeeperOnce(interval time.Duration) func(context.Context, *nats.Conn) error {
 	keeping := false
 	return func(ctx context.Context, conn *nats.Conn) error {
 		if err := c.ensureStreamOn(ctx, conn); err != nil {
@@ -1714,7 +1750,7 @@ func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(
 		}
 		if !keeping {
 			keeping = true
-			c.startKeeper(*c.streamConfig, buckets, interval)
+			c.startKeeper(*c.streamConfig, interval)
 		}
 		return nil
 	}
@@ -1751,7 +1787,8 @@ func (c *Client) Connected() bool {
 // while it has none: the flag Connected reads, as the connection it names. A caller that holds a
 // connection of its own compares the two to tell whether it is still the client's, which no read
 // of nats.Conn can answer: a connection the client replaced goes on reading connected while
-// nats.go reconnects it. It is one atomic load, so it waits on no lock either.
+// nats.go reconnects it. It is one atomic load, so it waits on no lock either
+// (cmd/listener's durableReceiver.receiveUp).
 func (c *Client) ConnectedConn() *nats.Conn {
 	return c.connectedConn.Load()
 }
@@ -2035,7 +2072,7 @@ const RepairGrace = time.Minute
 // connection event overtook), so a caller can read a stall with no error behind it, which
 // cmd/listener's /healthz reports as the stall alone. That handler is a reader, as
 // reportHookFailure is, so this takes the client's state under mu and touches no connection, as
-// Connected and SubOK do.
+// Connected and SubOKForTest do.
 func (c *Client) HookStall() (time.Duration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2140,11 +2177,12 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
 	// Registering the held subject again replaces the transport's subscription, so the one it
-	// replaces stops delivering: the listener's self-health rebuild re-registers after its durable
-	// consumer was lost, and the old handle, bound to that consumer's deliver inbox, would otherwise
-	// stay subscribed for good. For a consumer the library created, Unsubscribe also deletes it, as
-	// it always does. It runs before the bind, which a durable still bound to the old handle would
-	// refuse.
+	// replaces stops delivering: a JetStream registration's handle is bound to one consumer's
+	// deliver subject, and a caller that registers its subject again, as Dispatch's delivery intake
+	// does for each durable it takes over (internal/dispatch/delivery, heldDurable.finishTakeOver),
+	// would otherwise leave the old handle subscribed for good. For a consumer the library created,
+	// Unsubscribe also deletes it, as it always does. It runs before the bind, which a durable still
+	// bound to the old handle would refuse.
 	replaced := subscription.active
 	// next is unrefused: the bind below sends its subscription anew, and a refusal of it arrives
 	// only after the send.
@@ -2405,11 +2443,6 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 	return nil
 }
 
-// SubOK reports whether the durable listener subscription is active on a live connection.
-func (c *Client) SubOK() bool {
-	return c.subscriptionOK(jetStreamSubscription)
-}
-
 // CoreSubOK reports whether the client's core subscription is active on a live connection and the
 // server has not refused it. It reads the subscription the client holds now, not the handle
 // SubscribeCore returned: a recovery onto a connection dialed to replace a closed one binds a
@@ -2572,7 +2605,7 @@ var errSendSuperseded = errors.New("bus: the connection reconnected during the c
 // every line the client sent before it, and nats.go records a refusal as the connection's last
 // error as it reads the -ERR (processTransientError), before the PONG that ends the flush. So the
 // server accepted the subscription when that error is still the one the connection held before
-// the bind (sameError); any other error, a refusal among them, counts as not accepted. A flush
+// the bind (SameError); any other error, a refusal among them, counts as not accepted. A flush
 // that fails leaves the answer unknown: the subscription is released (releaseAttempt) and the
 // failure returned.
 //
@@ -2616,7 +2649,7 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 		c.releaseAttempt(conn, sub)
 		return nil, false, errSendSuperseded
 	}
-	return sub, sameError(after, before), nil
+	return sub, SameError(after, before), nil
 }
 
 // releaseAttempt ends a subscription sendCore made and gives no verdict on, which a server may have
@@ -2670,8 +2703,9 @@ func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
 // connOpen reports whether the client holds a connection nats.go has not closed. It reads the
 // connection under the client's lock and its status with that lock released: the status read
 // waits for nats.go's connection lock, which a reconnect's handshake holds, and no lock of the
-// client's is held across it. SubOK and CoreSubOK read it for a /healthz answer, and a recovery
-// reads it each pass (subscriptionsHealthy).
+// client's is held across it. CoreSubOK reads it for the listener's /healthz answer, SubOKForTest
+// for the tests that read the JetStream subscription, and a recovery reads it each pass
+// (subscriptionsHealthy).
 func (c *Client) connOpen() bool {
 	conn := c.Connection()
 	return conn != nil && conn.Status() != nats.CLOSED
@@ -2776,24 +2810,6 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 		}
 	}
 	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
-}
-
-// SubSubject is the subject the subscription this client holds on the JetStream transport actually
-// delivers on, which is what the listener compares against its durable consumer's configured
-// DeliverSubject. The registration's own subject is useless for that: registerSubscription stores
-// subject: "" for a nats.Bind registration (cmd/listener/durable.go binds with an empty subject),
-// while the subscription nats.go returns carries the consumer's configured DeliverSubject —
-// measured against a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind
-// push subscription. The empty string is the honest answer while the client is
-// replacing the subscription it holds, and the listener reads it as unbound.
-func (c *Client) SubSubject() string {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	active := c.subscriptions[jetStreamSubscription].active
-	if active == nil || !active.IsValid() {
-		return ""
-	}
-	return active.Subject
 }
 
 // ErrSubscriptionHeld is what Subscribe and SubscribeCore return for a registration on another

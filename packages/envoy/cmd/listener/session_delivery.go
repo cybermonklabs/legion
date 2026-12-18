@@ -69,8 +69,8 @@ const (
 
 // sessionConsumerCallTimeout bounds the consumer calls that no client waits for: the calls of one
 // relay restart, timed from when it holds its turn and the session's lock (sessionRelays.restart),
-// the relays' list of every session consumer when this listener gains the durable binding
-// (sessionRelays.listConsumers), the sweep's list (sessionConsumerSweep.pass), and the delete a
+// the relays' list of every session consumer when this listener is elected to serve the receive
+// term (sessionRelays.listConsumers), the sweep's list (sessionConsumerSweep.pass), and the delete a
 // reaped session's record, a deregistration or the sweep asks for, with the bucket read before it
 // and the repair after it, timed from when it holds the session's lock (deleteConsumer). It also
 // bounds the loop of a fenced filter write (storedFilterWrite), inside any earlier deadline of its
@@ -322,9 +322,12 @@ type sessionDelivery struct {
 	noGrantUntil  time.Time
 	noGrantLogged bool
 	grantedAt     time.Time
-	// grantProbeMu holds one probe of the grant at a time (holdsConsumerGrant), so callers that ask
-	// together, a sweep and the handovers of claims granted at once, send one read between them.
-	grantProbeMu sync.Mutex
+	// grantProbe is the one slot a caller of holdsConsumerGrant holds from before its read of
+	// grantKnown through its probe, so one probe of the grant runs at a time and callers that ask
+	// together, a sweep and the handovers of claims granted at once, send one read between them. A
+	// caller that waits for the slot leaves when its own context ends. connectSessionDelivery, the
+	// one constructor of a delivery with a consumer connection, builds it.
+	grantProbe chan struct{}
 }
 
 // admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
@@ -376,11 +379,11 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
 // credential wait (startSessionDelivery, natsStart.options).
 //
-// Every session takes its messages from the consumer this connection manages, so a failure is
-// the whole start's: main ends the process with it, as it does for the live topics lane. main
-// opens it through startSessionDelivery, as a connect of the start, so a refusal of the
-// credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
-// under the start's bound before it fails; any other failure ends the start as before.
+// Every session takes its messages from the consumer this connection manages, so the start waits
+// until it opens: main tries it again, with the relay's reply subscription on it, by the start rule
+// (openStartConnection; cmd/listener/README.md, "Start"). Each try's connect waits out a refusal of
+// the credential, as a hub that has yet to reload a new nkey on every server makes, under the
+// start's bound, and a refusal that outlasts the bound ends the start.
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
 		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
@@ -419,7 +422,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantProbe: make(chan struct{}, 1)}, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -476,6 +479,18 @@ func (m *sessionDelivery) clk() clock.Clock {
 // for that budget's two gaps (subscribeHandler): each read of the connection's state made once ctx
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
+//
+// In the fixed naming mode, where a consumer is created again under the name it was deleted
+// under, one gap stays open. nats-server v2.15.1 can refuse the create of a one-copy consumer that
+// the delete of a same-name consumer just preceded, with code 500 and err_code 10012: a late state
+// write of the deleted consumer's flusher renames away the o.dat.tmp that the create wrote
+// (testnats.AwaitConsumerStored). The same race can also let the create succeed with the old
+// consumer's state. repairRegistered, which this call and deleteConsumer both run, does not retry
+// that create. The registration is answered 200 whatever the repair did. The session's relay
+// pauses until the session's next heartbeat creates the consumer again, which comes within one
+// heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
+// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
+// the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -1262,16 +1277,24 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
 // A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
-// that list once per episode, and an answer counts as a call that succeeded. A
-// read that did not answer is no, and the caller's next pass asks again. Callers hold
-// grantProbeMu from entry, so those that ask together take the one probe's answer. A delivery with
-// no consumer connection manages no session consumer, and answers no.
+// that list once per episode, and an answer counts as a call that succeeded. A read that did not
+// answer is no, and the caller's next pass asks again. One probe runs at a time: a caller takes
+// grantProbe's one slot before it reads grantKnown and holds it through its probe, so
+// a caller that gets the slot after a probe that drew an answer takes that answer with no read of
+// its own, and callers that ask together take the one probe's answer. A caller whose context ends
+// while it waits for the slot answers no, as a probe that did not answer does, and the probe it
+// waited behind runs on under the context of the caller that sent it. A delivery with no consumer
+// connection manages no session consumer, and answers no.
 func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 	if m == nil || m.consumers == nil {
 		return false
 	}
-	m.grantProbeMu.Lock()
-	defer m.grantProbeMu.Unlock()
+	select {
+	case m.grantProbe <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-m.grantProbe }()
 	if holds, known := m.grantKnown(); known {
 		return holds
 	}

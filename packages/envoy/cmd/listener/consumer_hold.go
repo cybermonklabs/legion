@@ -182,7 +182,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			// should it reach that path, would be skipped as one already on its way.
 			cfg.attemptCache.Clear(item.DedupeKey, sessionID)
 			cfg.messagesNAKed.Inc()
-			message.finalizeAfter(cfg.copyHold())
+			message.retryAfter(cfg.copyHold())
 			return
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",

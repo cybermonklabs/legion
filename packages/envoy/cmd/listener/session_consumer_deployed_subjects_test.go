@@ -75,12 +75,11 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 // build compiles would read the session as one nothing reaches and report a failure for a message
 // its consumer delivers.
 //
-// The row hands the message to the fan-out through the core handler, which no production path
-// does for such a topic today: the listener's own durable filters on the subjects this build
-// compiles (durable.go, startListenerSubscription, bus.StreamSubjects), so on an older build a
-// topic only a newer build's subjects capture never reaches the fan-out, and the session's
-// consumer filter is what delivers it during a roll. The row stands for a fan-out that does see
-// such a message, and holds that it judges it as the consumer filter does.
+// The row hands the message to the fan-out through the core handler. In production the listener's
+// own durable hands it over: that durable filters on every subject (durable.go, consumerFilterAll,
+// set by ensureListenerDurable), so on either build a topic only a newer build's subjects capture
+// reaches the fan-out, and the session's consumer filter is what delivers it during a roll. The row
+// holds that the fan-out judges such a message as the consumer filter does.
 func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t *testing.T) {
 	t.Parallel()
 	const (

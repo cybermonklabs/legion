@@ -509,7 +509,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		held := below(t, session, lastSeq)
 		var listed map[string]*jetstream.ConsumerInfo
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			listed, err = consumers.ListSessionConsumers(ctx)
+			listed, _, err = consumers.ListSessionConsumers(ctx)
 			return err
 		}); err != nil {
 			t.Fatalf("list: %v", err)

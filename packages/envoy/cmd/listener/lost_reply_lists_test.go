@@ -16,7 +16,7 @@ import (
 )
 
 // The two callers of the session consumer list hold nothing while they list, the sweep's pass and
-// the relays' list at gaining the durable binding. The session consumers' client answers a request
+// the relays' list at the start of a receive term. The session consumers' client answers a request
 // whose connection is down with bus.ErrRequestLostWithConnection at once, so each makes its list
 // again once the connection is back, inside the list's own budget (bus.Reconnected). The rows below
 // drop the connection while a list waits for its reply (testnats.ReplyHold); the list it makes again
@@ -115,8 +115,10 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	listedAt := rig.deps.consumers.mark()
 	answered := make(chan int, 1)
 	var listedRun *relayRun
+	var complete bool
 	go func() {
-		listed := relays.listConsumers()
+		listed, whole := relays.listConsumers()
+		complete = whole
 		if info := listed[sessionID]; info != nil {
 			listedRun = &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: info, listedAt: listedAt}
 		}
@@ -126,8 +128,8 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	cut := client.Connection()
 	cutLife, cutReconnects := bus.CurrentLife(cut), cut.Stats().Reconnects
 	hold.Drop()
-	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil {
-		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers and not the session's, want it listed again on the new connection", n)
+	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil || !complete {
+		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers, complete %v, and the session's %v, want it listed again, whole, on the new connection", n, complete, listedRun != nil)
 	}
 
 	// The restart reads the session's interest row through the listener's own client, which

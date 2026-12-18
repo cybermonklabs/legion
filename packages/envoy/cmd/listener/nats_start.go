@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -32,18 +31,21 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
-// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
-// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
-// wait is the credential wait of the whole start, counted from began, the first connect's first
-// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
-// before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
-// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
-// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
-// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
-// the start asks for, and the read's deadline.
+// client's (Phase 5, connectListener's tries of connectListenerBus), an owning client's or, on an
+// edge listener, the client bus.Connect returns, then the delivery lease's own connection
+// (openDeliveryLease), the session-consumer connection's (startSessionDelivery), an edge
+// listener's relay sockets' and the role lane's (startRoleLane), each on a connection of its own
+// and each tried again by the start rule (start_rule.go) but for a refusal of the credential that
+// outlasts wait, which ends the start. wait is the credential wait of the whole start, counted
+// from began, the first connect's first try (options), and refusal the last refusal of the
+// credential a connect is waiting out: nil before the first refusal and from the moment that
+// connect gets in (admitted), whatever the step it belongs to does after. clock is the clock the
+// start counts its bound by, and on which an edge listener's read of the stream arms its deadline
+// (edgeStreamPresent), and extra the options each of its connects takes after its wait:
+// clock.Real and none in main's start (newNATSStart). A test of the start gives it a
+// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
+// the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -78,9 +80,17 @@ func newNATSStart(wait time.Duration) *natsStart {
 // route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
 // later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
-	s.once.Do(func() { s.began = s.clock.Now() })
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+}
+
+// waitLeft is what is left of the start's wait out of a refused credential, counted from the first
+// connect's first try, which the first call of it or of options marks: zero or less once the bound
+// has passed. A connect that bus.Dial makes, which takes no credential wait of its own, reads it
+// between its tries (openDeliveryLease).
+func (s *natsStart) waitLeft() time.Duration {
+	s.once.Do(func() { s.began = s.clock.Now() })
+	return s.wait - s.clock.Now().Sub(s.began)
 }
 
 // refused records err as the last refusal of the credential.
@@ -107,16 +117,18 @@ func (s *natsStart) refusedCredential(environment func(string) (string, bool)) [
 	return []slog.Attr{slog.String("nats_credential", bus.CredentialName(environment))}
 }
 
-// stepFailed writes the line that ends the start when a step after the main client's failed with
-// err, the role lane's (startRoleLane) or the session-consumer connection's (startSessionDelivery):
-// an ERROR of message on logger naming err and, when the start met a refusal of its credential that
-// no connect has got past since, the credential (refusedCredential). main then exits 1.
+// stepFailed writes the line that ends the start when a connect after the main client's met a
+// refusal of its credential that outlasted the start's wait: the delivery lease's connection
+// (openDeliveryLease), the session-consumer connection's (startSessionDelivery), an edge
+// listener's relay sockets' or the role lane's (startRoleLane, openStartConnection). It is an
+// ERROR of message on logger naming err and, when the start met a refusal of its credential that
+// no connect has got past since, the credential (refusedCredential). Its caller exits after it.
 func (s *natsStart) stepFailed(logger *logging.Logger, message string, err error, environment func(string) (string, bool)) {
 	logger.Error(message, append([]slog.Attr{slog.String("error", err.Error())}, s.refusedCredential(environment)...)...)
 }
 
 // startFailureLine is the last line of a start on NATS that ended with err (Phase 5,
-// connectListenerBus): err names the step that failed, and, when the start met a refusal of its
+// connectListener): err names the step that failed, and, when the start met a refusal of its
 // credential that its connect did not get in past, the line ends naming that credential
 // (bus.CredentialName), an nkey user by its public key, which an operator looks for in the hub's
 // authorization. A start that met no refusal names none, since the credential is not what ended it.
@@ -126,23 +138,6 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 		line += "; the NATS credential: " + bus.CredentialName(environment)
 	}
 	return line
-}
-
-// openListenerBus is main's Phase 5 step, the start's first connect (connectListenerBus, its main
-// client named after instance), with the whole of its failure path: a start that failed writes the
-// line that ends it (startFailureLine, naming environment's credential when the start met a refusal
-// of it) to lines, and calls exit with 1. main passes the log package's logger and os.Exit, so the
-// line is the process's last, as log.Fatal wrote it, and the process ends 1 at it. A failed connect
-// leaves no connection to close: each of its tries closed its own client before it returned. The
-// error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
-// on the start's held clock (heldStart) without ending its process.
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start)
-	if err != nil {
-		lines.Print(startFailureLine(err, start, environment))
-		exit(1)
-	}
-	return client, err
 }
 
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
@@ -158,9 +153,9 @@ func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, s
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal
 // of its credential: 503, "unhealthy", with an error naming the last refusal and, as every answer
 // does, the fields issuers sets (writeHealth). A readiness probe that runs curl -f against /healthz
-// so keeps a listener whose credential the hub refuses out of its Service, which a 200 "starting"
-// would not. Before the first refusal and once the connect that met it has got in (admitted), next
-// answers.
+// so keeps a listener whose credential the hub refuses out of its Service, as the 503 "starting"
+// next answers until the pod can serve does too, and an operator reads the refusal in the answer.
+// Before the first refusal and once the connect that met it has got in (admitted), next answers.
 func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refusal := s.refusal.Load()

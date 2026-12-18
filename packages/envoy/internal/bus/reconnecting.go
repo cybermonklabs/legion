@@ -602,8 +602,8 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //   - an unwatched legacy JetStream call with no context that can end, including its read of the
 //     connection's state (namedOn). Owned requests otherwise wait beside their connection's watch
 //     (watchedRequest), and a forward takes its watch within ctx (watchConnectionWithin);
-//   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
-//     across the read (connOpen). Connected reads no state of nats.go's at all
+//   - SubOKForTest, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the
+//     client's across the read (connOpen). Connected reads no state of nats.go's at all
 //     (Client.ConnectedConn).
 //
 // Each send and subscribe is made right after a read found the connection connected, so it waits

@@ -104,29 +104,29 @@ func TestAStopOnASilentHubEndsItsHandOversAtTheStopsWait(t *testing.T) {
 }
 
 // A stop also ends a hand-over that another cancellation began and the silent hub holds: a run
-// cancelled first for its binding keeps that reason (context.WithCancelCause keeps the first
-// cause), and its hand-over waits under the same context the stop ends. The row waits for that
-// hand-over to begin (handOverBegins) before it stops the relays. The stop's hand-over bound as
-// production sets it (handOverWait, bus.SessionPullDrainWait) is the row's own subject, as it is
-// the silent hub's row's above: the row runs through it in full.
+// cancelled first because its machine's receive term ended keeps that reason
+// (context.WithCancelCause keeps the first cause), and its hand-over waits under the same context
+// the stop ends. The row waits for that hand-over to begin (handOverBegins) before it stops the
+// relays. The stop's hand-over bound as production sets it (handOverWait, bus.SessionPullDrainWait)
+// is the row's own subject, as it is the silent hub's row's above: the row runs through it in full.
 func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	t.Parallel()
 	began := make(chan string, 1)
 	rig, srv, sessionID, ends := stopRig(t, "ses_stop_under_way_", func(relays *sessionRelays) {
 		relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
-			if reason == relayCancelBindingLost {
+			if reason == relayCancelTermEnded {
 				began <- sessionID
 			}
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
 	rig.relays.setOwned(false)
-	if got := testwait.Receive(t, "the hand-over the lost binding began", began); got != sessionID {
-		t.Fatalf("the lost binding began the hand-over of session %s, want %s", got, sessionID)
+	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
+		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
 	ends.require(t, bus.SessionPullFlushEndedByCaller)
-	requireStopEndedHandOver(t, rig, sessionID, relayCancelBindingLost)
+	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 
 // A listener that stops while its hub answers gives back every message its relays held, and says

@@ -714,9 +714,9 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 
 	// A reconnect hook on the holder's client, so a row can wait for the connection to be back
 	// and for the client's own restore of its subscriptions to have run: the bus restores them
-	// before it runs these hooks (internal/bus/recovery.go). Waiting on SubOK instead would never
-	// return once the intake gives its registration up with its hold, which is exactly what a
-	// holder cut off does.
+	// before it runs these hooks (internal/bus/recovery.go). Waiting on SubOKForTest instead would
+	// never return once the intake gives its registration up with its hold, which is exactly what
+	// a holder cut off does.
 	hooked := make(chan struct{}, 8)
 	holderClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}

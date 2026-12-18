@@ -58,9 +58,8 @@ func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 
 // A cache's warm-up says what it cost and how it ended: an interest bucket can carry tens of
 // thousands of delete markers behind a few live keys, every warm-up streams them all, and the
-// restart's log has to say where that time went. The two counts are disjoint, like
-// the role restore line's: entries are the live keys the scan delivered, delete_markers what it
-// streamed past to find them.
+// restart's log has to say where that time went. The two counts are disjoint: entries are the live
+// keys the scan delivered, delete_markers what it streamed past to find them.
 func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

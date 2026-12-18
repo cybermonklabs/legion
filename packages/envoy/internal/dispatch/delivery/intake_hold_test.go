@@ -47,7 +47,8 @@ var errCutOff = errors.New("the process is cut off from the database")
 
 // cuttableLeases is one process's lease pool, whose every statement fails once the test cuts it, as
 // a process the network cut off from Postgres or the kernel killed sends nothing: the hold it
-// renews on this pool then lapses.
+// renews on this pool then lapses. A row that kills the process the instant after a renewal of that
+// hold lands runs the kill from inside that renewal's Exec (afterNextRenewal).
 type cuttableLeases struct {
 	pool DurableLeases
 	cut  atomic.Bool

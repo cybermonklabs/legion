@@ -81,10 +81,10 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
 // (internal/dispatch/outbox, readKeptExpiries). It lies under KeptTopicPrefix, so the stream
-// carries it as one of the listener's own lanes: no consumer filter takes it, no session may
-// register an interest reaching it, the publish route refuses a topic under it, and only a NATS
-// user whose grant publishes every notification topic - a listener's - can write it
-// (natsgrant.listenerGrant).
+// carries it as one of the listener's own lanes: no filter built from the stream's subjects takes
+// it, the listener's durable acknowledges it undelivered, no session may register an interest
+// reaching it, the publish route refuses a topic under it, and only a NATS user whose grant
+// publishes every notification topic - a listener's - can write it (natsgrant.listenerGrant).
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
 // KeptExpiredSubject is the subject of notices for copies on a role's kept lane that Dispatch

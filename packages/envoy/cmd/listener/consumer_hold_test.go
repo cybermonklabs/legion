@@ -58,7 +58,7 @@ type holdOptions struct {
 	session holdSession
 	item    *contracts.Envelope
 	preload int
-	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
+	front   func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
 	grant   *consumerGrantAnswer
 }
 
@@ -106,7 +106,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
-		handler = func(msg *natsgo.Msg) { opts.front(msg, listener) }
+		handler = func(ctx context.Context, msg *natsgo.Msg) { opts.front(ctx, msg, listener) }
 	}
 	item := listenerTestEnvelope(subject, "hold-"+target)
 	if opts.item != nil {
@@ -443,7 +443,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		t.Parallel()
 		last := func(t *testing.T, target string, taken bool) *holdRig {
 			ready := make(chan struct{})
-			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+			rig := startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 				if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
 					if err := msg.Nak(); err != nil {
 						t.Errorf("NAK delivery %d of the copy for %s: %v", meta.NumDelivered, target, err)
@@ -452,7 +452,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 				}
 				select {
 				case <-ready:
-					handler(msg)
+					handler(ctx, msg)
 				case <-t.Context().Done():
 				}
 			}})
@@ -558,7 +558,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 	// fails then.
 	t.Run("a wake report the stream did not store is made again at the next delivery", func(t *testing.T) {
 		t.Parallel()
-		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -595,7 +595,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		if got := storedWakeCount(t, client); got != 0 {
 			t.Fatalf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("give the listener's user the wake subject: %v", err)
 		}
 		rig.acks.redeliverNow(t, second)
@@ -617,13 +617,13 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 	t.Run("a listener that restarts during the hold decides the copy after holding it again", func(t *testing.T) {
 		t.Parallel()
 		restart := func(t *testing.T, target string, taken bool) *holdRig {
-			var current atomic.Pointer[natsgo.MsgHandler]
-			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+			var current atomic.Pointer[durableHandler]
+			rig := startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 				if restarted := current.Load(); restarted != nil {
-					(*restarted)(msg)
+					(*restarted)(ctx, msg)
 					return
 				}
-				handler(msg)
+				handler(ctx, msg)
 			}})
 			first := rig.requireHeld(t, 1)
 			cfg := rig.harness.config
@@ -664,10 +664,10 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		t.Helper()
 		ready := make(chan struct{})
 		var rig *holdRig
-		rig = startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+		rig = startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 			select {
 			case <-ready:
-				handler(msg)
+				handler(ctx, msg)
 			case <-t.Context().Done():
 			}
 		}})

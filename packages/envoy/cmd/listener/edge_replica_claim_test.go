@@ -130,8 +130,8 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 // admission. The claim records the admission and renews the entry, but the entry's change is a
 // relayCheck, which starts no ended run (sessionRelays.apply), so without a resume the session's
 // messages wait until its next registration. The run is made to end as a replica's restart ends
-// it: the admission is forgotten and the relays lose and regain the durable binding, so the run
-// started again finds no admission. The refresh then sends the resume a registration sends
+// it: the admission is forgotten and the relays lose and regain election to serve the receive
+// term, so the run started again finds no admission. The refresh then sends the resume a registration sends
 // (api.go, the roleSetHandler write), which starts the ended run. Controls: the relay delivers the
 // session's first message before the admission is lost, and, when the resume is missing, a
 // registration after the probe's window delivers the message the probe waited for.
@@ -144,7 +144,7 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 	token := rig.personToken(sessionID, "PRIV")
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
-	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.collect(t, 1, 30*time.Second), first)
 
 	count := func(level, prefix string) int {
@@ -157,6 +157,10 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 		return n
 	}
 
+	// A stop before first's ack lands gives first back, and the relay's restart at the ack floor
+	// then recreates this consumer.
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	rig.relays.setOwned(false)
 	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })

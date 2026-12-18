@@ -4,10 +4,11 @@
 // that session's unread messages go to the claimant as well (cmd/listener/role_takeover.go).
 //
 // The lane is the listener's own, as the session resume lane is (session_resume.go): the stream
-// carries its prefix (listenerOwnStreamLanes, streamCarriedSubjects) where no consumer filter takes
-// it (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
-// privateStreamSubjects) and the publish route refuses a topic under it, and a record is no
-// envelope at all. The listener alone writes it and reads it.
+// carries its prefix (listenerOwnStreamLanes, streamCarriedSubjects) where no filter built from the
+// stream's subjects takes it (StreamSubjects), the listener's durable acknowledges a record under it
+// undelivered (cmd/listener's durableNeedsDelivery), no session may register a topic reaching it
+// (ReachesPrivateStreamSubject, privateStreamSubjects) and the publish route refuses a topic under
+// it, and a record is no envelope at all. The listener alone writes it and reads it.
 
 package bus
 

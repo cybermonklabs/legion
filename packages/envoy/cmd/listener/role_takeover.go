@@ -9,13 +9,17 @@
 // (claimRoleAgainOnBusy in packages/pi-shared). A pass of a record reads the previous holder's
 // subject from the acknowledgement floor of its session consumer on and copies each role message of
 // the role under a minted dedupe key of its own (runTakeoverPasses, takenFrameDedupeKey), and writes
-// the record when it changed it or once its last write is takeoverRecordRefresh old; the claim
-// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptRole).
-// The session relay copies a role message whose role another session holds instead of delivering it
-// (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity alone
-// (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A
+// the record when it changed it or once its last write is takeoverRecordRefresh old, only over the
+// body it read (writeTakeoverRecord). The claim route's handover runs the passes on the pod that
+// served the claim (runTakenRoleDrain), and the kept lane's sweep runs them on the machine's lease
+// holder alone (handOverSweptRole); two pods' passes over one record store each copy once, under
+// its message id (takenFrameMsgID). The session relay, which runs in the receive term, copies a
+// role message whose role another session holds instead of delivering it
+// (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity
+// alone (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A
 // claim that names the session it replaces adds a handover record, whose passes are these passes
-// with the differences runTakeoverPass names; the claim route's side of it, its rule and its
+// with the differences runTakeoverPass names, run where these run, each direct copy stored once
+// under its own message id (handedOverMsgID); the claim route's side of it, its rule and its
 // direct copies are in role_handover.go.
 
 package main
@@ -424,7 +428,13 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // role's guard and the handover's window, within ctx, which the listener's stop ends
 // (roleKeepGuards.run), it runs the passes of the role's takeover records (passRecords,
 // runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole), each run of them one
-// handOverTakenRole. As drainKeptRole does, it holds the guard across no wait for the main client's
+// handOverTakenRole. The claim route starts it through startHandover once the claim has landed and
+// before it answers (roleSetHandler), so it runs on the pod that served the claim and outlives the
+// request. Its context ends on that pod's shutdown or after roleKeepHandoverWindow (10 minutes),
+// from its start. A pass still running then stops where it is, and its record stands as its last
+// write left it, so the kept lane's sweep on the lease holder goes on from there at most
+// roleWakeInterval later; a copy both made is stored once, under its message id
+// (takenFrameMsgID). As drainKeptRole does, it holds the guard across no wait for the main client's
 // connection: a call of the run that meets the loss of that connection, or finds it down, lets the
 // guard go while the wait is made, and takes it again once the connection is back, within the same
 // window, with a cursor write the run left unsettled settled first (keptRoleGuard.awaitReconnect).

@@ -408,7 +408,7 @@ func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 var serverIDs atomic.Uint64
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and startIn is the only thing
+// Every helper of this package that starts a server returns one, and newServerIn is the only thing
 // that makes one.
 type Server struct {
 	id string
@@ -901,11 +901,36 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 // StartOnMemoryFilesystem passes its validated memory filesystem as parent. The optional settings
 // select the listener host, short first PING and announced version (KeepMonitorHost,
 // KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
-// It is the one place a server of this package is made: every helper here is a call on it,
+// It is newServerIn launched: every helper of this package that starts a server is a call on it,
 // through start or startAuthenticated but for StartOnMemoryFilesystem, StartConfig and
-// StartAnnouncing. It writes the server's timing lines (writeTiming) once its first launch has
+// StartAnnouncing, and a cluster member a test starts later is newServer alone
+// (StartClusterPart). It writes the server's timing lines (writeTiming) once its first launch has
 // returned.
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, authentication, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+// newServer is newServerIn with the server's directory under TEST_TMPDIR when that is set and in
+// the default directory for temporary files otherwise, no authentication of its own and start's
+// default settings: what makes each member of a cluster (startCluster).
+func newServer(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return newServerIn(t, "", config, serverArgs, nil)
+}
+
+// newServerIn makes a server whose whole configuration is config, with serverArgs as its command
+// line after it, behind a relay holding the port of its URL on a loopback address of its own
+// (testport.LoopbackIP), and does not start it: the relay refuses every connection until Start
+// does, as it refuses one to a stopped server. Authentication, when it is not nil, decides which
+// clients the server admits at every start and reload (startAuthenticated), and the optional
+// settings are startIn's. It makes the server's directory in parent, or, when parent is "", under
+// TEST_TMPDIR when that is set and in the default directory for temporary files otherwise. It is
+// the one place a server of this package is made, and the cleanup start describes is registered
+// here.
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
@@ -960,7 +985,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 

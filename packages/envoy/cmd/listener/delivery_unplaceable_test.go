@@ -6,13 +6,13 @@ import (
 )
 
 // TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the arithmetic the agent wait and the
-// hold a copy takes for its session's consumer rest on.
-// The cap on messages held back (unplaceableDeferralCap), the slots' expiry
-// (unplaceableDeferralExpiry), the hold (consumerCopyHold) and the durable's MaxAckPending and
-// AckWait (consumerMaxAckPending,
-// consumerAckWait, durable.go) are declared in three files, and changing one of them alone breaks a
-// property no delivery test would report: the durable's pending budget stops being bounded, or a
-// slot is reclaimed while its message still waits, with no failure and no record anywhere.
+// hold a copy takes for its session's consumer rest on. The cap on messages held back
+// (unplaceableDeferralCap), the slots' expiry (unplaceableDeferralExpiry), the hold
+// (consumerCopyHold), the durable's MaxAckPending and AckWait (consumerMaxAckPending,
+// consumerAckWait, durable.go) and the settle hold's cap (settleCap, receive.go) are declared in
+// four files, and changing one of them alone breaks a property no delivery test would report: the
+// durable's pending budget stops being bounded, or a slot is reclaimed while its message still
+// waits, with no failure and no record anywhere.
 func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 	t.Parallel()
 	// A message that waits is NAKed rather than ACKed, so it holds one of the durable's pending
@@ -26,13 +26,16 @@ func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 			unplaceableDeferralCap, consumerMaxAckPending)
 	}
 	// A message that waits stays pending for its NAK delay, the window, and for the durable's
-	// AckWait when the NAK is lost on the wire, before a delivery of it can reach this listener
-	// and give its slot back. An expiry no longer than that would reclaim the slot of a message the
-	// durable is still holding, and the set would count fewer messages than this listener holds.
+	// AckWait when the NAK is lost on the wire, and its redelivery can then wait out a settle hold
+	// after a take-over in the receive loop's local queue, before a delivery of it can reach this
+	// listener and give its slot back. An expiry no longer than that would reclaim the slot of a
+	// message the durable is still holding, and the set would count fewer messages than this
+	// listener holds.
+	settleCap := productionReceiveConfig().settleCap
 	for _, window := range []time.Duration{0, 2 * time.Second, defaultUnplaceableRetryWindow, 10 * time.Minute} {
-		if pending, expiry := window+consumerAckWait, unplaceableDeferralExpiry(window); expiry <= pending {
-			t.Fatalf("at a %s window a slot expires after %s, no later than the %s a waiting message can stay pending (its %s NAK delay plus the durable's %s AckWait): a slot would be reclaimed while its message is still held, and the cap would stop bounding the durable's pending messages",
-				window, expiry, pending, window, consumerAckWait)
+		if pending, expiry := window+consumerAckWait+settleCap, unplaceableDeferralExpiry(window); expiry <= pending {
+			t.Fatalf("at a %s window a slot expires after %s, no later than the %s a waiting message can stay pending (its %s NAK delay, the durable's %s AckWait and the %s settle hold): a slot would be reclaimed while its message is still held, and the cap would stop bounding the durable's pending messages",
+				window, expiry, pending, window, consumerAckWait, settleCap)
 		}
 	}
 	// A copy held for its session's consumer waits consumerCopyHold, whatever the agent wait is,
@@ -45,13 +48,20 @@ func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 		t.Fatalf("a copy held %s for its session's consumer can stay pending %s, past the %s a slot and its mark last at a zero window: the copy's next delivery would find no mark and hold it again rather than decide it",
 			consumerCopyHold, pending, expiry)
 	}
-	// The hold is below the durable's own AckWait, so the redelivery that decides a held copy is
-	// the one this listener's NAK asked for and not one the server made because the ack wait ran
-	// out: at or above it, every copy would be decided on a consumer read made before the hold it
-	// asked for had passed.
-	if consumerCopyHold >= listenerConsumerAckWait() {
-		t.Fatalf("a copy held %s for its session's consumer is held at least the durable's AckWait of %s: the server would redeliver it before the hold passed",
-			consumerCopyHold, listenerConsumerAckWait())
+	// The hold may outlast the durable's own AckWait: a NAK with a delay that reaches the server
+	// sets the message's redelivery to that delay from the NAK, whatever the AckWait is
+	// (nats-server's processNak sets its pending timestamp to now - AckWait + delay). Only a NAK
+	// lost on the wire, or an InProgress the receive loop's ticker had already begun to send when
+	// the handler NAKed and that reaches the server after the NAK, leaves the AckWait to redeliver
+	// the copy, so early; that delivery finds its mark and decides the copy on a consumer read made
+	// before the hold passed. A session that
+	// takes its frame inside the relay's first receipt wait has acknowledged it by then, so the
+	// AckWait must exceed that wait: at or below it, a lost NAK would wake a session that read
+	// its first frame. A session that missed one frame and takes it on the relay's second send can
+	// then be woken although it reads the copy, which loses nothing (consumerCopyHold).
+	if ackWait := listenerConsumerAckWait(); ackWait <= relayReceiptWait {
+		t.Fatalf("the durable's AckWait of %s is not above the relay's %s receipt wait: a copy whose hold NAK was lost would be decided before a session that took its first frame had acknowledged it, and that session woken",
+			ackWait, relayReceiptWait)
 	}
 	// The relay hands one frame over and waits relayReceiptWait for the session's receipt; a
 	// session that missed the frame has it again relayPauseFirst later, with a receipt wait of its

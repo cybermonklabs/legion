@@ -248,7 +248,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 	// stream is read once the server grants the read again.
 	t.Run("a repeat whose read of the stored copy fails", func(t *testing.T) {
 		const sender, target = "ses_repeat_wake_unread_sender", "ses_repeat_wake_unread_target"
-		server, uri := testnats.StartConfig(t, listenerGrant("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -268,7 +268,7 @@ func TestARepeatedSendToAStoppedSessionStoresOneWake(t *testing.T) {
 		if ids := heardWakeIDs(t, unread.wakes, wakeKindAgent, target, 2); ids[0] != key || ids[1] != key {
 			t.Errorf("the send's and the unread repeat's wake reports crossed the bus under msg ids %q, want both under %s", ids, key)
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("grant the read: %v", err)
 		}
 		requireOneKeyedWake(t, "the wakes of a send and its unread repeat", storedWakeCopies(t, client, wakeKindAgent, target), key)
@@ -424,7 +424,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 	// and the wake, which the rig's reporter publishes on the wake topic the grant keeps, is stored.
 	t.Run("a refusal of the publish wakes under the request's dedupe key and costs one", func(t *testing.T) {
 		const sender, target = "ses_exit_denied", "ses_exit_denied_target"
-		_, uri := testnats.StartConfig(t, listenerGrant(contracts.LegacyAgentSubject(target)), []string{"-js"}, false)
+		_, uri := testnats.StartConfig(t, listenerGrantConfig(contracts.LegacyAgentSubject(target)), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))

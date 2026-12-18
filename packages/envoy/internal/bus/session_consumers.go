@@ -210,7 +210,7 @@ type SessionConsumers struct {
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded and drainBegun.
+	// recordFault, flushEnded, drainBegun and readWaiting.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -236,10 +236,13 @@ type SessionConsumers struct {
 	recordFault func(sessionID string) error
 	// flushEnded, when not nil, is told how each pull started after it was set ended the flush
 	// its Detach sends. drainBegun, when not nil, is called by each pull started after it was set
-	// once its Detach has begun the drain and before it waits for it. Both are nil outside tests
-	// (SetFlushObserver, SetDrainObserver).
-	flushEnded func(SessionPullFlushEnd)
-	drainBegun func()
+	// once its Detach has begun the drain and before it waits for it. readWaiting, when not nil, is
+	// called by each ReadDelivered once it has queued its barrier and before it waits for the
+	// handlers to reach it. All three are nil outside tests (SetFlushObserver, SetDrainObserver,
+	// SetReadObserver).
+	flushEnded  func(SessionPullFlushEnd)
+	drainBegun  func()
+	readWaiting func()
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -306,8 +309,9 @@ type SessionConsumers struct {
 // decides on a version the connection reports and waits out one that reports none): every session
 // consumer filters on its agent subject in both forms, notifications.agent.<session> beside
 // notifications.agent.*.<session>, and on such a server it would lose the session's old-form
-// messages behind other sessions' traffic with no error. The listener calls this at its start and
-// ends the process on the error, so it refuses to start against such a server.
+// messages behind other sessions' traffic with no error. The listener calls this at its start and,
+// on the refusal (natsversion.RefusedRelease), stays unready and tries again, serving nothing, so
+// it never delivers from such a server.
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-session-consumers"), withLossAtOnce()}, options...)...)
 	if err != nil {
@@ -416,6 +420,15 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetReadObserver has every ReadDelivered call observe once it has queued its barrier, and before
+// it waits for the subscriptions' handlers to reach it; nil removes it. It is a seam for tests,
+// which let go a reply handler they hold only once a read waits for it; nothing else sets it.
+func (s *SessionConsumers) SetReadObserver(observe func()) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.readWaiting = observe
+}
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client
@@ -460,12 +473,80 @@ func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewI
 // replace a closed one (Client.SubscribeCore). It is the connection's one core subscription: a
 // second call on another subject is refused with ErrSubscriptionHeld. It returns once the server
 // holds the subscription: its flush waits up to the client's request wait, nats.go's 10 s for a
-// client that set none (flushWithinRequestWait).
+// client that set none (flushWithinRequestWait). A subscription the server refuses under the NATS
+// user's grant is refused before the flush's PONG and recorded only as the connection's last
+// error, so a last error that changed across the flush to a refusal of subject is returned,
+// wrapping the server's violation (nats.ErrPermissionViolation); the listener's start then tries
+// it again on a new connection (cmd/listener startSessionRelays).
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
+	before := s.client.Connection().LastError()
 	if _, err := s.client.SubscribeCore(subject, handler); err != nil {
 		return err
 	}
-	return s.client.flushWithinRequestWait(s.client.Connection(), "the reply subscription to "+subject)
+	conn := s.client.Connection()
+	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
+		return err
+	}
+	if after := conn.LastError(); !SameError(after, before) {
+		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject {
+			return fmt.Errorf("bus: NATS refused the reply subscription %q: %w", subject, after)
+		}
+	}
+	return nil
+}
+
+// ReadDelivered returns once every message the server had delivered to the connection when it was
+// called has been read and handed to its subscription's handler, and that handler has returned:
+// a reply to a relay frame that reached the connection while its process was not scheduled is
+// then handled, not left behind a decision made on the process's clock. A flush's round trip has
+// the client read everything the server sent before its PONG, and a barrier (nats.Conn.Barrier)
+// waits for every asynchronous subscription of the connection to handle what it had queued
+// before it. A connection that is not connected skips the flush, since nothing more reaches it
+// until it is back, and still waits for what it holds. A link that drops while the flush waits
+// does the same: nats.go answers that flush nats.ErrConnectionClosed, since its read loop clears
+// the pending flushes at the drop (processOpErr in v1.55.0), and reconnects the same connection,
+// whose subscriptions still hold what it read before the drop, so the read goes on to the barrier.
+// A flush that failed otherwise, or once ctx had ended, is the read's answer. A closed connection's
+// barrier answers nats.ErrConnectionClosed, which is returned.
+//
+// It returns ctx's error once ctx ends, whatever nats.go is doing then. Each step of the read (the
+// status read, the flush's PING and the barrier's queueing) waits for nats.go's connection lock,
+// which nats.go holds through a reconnect's dial and handshake, so the read runs on a goroutine of
+// its own and is waited for within ctx (Bounded): a relay's pause or hand-back (cmd/listener
+// readReplies) waits no longer than the bound it gives the read. A read left running ends once
+// nats.go lets the lock go, at its flush, which then finds ctx ended, or at its wait for the
+// barrier, and changes nothing. ctx must carry a deadline: nats.go refuses a flush under a ctx
+// with none (nats.ErrNoDeadlineContext), and the read then answers that error.
+func (s *SessionConsumers) ReadDelivered(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.readDelivered(ctx) })
+	return err
+}
+
+// readDelivered is ReadDelivered's read, on the goroutine Bounded runs it on.
+func (s *SessionConsumers) readDelivered(ctx context.Context) error {
+	conn := s.client.Connection()
+	if conn.IsConnected() {
+		err := conn.FlushWithContext(ctx)
+		if err != nil && (ctx.Err() != nil || !errors.Is(err, nats.ErrConnectionClosed)) {
+			return err
+		}
+	}
+	handled := make(chan struct{})
+	if err := conn.Barrier(func() { close(handled) }); err != nil {
+		return err
+	}
+	s.pendingMu.Lock()
+	waiting := s.readWaiting
+	s.pendingMu.Unlock()
+	if waiting != nil {
+		waiting()
+	}
+	select {
+	case <-handled:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
@@ -1168,11 +1249,15 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 // a fresh selection record with no current consumer leaves the record unchanged.
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
+// sessionConsumerListSubject is the notification stream's consumer list ($JS.API.CONSUMER.LIST),
+// which the grant probe (ProbeConsumerCalls) and the list's reads (ListSessionConsumers) ask on.
+const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream
+
 // listConsumerPage asks for the page at offset of the stream's consumer list
 // (consumerListPage) on the session consumers' client (consumerRequest).
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
 	var page consumerListPage
-	if err := s.client.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+	if err := s.client.consumerRequest(ctx, sessionConsumerListSubject, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
 		return consumerListPage{}, err
@@ -1191,23 +1276,24 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // missing or offline (eachListedConsumer) is not listed: a relay restarts such a session's consumer
 // with its own read (RestartAtFloor), and the listener's sweep reaches it only at a pass whose list
 // the server answers it in, which never comes for a consumer a server reports offline for a config
-// it does not support (server/jetstream.go:1354-1367). A list whose consumers change under each
-// of its reads fails (eachListedConsumer). A list the NATS user may not make is
-// ErrConsumerNotGranted.
-func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
+// it does not support (server/jetstream.go:1354-1367). complete is false if any page of the read
+// names missing or offline consumers, so the usable entries of a partial list cannot prove that an
+// unlisted consumer is absent. A list whose consumers change under each of its reads fails
+// (eachListedConsumer). A list the NATS user may not make is ErrConsumerNotGranted.
+func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (listed map[string]*jetstream.ConsumerInfo, complete bool, err error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
 	}
-	listed := map[string]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	listed = map[string]*jetstream.ConsumerInfo{}
+	complete, err = s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
 		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
 			listed[sessionID] = info
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return listed, nil
+	return listed, complete, nil
 }
 
 // eachListedConsumer hands each consumer of the stream to each, as the paged consumer list
@@ -1217,17 +1303,34 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // server could not read nor the stand-in of one whose peers are all offline, whose name is empty
 // (consumerListPage), and no consumer twice, nor a read that misses one the stream held all
 // through it. It hands nothing on from a read it throws away, and nothing at all when no read adds
-// up in consumerListReads reads, which fails the list. A list the NATS user may not make is
+// up in consumerListReads reads, which fails the list. complete is false when a page of the read it
+// hands on names missing or offline consumers, so the consumers it hands on cannot prove that an
+// unlisted one is absent; a record no position stands for, with an empty name beside no name in
+// Missing or a null one, leaves the read short of its total, so it fails rather than counts as
+// incomplete. Every read begins at offset 0, so the count starts again there, and the read
+// listConsumers answers from is the one counted. A list the NATS user may not make is
 // ErrConsumerNotGranted (consumerRequest).
-func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
-	listed, err := listConsumers(ctx, Stream, s.listConsumerPage)
+func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) (complete bool, err error) {
+	listed, err := listConsumers(ctx, Stream, func(ctx context.Context, offset int) (consumerListPage, error) {
+		page, err := s.listConsumerPage(ctx, offset)
+		if err != nil {
+			return page, err
+		}
+		if offset == 0 {
+			complete = true
+		}
+		if len(page.Missing) > 0 || len(page.Offline) > 0 {
+			complete = false
+		}
+		return page, nil
+	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, info := range listed {
 		each(info)
 	}
-	return nil
+	return complete, nil
 }
 
 // KeepListed is RestartAtFloor of sessionID's consumer, as info (ListSessionConsumers) listed it,

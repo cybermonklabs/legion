@@ -22,7 +22,8 @@ import (
 )
 
 // durableNamesTimeout bounds the selection steps of a durable call whose caller gives no deadline:
-// the start's check and bind, as the JetStream handle's own wait bounds each of today's reads.
+// the start's check and the receive loop's reads and writes under a term's context, as the
+// JetStream handle's own wait bounds each of today's reads.
 const durableNamesTimeout = 10 * time.Second
 
 // durableServer is the listener's durables on the stream as consumernames.Server, through the
@@ -92,12 +93,12 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		// setting no update changes, a push consumer delivering to a reply inbox under this
 		// client's own inbox prefix (an edge listener's machine prefix), explicit acks, instant
 		// replay and no idle heartbeat among them, is refused. Its start Names checks, and
-		// every setting an update changes is corrected in place before the bind
-		// (ensureFreshDurable). A refusal is the listener's refusal of the durable
+		// every setting an update changes is corrected in place before the lease holder
+		// subscribes to it (ensureFreshDurable). A refusal is the listener's refusal of the durable
 		// (errListenerDurableRefused), since no retry gets past a candidate only an operator can
 		// repair.
 		Adopt: func(ctx context.Context, _ string, adopted *jetstream.ConsumerInfo) error {
-			create, err := jetstreamConfig(durableCreateConfig(client, adopted.Name, durable, nil))
+			create, err := jetstreamConfig(durableCreateConfig(client, adopted.Name, durable))
 			if err != nil {
 				return err
 			}
@@ -108,7 +109,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 			return err
 		},
 		// The durable's first create keeps deliver policy new whatever the cutover boundary, as
-		// the fixed mode's create does (ensureFixedDurable, ensureFreshDurable): a boundary would
+		// the fixed mode's create does (correctListenerDurable, ensureFreshDurable): a boundary would
 		// turn it into a create by start sequence at B, which hands the new durable every message
 		// stored since the cutover. A saved start and replay_from still win.
 		NativeFirstCreate: true,
@@ -131,12 +132,12 @@ func durableMetadata(durable string) map[string]string {
 }
 
 // durableCreateConfig is the whole configuration the fresh mode creates consumer name of the
-// listener's durable named durable with, on client's connection and subjects, but its start:
+// listener's durable named durable with, on client's connection, but its start:
 // listenerDurableConfig's, carrying the durable's metadata. The create sends it with its start
 // (ensureFreshDurable), the adoption check compares a candidate with it, and the correction writes
 // it (jetstreamConfig, bus.CorrectedConfig).
-func durableCreateConfig(client *bus.Client, name, durable string, subjects []string) nats.ConsumerConfig {
-	config := listenerDurableConfig(client, name, subjects)
+func durableCreateConfig(client *bus.Client, name, durable string) nats.ConsumerConfig {
+	config := listenerDurableConfig(client, name)
 	config.Metadata = durableMetadata(durable)
 	return config
 }
@@ -170,8 +171,8 @@ func boundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // open is settled first) and never created here. A durable there is none of, a record that selects
 // none included, is nats.ErrConsumerNotFound, so every reader of today's sees what it saw for a
 // missing durable; a refused or missing selection state is its own error. Every reader of the
-// durable reads it here: the start's check (listenerDurable), the monitor's probe (durableProbe),
-// the bound wait (awaitDurableBound) and /healthz.
+// durable reads it here: the start's check and the lease holder's reads (listenerDurable: its
+// prepare, its probe and its settle hold's read of what the durable has outstanding) and /healthz.
 func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
@@ -197,8 +198,8 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 // ownedDurable reads the listener's durable consumer name, which key's record names, as the server
 // answers it (bus.Client.ConsumerInfo: every setting nats.go's jetstream package reads, the pause
 // among them), and answers it only when the consumer's own metadata names the durable
-// (Names.Owns): a read of the durable that a reader then acts on, to report, correct or bind it, is
-// never another owner's consumer. Both of the durable's readers through its record use it
+// (Names.Owns): a read of the durable that a reader then acts on, to report, correct or receive it,
+// is never another owner's consumer. Both of the durable's readers through its record use it
 // (durableInfo, ensureFreshDurable); Names reads the protocol's part of it itself (protocolInfo).
 // A consumer the server does not hold is nats.ErrConsumerNotFound, as today's read answers it.
 func ownedDurable(ctx context.Context, client *bus.Client, names *consumernames.Names, key, name string) (*jetstream.ConsumerInfo, error) {
@@ -230,22 +231,23 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	return &out, nil
 }
 
-// ensureFreshDurable is startListenerSubscription's create in the fresh mode: the durable's current
-// through its record, brought in place to the whole configuration the durable's create gives, or a
-// fresh <durable>~<random> at the record's start, and for a durable with no record at deliver policy
-// new, as the fixed mode's create (ensureFixedDurable): a create happens only for a machine with no
-// durable or one whose durable was deleted, so every message stored before it is one this listener
-// never held, and a durable that delivered them would decide each again (a wake report of a session
-// with no record among them). Its record saves the sequence after the stream's last at the
-// reservation as its start, the one a recovery creates it at by start sequence, no later than the
-// one deliver policy new gives it. A current the server no longer holds (an outside delete, the
-// 7-day inactivity removal) is created again the same way, at deliver policy new with that start
-// saved, as the fixed mode creates it again (consumernames.Config.NativeMissingCurrent). A current
-// Names adopted rather than this call created (Step 0, a create whose outcome was unknown) is
-// corrected in place like any other before it is bound (bus.CorrectedConfig): so one adopted with
-// headers only, or updated so since, delivers only as the listener creates it. It answers the
-// physical name to bind.
-func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string) (string, error) {
+// ensureFreshDurable is the fresh mode's create of the durable (correctFreshDurable, when the lease
+// holder reads no current): the durable's current through its record, brought in place to the whole
+// configuration the durable's create gives, or a fresh <durable>~<random> at the record's start,
+// and for a durable with no record at deliver policy new, as the fixed mode's create
+// (correctListenerDurable): a create happens only for a machine with no durable or one whose
+// durable was deleted, so every message stored before it is one this listener never held, and a
+// durable that delivered them would decide each again (a wake report of a session with no record
+// among them). Its record saves the sequence after the stream's last at the reservation as its
+// start, the one a recovery creates it at by start sequence, no later than the one deliver policy
+// new gives it. A current the server no longer holds (an outside delete, the 7-day inactivity
+// removal) is created again the same way, at deliver policy new with that start saved, as the fixed
+// mode creates it again (consumernames.Config.NativeMissingCurrent). A current Names adopted rather
+// than this call created (Step 0, a create whose outcome was unknown) is corrected in place like
+// any other before it is received (bus.CorrectedConfig): so one adopted with headers only, or
+// updated so since, delivers only as the listener creates it. It answers the physical name, whose
+// deliver subject the lease holder subscribes to.
+func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string) (string, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
 	names := durableNames(client, durable)
@@ -253,7 +255,7 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 	var createdHere string
 	sel, created, err := names.Ensure(ctx, key, consumernames.CreateRequest{
 		Create: func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-			config := durableCreateConfig(client, name, durable, subjects)
+			config := durableCreateConfig(client, name, durable)
 			switch start.Native {
 			case consumernames.NativeAll:
 				config.DeliverPolicy = nats.DeliverAllPolicy
@@ -295,14 +297,67 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 	if err != nil {
 		return "", err
 	}
-	create, err := jetstreamConfig(durableCreateConfig(client, current, durable, subjects))
-	if err != nil {
+	if _, err := correctFreshCurrent(ctx, client, durable, info.Config); err != nil {
 		return "", err
 	}
-	if corrected, changed := bus.CorrectedConfig(info.Config, create); changed {
-		if err := client.UpdateConsumer(ctx, corrected); err != nil {
-			return "", err
-		}
-	}
 	return current, nil
+}
+
+// correctFreshCurrent brings current, the configuration of a consumer of the listener's durable
+// named durable, in place to the whole configuration the durable's create gives
+// (durableCreateConfig, named by current.Durable), by the update bus.CorrectedConfig gives, made
+// only when something drifted, and reports whether it made one. Both fresh-mode corrections use
+// it: ensureFreshDurable's of a current it selected, read as the server answers it, and
+// correctFreshDurable's of the current the lease holder read, as nats.go's nats package types it
+// (jetstreamConfig). That second form lacks four settings the jetstream package reads, and none of
+// them changes what the correction does:
+//   - The pause reads as none on both sides of the comparison, so it is no drift, and an update
+//     that carries none changes no pause: nats-server sets an existing consumer's pause back to
+//     its own on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go
+//     :12678-12680; bus's settingFixed).
+//   - nats-server refuses a priority policy, priority groups and a pinned TTL on a push consumer
+//     (v2.15.1 consumer.go :999-1022), which every durable the listener receives is (Adopt
+//     refuses any other), so they are absent from every current.
+func correctFreshCurrent(ctx context.Context, client *bus.Client, durable string, current jetstream.ConsumerConfig) (bool, error) {
+	create, err := jetstreamConfig(durableCreateConfig(client, current.Durable, durable))
+	if err != nil {
+		return false, err
+	}
+	corrected, changed := bus.CorrectedConfig(current, create)
+	if !changed {
+		return false, nil
+	}
+	if err := client.UpdateConsumer(ctx, corrected); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// correctFreshDurable is correctListenerDurable in the fresh naming mode: with no current (info
+// nil) a create through the record (ensureFreshDurable), read back by the physical name it answers;
+// with one, correctFreshCurrent over info, the current as durableInfo read it, whose metadata names
+// the durable (ownedDurable), judged with no second read and read back only when it was updated.
+func correctFreshDurable(ctx context.Context, client *bus.Client, durable string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
+	name := ""
+	if info == nil {
+		physical, err := ensureFreshDurable(ctx, client, durable)
+		if err != nil {
+			return nil, err
+		}
+		name = physical
+	} else {
+		current, err := jetstreamConfig(info.Config)
+		if err != nil {
+			return nil, err
+		}
+		changed, err := correctFreshCurrent(ctx, client, durable, current)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return info, nil
+		}
+		name = info.Name
+	}
+	return client.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
 }
