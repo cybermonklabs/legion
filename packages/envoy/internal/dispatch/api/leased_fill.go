@@ -148,8 +148,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // statements it passes through its own progressRowGone, and there it wraps the progress row gone
 // (no row), any table gone (undefined_table) and any function gone (undefined_function), whichever
 // object the error names. Which statements those are, and which absences a fill instead logs and
-// tries again after, each sentinel's comment says (store.ErrBM25CountsFillGone,
-// store.ErrMeaningVectorsFillProgressGone).
+// tries again after, each sentinel's comment says (store.ErrSearchItemsFillGone,
+// store.ErrBM25CountsFillGone, store.ErrMeaningVectorsFillProgressGone).
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes these
 // records, or the tables and functions their fills use: migrations create each table and insert

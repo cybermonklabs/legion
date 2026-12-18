@@ -106,22 +106,33 @@ func requireTermsScoresAsText(tb testing.TB, name string, scores map[string][2]*
 // A candidate over 4,096 bytes with stored word counts of the current stamp is scored from them,
 // with each word's idf and the index's average length from pg_textsearch's own scores of probe
 // texts (searchBM25Probe), and the score is pg_textsearch's text score within its float4 rounding.
-// A candidate with no counts, counts of another stamp, or a text of 4,096 bytes or less, scores
-// null from counts, so the read scores it from its text (searchBM25TermsScore).
+// That holds for a text past 262,144 bytes too, which pg_textsearch counts over chunks: the world
+// gains one whose query words cross byte 262,144, so a cut there would split "releases" where
+// pg_textsearch's cut, after the last whitespace, keeps it whole. A candidate with no counts,
+// counts of another stamp, or a text of 4,096 bytes or less, scores null from counts, so the read
+// scores it from its text (searchBM25TermsScore).
 //
 // Controls: a probe that scores each lexeme of the query as a text of its own, as
 // dispatch://INFRA-8556/artifact/infra8556-tsv-production-txt's did, solves no idf for 'releas'
 // ('relea' as a text), so no comment is scored from counts and the check fails; and a probe whose
-// second text holds three words where the solve reads two finds a wrong average length, so every
-// comment has a score from counts, each a few percent off its text score, and the check fails on
-// the 1e-4 it holds them to.
+// second text holds 42 positions where the solve reads 40 finds a wrong average length, so every
+// comment has a score from counts, each off its text score, and the check fails on the 1e-4 it
+// holds them to. (A 41-position text would not do: the fieldnorm keeps 41 as 40.)
 func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	t.Parallel()
 	w := newTermsWorld(t, "TERMSCORE")
 	ctx := context.Background()
+	// 32 bytes of query words, then 131,054 stop words "a " to byte 262,140, so the next
+	// "releases" spans bytes 262,141 to 262,148.
+	chunked := "releases embedding us-central1  " + strings.Repeat("a ", 131054) + "releases embedding us-central1 " + bm25Padding(30)
+	if _, err := w.database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		values ('comment', 'chunked', now(), 'comment', 'chunked', $1, ''::tsvector)`, chunked); err != nil {
+		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
+	}
+	long := append(slices.Clone(w.long), "chunked")
 	probe := searchBM25Probe()
 	scores := termsScores(t, ctx, w.database, probe)
-	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, w.long)
+	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)
 	for _, id := range []string{w.stale, w.missing, w.short} {
 		if score := scores[id]; score[0] != nil || score[1] == nil {
 			t.Errorf("comment %s scores %v from counts and %v from its text, want no counts score and a text score", id, score[0], score[1])
@@ -136,22 +147,64 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	reread := termsScores(t, ctx, w.database, lexemes)
 	explaintest.RequireControlFails(t, "the probe that scores each lexeme as a text", "the control",
 		"a probe of the query's tokens from one of its lexemes", nil, func(tb testing.TB) {
-			requireTermsScoresAsText(tb, "the control", reread, w.long)
+			requireTermsScoresAsText(tb, "the control", reread, long)
 		})
-	threeWords := strings.Replace(probe, "t.token || ' zzqxzz'", "t.token || ' zzqxzz yyqxyy'", 1)
+	threeWords := strings.Replace(probe, "repeat(' zzqxzz', 39)", "repeat(' zzqxzz', 41)", 1)
 	if threeWords == probe {
 		t.Fatal("the probe has no second text the control knows, so the control plants nothing")
 	}
 	wrongLength := termsScores(t, ctx, w.database, threeWords)
-	for _, id := range w.long {
+	for _, id := range long {
 		if wrongLength[id][0] == nil {
 			t.Fatalf("control: comment %s has no score from counts under the wrong average length, so the control tests the guard, not the 1e-4", id)
 		}
 	}
-	explaintest.RequireControlFails(t, "the probe that reads its three-word text as two words", "the control",
+	explaintest.RequireControlFails(t, "the probe that reads its 42-position text as 40", "the control",
 		"the average length of the index from a wrong one", nil, func(tb testing.TB) {
 			requireTermsScoresAsText(tb, "the control", wrongLength, w.long)
 		})
+}
+
+// No candidate is scored from stored counts while the bm25 index scores texts under another
+// configuration than search_items_bm25_config names: here the function names `simple` and the fill
+// has counted every long text under it, current stamps and all, while the index was built under
+// `english`. Each long comment then scores null from counts and is scored from its text.
+//
+// Control: the probe without its test of the index's configuration scores each long comment from
+// counts of the other configuration, which the check sees.
+func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *testing.T) {
+	t.Parallel()
+	w := newTermsWorld(t, "TERMCONF")
+	ctx := context.Background()
+	if _, err := w.database.Pool.Exec(ctx, `create or replace function public.search_items_bm25_config() returns regconfig
+		language sql immutable parallel safe as $$ select 'pg_catalog.simple'::regconfig $$`); err != nil {
+		t.Fatalf("name another configuration: %v", err)
+	}
+	if reopened, err := w.database.ReopenStaleBM25CountsFill(ctx); err != nil || !reopened {
+		t.Fatalf("reopen the fill for the other configuration: reopened=%v, %v", reopened, err)
+	}
+	if written, err := w.database.FillBM25CountsWhen(ctx, nil); err != nil || written == 0 {
+		t.Fatalf("count the long texts under the other configuration: %d written, %v", written, err)
+	}
+	requireTextOnly := func(tb testing.TB, name string, scores map[string][2]*float64) {
+		tb.Helper()
+		for _, id := range w.long {
+			if score := scores[id]; score[0] != nil || score[1] == nil {
+				tb.Errorf("%s: comment %s scores %v from counts and %v from its text, want no counts score and a text score", name, id, score[0], score[1])
+			}
+		}
+	}
+	probe := searchBM25Probe()
+	requireTextOnly(t, "the probe", termsScores(t, ctx, w.database, probe))
+	check := "case when (select i.config from indexed i) = config.config then search_items_bm25_fingerprint(config.config) end"
+	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(config.config)", 1)
+	if unchecked == probe {
+		t.Fatal("the probe holds no test of the index's configuration the control knows, so the control plants nothing")
+	}
+	uncheckedScores := termsScores(t, ctx, w.database, unchecked)
+	explaintest.RequireControlFails(t, "the probe without its test of the index's configuration", "the control",
+		"a probe that refuses another configuration's counts from one that takes them", nil,
+		func(tb testing.TB) { requireTextOnly(tb, "the control", uncheckedScores) })
 }
 
 // The read scores a candidate with stored word counts from them and reads no text of it: of the

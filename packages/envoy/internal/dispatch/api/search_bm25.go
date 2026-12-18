@@ -297,7 +297,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 //
 // depths are the read's three depths, by name (searchBM25Depths): production passes
 // searchBM25ProductionDepths, and a test copies it and changes the one it measures. The read's
-// WITH holds the reads of the condition's rows, its only CTEs.
+// WITH holds the reads of the condition's rows and the probe of the word statistics the stored
+// counts' scores take (searchBM25Probe), its only CTEs.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
@@ -780,16 +781,22 @@ const searchBM25ProbeName = "bm25_probe"
 // length, so the CTE takes them from its scores of probe texts: the score of a text on itself is
 // idf × f(tf, length) × the query's count, f(tf, dl) = tf (k1 + 1) / (tf + k1 (1 - b + b dl /
 // avgdl)), k1 1.2 and b 0.75 (src/types/query.c, bm25_text_bm25query_score). The average length
-// is solved from one token of a single lexeme scored alone and beside one more word, the token of
-// the highest score; each such token's idf from its score alone; and the idf of a lexeme whose
+// is solved from one token of a single lexeme scored alone and in a text of 40 positions, the token
+// of the highest score; each such token's idf from its score alone; and the idf of a lexeme whose
 // token holds more than one lexeme (a hyphenated word) from that token's score less those of its
-// other lexemes. Each probe text is the lexeme's own token in the query (ts_debug), not the lexeme:
-// a lexeme read again as a text is often another lexeme ('releas' reads 'relea', 'embed' reads
-// 'emb'), and probes of the lexemes put 3,084 of 16,867 production scores past 1e-4 of the text
-// score (dispatch://INFRA-8556/artifact/infra8556-tsv-production-txt), where probes of the tokens
-// put none (dispatch://INFRA-8556/artifact/infra8556-tsv2-production-txt). The probes took 3.2 ms a
+// other lexemes. The solve divides by the difference of the two scores' inverses, so a longer
+// second text makes their float4 rounding a smaller part of it: 40 positions, the longest
+// pg_textsearch's fieldnorm keeps exact, brought a synthetic index's worst score error from 2.0e-5
+// to 1.6e-7 of the text score, against 2 positions. Each probe text is the lexeme's own token in
+// the query (ts_debug), not the lexeme: a lexeme read again as a text is often another lexeme
+// ('releas' reads 'relea', 'embed' reads 'emb'), and probes of the lexemes put 3,084 of 16,867
+// production scores past 1e-4 of the text score
+// (dispatch://INFRA-8556/artifact/infra8556-tsv-production-txt), where probes of the tokens put
+// none (dispatch://INFRA-8556/artifact/infra8556-tsv2-production-txt). The probes took 3.2 ms a
 // search at the median there. A lexeme whose idf no token solves has a null idf, and then no
-// candidate is scored from counts (searchBM25TermsScore).
+// candidate is scored from counts (searchBM25TermsScore). Nor is one where the index scores texts
+// under another configuration than search_items_bm25_config names, as after the function changed
+// and before the index was built again: the stamp is then null.
 func searchBM25Probe() string {
 	index := store.QuoteLiteral(searchBM25Index)
 	score := func(text, query string) string {
@@ -800,6 +807,9 @@ func searchBM25Probe() string {
 	}
 	return fmt.Sprintf(`%[1]s as materialized (
   with config as (select search_items_bm25_config() as config),
+       indexed as (select o.option_value::regconfig as config
+                      from pg_catalog.pg_class i cross join lateral pg_catalog.pg_options_to_table(i.reloptions) o
+                     where i.oid = pg_catalog.to_regclass(%[7]s) and o.option_name = 'text_config'),
        words as (select t.lexeme, coalesce(array_length(t.positions, 1), 1) as qf
                    from config cross join lateral unnest(to_tsvector(config.config, $1)) t),
        tokens as (select distinct on (d.lexemes[1]) d.lexemes[1] as lexeme, d.token, v.parts, v.length,
@@ -809,8 +819,8 @@ func searchBM25Probe() string {
                                          from unnest(to_tsvector(config.config, d.token)) u) v
                    where array_length(d.lexemes, 1) = 1 and d.lexemes[1] in (select lexeme from words)
                    order by d.lexemes[1], length(d.token)),
-       average as (select 0.9 / nullif((1.3 / nullif(2 / nullif(p.s1, 0) - 1 / nullif(p.s2, 0), 0))
-                                       * (1 / nullif(p.s2, 0) - 1 / nullif(p.s1, 0)), 0) as avgdl
+       average as (select 0.9 * (40 / nullif(p.s1, 0) - 1 / nullif(p.s2, 0))
+                          / nullif(1.3 * (1 / nullif(p.s2, 0) - 1 / nullif(p.s1, 0)), 0) as avgdl
                      from (select t.s as s1, %[3]s as s2
                              from tokens t where t.parts = array[t.lexeme] and t.s > 0 order by t.s desc limit 1) p),
        a as (select (select avgdl from average) as avgdl),
@@ -828,10 +838,12 @@ func searchBM25Probe() string {
                    cross join lateral (select coalesce(array_length(v.positions, 1), 1) as n
                                          from config cross join lateral unnest(to_tsvector(config.config, t.token)) v
                                         where v.lexeme = t.lexeme) own)
-  select q.lexeme, q.qf, solved.idf, a.avgdl, (select search_items_bm25_fingerprint(config) from config) as stamp
+  select q.lexeme, q.qf, solved.idf, a.avgdl,
+         (select case when (select i.config from indexed i) = config.config then search_items_bm25_fingerprint(config.config) end
+            from config) as stamp
     from words q cross join a left join solved on solved.lexeme = q.lexeme)`,
-		searchBM25ProbeName, score("d.token", "d.token"), score("t.token || ' zzqxzz'", "t.token"),
-		factor("1", "1"), factor("u.n", "t.length"), factor("own.n", "t.length"))
+		searchBM25ProbeName, score("d.token", "d.token"), score("t.token || repeat(' zzqxzz', 39)", "t.token"),
+		factor("1", "1"), factor("u.n", "t.length"), factor("own.n", "t.length"), store.QuoteLiteral("public."+searchBM25Index))
 }
 
 // searchBM25TermsScore is the score of the candidate whose kind and id are kind and id, SQL

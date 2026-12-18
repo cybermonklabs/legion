@@ -33,7 +33,7 @@ create table public.search_items_bm25_terms (
   -- Each lexeme of the text once, in byte order (collate "C"), and beside it its count: the number
   -- of its positions in each chunk's tsvector, added over the chunks.
   lexemes text[] not null,
-  -- A chunk holds at most 262,144 bytes and a lexeme at most 256 positions in it, so a count and the
+  -- A chunk holds at most 262,144 bytes and a lexeme at most 255 positions in it, so a count and the
   -- length are far inside a 32-bit integer.
   -- squawk-ignore prefer-bigint-over-int
   counts int[] not null,
@@ -93,7 +93,7 @@ $$;
 -- The counts of a text as pg_textsearch 1.5.1's tp_tokenize_text takes them: a text of at most
 -- 262,144 bytes is one chunk; a longer one is cut after its last ASCII whitespace at or before
 -- 262,144 bytes, or, with none, at its last character boundary there, and so on. Each chunk's
--- tsvector gives each lexeme as many as its positions, which to_tsvector holds to 256, and the
+-- tsvector gives each lexeme as many as its positions, which to_tsvector holds to 255, and the
 -- counts and the length are added over the chunks. Of the chunk function of
 -- cybermonklabs/legion#9412, which a test held equal to pg_textsearch's text score.
 create function public.search_items_bm25_terms_of(t text, out lexemes text[], out counts int[], out length int)

@@ -777,7 +777,10 @@ const reopenStaleBM25CountsFillQuery = `
 // text-search configuration that changed since they were written. The boot calls it before it
 // reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
 // on the next boot rather than waiting for an operator to reset the record. The ordinary fill
-// then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was.
+// then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
+// fill still running is left as it is: rows before its cursor that a fingerprint change made stale
+// keep the old stamp until the first boot after the fill finishes, and the read scores them from
+// their text until then, which costs time and changes no answer.
 // It answers whether it reopened the fill.
 func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
@@ -860,12 +863,23 @@ const bm25CountsFillScanQuery = `
 	 order by s.kind, s.id
 	 limit $4`
 
-// bm25CountsFillWriteQuery writes the counts of the named items whose text is long. FOR SHARE
-// holds each such item's row until the batch commits, and reads its newest committed text: a
-// writer that holds no search items lock and changes the text meanwhile either committed first,
-// and its text is the one tokenized here, or waits for this commit, and its own trigger then
-// replaces these counts. Without it, a text changed between this read and this write would keep
-// the old text's counts under the current stamp, which no later fill repairs.
+// bm25CountsFillLockQuery holds the named items' rows FOR SHARE until the batch commits, in a
+// statement of its own before the batch counts any text. A writer that holds no search items lock
+// and changes a text meanwhile either committed before this lock, or waits for the batch's commit
+// and its own trigger then replaces the batch's counts. The counting statements after it run in new
+// snapshots of the batch's READ COMMITTED transaction, so they read the text this lock holds, the
+// newest committed. Counting in the statement that takes the lock would not: PostgreSQL re-checks a
+// row it waited on at its newest version but keeps what a function of the row already computed, so
+// a text changed while the statement waited kept the old text's counts under the current stamp,
+// which no later fill repairs (TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited).
+const bm25CountsFillLockQuery = `
+	select 1
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	   for share of s`
+
+// bm25CountsFillWriteQuery writes the counts of the named items whose text is long, after
+// bm25CountsFillLockQuery holds their rows.
 const bm25CountsFillWriteQuery = `
 	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
 	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
@@ -873,20 +887,17 @@ const bm25CountsFillWriteQuery = `
 	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
 	 cross join lateral search_items_bm25_terms_of(s.text) t
 	 where octet_length(s.text) > search_items_bm25_min_bytes()
-	   for share of s
 	on conflict (kind, id) do update
 	   set lexemes = excluded.lexemes, counts = excluded.counts, length = excluded.length, stamp = excluded.stamp`
 
 // bm25CountsFillClearQuery deletes the counts of the named items whose text is at or below the
-// threshold, holding those items' rows FOR SHARE for the reason bm25CountsFillWriteQuery gives.
+// threshold, after bm25CountsFillLockQuery holds their rows.
 const bm25CountsFillClearQuery = `
 	delete from search_items_bm25_terms c
-	 using (select s.kind, s.id
-	          from search_items s
-	          join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
-	         where octet_length(s.text) <= search_items_bm25_min_bytes()
-	           for share of s) short
-	 where (c.kind, c.id) = (short.kind, short.id)`
+	 using search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 where (c.kind, c.id) = (s.kind, s.id)
+	   and octet_length(s.text) <= search_items_bm25_min_bytes()`
 
 // moveBM25CountsFillQuery moves the cursor, and records the pass finished, its force cleared,
 // where $3 says so.
@@ -896,15 +907,16 @@ const moveBM25CountsFillQuery = `
 	       force = case when $3 then false else force end,
 	       completed_at = case when $3 then now() end`
 
-// fillBM25CountsBatch runs one batch of the BM25 counts fill in a transaction of its own: under
-// the search items lock it reads the cursor, scans up to SearchItemsFillBatch items past it
-// (bm25CountsFillScanQuery), and writes or clears the counts of at most limit of those that need
-// work, stopping at the end of a kind. Only the first item of a new kind is written in the batch
-// that reaches it, so a run of cheap rows does not make the next kind's first batch tokenize a
-// full batch of long texts.
+// fillBM25CountsBatch runs one batch of the BM25 counts fill in a READ COMMITTED transaction of its
+// own: under the search items lock it reads the cursor, scans up to SearchItemsFillBatch items past
+// it (bm25CountsFillScanQuery), and writes or clears the counts of at most limit of those that need
+// work, stopping at the end of a kind, having first held those items' rows
+// (bm25CountsFillLockQuery). Only the first item of a new kind is written in the batch that reaches
+// it, so a run of cheap rows does not make the next kind's first batch tokenize a full batch of
+// long texts.
 func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
 	}
@@ -961,6 +973,9 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 	}
 	var written int64
 	if len(ids) > 0 {
+		if _, err := tx.Exec(ctx, bm25CountsFillLockQuery, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, fmt.Errorf("hold the BM25 fill batch's rows: %w", err)
+		}
 		tag, err := tx.Exec(ctx, bm25CountsFillWriteQuery, kinds, ids)
 		if err != nil {
 			return searchItemsFillBatchResult{}, fmt.Errorf("write BM25 counts: %w", err)

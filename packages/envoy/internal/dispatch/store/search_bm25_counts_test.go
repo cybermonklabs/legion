@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,71 @@ func TestSearchItemBM25CountsFollowWorkerUpdates(t *testing.T) {
 	drainSearchItems(t, db)
 	check("orchard", 0)
 	check("harbor", 3)
+}
+
+// A writer that holds no search items lock and changes a long text while the fill waits on that
+// item's row leaves the counts of the text it committed, not of the text the fill first read. The
+// writer's transaction changes the text and holds; the fill's batch reads the old text and waits
+// on the row; the writer commits; the fill's write must then count the committed text. A fill that
+// counted the text in the same statement that waits for the row kept the old text's counts under
+// the current stamp (PostgreSQL re-checks the newest row version for the lock but not the counts a
+// function of the row already computed), which no later fill repairs.
+func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, latestVersion)
+	insertBM25Comment(t, db, "a", "orchard "+strings.Repeat("padding ", 520))
+	seedSearchItemsExec(t, db, "counts the fill must write", `delete from search_items_bm25_terms`)
+	seedSearchItemsExec(t, db, "restart count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
+
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := writer.Exec(ctx, `update search_items set text = 'harbor ' || repeat('padding ', 520) where kind = 'comment' and id = 'a'`); err != nil {
+		t.Fatalf("the writer's update: %v", err)
+	}
+	filled := make(chan error, 1)
+	go func() {
+		_, err := db.fillBM25CountsBatch(ctx, 1)
+		filled <- err
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var waiting bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-filled:
+			t.Fatalf("the fill's batch ended (%v) before it waited on the writer's row", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fill's batch did not wait on the writer's row within 30 s")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	if err := <-filled; err != nil {
+		t.Fatalf("the fill's batch: %v", err)
+	}
+	var lexemes []string
+	var current bool
+	if err := db.Pool.QueryRow(ctx, `select lexemes, stamp = search_items_bm25_fingerprint(search_items_bm25_config())
+		from search_items_bm25_terms where kind = 'comment' and id = 'a'`).Scan(&lexemes, &current); err != nil {
+		t.Fatal(err)
+	}
+	if !current || !slices.Contains(lexemes, "harbor") || slices.Contains(lexemes, "orchard") {
+		t.Errorf("the counts after the fill hold %v (stamp current %v), want the committed text's: harbor and no orchard", lexemes, current)
+	}
 }
 
 // A committed batch advances its cursor with its counts; an interrupted pass resumes after it.
