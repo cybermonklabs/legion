@@ -700,6 +700,26 @@ theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
            rw [getD_default_of_le (by omega)] at hc
            exact hc (by decide))
 
+/-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z): the task, its wait cleared and its
+count of returns raised, in its own state and place, enters its place again. -/
+theorem KeepsPast.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length) : KeepsPast a (endHold x ti reason w) := by
+  let T : Task := { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }
+  have hput : KeepsPast a { x with s.tasks := putTask x.s.tasks ti T } :=
+    KeepsPast.put h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
+  unfold Workflow.endHold
+  dsimp only [Id.run, pure, bind]
+  exact KeepsPast.emit (KeepsPast.enter hput (EnterPast.congr (KeepsPast.fresh_at h hti) rfl rfl rfl))
+
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
+passed head written, its shape, state and place kept. -/
+theorem KeepsPast.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsPast a x) : KeepsPast a (applyOnMain x at' ti c n w head) := by
+  have hm : KeepsPast a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    KeepsPast.moveOn (KeepsPast.mk h rfl rfl)
+  unfold Workflow.applyOnMain
+  exact KeepsPast.put hm rfl rfl (TaskPast.congr (hm.task ti) rfl rfl rfl)
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsPast a p) : KeepsPast a (returnInputStep p t row carried id) := by

@@ -1135,6 +1135,38 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          | exact TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)
          | exact KeepsMain.enter_at hp hti' rfl (TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)))
 
+/-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z) of the task at `ti`, which stands
+at a step: its wait cleared and its count of returns raised, in its own state and place, it enters its place again. -/
+theorem KeepsMain.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMain a x)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true) :
+    KeepsMain a (endHold x ti reason w) := by
+  have hti : ti < x.s.tasks.length := by
+    refine Nat.lt_of_not_le fun hn => ?_
+    rw [getD_default_of_le hn] at hok
+    exact absurd hok (by kmn_dec)
+  let T : Task := { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }
+  have hT : TaskMain a.s ti T :=
+    TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (show ("" : String) ≠ WaitAttestation by decide)
+  have hput : KeepsMain a { x with s.tasks := putTask x.s.tasks ti T } := KeepsMain.put h rfl hT
+  unfold Workflow.endHold
+  dsimp only [Id.run, pure, bind]
+  exact KeepsMain.emit (KeepsMain.enter hput (KeepsMain.enter_at h hti rfl hT))
+
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z) of the task at `ti`, at a step that
+does not merge: a move on, then its passed head written, the loader's ancestry fact kept only at the same head. -/
+theorem KeepsMain.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsMain a x)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
+    KeepsMain a (applyOnMain x at' ti c n w head) := by
+  have hm : KeepsMain a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    KeepsMain.moveOn (KeepsMain.mk h rfl) hok hph
+  unfold Workflow.applyOnMain
+  refine KeepsMain.put hm rfl (TaskMain.record (hm.task ti) rfl rfl ?_ rfl rfl rfl rfl)
+  intro hf
+  simp only [Bool.and_eq_true, beq_iff_eq] at hf
+  exact ⟨hf.1, hf.2⟩
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsMain a p) : KeepsMain a (returnInputStep p t row carried id) := by

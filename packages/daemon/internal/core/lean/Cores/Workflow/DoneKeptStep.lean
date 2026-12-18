@@ -211,7 +211,8 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact pastOut_same hN []
     | exact ⟨_, rfl, ha⟩
     | (refine pastOut_keeps (X := _) ?_
-       repeat' kp_step)
+       repeat' kp_step
+       all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
 theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (agentAvailable s at_ g point) := by
