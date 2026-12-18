@@ -98,7 +98,6 @@ func init() {
 		},
 		ownerColumns: []string{"issue_key", "artifact_id"},
 		keys:         []string{"comment_id", "target", "attempt"},
-		oldShadow:    oldShadowCommentDeliveries,
 		times:        `select created_at from public.comment_deliveries`,
 		seed:         seedCommentDelivery,
 		eventOf: func(kind string) historyWrite {

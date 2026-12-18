@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -66,15 +67,15 @@ func postHistoryBeganAt(clock string) historyStep {
 }
 
 // historyPost writes a comment or an issue message as its routes write it, and reads its body at a
-// cut.
+// cut. rewrites are the post's edit and delete types.
 type historyPost struct {
 	table, kind, column string
 	states, rewrites    []string
 }
 
 var (
-	commentPost = historyPost{"comments", "comment", "comment_id", commentStateTypes, commentRewriteTypes}
-	messagePost = historyPost{"messages", "message", "message_id", messageStateTypes, messageRewriteTypes}
+	commentPost = historyPost{"comments", "comment", "comment_id", asof.CommentStateTypes(), []string{"comment.edited", "comment.deleted"}}
+	messagePost = historyPost{"messages", "message", "message_id", asof.MessageStateTypes(), []string{"message.edited", "message.deleted"}}
 )
 
 func (p historyPost) history() string { return p.table + "_history" }
@@ -551,7 +552,7 @@ func (p historyPost) rowRules(edited historyStep) []historyRuleRow {
 // postEntity is the registry entry the comments and the messages share: L the post's state
 // types, P the post's id in the payload, by which the shadow reads a post's events whatever owns
 // them, and the rows the two posts share.
-func (p historyPost) postEntity(oldShadow func(cut string) string) historyEntity {
+func (p historyPost) postEntity() historyEntity {
 	issue := issueOwned(postsIssue)
 	editedAt := postsClock("10:00:00")
 	shapes := map[string][]historyShapeColumn{}
@@ -564,12 +565,11 @@ func (p historyPost) postEntity(oldShadow func(cut string) string) historyEntity
 		shapes[kind] = columns
 	}
 	return historyEntity{
-		table:     p.table,
-		types:     slices.Clone(p.states),
-		owners:    func(row string) string { return row + ".payload->>'id' is not null" },
-		keys:      []string{"id"},
-		oldShadow: oldShadow,
-		times:     `select applied_at from public.schema_migrations where version = 20261110224508`,
+		table:  p.table,
+		types:  slices.Clone(p.states),
+		owners: func(row string) string { return row + ".payload->>'id' is not null" },
+		keys:   []string{"id"},
+		times:  `select applied_at from public.schema_migrations where version = 20261110224508`,
 		seed: func(w world) {
 			w.t.Helper()
 			for _, step := range []historyStep{seedPostsOwners, postHistoryBeganAt("09:00:00"), p.create(postA, issue, "A", postsMade),

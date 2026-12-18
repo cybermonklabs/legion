@@ -291,7 +291,6 @@ func init() {
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"key"},
-		oldShadow:    oldShadowIssues,
 		times:        `select created_at from public.artifact_versions`,
 		seed:         seedTracked,
 		eventOf:      trackedEventOf,

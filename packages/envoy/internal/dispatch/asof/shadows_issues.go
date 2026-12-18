@@ -5,23 +5,27 @@ import "slices"
 // The shadows of an issue and of the tables its own write keeps beside it: issue_links
 // (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
 // issue's state from its newest issue.created, issue.updated or issue.closed event at the cut, by
-// seq, as its own typed history holds that event (public.<table>_history): the trigger on events
-// and its fill write one row for each such event (migrations 20261214100001 to 20261214100204),
-// from its payload, which holds the issue row as that write left it (model.IssueEventPayload,
-// built from the issue the write read back). None of those four shadows reads public.events. An
-// issue whose first such event is later than the cut did not exist at the cut and is in no
-// shadow. The delivery-rank revisions of issues are no picked entity and have no history: their
-// shadow reads the issue's newest whole-issue payload from public.events (issueEventStateAt).
+// seq, from the event's payload, which holds the issue row as that write left it
+// (model.IssueEventPayload, built from the issue the write read back). Each has two definitions
+// (shadow): its history reader takes the event as its own typed history holds it
+// (public.<table>_history), whose trigger on events (migrations 20261214100001 to 20261214100104)
+// and fill write one row for each such event from its payload, and reads no public.events; its
+// payload derivation, which a read binds until the history's fill is done, reads the payload in
+// public.events (issueEventStateAt). An issue whose first such event is later than the cut did
+// not exist at the cut and is in no shadow. The delivery-rank revisions of issues are no picked
+// entity and have no history: their shadow reads the issue's newest whole-issue payload from
+// public.events.
 
 // issueStateTypes are the events whose payload is the whole issue. The predicates of the partial
 // indexes events_issue_state, events_issue_parent and events_issue_blocked_by (migrations
-// 20261120004315, 20261205233000, 20261205233001), which serve IssueAtCut and the candidate reads
-// IssuesNamingParent and IssuesNamingBlocker, name exactly these types, in this order, so that the
-// planner can prove that each index serves its read, and so do the predicates of the state index
-// of each issue history (issues_history_state, issue_links_history_state,
-// issue_external_links_history_state, issue_components_history_state), which serve the shadows'
-// reads (issueStateAt); the predicates of events_issue_activity and issues_history_activity name
-// every other type as not these (issueActivityAt): a change here needs new indexes.
+// 20261120004315, 20261205233000, 20261205233001), which serve IssueAtCut, the payload derivations'
+// reads (issueEventStateAt) and the candidate reads IssuesNamingParent and IssuesNamingBlocker,
+// name exactly these types, in this order, so that the planner can prove that each index serves
+// its read, and so do the predicates of the state index of each issue history
+// (issues_history_state, issue_links_history_state, issue_external_links_history_state,
+// issue_components_history_state), which serve the history readers' reads (issueStateAt); the
+// predicates of events_issue_activity and issues_history_activity name every other type as not
+// these (issueEventActivityAt, issueActivityAt): a change here needs new indexes.
 var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
 // IssueStateTypes are the event types the issues shadow reads an issue's state from, in the order
@@ -30,10 +34,14 @@ var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
 
 // issueClaimTypes are the events whose payload is the issue's claim alone
-// (model.IssueClaimEventPayload). The predicate of the partial index issues_history_claim names
-// exactly these types, in this order, so that the planner can prove that the index serves the
-// claim's read (issueClaimAt): a change here needs a new index.
+// (model.IssueClaimEventPayload). The predicates of the partial indexes events_issue_claim and
+// issues_history_claim name exactly these types, in this order, so that the planner can prove that
+// each serves its claim's read (issueEventClaimAt, issueClaimAt): a change here needs new indexes.
 var issueClaimTypes = []string{"issue.claimed", "issue.released"}
+
+// IssueClaimTypes are the event types the issues shadow reads an issue's claim from, in the order
+// of the predicate of events_issue_claim.
+func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
 // The type lists of the issues' shadows as SQL lists (sqlList), each quoted once.
 var (
@@ -182,6 +190,51 @@ func issuesShadow(cut string) string {
 	cross join lateral (` + issueStateAt("issues_history", "i", cut) + `) s`
 }
 
+// issuesPayloadShadow is issuesShadow by the payload derivation, by the same rules: each column
+// that issuesShadow takes from issues_history it takes from the newest whole-issue payload at the
+// cut itself (issueEventStateAt), the claim from issueEventClaimAt and the issue's other events
+// from issueEventActivityAt, through events_issue_state, events_issue_claim and
+// events_issue_activity.
+func issuesPayloadShadow(cut string) string {
+	title := `coalesce(s.payload->>'title', '')`
+	return `select i.key as key,
+		i.project_key as project_key,
+		i.number as number,
+		` + title + ` as title,
+		coalesce(s.payload->>'status', 'triage') as status,
+		` + textArray(`s.payload->'labels'`) + ` as labels,
+		s.payload->>'parent' as parent_key,
+		s.payload->>'route' as route,
+		i.created_by as created_by,
+		i.created_at as created_at,
+		greatest(
+			` + issueEventActivityAt("max(e.created_at)", cut) + `,
+			(select max(e.created_at) from public.events e
+				where e.issue_key = i.key and e.type in ` + issueStateList + ` and e.created_at <= ` + cut + `),
+			(s.payload->>'updated_at')::timestamptz) as updated_at,
+		(s.payload->>'closed_at')::timestamptz as closed_at,
+		greatest(s.seq, ` + issueEventActivityAt("max(e.seq)", cut) + `) as last_seq,
+		public.issue_search_vector(i.key, ` + title + `, (
+			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
+			order by v.number desc limit 1)) as search,
+		(coalesce(s.payload->>'rank', '') collate "C") as rank,
+		(s.payload->>'priority')::smallint as priority,
+		s.payload->>'assignee' as assignee,
+		` + issueEventClaimAt("i", "s", cut) + `->'actor' as claimed_by,
+		(` + issueEventClaimAt("i", "s", cut) + `->>'at')::timestamptz as claimed_at,
+		i.tasks_done as tasks_done,
+		i.tasks_total as tasks_total,
+		i.tasks_version as tasks_version,
+		public.title_lexemes(` + title + `) as title_lexemes,
+		s.payload->>'repo' as repo,
+		null::timestamptz as last_event_at,
+		null::bigint as last_event_at_seq,
+		(s.payload->>'due_date')::date as due_date
+	from public.issues i
+	cross join lateral (` + issueEventStateAt("i", cut) + `) s`
+}
+
 // deliveryRankIssueRevisionsShadow is delivery_rank_issue_revisions at the cut: each issue at the
 // cut whose newest whole-issue payload carries a revision above 0 (issueEventStateAt), with that
 // revision, since the table holds a row only for an issue whose revision has advanced. The
@@ -211,7 +264,8 @@ func deliveryRankIssueRevisionsShadow(cut string) string {
 // commit order, which created_at, each transaction's start, is not. The seq is found first from
 // events_issue_state alone, which includes created_at, and only the one event that holds it is
 // read from the table (an issue's seq is unique, events_issue_key_seq_key), as issueStateAt finds
-// it in a history; the outer LIMIT keeps the read a subquery of one row.
+// it in a history; the outer LIMIT keeps the read a subquery of one row. The payload derivations of
+// the issue shadows and the delivery-rank revisions' shadow read it.
 func issueEventStateAt(issue, cut string) string {
 	return `select e.seq, e.created_at, e.payload from public.events e
 			where e.issue_key = ` + issue + `.key and e.type in ` + issueStateList + `
@@ -221,6 +275,30 @@ func issueEventStateAt(issue, cut string) string {
 						and sx.created_at <= ` + cut + `
 					order by sx.seq desc limit 1)
 			limit 1`
+}
+
+// issueEventClaimAt is issueClaimAt read from public.events, for issuesPayloadShadow: the claim
+// of whichever is newer by seq, the payload of state (issueEventStateAt) or the issue's newest
+// issue.claimed or issue.released at the cut, through events_issue_claim, as a JSON value; SQL
+// null for no claim. It is a scalar subquery of the shadow's select list, one for each claim
+// column, as issueClaimAt is.
+func issueEventClaimAt(issue, state, cut string) string {
+	return `(select ` + jsonValue("x.claim") + ` from (
+			select ` + state + `.seq, ` + state + `.payload->'claim' as claim
+			union all
+			(select e.seq, e.payload->'claim' from public.events e
+				where e.issue_key = ` + issue + `.key and e.type in ` + issueClaimList + `
+					and e.created_at <= ` + cut + `
+				order by e.seq desc limit 1)
+		) x order by x.seq desc limit 1)`
+}
+
+// issueEventActivityAt is issueActivityAt read from public.events, for issuesPayloadShadow. Its
+// predicate names the type list of events_issue_activity, so that the read reads that index alone;
+// that index's predicate also holds issue_key is not null, which e.issue_key = i.key implies.
+func issueEventActivityAt(aggregate, cut string) string {
+	return `(select ` + aggregate + ` from public.events e
+				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `)`
 }
 
 // IssueUnchangedAfter is the SQL test that no event of the issue whose present row the alias
@@ -372,6 +450,20 @@ func issueLinksShadow(cut string) string {
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }
 
+// issueLinksPayloadShadow is issueLinksShadow by the payload derivation, which reads the targets
+// of blocked_by in the newest payload at the cut itself (issueEventStateAt).
+func issueLinksPayloadShadow(cut string) string {
+	return `select i.key as issue_key,
+		'blocked_by'::text as kind,
+		b.target_key as target_key,
+		coalesce(l.created_at, s.created_at) as created_at
+	from public.issues i
+	cross join lateral (` + issueEventStateAt("i", cut) + `) s
+	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
+		and l.target_key = b.target_key and l.created_at <= ` + cut
+}
+
 // issueExternalLinksShadow is each external link the issue's newest payload at the cut names, as
 // issue_external_links_history keeps each element's url and kind, in their order. An element that
 // is no object or names no url holds a null url and is no link. A link the request gave no kind is
@@ -385,6 +477,19 @@ func issueExternalLinksShadow(cut string) string {
 	cross join lateral (` + issueStateAt("issue_external_links_history", "i", cut) + `) s
 	cross join lateral unnest(s.urls, s.kinds) with ordinality as x(url, kind, position)
 	where x.url is not null`
+}
+
+// issueExternalLinksPayloadShadow is issueExternalLinksShadow by the payload derivation, which
+// reads each element of external_links in the newest payload at the cut itself
+// (issueEventStateAt).
+func issueExternalLinksPayloadShadow(cut string) string {
+	return `select i.key as issue_key,
+		x.link->>'url' as url,
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+	from public.issues i
+	cross join lateral (` + issueEventStateAt("i", cut) + `) s
+	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
+	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 
 // issueComponentsShadow is the issue's own attachment at the cut, read from the effective
@@ -408,4 +513,20 @@ func issueComponentsShadow(cut string) string {
 	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
 	where s.mode in ('explicit', 'none')
 		and s.inherited_from is null`
+}
+
+// issueComponentsPayloadShadow is issueComponentsShadow by the payload derivation, which reads the
+// attachment from the newest payload at the cut itself (issueEventStateAt).
+func issueComponentsPayloadShadow(cut string) string {
+	return `select i.key as issue_key,
+		s.payload->'components'->>'mode' as mode,
+		s.payload->'components'->>'reason' as reason,
+		coalesce(c.created_at, s.created_at) as created_at,
+		coalesce(c.updated_at, s.created_at) as updated_at
+	from public.issues i
+	cross join lateral (` + issueEventStateAt("i", cut) + `) s
+	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
+	where jsonb_typeof(s.payload->'components') = 'object'
+		and s.payload->'components'->>'mode' in ('explicit', 'none')
+		and s.payload->'components'->>'inherited_from' is null`
 }

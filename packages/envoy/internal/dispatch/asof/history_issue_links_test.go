@@ -25,7 +25,6 @@ func init() {
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"issue_key", "target_key"},
-		oldShadow:    oldShadowIssueLinks,
 		times:        `select created_at from public.issue_links`,
 		seed:         seedTracked,
 		eventOf:      trackedEventOf,
@@ -37,10 +36,17 @@ func init() {
 				columns:  map[string]any{"target_keys": `["TRACK-3","TRACK-2"]`},
 			},
 			{
-				name:     "a whole-issue event that clears blocked_by records no target",
+				// The history reader takes the issue's links from the newest whole-issue event's
+				// row, so an emptied list must still write a row, or the targets before it read on.
+				name:     "a whole-issue event that empties blocked_by records an empty list, which reads at its cut as no link",
 				write:    historyWrite{issueOwned(trackedIssue), "issue.updated", model.NewIssueEventPayload(tracked(nil), model.ReferenceChanges{})},
 				recorded: true,
 				columns:  map[string]any{"target_keys": `[]`},
+				read: &historyCommitRead{
+					prior: historyWrite{issueOwned(trackedIssue), "issue.updated", model.NewIssueEventPayload(tracked(blockedBy(trackedBlocker)), model.ReferenceChanges{})},
+					read:  `select string_agg(target_key, ',') from issue_links where issue_key = $1`, args: []any{trackedIssue},
+					before: trackedBlocker, after: nil,
+				},
 			},
 			{
 				name:  "a whole-issue event of no issue records nothing",

@@ -135,19 +135,23 @@ A route that answers `as_of` runs its present statements under a context that ca
 The pool runs its nested-acquire guard (`ErrNestedAcquire`) before it calls its `Conn`, so a decorator sees no call that the guard refuses.
 The cut decorator is package `asof`'s (`asof.Decorate`, which `asof.WithCutDecorator` gives to `Open` or `NewPool` as a pool option): `asof` imports `store`, and `store` imports no `asof`.
 `cmd/dispatch` opens the pool that it serves from with it, so each handler that reads at a cut, and each callee that it hands the pool to, reads through it; a subcommand's pool is opened with no decorator, and a package whose tests read at a cut opens their stores with it (`storetest.SetDefaultPoolOptions`).
-Under a context that carries a cut the decorator binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
+Under a context that carries a cut the decorator binds each statement before it sends it (`asof.BindWith`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
+It binds the shadow of each entity with a typed history (below) by the set of history fills done that the process's gate holds (`HistoryGate`), which `asof.WithCutDecorator` is given: the entity's payload derivation until the set holds the entity's fill, and its history reader once it does.
+The decorator reads the gate once for each statement of `Query`, `QueryRow` or `Exec` and each batch that it binds outside a transaction, and once for a transaction, at its `Begin` or `BeginTx`, where every statement of the transaction and of its savepoints binds with that set even after the gate grows.
+A repeatable-read transaction whose snapshot was taken before a fill's last range committed misses that range's rows, and the gate takes a fill only after that commit, so the set read at the begin, before any statement takes the snapshot, holds no fill whose rows the snapshot can miss.
+A decorator given no gate binds every payload derivation, and `asof.Bind` binds every history reader (`asof.BindWith` with `AllHistoriesDone`).
 `Bind` puts the shadow of each shadowed table that the statement names in front of the statement, as a `WITH <table> AS NOT MATERIALIZED (…)` member of the same name.
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
-A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `schema_migrations`, the typed histories `issues_history`, `issue_links_history`, `issue_external_links_history`, `issue_components_history`, `projects_history`, `asks_history`, `ask_followers_history`, `comments_history`, `messages_history`, `comment_deliveries_history`, `message_deliveries_history` and `artifacts_history` (below), and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries`, `artifacts`, `artifact_retirements` and `artifact_deletions`; the shadow of `graph_tuples` answers no row, and no shadow reads `post_body_history`.
-It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from its entity's typed history, or, for a shadow with no history, from the events where they record them.
+A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`), by each of its definitions.
+It reads `events`, the append-only tables, `schema_migrations`, the typed histories `issues_history`, `issue_links_history`, `issue_external_links_history`, `issue_components_history`, `projects_history`, `asks_history`, `ask_followers_history`, `comments_history`, `messages_history`, `comment_deliveries_history`, `message_deliveries_history` and `artifacts_history` (below), and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries`, `artifacts`, `artifact_retirements` and `artifact_deletions`; the shadow of `graph_tuples` answers no row, and only the payload derivations of `comments` and `messages` read `post_body_history`.
+It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them, or, through a history reader, from its entity's typed history.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` reads a statement's tokens through `internal/pgmigrate`'s transcription of PostgreSQL 18's lexer, `scan.l` (`pgmigrate.Tokens`), with `standard_conforming_strings` on: a literal, a quoted identifier and a dollar-quoted body are each one token and a comment is none, so a word inside any of them names no table.
 It refuses a text that `scan.l` refuses, such as a literal or a comment that is not closed, rather than send it unbound: the refusal says that the text holds more than one statement where `Bind`'s check for a second statement, which runs first, finds one, and otherwise names the byte where what `scan.l` refuses begins (such as a literal's or a comment's start).
 At each byte the lexer's driver asks only the rules whose pattern can begin with that byte, and of those only the ones that can still win by the byte after it (`pgmigrate/scanl.go`, `lexCandidates`), so it reads the same tokens as a driver that asks every rule, for `Bind` and for the migration runner alike (`pgmigrate.TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement`).
-`Bind` writes each shadow from a template that `asof` makes once when it starts, the shadow's definition split where it writes its cut, so a call builds no definition's text.
+`Bind` writes each shadow from a template that `asof` makes once when it starts, each definition split where it writes its cut, so a call builds no definition's text and chooses between an entity's two templates by one bit of the set.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the decorator sends nothing and returns the refusal (`*asof.RefusedError`).
 A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, which `Bind` refuses.
 `Bind` tells a read by the first word after the statement's WITH list, and refuses a WITH list that holds a data-modifying statement, so a read that calls a function that writes, such as `nextval`, passes it.
@@ -167,8 +171,11 @@ A user that serves its purpose pool under the shared pool's decorators wraps the
 Under a context with no cut, the decorator passes each call on as the caller made it; a transaction that it opened under a cut binds each of its statements to that cut, whatever context the statement's call names.
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
 
-**Twelve shadows read a typed history of their entity, and none of them reads `events` or `post_body_history`.**
-The shadows of `issues`, `issue_links`, `issue_external_links`, `issue_components`, `projects`, `asks`, `ask_followers`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts` each read the table of the same name with `_history` after it (`issues_history` and so on).
+**Twelve shadows read a typed history of their entity once its fill is done, and the payload derivation of the release before until then.**
+The shadows of `issues`, `issue_links`, `issue_external_links`, `issue_components`, `projects`, `asks`, `ask_followers`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts` each have two definitions, chosen for each entity by the process's gate (above).
+The history reader reads the table of the same name with `_history` after it (`issues_history` and so on), and no `events` or `post_body_history`.
+The payload derivation is the shadow of the release before the histories, which reads the event payloads in `events`, and `post_body_history` for the posts; a read binds it until the entity's fill is done, since until then the history lacks the rows of the events before the trigger.
+The gate reads every progress row when the process starts and every 30 s until it holds every fill (`RunHistoryGate`), takes a fill that the process itself records done at once, and gives up no fill it holds, since a fill done is never owed again.
 A history row stands for one event that the shadow reads: the event's `id` (`event_id`, the table's one unique key), its `seq` (`event_seq`), `created_at` and `type` (`kind`), the owner columns the shadow reads the event by, and the payload's fields that the shadow reads, as typed columns.
 No history table has a foreign key.
 An entity's three migrations end in its place in the list above, `01` for `issues` to `12` for `artifacts`:
@@ -180,8 +187,8 @@ Each trigger fires only for the types of its `when` clause, its type list, and i
 The fill selects by the same type list and owner predicate, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
 A payload value that is no value of its column's type is stored as null, so no payload refuses a write or the fill.
 A key that the shadow compared as text with a row's (a post's id, a document's id, a delivery's comment or message id and its attempt) is a uuid or an integer only where it is that type's own text, lower-case hex in hyphenated groups or a decimal with no leading zero, so it matches exactly the rows the text comparison matched; the asks' ids stay text.
-The readers keep every rule of the shadows that read the payloads, so a read at a past time answers what it answered before the histories.
-The frozen-oracle tests in `asof/history*_test.go` keep each of those shadows as it was (`oldShadow<Entity>`), and compare every column of every row with the reader's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill.
+The history readers keep every rule of the payload derivations, so a read at a past time answers the same before, during and after the fill.
+`asof.TestAVersionBeforeTheHistoryAnswersAtItsCut` compares every column of every row of each entity's history reader with its payload derivation's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill.
 
 - `issues_history` holds every type of `contracts.DispatchEventTypes`, since an issue's `updated_at` and `last_seq` read every event of the issue, and selects the events of an issue (`issue_key is not null`).
   A whole-issue event's row holds the issue as the event left it, a claim's row holds the claim, and a row of any other type holds the event's own columns and no typed value.
@@ -211,8 +218,8 @@ The frozen-oracle tests in `asof/history*_test.go` keep each of those shadows as
   The reader still reads the present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 
 A type added later to `contracts.DispatchEventTypes` gets no row in the histories that hold every type until a migration replaces their triggers and fills that type; until then `asof.TestAHistoryRowCommitsWithItsWrite` fails and names the type.
-`post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so does the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
-The cut statements that other packages send beside the shadows still read `events`, through the indexes below.
+`post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so do their payload derivations and the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
+The payload derivations, the shadows of no typed history and the cut statements that other packages send beside the shadows read `events`, through the indexes below.
 A test that empties `events` and restarts its ids clears every history in the same request or transaction, after its own statement (`storetest.ClearEventHistory`): otherwise the trigger's row for the new event 1 meets the old row's `event_id`.
 A test that deletes some events deletes their history rows in the same transaction (`storetest.DeleteEvents`), and the browser tests' reset (`packages/dispatch/e2e/seed.ts`) empties each history it finds.
 
@@ -230,59 +237,62 @@ It declares the events outbox's (`outbox.PoolPurpose`) where it builds the outbo
 `cmd/dispatch` sums what a serving process opens (`connectionsPerProcess`): the shared pool, every purpose pool but the listener pool, the registry's own connection (`processes.RegistryPoolSize`) and the connections that the listener pool dials and hands off (`pglisten.ListenerConnections`); `testlimits.ConnectionsPerProcess` states that sum for the test suites and `envoy-infra`, and a test of `cmd/dispatch` holds the two equal.
 A test process given `DISPATCH_TEST_POOL_BUDGET` opens its pools at the sizes a `Budget` gives them (`NewBudget`): every pool the budget scales starts at its floor, and the connections left are shared in proportion to what each pool gives up from its production size; `Open` takes the shared pool's size from it (`WithBudget`), and each user opens its own at `Budget.Of` of its `Purpose`.
 
-**The event indexes serve the reads at a cut that still read `events`.**
+**The event indexes serve the reads at a cut that read `events`.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
 Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
-`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its reader's list, except `events_issue_claim` and `events_ask_follower`, whose types no reader names now.
+`asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its reader's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each read at a cut it names searches its own index: one of these on `events`, or an index of its entity's typed history.
+`asof.TestTheShadowsUseTheirIndexes` checks that each read at a cut it names searches its own index through each definition of the shadows it reads: one of these on `events` through a payload derivation or a shadow of no typed history, and an index of its entity's typed history through a history reader.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
-- `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: whether an issue has a whole-issue event at or before the cut (`asof.IssueAtCut`).
-  The issue shadows read each issue's newest state at the cut through their histories' state indexes instead.
+- `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: whether an issue has a whole-issue event at or before the cut (`asof.IssueAtCut`), and each issue's newest state at the cut that the payload derivations of the four issue shadows and the shadow of the delivery-rank revisions read.
+  The history readers of the issue shadows read that state through their histories' state indexes.
 
 - `20261205233000_events_issue_parent`, `((payload->>'parent'), created_at)` over `asof.IssueStateTypes`, where the payload names a parent: the issues whose state events at or before the cut name a parent (`asof.IssuesNamingParent`), which `api`'s children read (`issueChildrenStatementAtCut`) and the children count of the issue's own row (`issueProgressLateralAtCut`) take before they build any issue's state.
-  The `issues` shadow takes `parent_key` from `issues_history`, which copies it from a payload, so PostgreSQL pushes no filter on it into the shadow, and without these candidates such a read builds the state of every issue.
+  The `issues` shadow takes `parent_key` from a payload, read from the event or from `issues_history`, which copies it, so PostgreSQL pushes no filter on it into the shadow, and without these candidates such a read builds the state of every issue.
   Its predicate also holds `payload->>'parent' is not null`, which the read's `=` on the same expression proves, and which keeps the events of every root issue out of the index.
 
 - `20261205233001_events_issue_blocked_by`, GIN on `((payload->'blocked_by') jsonb_path_ops)` with `fastupdate` off, over `asof.IssueStateTypes` and nothing else: the issues whose state events name a target in `blocked_by` (`asof.IssuesNamingBlocker`), which `api`'s read of the issues an issue blocks (`issueBlocksStatementAtCut`) takes before it builds any issue's state.
-  The `issue_links` shadow takes `target_key` from the targets `issue_links_history` copies from a payload, so no filter on it reaches the shadow either.
+  The `issue_links` shadow takes `target_key` from the targets of a payload, read from the event or from `issue_links_history`, which copies them, so no filter on it reaches the shadow either.
   The read's type test proves the predicate, so the read tests the payload by its containment test alone, and the bitmap heap scan's recheck of each match reads the payload once; a clause on the payload in the predicate, which the read would have to repeat, is rechecked too, and two such clauses read a payload out of its row three times for each match (the migration's comment gives the measurement).
   The predicate keeps no event out for its payload, so each state event whose `blocked_by` is JSON null or `[]` adds one entry, under a key no read of a target uses.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
 - `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut that `asof.AsksWordingUnknownStatement` and `asof.AskAnchorBlocksNotGivenStatement` read, and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
   Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
-  The `asks` shadow now reads an ask's state from `asks_history_state`.
+  The payload derivations of the `asks` and `ask_followers` shadows read an ask's state and its opening through it too; the `asks` shadow's history reader reads an ask's state from `asks_history_state`.
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
-- `20261120140001_events_issue_claim`, `(issue_key, seq desc) include (created_at)` over `issue.claimed` and `issue.released`, serves no read in this build.
-  The `issues` shadow now reads the claim of an issue at the cut through `issues_history_claim`; the old index stays for the preceding build during a rolling release.
+- `20261120140001_events_issue_claim`, `(issue_key, seq desc) include (created_at)` over `asof.IssueClaimTypes`: the claim of an issue at the cut that the `issues` shadow's payload derivation reads.
+  Its history reader reads the claim through `issues_history_claim`.
 
-- `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue, serves no read of the `issues` shadow in this build.
-  The shadow now reads the `updated_at` and the `last_seq` of an issue at the cut through `issues_history_activity`; the old index stays for the preceding build during a rolling release.
+- `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue: the `updated_at` and the `last_seq` of an issue at the cut that the `issues` shadow's payload derivation reads.
+  Its history reader reads them through `issues_history_activity`.
   Its predicate also holds `issue_key is not null`, which a read by an issue's key implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
 
-- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment that the cut statements sent beside the `comments` shadow read (`asof.CommentBodiesNotGivenStatement`, the anchor statements, `asof.CommentHistoryRowsAtCut`, `asof.CommentCreatedAndUnchanged`).
-  The `comments` shadow reads `comments_history`, and the `asks` and `ask_followers` shadows read the creating event of an ask's reply from `asks_history_created` and `ask_followers_history_item`.
+- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it that the `comments` shadow's payload derivation reads, the creating event of a reply that the payload derivations of the `asks`, `ask_followers` and `comment_deliveries` shadows read, and the events of a comment that the cut statements sent beside the `comments` shadow read (`asof.CommentBodiesNotGivenStatement`, the anchor statements, `asof.CommentHistoryRowsAtCut`).
+  The history readers read `comments_history`, `asks_history_created`, `ask_followers_history_item` and `comment_deliveries_history` instead.
 
-- `20261120140004_events_message_state`, the same key over the message types: the history rows of a message at the cut (`asof.MessageHistoryRowsAtCut`).
+- `20261120140004_events_message_state`, the same key over the message types: the events of a message that the `messages` shadow's payload derivation reads, and the history rows of a message at the cut (`asof.MessageHistoryRowsAtCut`).
 
 - `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
   The index stays with the table `repo_projects`, which this release still holds.
   The release that drops `repo_projects` can also drop the index.
 
-- `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `ask.follower_added` and `ask.follower_removed`, serves no read in this build. The `ask_followers` shadow now reads the follows and unfollows of an ask from `ask_followers_history_ask`; the old index stays for the preceding build during a rolling release.
+- `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut that the `ask_followers` shadow's payload derivation reads.
+  Its history reader reads them from `ask_followers_history_ask`.
 
-- `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`, serves no read in this build. The `artifacts` shadow now reads the same name from `artifacts_history_renamed`; the old index stays for the preceding build during a rolling release.
+- `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`: the name of a document at the cut, the `previous_name` of its first rename after the cut, that the `artifacts` shadow's payload derivation reads.
+  Its history reader reads the same name from `artifacts_history_renamed`.
 
 - `20261130142333_events_artifact_deleted`, `((payload->'artifact'->>'id'), id)` over `asof.ArtifactDeletedTypes`: the deleted mark of a document at the cut, the time and the actor of its newest `artifact.removed` at or before the cut where no `artifact.restored` follows it (the `artifact_deletions` shadow).
 
-- `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the delivery-rank setting of a project at the cut (the `project_rank_orders` shadow). The `projects` shadow reads its default assignee and gated steps through `projects_history_setting`.
+- `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the delivery-rank setting of a project at the cut (the `project_rank_orders` shadow), and the default assignee and gated steps of a project that the `projects` shadow's payload derivation reads.
+  Its history reader reads them through `projects_history_setting`.
 
 **The display-tree fill and retention** (`texttreefill.Run`, lease `text-tree-fill`) run once an hour.
 

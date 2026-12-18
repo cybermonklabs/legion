@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -68,7 +69,18 @@ func (e *RefusedError) Error() string {
 // none, so a word inside any of them is not SQL to Bind and names no table. Bind refuses a text
 // that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
 // rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
+//
+// Bind writes the shadow of each entity with a typed history from its history reader: it is
+// BindWith with every history fill done.
 func Bind(sql string, cut Cut) (string, error) {
+	return BindWith(sql, cut, store.AllHistoriesDone)
+}
+
+// BindWith is Bind with the shadow of each entity with a typed history (store.HistoryEntities)
+// chosen by histories, the set of history fills done: its history reader where histories holds
+// the entity's fill, else its payload derivation (shadow), which answers right while the fill is
+// owed. The cut decorator binds each statement with the set it reads from the process's gate.
+func BindWith(sql string, cut Cut, histories store.HistoryDone) (string, error) {
 	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
 	first := r.next()
 	head := r.head(first)
@@ -100,7 +112,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if r.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
-	list := shadowList(cut, &r.named)
+	list := shadowList(cut, &r.named, histories)
 	if head.with {
 		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
 	}

@@ -23,12 +23,12 @@ const (
 // projectTypes are the events of a project's create and update, which carry the project, and
 // defaultAssigneeTypes the event of its default assignee's change: the events of a project's own
 // settings that projectsShadow and projectRankOrdersShadow read. The predicates of the partial
-// indexes events_project_setting (projectRankOrdersShadow's reads of events) and
-// projects_history_setting (projectsShadow's reads of projects_history) name exactly
-// projectSettingTypes, in this order, so that the planner can prove that each serves its reads, and
-// the projects history's trigger and fill (migrations 20261214100105 and 20261214100205) take the
-// settings from these types alone: a change here needs new indexes and a migration that replaces
-// the trigger and fills the new type.
+// indexes events_project_setting (the reads of events of projectRankOrdersShadow and of
+// projectsShadow's payload derivation) and projects_history_setting (projectsShadow's reads of
+// projects_history) name exactly projectSettingTypes, in this order, so that the planner can prove
+// that each serves its reads, and the projects history's trigger (migration 20261214100105) and
+// its fill take the settings from these types alone: a change here needs new indexes and a
+// migration that replaces the trigger, and the new type filled.
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
@@ -130,6 +130,66 @@ func projectsShadow(cut string) string {
 			case when not exists (
 				select from public.projects_history h
 				where h.project_key = p.key and h.kind in ` + projectList + ` and h.created_at > ` + cut + `)
+			then p.proven_sessions else false end) as proven_sessions
+	from public.projects p
+	where p.created_at <= ` + cut
+}
+
+// projectsPayloadShadow is projectsShadow by the payload derivation, by the same rules, which reads
+// the events from public.events itself: a project's own events by its key, its settings through
+// events_project_setting, and each issue.created by the project its payload names.
+func projectsPayloadShadow(cut string) string {
+	return `select p.key as key,
+		p.name as name,
+		p.next_number - (
+			select count(*) from public.events e
+			where e.type = 'issue.created' and e.created_at > ` + cut + ` and e.payload->>'project' = p.key
+		)::integer as next_number,
+		p.created_at as created_at,
+		coalesce((select e.seq from public.events e where e.project_key = p.key and e.created_at <= ` + cut + `
+			order by e.seq desc limit 1), 0) as last_seq,
+		coalesce(
+			(select e.payload->>'assignee' from public.events e
+				where e.project_key = p.key and e.type in ` + defaultAssigneeList + ` and e.created_at <= ` + cut + `
+				order by e.seq desc limit 1),
+			case when ` + cut + ` >= ` + projectDefaultsRecordedFrom + ` and not exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + defaultAssigneeList + ` and e.created_at > ` + cut + `)
+			then p.default_assignee end) as default_assignee,
+		coalesce(
+			(select ` + textArray(`e.payload->'gated_steps'`) + ` from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+				order by e.seq desc limit 1),
+			case when not exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
+			then p.gated_steps else '{}'::text[] end) as gated_steps,
+		p.owner as owner,
+		p.visibility as visibility,
+		p.slack_channels as slack_channels,
+		p.slack_channels_changed_at as slack_channels_changed_at,
+		case
+			when exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+					and e.created_at >= ` + projectDefaultRepoBegan + `)
+			then (select e.payload->>'default_repo' from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+					and e.created_at >= ` + projectDefaultRepoBegan + `
+				order by e.seq desc limit 1)
+			when ` + cut + ` >= ` + projectDefaultRepoBegan + ` and not exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
+			then p.default_repo
+			else null::text
+		end as default_repo,
+		coalesce(
+			(select coalesce((e.payload->>'proven_sessions')::boolean, false) from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+				order by e.seq desc limit 1),
+			case when not exists (
+				select from public.events e
+				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
 			then p.proven_sessions else false end) as proven_sessions
 	from public.projects p
 	where p.created_at <= ` + cut

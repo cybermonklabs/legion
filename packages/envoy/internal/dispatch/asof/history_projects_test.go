@@ -21,6 +21,14 @@ const (
 	historyProjectIssue = "PROJ-1"
 )
 
+// The fixed times the projects shadow compares a cut with beside the events' and the rows': when
+// Dispatch began to record default assignees, and the applied_at of default_repo's migration
+// (asof's projectDefaultsRecordedFrom and projectDefaultRepoBegan).
+const (
+	projectDefaultsRecordedFrom = `'2026-11-15T07:01:28Z'::timestamptz`
+	projectDefaultRepoBegan     = `(select m.applied_at from public.schema_migrations m where m.version = 20261119000230)`
+)
+
 func init() {
 	registerHistory(historyEntity{
 		table: "projects",
@@ -33,7 +41,6 @@ func init() {
 		},
 		ownerColumns: []string{"project_key"},
 		keys:         []string{"key"},
-		oldShadow:    oldShadowProjects,
 		times: `select created_at from public.projects
 			union all select ` + projectDefaultsRecordedFrom + `
 			union all select ` + projectDefaultRepoBegan,

@@ -29,7 +29,6 @@ func init() {
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"issue_key", "url"},
-		oldShadow:    oldShadowIssueExternalLinks,
 		seed:         seedTracked,
 		eventOf:      trackedEventOf,
 		commits: []historyCommitRow{

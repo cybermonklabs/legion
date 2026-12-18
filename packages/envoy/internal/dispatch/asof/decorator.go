@@ -47,7 +47,7 @@ func WithCutDecorator(histories *store.HistoryGate) store.PoolOption {
 
 // Decorate is inner under the cut decorator. Under a context that carries no cut (CutFrom), each
 // call goes to inner as the caller made it. Under a cut, the decorator binds each statement that it
-// sends to the cut (Bind) before it sends it: a statement of Query, QueryRow, Exec or SendBatch,
+// sends to the cut (BindWith) before it sends it: a statement of Query, QueryRow, Exec or SendBatch,
 // and each statement of a transaction that Begin or BeginTx opens and of its savepoints (cutTx).
 // Each of them runs in a read-only transaction, so the database refuses a write that Bind cannot
 // see, such as a read that calls nextval. A statement that Bind refuses is not sent, and the call
@@ -56,6 +56,15 @@ func WithCutDecorator(histories *store.HistoryGate) store.PoolOption {
 // (AcquireAllIdle), and refuses the connections dialled beside a store.Pool, store.Hijack's and
 // store.Dedicated's, before they are dialled (CheckContext). The pool runs its nested-acquire guard
 // before it calls the decorator, so a caller that holds a connection is refused that way first.
+//
+// It binds each entity with a typed history by the set of fills that histories holds
+// (decorator.done), read once for each statement of Query, QueryRow or Exec and each batch, and
+// once for a transaction, at its begin: every statement of the transaction and of its savepoints
+// binds with that set (cutTx), even after the gate grows. A repeatable-read transaction whose
+// snapshot came before the last range of a fill committed misses that range's rows, and a fill
+// marks the gate only after that commit, so a set read at the begin, before any statement takes
+// the snapshot, holds no fill whose rows the snapshot can miss. A nil histories holds no fill:
+// every entity reads its payload derivation.
 func Decorate(inner store.Conn, histories *store.HistoryGate) store.Conn {
 	return decorator{inner: inner, histories: histories}
 }
@@ -65,6 +74,14 @@ func Decorate(inner store.Conn, histories *store.HistoryGate) store.Conn {
 type decorator struct {
 	inner     store.Conn
 	histories *store.HistoryGate
+}
+
+// done is the set of history fills that the gate holds now, none where there is no gate.
+func (d decorator) done() store.HistoryDone {
+	if d.histories == nil {
+		return 0
+	}
+	return d.histories.Done()
 }
 
 // CheckContext refuses method under a context that carries a cut, and answers nil under one that
@@ -87,7 +104,7 @@ func (d decorator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	if !ok {
 		return d.inner.Query(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
+	bound, err := BindWith(sql, cut, d.done())
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +127,7 @@ func (d decorator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	if !ok {
 		return d.inner.QueryRow(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
+	bound, err := BindWith(sql, cut, d.done())
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -127,7 +144,7 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if !ok {
 		return d.inner.Exec(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
+	bound, err := BindWith(sql, cut, d.done())
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -147,7 +164,7 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	if !ok || batch.Len() == 0 {
 		return d.inner.SendBatch(ctx, batch)
 	}
-	statements, err := bindBatch(batch, cut)
+	statements, err := bindBatch(batch, cut, d.done())
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -167,11 +184,11 @@ func (d decorator) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 // BeginTx under a cut opens a read-only transaction, whatever access mode options name, that binds
-// its statements to the cut (cutTx). inner opens it, and tracks it as it tracks any transaction,
-// so the cutTx wraps what inner hands back: the caller's hold mark and BeforeCommit step stay
-// inner's, and the step is given the transaction inner opened, whose Conn it may use. A begin
-// query that options name (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the
-// decorator refuses it.
+// its statements to the cut with the set of history fills done that the gate holds at its begin
+// (cutTx). inner opens it, and tracks it as it tracks any transaction, so the cutTx wraps what
+// inner hands back: the caller's hold mark and BeforeCommit step stay inner's, and the step is
+// given the transaction inner opened, whose Conn it may use. A begin query that options name
+// (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the decorator refuses it.
 func (d decorator) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, ok := CutFrom(ctx)
 	if !ok {
@@ -180,12 +197,13 @@ func (d decorator) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	if options.BeginQuery != "" {
 		return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
 	}
+	histories := d.done()
 	options.AccessMode = pgx.ReadOnly
 	tx, err := d.inner.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	return &cutTx{Tx: tx, cut: cut}, nil
+	return &cutTx{Tx: tx, cut: cut, histories: histories}, nil
 }
 
 // BeginRead is inner's: the decorator binds what it sends in the transaction itself.
@@ -316,14 +334,16 @@ func (r cutRow) Scan(dest ...any) error {
 }
 
 // cutTx is a transaction opened under a cut. It binds each statement that it sends to that cut,
-// whatever context the statement's call names, and so does each savepoint that it opens. The
-// decorator opens it read-only (decorator.BeginTx), so its savepoints are read-only too. It refuses
-// each way to send SQL that it cannot bind (RefusedAtCutError), and no method of it hands out the
-// transaction it wraps. Commit and Rollback are the wrapped transaction's own, so the store's
-// tracking of it still clears the caller's hold mark and takes the caller's BeforeCommit step.
+// with histories, the set of history fills done that the gate held at its begin, whatever context
+// the statement's call names, and so does each savepoint that it opens. The decorator opens it
+// read-only (decorator.BeginTx), so its savepoints are read-only too. It refuses each way to send
+// SQL that it cannot bind (RefusedAtCutError), and no method of it hands out the transaction it
+// wraps. Commit and Rollback are the wrapped transaction's own, so the store's tracking of it still
+// clears the caller's hold mark and takes the caller's BeforeCommit step.
 type cutTx struct {
 	pgx.Tx
-	cut Cut
+	cut       Cut
+	histories store.HistoryDone
 }
 
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -331,11 +351,11 @@ func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cutTx{Tx: savepoint, cut: t.cut}, nil
+	return &cutTx{Tx: savepoint, cut: t.cut, histories: t.histories}, nil
 }
 
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := BindWith(sql, t.cut, t.histories)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +363,7 @@ func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 }
 
 func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, err := Bind(sql, t.cut)
+	bound, err := BindWith(sql, t.cut, t.histories)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -351,7 +371,7 @@ func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := BindWith(sql, t.cut, t.histories)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -359,7 +379,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, t.cut)
+	statements, err := bindBatch(batch, t.cut, t.histories)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -388,14 +408,14 @@ type cutStatement struct {
 	fn   func(pgx.BatchResults) error
 }
 
-// bindBatch is each statement that batch queues, bound to cut (Bind), and leaves the caller's
-// batch as the caller wrote it. Bind's refusal of one statement refuses the batch, before any
-// statement is sent. A batch that begins its own transaction (pgx.Batch.BeginTx) queues a begin
-// first, which Bind refuses.
-func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
+// bindBatch is each statement that batch queues, bound to cut with histories (BindWith), and
+// leaves the caller's batch as the caller wrote it. Bind's refusal of one statement refuses the
+// batch, before any statement is sent. A batch that begins its own transaction (pgx.Batch.BeginTx)
+// queues a begin first, which Bind refuses.
+func bindBatch(batch *pgx.Batch, cut Cut, histories store.HistoryDone) ([]cutStatement, error) {
 	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
-		bound, err := Bind(queued.SQL, cut)
+		bound, err := BindWith(queued.SQL, cut, histories)
 		if err != nil {
 			return nil, err
 		}

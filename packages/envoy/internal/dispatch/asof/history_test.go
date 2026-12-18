@@ -21,42 +21,81 @@ import (
 // publicRelation is a relation a shadow names, which each names with its schema.
 var publicRelation = regexp.MustCompile(`\bpublic\.([a-z_][a-z0-9_]*)\b`)
 
-// The count of reads at a cut picked twelve entities, and each one's shadow reads its own history
-// table in place of the event payloads: public.<table>_history, no other entity's history and no
-// post_body_history, whose rows the history copies, and no public.events at all. Each picked
-// entity registers its history (registerHistory), and no other entity does.
+// The count of reads at a cut picked twelve entities, the fills of store.HistoryEntities in the
+// order of their migrations, and each one's shadow has two definitions. Its history reader reads
+// its own history table in place of the event payloads: public.<table>_history, no other entity's
+// history and no post_body_history, whose rows the history copies, and no public.events at all.
+// Its payload derivation, which a read binds until the entity's fill is done, reads public.events
+// and no typed history. Every other shadow has one definition, which reads no typed history. Each
+// picked entity registers its history (registerHistory), and no other entity does.
 func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
+	if !slices.Equal(pickedEntities[:], store.HistoryEntities[:]) {
+		t.Errorf("the picked entities are %v, and the history fills of store.HistoryEntities %v", pickedEntities, store.HistoryEntities)
+	}
 	for table := range historyEntities {
 		if !slices.Contains(pickedEntities[:], table) {
 			t.Errorf("%s registers a history, and the count picked no such entity", table)
 		}
 	}
-	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	typed := map[string]bool{}
 	for _, table := range pickedEntities {
+		typed[table+"_history"] = true
+	}
+	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	for _, table := range asof.ShadowedTables() {
+		reader, derivation := asof.Shadows(cut, table), asof.ShadowsWith(cut, 0, table)
+		history, payload := relationsNamed(reader), relationsNamed(derivation)
 		var problems []string
+		if !slices.Contains(pickedEntities[:], table) {
+			if derivation != reader {
+				problems = append(problems, "has a payload derivation beside its definition")
+			}
+			for _, relation := range slices.Sorted(maps.Keys(history)) {
+				if typed[relation] {
+					problems = append(problems, "reads public."+relation)
+				}
+			}
+			if len(problems) > 0 {
+				t.Errorf("the %s shadow, of no picked entity, %s", table, strings.Join(problems, ", "))
+			}
+			continue
+		}
 		if historyEntities[table] == nil {
 			problems = append(problems, "registers no history")
 		}
-		named := map[string]bool{}
-		for _, match := range publicRelation.FindAllStringSubmatch(asof.Shadows(cut, table), -1) {
-			named[match[1]] = true
+		own := table + "_history"
+		if !history[own] {
+			problems = append(problems, "its history reader reads no public."+own)
 		}
-		history := table + "_history"
-		if !named[history] {
-			problems = append(problems, "reads no public."+history)
-		}
-		for _, relation := range slices.Sorted(maps.Keys(named)) {
-			if relation != history && strings.HasSuffix(relation, "_history") {
-				problems = append(problems, "reads public."+relation)
+		for _, relation := range slices.Sorted(maps.Keys(history)) {
+			if relation != own && strings.HasSuffix(relation, "_history") {
+				problems = append(problems, "its history reader reads public."+relation)
 			}
 		}
-		if named["events"] {
-			problems = append(problems, "reads public.events")
+		if history["events"] {
+			problems = append(problems, "its history reader reads public.events")
+		}
+		if !payload["events"] {
+			problems = append(problems, "its payload derivation reads no public.events")
+		}
+		for _, relation := range slices.Sorted(maps.Keys(payload)) {
+			if typed[relation] {
+				problems = append(problems, "its payload derivation reads public."+relation)
+			}
 		}
 		if len(problems) > 0 {
-			t.Errorf("the %s shadow does not read its history alone: it %s", table, strings.Join(problems, ", "))
+			t.Errorf("the %s shadow: %s", table, strings.Join(problems, ", "))
 		}
 	}
+}
+
+// relationsNamed are the relations that members, a WITH list's body, names with their schema.
+func relationsNamed(members string) map[string]bool {
+	named := map[string]bool{}
+	for _, match := range publicRelation.FindAllStringSubmatch(members, -1) {
+		named[match[1]] = true
+	}
+	return named
 }
 
 // historyCommitAt is the time of each event TestAHistoryRowCommitsWithItsWrite appends, a second
@@ -130,8 +169,12 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 			})
 			for index, row := range entity.commits {
 				t.Run(row.name, func(t *testing.T) {
-					// Twice on one connection, so the second insert runs the trigger's cached plan.
 					at := historyCommitAt.Add(-3*time.Hour + time.Duration(index)*time.Minute)
+					priorAt := at.Add(-30 * time.Second)
+					if row.read != nil {
+						commitHistoryWrite(t, w.on(t), row.read.prior, priorAt)
+					}
+					// Twice on one connection, so the second insert runs the trigger's cached plan.
 					ids := commitHistoryWrites(t, w.on(t), row.write, at, at.Add(time.Second))
 					for _, id := range ids {
 						got := historyRow(t, w.database.Pool, entity, id)
@@ -148,6 +191,10 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					if row.filled {
 						requireFilledColumns(t, w.on(t), entity, ids, row)
 					}
+					if row.read != nil {
+						requireCommitRead(t, w.on(t), entity, row, priorAt, row.read.before)
+						requireCommitRead(t, w.on(t), entity, row, at.Add(time.Second), row.read.after)
+					}
 				})
 			}
 		})
@@ -162,6 +209,24 @@ func requireColumns(t *testing.T, entity *historyEntity, id int64, row historyCo
 			t.Errorf("%s: %s of event %d (%s) holds %s %s, want %s",
 				entity.table, what, id, row.write.kind, column, shown(value), shown(row.columns[column]))
 		}
+	}
+}
+
+// requireCommitRead holds row's read, bound to the cut at at through the history reader, to the
+// answer want, nil for SQL null.
+func requireCommitRead(t *testing.T, w world, entity *historyEntity, row historyCommitRow, at time.Time, want any) {
+	t.Helper()
+	cut := asof.CutAt(at)
+	var value *string
+	if err := w.database.Pool.QueryRow(asof.WithCut(context.Background(), cut), row.read.read, row.read.args...).Scan(&value); err != nil {
+		t.Fatalf("%s: read %q at %s: %v", entity.table, row.read.read, cut, err)
+	}
+	var got any
+	if value != nil {
+		got = *value
+	}
+	if got != want {
+		t.Errorf("%s: %q at %s, after %s, answers %s, want %s", entity.table, row.read.read, cut, row.name, shown(got), shown(want))
 	}
 }
 
@@ -342,17 +407,19 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 	}
 }
 
-// A read at a cut answers what the payload shadow answered before the history (R4): the frozen
-// copy of each picked entity's payload shadow (its oldShadow) and the shadow that reads its
-// history answer the same rows, column by column, at every cut of each workload row. Each run
-// starts on a database the release before the history left (the embedded migrations through the
-// newest before the history tables), writes the row's steps before the history tables and the
-// triggers, between them and the fills, around the triggers, or after the fills, and holds the
-// history to one row for each event its selection rule selects, the rows of the events written
+// A read at a cut answers what the payload shadow answered before the history (R4): each picked
+// entity's payload derivation, the payload shadow of the release before, which a read binds until
+// the entity's fill is done, and its history reader answer the same rows, column by column, at
+// every cut of each workload row. Each run starts on a database the release before the history
+// left (the embedded migrations through the newest before the history tables), writes the row's
+// steps before the history tables and the triggers, between them and the fills, around the
+// triggers, or after the fills, and holds the history to one row for each event its selection
+// rule selects, the rows of the events written
 // after the trigger and before the fill to the trigger alone. The cuts are each time T the
 // workload holds, at T - 1µs, T and T + 1µs: each event's created_at and each time the entity's
 // times name. Then each non-event rule of the shadow holds its payload and its cut fixed, sets the
-// rule's source in each variant, and compares the frozen shadow with the history reader in each.
+// rule's source in each variant, and compares the payload derivation with the history reader in
+// each.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
@@ -436,7 +503,7 @@ func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
 					continue
 				}
 				t.Run(shape.name(), func(t *testing.T) {
-					s := seedShape(t, w, defaults, readCapturedEvent(t, shape))
+					s := seedShape(t, w, defaults, readCapturedEvent(t, shape), store.AllHistoriesDone)
 					s.appendCaptured()
 					var selected bool
 					if err := s.tx.QueryRow(context.Background(), `select (`+entity.owners("e")+`) is true from public.events e where e.id = $1`,
