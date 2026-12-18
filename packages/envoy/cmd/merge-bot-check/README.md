@@ -230,9 +230,12 @@ rules hold linear history, squash as the one merge method, no `merge_queue` rule
 that branches be up to date (`strict_required_status_checks_policy` off: the plain squash moves
 `main` before the stack merges), and `merge-bot` required from App 5341240. Other required checks
 may stand: the run waits for each of them at every head before it posts, as `github-groups` does.
-A rule that requires an approving review stands too, since the run approves every pull request it
-merges. The run's files sit under `merge-bot-stack-<nonce>/`, so a code-owner rule asks for no code
-owner's review where `.github/CODEOWNERS` owns no such path, as legion's owns none.
+A rule that requires one approving review stands too, since the run approves every pull request it
+merges, once, as App 5341240. Rules that the three identities cannot meet refuse the run: more than
+one approving review (`required_approving_review_count` above 1), reviewers required by name
+(`required_reviewers`), or another required check pinned to App 5341240, which posts only
+`merge-bot` in the run. The run's files sit under `merge-bot-stack-<nonce>/`, so a code-owner rule
+asks for no code owner's review where `.github/CODEOWNERS` owns no such path, as legion's owns none.
 
 It acts as three identities, as production's common case does, and reads each one's token from the
 environment; no flag takes a token, and none reaches the record:
@@ -280,17 +283,20 @@ It passes when `main` took the plain pull request's squash commit and then one s
 layer in stack order, each with one parent and the first on the tested main; every pull request was
 opened by a login other than App 5341240's, reads merged by that App (`merged_by` is `<slug>[bot]`,
 the slug read from the App's own check run), and has an approval from that same login at its merged
-head; each pull request has App 5341240's `merge-bot` success at its head, posted before its merge
-call and after a read of `main` that found the main it was tested on (the tested main for the plain
-pull request, the plain pull request's squash for each layer); the plain merge named its tested head
-and `squash`; GitHub closed the stack (`GET /repos/<repo>/stacks/<n>` answers `open: false`); and
-`main`'s tree is the staging tree. It fails a pull request opened by App 5341240, left open, merged
-by another login or merged with no such approval, a `merge-bot` post from another App or not a
-success, a stack left open, the plain pull request merged after a layer, squash commits out of stack
-order, a merge commit with two parents, a tree that differs, a group call not on the top layer at its
-tested head or without `squash`, more or fewer than one recorded `merge-async` call on the top
-layer, a recorded merge call for any layer, an unstack call or a GraphQL write, and a record of
-`cybermonklabs/legion`.
+head, submitted no later than its merge call (compared in whole seconds, as GitHub gives
+`submitted_at`); each pull request has App 5341240's `merge-bot` success at its head, posted before
+its merge call and after a read of `main` that found the main it was tested on (the tested main for
+the plain pull request, the plain pull request's squash for each layer); the plain merge named its
+tested head and `squash`; GitHub closed the stack (`GET /repos/<repo>/stacks/<n>` answers
+`open: false`); and `main`'s tree is the staging tree. It fails a pull request opened by App
+5341240, left open, merged by another login or merged with no such approval, a `merge-bot` post
+from another App or not a success, a stack left open, the plain pull request merged after a layer,
+squash commits out of stack order, a merge commit with two parents, a tree that differs, a group
+call not on the top layer at its tested head or without `squash`, more or fewer than one recorded
+`merge-async` call on the top layer or `PUT .../merge` of the plain pull request, a recorded merge
+call for any layer, a write that names one of the group's pull requests (under `/pulls/<n>` or
+`/issues/<n>`) other than its approval and its one merge call, any write that names the group's
+stack, an unstack call or a GraphQL write, and a record of `cybermonklabs/legion`.
 
 The negative cases each run on their own fresh two-layer stack, with pull requests and a stack number
 of their own, and the check needs all four. Each approves both layers at their tested heads first, so
@@ -306,27 +312,32 @@ that a missing approval refuses none of them:
 - `moved-head` pushes one commit to the top layer's branch after its test, reads the pull request
   until GitHub answers the moved head (GitHub's read of a pull request can lag a push), approves the
   moved head, posts on every layer's current head, the moved top included, and calls with `sha` at
-  the tested top head. GitHub must refuse it by the pinned `sha`: a refusal that names `merge-bot` is
-  UNKNOWN, and a merge fails. Without the read, a call made while GitHub still answered the tested
-  head would be refused for its missing `merge-bot`, and the check could not tell that refusal from
-  the pin's.
+  the tested top head. GitHub must refuse it by the pinned `sha`: the refusal counts only when its
+  text names the head or its sha (`Head branch was modified`, `head sha`, or one of the two heads),
+  whether it comes as an HTTP 4xx, 400 and 409 included, or as a result that reads `failed`. Any
+  other refusal is UNKNOWN, and a merge fails. Without the read, a call made while GitHub still
+  answered the tested head would be refused for its missing `merge-bot`, and the check could not
+  tell that refusal from the pin's.
 
 A refusal is an answer to the call that GitHub judged (an HTTP 4xx other than 401, 403, 404 or 429,
-and for `merge-async` other than 400 and 409 too) or a result that reads `failed`, and the record
-keeps GitHub's message. For `merge-async`, GitHub answers 400 after only its basic pull request
-checks, with no rule run, and 409 when another request is already pending, so neither speaks to the
-case. After a refused call, or a result that reads `failed`, the run posts `merge-bot` failure on
-each head where it posted success, so no success stands on a head it did not merge.
+and for `merge-async` other than 400 and 409 too, except in `moved-head`) or a result that reads
+`failed`, and the record keeps GitHub's message. For `merge-async`, GitHub answers 400 after only
+its basic pull request checks, with no rule run, and 409 when another request is already pending,
+so neither speaks to the other cases. GitHub answers `PUT .../merge` at a sha that is not the head
+with 409 `Head branch was modified`, and may answer `merge-async` the same way, so in `moved-head`
+the text decides. After a refused call, or a result that reads `failed`, the run posts `merge-bot`
+failure on each head where it posted success, so no success stands on a head it did not merge.
 
 It gives UNKNOWN for unreadable stack state (a stack object, the stack's `open`) or `main` history
 (a merge commit, its parents, `main`'s tree), an author or a review it cannot read, a missing
 `merge-bot` post or read of `main`, a request whose result never ended, an answer GitHub did not
 judge (none, 401, 403, 404, 429 or 5xx, and for `merge-async` 400 and 409) to the plain merge or to
 `merge-async`, a stack number or pull request number that appears twice, a negative case whose
-outcome cannot be read or that did not test what it names (its approvals, its posts, its call, and
-for `moved-head` the read of the moved head before the first post), and a record with no writes. A
-replay needs the record's `--layers`. On every exit the command keeps the pull requests and refs as
-evidence.
+outcome cannot be read or that did not test what it names (its approvals, each submitted no later
+than its call; its posts, each App 5341240's success posted before its call and right after a read
+of the case's tested main; its call; and for `moved-head` the read of the moved head before the
+first post), and a record with no writes. A replay needs the record's `--layers`. On every exit the
+command keeps the pull requests and refs as evidence.
 
 ## Local tests
 
