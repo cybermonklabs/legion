@@ -119,10 +119,10 @@ func (r *answerRun) promptChars() int {
 }
 
 // held joins the pacer's wait for an HTTP attempt of the model call in flight (Answerer.paced) to
-// the run's steps, ending now, so the model call starts after it. The pacer counts its own lock in
-// the wait (modelpace.Reservation.Waited), so an attempt it served at once still reads some
-// microseconds; a wait shorter than the millisecond the log line counts in held nothing, and adds
-// no step.
+// the run's steps, ending now, so the model call starts after it. The pacer measures the wait from
+// a clock reading it takes once it holds its lock (modelpace.Reservation.Waited), so an attempt it
+// served at once still reads the microseconds between its two readings; a wait shorter than the
+// millisecond the log line counts in held nothing, and adds no step.
 func (r *answerRun) held(waited time.Duration) {
 	if waited >= time.Millisecond {
 		r.steps.paced(waited, time.Now())
@@ -142,11 +142,12 @@ func (r *answerRun) paceRefused(err error) {
 }
 
 // reserved keeps the reservation the pacer served an HTTP attempt of the model call in flight
-// (Answerer.paced), and the tokens it was charged, for the call to settle as it ends (settle).
+// (Answerer.paced), in place of an earlier attempt's, which keeps its charge, and adds the tokens
+// it was charged to the call's, for the call to settle as it ends (settle).
 func (r *answerRun) reserved(reservation *modelpace.Reservation, drawn int) {
 	r.pace.Lock()
 	defer r.pace.Unlock()
-	r.reservations = append(r.reservations, reservation)
+	r.reservation = reservation
 	r.drawn += drawn
 }
 
@@ -157,15 +158,27 @@ func (r *answerRun) reserved(reservation *modelpace.Reservation, drawn int) {
 // which the service answered with no reply, keeps its charge, and so does every attempt of a call
 // whose provider reported no usage, since what it used is then unknown. settle keeps what the call
 // drew and spent for the run's log line (answerSteps.settled), adds its usage to the run's
-// (Outcome.Usage), and starts the count of the next call's draws.
+// (Request.OnUsage), and starts the count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
 	r.pace.Lock()
 	charged := callCharge{drawn: r.drawn, spent: SpentTokens(usage)}
-	if n := len(r.reservations); n > 0 && usage.Metered {
-		r.reservations[n-1].Settle(charged.spent)
+	if r.reservation != nil && usage.Metered {
+		r.reservation.Settle(charged.spent)
 	}
-	r.reservations, r.drawn = r.reservations[:0], 0
+	r.reservation, r.drawn = nil, 0
 	r.used = agentloop.SumUsage(r.used, usage)
 	r.pace.Unlock()
 	r.steps.settled(charged)
+}
+
+// tellUsage tells Request.OnUsage, where the caller set it, what the run's model calls used, as
+// Run returns: every call that ended has settled its usage by then (settle), on every path.
+func (r *answerRun) tellUsage() {
+	if r.request.OnUsage == nil {
+		return
+	}
+	r.pace.Lock()
+	used := r.used
+	r.pace.Unlock()
+	r.request.OnUsage(used)
 }
