@@ -847,7 +847,16 @@ who holds the role from its claim record in the role bucket, never from the list
 claims: a walk reads the record before each copy and goes on only while it names the holder the walk
 forwards to, and a read that did not answer ends the walk as a failed one. Each forwarded copy
 carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
-message's age.
+message's age. A forwarded copy that names a sender session sends that session a receipt once the
+stream stored the forward and before the walk confirms the copy (`keptRoleReceipt`): a stored
+envelope from source `envoy` on the sender's agent subject, with `source_event_id` naming the copy
+and a dedupe key and message id of `envoy.receipt.<role>.<the copy's sequence>`, so the stream
+holds one receipt per copy however many walks send it. The sender learns that a session took the
+message, as a dead letter tells it that none did; a Legion daemon's notice core reads it so the
+controller gets no copy of a notice the recipient took. A receipt that failed for a reason that can
+pass releases the copy as forward-unconfirmed, and the next walk forwards it again, which the stream
+answers as a duplicate, and sends the receipt again; a receipt refused for good is logged at ERROR
+and not sent again.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
 the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose

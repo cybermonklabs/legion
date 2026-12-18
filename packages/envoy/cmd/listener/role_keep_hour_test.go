@@ -528,29 +528,34 @@ func (r *hourRig) copyOf(role, eventID string) laneCopy {
 	return laneCopy{}
 }
 
-// deadLetters is every envelope from Envoy on sender's agent subject that names eventID as its
-// source event.
+// deadLetters is every dead letter from Envoy on sender's agent subject that names eventID as its
+// source event: a receipt (keptRoleReceipt), Envoy's other message there, is not one.
 func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	r.t.Helper()
 	var found []contracts.Envelope
 	for _, item := range r.envelopesOn(contracts.LegacyAgentSubject(sender)) {
-		if item.Source == "envoy" && item.SourceEventID == eventID {
+		if isDeadLetter(item) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
 	}
 	return found
 }
 
-// envoyLetters is every envelope from Envoy on any session's agent subject.
+// envoyLetters is every dead letter from Envoy on any session's agent subject.
 func (r *hourRig) envoyLetters() []contracts.Envelope {
 	r.t.Helper()
 	var found []contracts.Envelope
 	for _, item := range r.envelopesOn(contracts.AgentTopicPrefix + ">") {
-		if item.Source == "envoy" {
+		if isDeadLetter(item) {
 			found = append(found, item)
 		}
 	}
 	return found
+}
+
+// isDeadLetter reports whether item is a dead letter: from Envoy, under a dead letter's key.
+func isDeadLetter(item contracts.Envelope) bool {
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 }
 
 // cursor is role's drain cursor.

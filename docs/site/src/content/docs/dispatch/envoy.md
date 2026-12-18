@@ -385,8 +385,14 @@ named by its id and its `dispatch://` reference, where its event carries them, b
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A publish that repeats a dedupe key while its first
-copy is still kept stores nothing new, and is answered with that first copy.
+`envoy_role_dead_letters_total` counts both. When a later holder takes a kept message instead, the
+listener sends the sender's session a receipt, when the publish named that session: an Envoy
+message on the session's agent subject, under the key `envoy.receipt.<role>.<sequence>`, that
+names the session that took the message, the role, the message's event id, its first line, and
+when Envoy kept it and when the session took it. A dead letter's key opens with
+`envoy.dead-letter.`, so a sender tells the two apart. A copy that Dispatch answers for sends
+neither. A publish that repeats a dedupe key while
+its first copy is still kept stores nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -584,8 +590,9 @@ only what that process received. To check one message:
 - The listener's log holds the forward of that event id, `listener role forwarded` with
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
-- The sender's session holds the dead letter that names that event id, when the publish named
-  that session and the listener did not drop the message more than an hour late.
+- The sender's session holds the receipt that names that event id when a holder took the message,
+  or the dead letter that names it when none did, when the publish named that session and the
+  listener did not drop the message more than an hour late.
 
 ## Messages a session missed
 
