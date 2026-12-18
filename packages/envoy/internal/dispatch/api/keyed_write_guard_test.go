@@ -57,6 +57,12 @@ var keyedWriteGuardStops = map[string]string{
 	// request's caller before its key is claimed and hands the handler that resolution
 	// (resolvedCallerKey), so none of it runs under the key.
 	"api.server.optionalActor": "the caller is resolved before the key is claimed",
+	// A machine login's decision reads its caller's hold again once the body has arrived, under the
+	// key: a browser's session read records the person, and Standing's refresh confirms or ends
+	// their sign-in. Those writes are the person's own bookkeeping, as the caller's resolution's
+	// are, each guarded by what it read (store.PgPeopleStore.ConfirmSubject, EndSubject), so a
+	// repeat after a takeover reads the hold again and writes nothing of the request's twice.
+	"api.server.deciderHold": "reads the caller's hold again, whose writes are the person's own bookkeeping",
 	// The pull requests GitHub names for a recorded result's commit, read and stored after that
 	// result's own transaction committed and marked the request's key. The rows are keyed
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
