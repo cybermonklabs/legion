@@ -17,8 +17,7 @@ The test inventory is a whole-graph check in the `targets` job or a test leg.
 
 ## The code-rule vet
 
-Each code rule of `packages/envoy` is a `go/analysis` analyzer under `packages/envoy/internal/lint`, and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
-The one exception is the `t.Parallel` rule of `packages/envoy/testparallel`, which stays the test that each package calling `testparallel.Require` holds.
+The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers, and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
 `//packages/envoy:code_rules_vet`, a test-arm64 target, builds that command and runs `go vet -vettool` with it over every package of the module, with `GOOS=linux`, once for each tag set that `.github/scripts/go_build_tags.py . linux <arch>` prints, so it reads every file that linux builds under some tags (`go_code_rules_vet` in `bazel/go/defs.bzl`).
 Its log starts with `code-rules help`, which names every analyzer, and names each tag set before its vet; a finding is a line `<file>:<line>:<column>: <analyzer>: <detail>`, and it fails the target once every set is vetted.
 The target reads the tag sets from the script at run time, so a new tag needs no edit of a BUILD file.

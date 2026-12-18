@@ -63,7 +63,6 @@ TREES=(
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
   packages/envoy/internal/fold
-  packages/envoy/internal/lint
   packages/envoy/modelreplay/fixturelock
   packages/pi-envoy
   packages/pi-legion
