@@ -5,7 +5,7 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
 			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
-			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + target.hiddenKind("comment_block", `r.from_node`) + `
+			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + target.hiddenItem(ItemComment, "r") + `
 		), current_blocks as materialized (
 			select b.comment_id, b.block_id from comment_blocks b
 			where b.position is not null and b.comment_id = any(array(select comment_id from links))

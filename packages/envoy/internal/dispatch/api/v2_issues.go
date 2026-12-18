@@ -737,10 +737,15 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
-	counter, err := s.readerViewing(r, s.requestReader(r))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// The caller's projects are read only for a count the read answers (readerViewing): the read of
+	// the row alone, the Legion daemon's, reads none.
+	counter := s.requestReader(r)
+	if wants("referenced_by_count") {
+		var err error
+		if counter, err = s.readerViewing(r, counter); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	parts, err := s.readIssueParts(r.Context(), counter, key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),

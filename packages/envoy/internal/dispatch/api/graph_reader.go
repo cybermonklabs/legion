@@ -234,8 +234,12 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 // once for r (withRequestViewer, requestViewer): the reader a read that counts the reference graph
 // counts for (countReads), so that no count it answers holds an edge of a project the caller does
 // not read. It is read before the read's own transaction opens, since a pool read inside one is
-// refused (poolguard.ErrNestedAcquire).
+// refused (poolguard.ErrNestedAcquire). A read at a past time counts nothing (readIssueParts,
+// queueAskDetails), so it reads no projects for one and answers who as it stands.
 func (s *server) readerViewing(r *http.Request, who model.Actor) (model.Actor, error) {
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		return who, nil
+	}
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		return who, err

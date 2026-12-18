@@ -319,12 +319,14 @@ func (t backlinkTarget) addressed() string {
 // address name, as graph_nodes keys it, belongs to a project the caller does not read - its row
 // names a project and access.ProjectClause refuses it - behind the gate that the caller does not
 // see every project (seesEveryProject), a test of no row that Postgres reads once and makes a
-// one-time filter, which skips the arm whole when it fails. It is "" for a count of every edge. A
-// node whose row names no project - a file of an agent's conversation, a person, a session - and
-// a node the store holds no row for hide nothing, so such an edge stays counted whatever the
-// caller reads. The list beside the count reads a node's project from the node's own table
-// (resolveNodes); the two agree wherever the store's row names the node's project, as every write
-// since the project backfill states it (graphcensus's backfillScopes).
+// one-time filter, which skips the arm whole when it fails. It is "" for a count of every edge. The
+// project-owned kinds name their project on their row (graphcensus's projectKinds): an issue, a
+// document, an ask, a comment, a message and a document's block, each from its own write or the
+// project backfill. A block of an ask, a comment or a message is held to its item's row
+// (hiddenItem). A node whose row names no project - a file of an agent's conversation, a person, a
+// session, a component - and a node the store holds no row for hide nothing, so such an edge stays
+// counted whatever the caller reads, where the list beside the count, which reads a node's project
+// from the node's own table (resolveNodes), may leave it out.
 func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
 	if t.hides == "" {
 		return ""
@@ -346,6 +348,15 @@ func (t backlinkTarget) hiddenKind(kind, address string) string {
 // them.
 func (t backlinkTarget) hiddenEnd(kindExpr, idExpr string) string {
 	return t.hiddenSource(storedKindSQL(kindExpr), `case `+kindExpr+` when 'artifact' then `+artifactStoreAddress(idExpr)+` else `+idExpr+` end`)
+}
+
+// hiddenItem is hiddenSource of the item - an ask, a comment or a message - that holds the block
+// an edge comes from, the item whose id the item's column of the row alias names (ItemKind.tables).
+// The store's node of an item's block names no project (graphcensus's projectKinds holds no such
+// kind), so the project of the block is its item's, whose node names it.
+func (t backlinkTarget) hiddenItem(item ItemKind, alias string) string {
+	tables, _ := item.tables()
+	return t.hiddenKind(string(item), alias+`.`+tables.item+`::text`)
 }
 
 // seesEveryProject is whether the caller whose projects param binds sees every project
@@ -917,7 +928,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			continue
 		}
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)+target.hiddenKind(item.BlockKind(), `r.from_node`)))
+			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)+target.hiddenItem(item, "r")))
 	}
 	return arms
 }
