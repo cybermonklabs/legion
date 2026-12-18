@@ -1799,6 +1799,32 @@ test("shows each developer item of a recorded Codex 0.149.0 rollout, tagged inst
   ])
 })
 
+// Built, since no Codex release writes `<model_instructions>` with no kind: the tag is new in
+// rust-v0.164.0, where Codex always writes it under `model.instructions`, and kinds came in
+// rust-v0.150.0. So a kindless item that opens with the tag is another sender's words, here the
+// recorded hook's context with the tag in front.
+test("shows a kindless developer item that opens with Codex's model tag whole under the senders not recorded, never as Codex's", async () => {
+  const id = "msg_01a28946-2004-7bc0-880e-12df546764e5"
+  const text =
+    "<model_instructions>\nThe current model is gpt-5.5.\nA HOOK'S OWN WORDS AFTER THE TAG\n</model_instructions>"
+  const rollout = KINDLESS_ROLLOUT.map((line) =>
+    line.payload?.id === id
+      ? { ...line, payload: { ...line.payload, content: [{ type: "input_text", text }] } }
+      : line,
+  )
+  const rows = shownRows(await rowsFor(rollout))
+  expect(rows.find((row) => row.id === `e:${id}`)).toEqual({
+    id: `e:${id}`,
+    parts: [
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
+      { type: "text", text },
+    ],
+  })
+})
+
 /** An environment item as Codex 0.154.0 renders it, with `cwd` and `roots` as Codex writes them
  *  escaped for XML (core/src/context/world_state/environment.rs:250-319,
  *  core/src/context/environment_context.rs:59-67). */

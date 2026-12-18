@@ -686,9 +686,10 @@ const CURRENT_MODEL = "The current model is "
 const MODEL_INSTRUCTIONS_TAG = "<model_instructions>"
 
 /** Codex's record of a change of model or of base instructions (`model.instructions`), whose first
- *  line names the model (core/src/context/model_instructions.rs:43-52 at rust-v0.171.0). The model
- *  shows; replacement instructions are a prompt, so they show only as a change, as
- *  `model_switch.instructions` does (`holdsPrompt`). */
+ *  line names the model (core/src/context/model_instructions.rs:39-41, in the body at :37-53, at
+ *  rust-v0.171.0). The model shows; replacement instructions are a prompt, so they show only as a
+ *  change, as `model_switch.instructions` does (`holdsPrompt`). Codex writes the tag only under
+ *  this kind (since rust-v0.164.0), so a kindless item that opens with it is another sender's. */
 function modelInstructionsRow(words: string, id: string, at: number): CodexTranscriptEvent {
   const start = words.trimStart()
   const body = (
@@ -1136,11 +1137,7 @@ function contextEvents(
         : []
     }
     if (words === undefined) return []
-    if (
-      role === "developer" &&
-      (kind === "model.instructions" ||
-        (kind === undefined && words.trimStart().startsWith(MODEL_INSTRUCTIONS_TAG)))
-    ) {
+    if (role === "developer" && kind === "model.instructions") {
       return [modelInstructionsRow(words, itemId, at)]
     }
     if (holdsPrompt(role, words, kind)) {
