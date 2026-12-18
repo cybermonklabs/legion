@@ -3784,8 +3784,9 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 //
 // A trace is built by the search's own goroutine alone (searchTrace), so the embedding's
 // goroutine writes nothing on it: the search holds the embedding's step's place where it begins
-// (reserveEmbedding), and writes the step there, with the wait its read left (embed_wait), once it
-// collects the vector after its read (collect), or once it ends without collecting it (finish).
+// (reserveEmbedding), and writes the step there, with the wait its read and capped count left
+// (embed_wait), once it collects the vector after them (collect), or once it ends without
+// collecting it (finish).
 type queryEmbedding struct {
 	trace *searchTrace
 	// step is the place of the embedding's step on trace (reserveEmbedding).
