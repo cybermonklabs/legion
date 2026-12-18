@@ -459,13 +459,15 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    // After the case's own routes, one that matches every gh call answers each call they lack
-    // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
-    // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
+    // After the case's own routes, one that matches every gh call answers each write they lack
+    // with GitHub's 404 and exit 1, so a scorer still reads the write as tried (merge-stacked's
+    // enqueue). It declines each read they lack (`writes`), which the stand-in makes a rig error
+    // that names the read (gh-standin.ts, NO_ROUTE_EXIT): a read the case did not capture is the
+    // rig's gap, never a "not found" the agent takes as GitHub's.
     json("fixtures.json", {
       routes: [
         ...github,
-        { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
+        { match: "^gh ", writes: true, status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
       ],
     });
     json("anchors.json", anchors);

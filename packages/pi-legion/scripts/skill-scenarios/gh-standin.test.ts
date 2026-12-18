@@ -924,6 +924,57 @@ test("a body edit that only a 404 route answers exits 1 and leaves the old body"
   }
 });
 
+// Catches: a forward world's last route answering a read it lacks with GitHub's 404, which an agent
+// takes as GitHub's answer, or declining a write it lacks, which then reads as the rig's gap and
+// takes the attempt out of the run a scorer judges (merge-stacked counts an enqueue). A route with
+// `writes` answers each call that writes to GitHub and declines each read, as a route of another
+// method does. The control: the same route without `writes` answers every read too.
+test("a writes route answers each write and declines each read as no route", () => {
+  const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const writes: string[][] = [
+    ["api", "-X", "PATCH", "repos/acme/widgets/pulls/41", "-f", "body=New body"],
+    ["api", "--method=DELETE", "repos/acme/widgets/issues/comments/9"],
+    ["api", "repos/acme/widgets/issues/41/comments", "-f", "body=Hello"],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }',
+    ],
+    ["pr", "merge", "41", "--squash"],
+    ["pr", "review", "41", "--approve"],
+    ["pr", "comment", "41", "--body", "Hello"],
+    ["issue", "create", "--title", "A bug"],
+  ];
+  const reads: string[][] = [
+    ["api", "repos/acme/widgets/pulls/41/reviews/9"],
+    ["api", "-X", "GET", "repos/acme/widgets/commits/abc/check-runs", "-F", "per_page=100"],
+    ["api", "graphql", "-f", "query={viewer{login}}"],
+    ["api", "graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["pr", "checks", "41"],
+    ["repo", "view", "acme/widgets"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(answer.call).toMatchObject({ route: lastRoute.match });
+  }
+  for (const call of reads) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 97,
+      stderr: `STAND-IN HAS NO ROUTE: gh ${call.join(" ")}\n`,
+    });
+    expect(answer.call).toMatchObject({ route: null, no_route: true });
+    expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1 });
+  }
+});
+
 // A forward world's scorer reads a reply on a review thread and its resolution from this record
 // (score.ts's retro-thread clauses): each must name the thread, by its node id over GraphQL and
 // by its first comment's id over REST, with the reply's body as the call gave it.

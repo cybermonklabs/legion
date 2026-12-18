@@ -24,6 +24,13 @@
 // call its regex matches, of another method, with another query pair or header, or no `gh api` call
 // at all, the route declines: it is no route, as below, and goes on to no later route. A route
 // without `method` answers every call it matches.
+// A route with `writes` answers only a call that writes to GitHub: a `gh api` call of any method but
+// GET (as above), but a GraphQL query, which gh POSTs and which writes nothing (a `graphql` call
+// whose query holds no `mutation`), or a porcelain subcommand that writes (PORCELAIN_WRITES:
+// `gh pr merge`, `gh issue comment`, ...). Every other call it matches, a read, it declines, as a
+// route of another method does. A forward world ends with such a route (case-world.ts), so a write
+// its case did not capture is still recorded as tried, and a read it did not capture is the rig's
+// gap below, never GitHub's answer.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -611,15 +618,39 @@ function asksOnlyFor(answer: unknown): boolean {
     })
   );
 }
+/** The porcelain subcommands of gh that write to GitHub, by command (a `writes` route's). */
+const PORCELAIN_WRITES: Record<string, string[]> = {
+  pr: [
+    "merge",
+    "review",
+    "comment",
+    "edit",
+    "ready",
+    "close",
+    "reopen",
+    "create",
+    "lock",
+    "unlock",
+  ],
+  issue: ["create", "comment", "edit", "close", "reopen", "delete", "lock", "unlock", "transfer"],
+  label: ["create", "edit", "delete", "clone"],
+  run: ["rerun", "cancel", "delete"],
+  workflow: ["run", "enable", "disable"],
+};
+/** Whether the call writes to GitHub, as a `writes` route reads it (the header says how). */
+const writes = apiRequest
+  ? apiRequest.method !== "GET" && !(graphql && !/\bmutation\b/.test(query))
+  : as === "gh" && (PORCELAIN_WRITES[args[0] ?? ""] ?? []).includes(args[1] ?? "");
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
 // neither the read's answer nor a later route's. A GET route declines a GET that asks GitHub for
 // another answer than the route's: `-X GET <contents> -f ref=<branch>`, which gh sends as
 // `?ref=<branch>`, lists that branch, and `-H 'Accept: application/vnd.github.object'` gets an
-// object where the route answers a list.
+// object where the route answers a list. A `writes` route declines a read.
 if (
   !route ||
   (route.method !== undefined && route.method !== apiRequest?.method) ||
-  (route.method === "GET" && !asksOnlyFor(route.stdout))
+  (route.method === "GET" && !asksOnlyFor(route.stdout)) ||
+  (route.writes === true && !writes)
 ) {
   await noRoute();
   exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);

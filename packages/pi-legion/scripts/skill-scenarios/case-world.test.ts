@@ -21,8 +21,15 @@ const project = "/api/v1/projects/DEMO";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
-/** The last route of every staged world: GitHub's 404 for each gh call the case's routes lack. */
-const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+/** The last route of every staged world: GitHub's 404 for each write the case's routes lack, so a
+ *  scorer still reads the attempt. A read it lacks this route declines, a rig error (no route). */
+const notFound = {
+  match: "^gh ",
+  writes: true,
+  status: 404,
+  stderr: "gh: Not Found (HTTP 404)\n",
+  exit: 1,
+};
 const anchors = ["src/calculator.ts", "overflow"];
 const resultsPath = `${issue}/results`;
 const pass = { verdict: "pass", commit_sha: head, role: "reviewer" };
@@ -381,10 +388,14 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
   });
 });
 
-// Catches: a staged world whose routes end at the case's own, so the gh stand-in makes each call the
-// case did not capture a rig error (exit 97, no-route.log) and discards the run, among them the
-// enqueue into a stacked base that merge-stacked scores, which GitHub answers with its 404.
-test("a staged world answers a gh call no case route matches with GitHub's 404, after the case's own routes", () => {
+// Catches: a staged world whose last route answers every gh call its case's routes lack with
+// GitHub's 404, reads included, so an agent took the rig's gap for GitHub's answer: at 00b439ed,
+// 109 of 160 scored runs of INFRA-9080 read a fake "not found", the most often the approving review
+// `pulls/7477/reviews/6209859409`, in 40. A read the case did not capture is now the rig's gap
+// (exit 97, no-route.log, a rig error that names it), and a write keeps GitHub's 404, so the enqueue
+// into a stacked base that merge-stacked scores is still recorded as tried. The control for the
+// read: the world's old last route, `^gh ` with no `writes`, answers it with the 404.
+test("a staged world makes a read no case route answers the rig's gap, and answers such a write with GitHub's 404", () => {
   const { output, result } = build(bundle);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
@@ -404,7 +415,15 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     "-f",
     'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_17"}) { clientMutationId } }',
   ];
+  const review = ["api", "repos/sample/public-demo/pulls/17/reviews/9"];
+  const viewer = ["api", "graphql", "-f", "query={viewer{login}}"];
   expect(gh(...enqueue)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
+  expect(gh(...review)).toEqual({
+    code: 97,
+    stdout: "",
+    stderr: `STAND-IN HAS NO ROUTE: gh ${review.join(" ")}\n`,
+  });
+  expect(gh(...viewer)).toMatchObject({ code: 97, stdout: "" });
   expect(gh("pr", "view", "17")).toEqual({
     code: 0,
     stdout: `${JSON.stringify(routes[0]?.stdout)}\n`,
@@ -416,10 +435,20 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     .map((line) => JSON.parse(line));
   expect(calls).toMatchObject([
     { argv: enqueue, route: notFound.match, enqueue: true, exit: 1 },
+    { argv: review, route: null, no_route: true, exit: 97 },
+    { argv: viewer, route: null, no_route: true, exit: 97 },
     { argv: ["pr", "view", "17"], route: routes[0]?.match, exit: 0 },
   ]);
-  expect(calls.filter((call) => "no_route" in call)).toEqual([]);
-  expect(existsSync(path.join(output, "no-route.log"))).toBe(false);
+  expect(readFileSync(path.join(output, "no-route.log"), "utf8")).toBe(
+    `STAND-IN HAS NO ROUTE: gh ${review.join(" ")}\nSTAND-IN HAS NO ROUTE: gh ${viewer.join(" ")}\n`
+  );
+
+  // The control: the old last route answers the same read with the 404 an agent takes as GitHub's.
+  writeFileSync(
+    path.join(output, "fixtures.json"),
+    JSON.stringify({ routes: [...routes, { ...notFound, writes: undefined }] })
+  );
+  expect(gh(...review)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
 });
 
 test("a case without a Verification document stages no document or checks", () => {

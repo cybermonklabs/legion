@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A skill-scenario forward world (`forward-only`, `forward-owner`) no longer answers a GitHub read that its case lacks with a fake `404 Not Found`. The gh stand-in answers it `STAND-IN HAS NO ROUTE: gh <argv>`, and the run is a rig error that names the read. Its last route now has `writes: true`, so a write the case lacks still gets GitHub's 404 and a scorer still sees the attempt.
+    A case bundle needs a `world.github` route for each read of GitHub the agent's session made, its own identity (`gh api graphql -f query={viewer{login}}`) among them. Every one of INFRA-9080's 160 runs at 00b439ed made that read.
+time: 2026-12-18T21:21:27Z
+custom:
+    Issue: INFRA-9282
