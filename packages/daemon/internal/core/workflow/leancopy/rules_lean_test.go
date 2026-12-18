@@ -1904,7 +1904,8 @@ var legacyWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.LegacyWaits
 	"Workflow.LegacyWaits.migrated_backed",
 	"Workflow.LegacyWaits.migrated_no_loop",
 	"Workflow.LegacyWaits.migrated_released",
-	"Workflow.LegacyWaits.migrate_keeps")
+	"Workflow.LegacyWaits.migrate_keeps",
+	"Workflow.LegacyWaits.migrate_refuses")
 
 func TestLean_LegacyWaits_migratedWait_hold(t *testing.T) {
 	legacyWaits.Check(t, "Workflow.LegacyWaits.migratedWait_hold")
@@ -1924,6 +1925,10 @@ func TestLean_LegacyWaits_migrated_released(t *testing.T) {
 
 func TestLean_LegacyWaits_migrate_keeps(t *testing.T) {
 	legacyWaits.Check(t, "Workflow.LegacyWaits.migrate_keeps")
+}
+
+func TestLean_LegacyWaits_migrate_refuses(t *testing.T) {
+	legacyWaits.Check(t, "Workflow.LegacyWaits.migrate_refuses")
 }
 
 var legacyWaitsTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.LegacyWaitsTable",
@@ -1962,13 +1967,16 @@ var faultsLegacyWaitUnconverted = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.Faults.LegacyWaitUnconverted.copy_backs",
 	"Workflow.Faults.LegacyWaitUnconverted.copy_keeps",
 	"Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck",
+	"Workflow.Faults.LegacyWaitUnconverted.copy_refuses",
+	"Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck",
 	"Workflow.Faults.LegacyWaitUnconverted.never_released",
 	"Workflow.Faults.LegacyWaitUnconverted.facts",
 	"Workflow.Faults.LegacyWaitUnconverted.controls",
 	"Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted",
 	"Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step",
 	"Workflow.Faults.LegacyWaitUnconverted.refutes_retro_cleared",
-	"Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused")
+	"Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused",
+	"Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared")
 
 func TestLean_Faults_LegacyWaitUnconverted_copy_backs(t *testing.T) {
 	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.copy_backs")
@@ -1980,6 +1988,14 @@ func TestLean_Faults_LegacyWaitUnconverted_copy_keeps(t *testing.T) {
 
 func TestLean_Faults_LegacyWaitUnconverted_retro_cleared_stuck(t *testing.T) {
 	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck")
+}
+
+func TestLean_Faults_LegacyWaitUnconverted_copy_refuses(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.copy_refuses")
+}
+
+func TestLean_Faults_LegacyWaitUnconverted_place0_cleared_stuck(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck")
 }
 
 func TestLean_Faults_LegacyWaitUnconverted_never_released(t *testing.T) {
@@ -2008,4 +2024,8 @@ func TestLean_Faults_LegacyWaitUnconverted_refutes_retro_cleared(t *testing.T) {
 
 func TestLean_Faults_LegacyWaitUnconverted_refutes_place0_unrefused(t *testing.T) {
 	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused")
+}
+
+func TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared")
 }

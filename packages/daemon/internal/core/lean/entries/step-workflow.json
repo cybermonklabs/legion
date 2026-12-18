@@ -5461,6 +5461,21 @@
       "name": "Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck",
       "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
       "test": "TestLean_Faults_LegacyWaitUnconverted_retro_cleared_stuck"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrate_refuses",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrate_refuses"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.copy_refuses",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_copy_refuses"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_place0_cleared_stuck"
     }
   ],
   "faults": [
@@ -7198,6 +7213,16 @@
       "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_keeps",
       "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused",
       "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_unrefused",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "legacy-place0-retro-cleared",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_refuses",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared",
       "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
       "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
     }

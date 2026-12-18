@@ -14,12 +14,16 @@ contract excludes.
 - `two_case`: two migrated waits on one agent, in task order: the first fact releases the first; a second fact
   releases nothing while the first holds the agent.
 - `kept_case`: no loop: the reconciling pass of an agent-available fact keeps the migrated start as it is.
-- `retro_case`: a retro's wait the loader reads at place 0 (beside the merge), which the migration refuses
-  (`WaitOffLine`): the contract excludes it, and held at place 0 instead it is neither migrated nor backed.
+- `retro_case`: a retro's wait the loader reads at place 0 (beside the merge), at which the migration raises and
+  writes nothing (`migrateRows` is `none`): the contract excludes it, and held at place 0 instead it is neither
+  migrated nor backed.
 - `retro_held_released`: a retro's wait at a place its line holds (`after(Retro)`), migrated as a step's wait is
-  (`migrateWaits`), role `implementer` and the last implementation step's claim, or the owner's architect's where the
-  owner does the retro: the contract holds and the agent-available fact releases it. It is the control of the cleared
-  retro (`Faults/LegacyWaitUnconverted.lean`, `retro_cleared_stuck`).
+  (`migrateRows`), role `implementer` and the last implementation step's claim and agent: the contract holds and the
+  agent-available fact releases it. Where the owner does the retro (a task with no step of the type implementation,
+  `record.OwnersRetro`), the loader gives the claim of the issue's own architect and the agent `implementer`
+  (`record.PlaceAgents` of a retro no step runs); no legacy row of that shape exists (main's `StepOfPlace` names no step
+  for it, so `waitForAgent` writes no wait), and the case checks the reading. It is the control of the cleared retro
+  (`Faults/LegacyWaitUnconverted.lean`, `retro_cleared_stuck`).
 -/
 
 namespace Workflow.LegacyWaitsTable
@@ -119,19 +123,23 @@ theorem kept_case :
     (reconciled freeM 600).s.agentWaiters = freeM.agentWaiters ∧ (reconciled freeM 600).effects = [] := by
   decide +kernel
 
-/-- A retro's wait at place 0, beside the merge: the migration refuses it (`WaitOffLine`), and the contract excludes
-it; held at place 0, the state meets neither the contract nor `backed`. -/
+/-- Which tasks of the table stand at a retro in the record (`running_kind = 'retro'`). -/
+def retroKind (t : Task) : Bool := t.id == "r" || t.id == "c"
+
+/-- A retro's wait at place 0, beside the merge: the migration raises at it and writes nothing (`up.sql:156-162`), and
+the contract excludes it; held at place 0, the state meets neither the contract nor `backed`. -/
 theorem retro_case :
-    WaitOffLine retro ∧ ¬ Migrated retro ∧ ¬ Migrated retroHeld ∧ ¬ Backed retroHeld := by
+    WaitOffLine retro ∧ migrateRows retroKind retro = none ∧ ¬ Migrated retro ∧ ¬ Migrated retroHeld ∧
+      ¬ Backed retroHeld := by
   decide +kernel
 
 /-! ### A retro at a place its line holds
 
 The old `waitForAgent` wrote a retro's wait naming the last implementation step's agent (`record.StepOfPlace`,
-`record/plan.go:814-819` on main), and where its line walks the retro after its steps the loader gives it a place its
-line holds (`line.go:84-85`, `after(Retro)`). The migration holds its start there, as it holds a step's (LEGION
-20:37Z), with the loader's role `implementer` (`record.PlaceRole`, `record/record_running.go:302-303`) and the claim
-`claimOf` gives: the last implementation step's, or the owner's architect's where the owner does the retro. -/
+`record/plan.go:810-822` on main), and where its line walks the retro after its steps the loader gives it a place its
+line holds (`line.go:84-85`, `after(Retro)`). The migration holds its start there, as it holds a step's
+(`up.sql:144-164` at 9b1fa1c3), with the loader's role `implementer` (`record.PlaceRole`,
+`record/record_running.go:302-303`) and the claim and agent the loader gives (`claimAt`, `events.go:216-222`). -/
 
 def retroStep : LineStep :=
   { (default : LineStep) with phase := Retro, role := Implementer, claim := "LEG-7/i", agent := "i" }
@@ -143,12 +151,23 @@ def c : Task :=
 def q : Task :=
   { (default : Task) with id := "q", line := [implStep], «at» := 1, state := TaskRunning }
 
-/-- The retro's wait as the release before #10082 left it, and the same where the owner does the retro. -/
+/-- The retro's wait as the release before #10082 left it. -/
 def retroLegacy : State :=
   { (default : State) with
     issue := "LEG-7", tree := "LEG-7", generation := 3, owner := "LEG-7/architect", ownArchitect := "LEG-7/architect",
     tasks := [{ c with wait := WaitAgent }], lastEffect := 40 }
-def ownerRetroLegacy : State := { retroLegacy with tasks := [{ c with wait := WaitAgent, ownersRetro := true }] }
+
+/-- The retro of a task whose owner does it: no step of the type implementation (`record.OwnersRetro`), the retro's
+line step of the role `implementer` and its agent's canonical name (`record.PlaceAgents` of a place no plan step
+works, `record/record_running.go:185-204`). -/
+def ownerRetroStep : LineStep :=
+  { (default : LineStep) with
+    phase := Retro, role := Implementer, claim := "LEG-7/implementer", agent := "implementer", claimAgent := "implementer" }
+def co : Task :=
+  { (default : Task) with
+    id := "c", line := [testerStep, ownerRetroStep], «at» := 2, state := TaskRunning, wait := WaitAgent,
+    ownersRetro := true }
+def ownerRetroLegacy : State := { retroLegacy with tasks := [co] }
 
 /-- The retro's wait migrated as a step's wait is: held at its place with the retro's role. -/
 def retroHeldAtPlace : State := migrateWaits retroLegacy
@@ -158,20 +177,23 @@ def startPoint : Event :=
   { (default : Event) with
     kind := EventWorkPoint, «at» := 600, point := { kind := "start", subject := "LEG-7/c/2/implementer/agent-wait", episode := 41 } }
 
-/-- Each held start's role and claim. -/
-def holds (s : State) : List (String × String) := s.agentWaiters.map fun w => (w.role, w.claim)
+/-- Each held start's role, claim, agent and claim agent. -/
+def holds (s : State) : List (String × String × String × String) :=
+  s.agentWaiters.map fun w => (w.role, w.claim, w.agent, w.claimAgent)
 
 /-- The control: the retro at a place its line holds is not refused; migrated, it meets the contract with the retro's
-role and claim, the owner's architect's where the owner does the retro, and the agent-available fact releases it,
-owing its start. -/
+role, claim and agent, the owner's architect's claim where the owner does the retro, and the agent-available fact
+releases it, owing its start. -/
 theorem retro_held_released :
-    ¬ WaitOffLine retroLegacy ∧ ¬ Migrated retroLegacy ∧ Migrated retroHeldAtPlace ∧ Backed retroHeldAtPlace ∧
-      holds retroHeldAtPlace = [("implementer", "LEG-7/i")] ∧
+    ¬ WaitOffLine retroLegacy ∧ ¬ Migrated retroLegacy ∧ migrateRows retroKind retroLegacy = some retroHeldAtPlace ∧
+      Migrated retroHeldAtPlace ∧ Backed retroHeldAtPlace ∧
+      holds retroHeldAtPlace = [("implementer", "LEG-7/i", "i", "LEG-7/i")] ∧
       kinds (step retroHeldAtPlace avail) =
         [("close", "LEG-7/c/2/implementer/agent-wait", "started"), ("owe_task", "c", ""),
           ("open", "LEG-7/c/2/implementer/1", "")] ∧
-      ¬ WaitOffLine ownerRetroLegacy ∧ Migrated ownerRetroHeldAtPlace ∧ Backed ownerRetroHeldAtPlace ∧
-      holds ownerRetroHeldAtPlace = [("implementer", "LEG-7/architect")] ∧
+      ¬ WaitOffLine ownerRetroLegacy ∧ migrateRows retroKind ownerRetroLegacy = some ownerRetroHeldAtPlace ∧
+      Migrated ownerRetroHeldAtPlace ∧ Backed ownerRetroHeldAtPlace ∧
+      holds ownerRetroHeldAtPlace = [("implementer", "LEG-7/architect", "implementer", "implementer")] ∧
       kinds (step ownerRetroHeldAtPlace avail) =
         [("close", "LEG-7/c/2/implementer/agent-wait", "started"), ("owe_task", "c", ""),
           ("open", "LEG-7/c/2/implementer/1", "")] := by

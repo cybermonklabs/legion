@@ -1,11 +1,12 @@
 import Cores.Workflow.LegacyWaitsTable
 
 /-!
-# LegacyWaitUnconverted: a legacy wait the migration did not convert, held at no step, cleared, or let through
+# LegacyWaitUnconverted: a legacy wait the migration did not convert, held at no step, cleared, let through, or cleared at place 0
 
 The loader contract on migrated rows (`LegacyWaits.Migrated`, LEGION's migration of 2026-12-18 18:18Z, with the changes
-agreed at 20:37Z and 20:46Z) and the migration's statement (`LegacyWaits.MigrationKeeps`) exclude four shapes, each
-planted here with its control:
+agreed at 20:37Z and 20:46Z) and the migration's statements (`LegacyWaits.MigrationKeeps`, `MigrationRefuses`) exclude
+five shapes, each planted here with its control. File:line is at `infra-3570/cof-next` 9b1fa1c3 unless another tree is
+named.
 
 - The unconverted wait (`LegacyWaitsTable.free`): the row the release before #10082 left, which loads as `Wait = agent`
   and no waiter. With no held start, the hand-on changes nothing (`handOn_inert`), so no run of agent-available facts
@@ -14,24 +15,25 @@ planted here with its control:
 - A hold at no step (`LegacyWaitsTable.retroHeld`): the retro the loader reads at place 0 given a held start of the
   migrated shape. The hold is stale at once, so `backed` fails on it even with every other clause of the contract
   (`refutes_held_no_step`).
-- The cleared retro (`clearRetroWaits`, the migration's (B) at a56b9307, `up.sql:124-129`, on a retro at a place its
-  line holds): the task runs at its retro waiting for nothing, with no run and no owed start. The state meets the
+- The cleared retro (`clearRetroWaits`, the migration's (B) at a56b9307, its `up.sql:124-129`, on a retro at a place
+  its line holds): the task runs at its retro waiting for nothing, with no run and no owed start. The state meets the
   contract and is backed, yet no agent-available fact, settle or start work point moves it, and it keeps its agent from
   another task's start (`retro_cleared_stuck`). The migration lost the wait: `refutes_retro_cleared` refutes
-  `MigrationKeeps` against it.
-- The place-0 wait let through (`MigrationKeepsUnrefused`): the retro beside the merge, which the loader reads as place
-  0 (`line.go:76-90`), migrated with no refusal. No hold of it is valid, so no migration of it keeps it held:
-  `refutes_place0_unrefused` refutes the statement without the refusal against the copy's own `migrateWaits`. The
-  migration refuses the row (LEGION 20:46Z); main never writes one (`giveRetroBesideMerge` enqueues the retro through
-  `openRetroOn`, `workflow/retro.go:428-452` on main; `waitForAgent`'s only callers are
-  `workflow/effects_starts.go:149` and `:612` on main), and the loader drops a waiter below place 1
-  (`settle_inputs.go:113-116` at a56b9307).
+  `MigrationKeeps` against it. 9b1fa1c3 holds it (`up.sql:144-164`).
+- The place-0 wait let through (`migrateWaits` with neither the refusal nor the clear): the retro beside the merge,
+  which the loader reads as place 0 (`line.go:76-100`), left waiting. No hold of it is valid, so the output keeps a
+  wait at no place its line holds: `refutes_place0_unrefused` refutes `MigrationKeeps`.
+- The place-0 retro cleared (`migrateRows` with no record place read as a retro, the migration at a56b9307): it writes
+  where 9b1fa1c3 raises (`up.sql:156-162`), and the task it clears runs at place 0 waiting for nothing, which no event
+  moves (`place0_cleared_stuck`). `refutes_place0_cleared` refutes `MigrationRefuses`. Main never writes such a wait
+  (`giveRetroBesideMerge` enqueues the retro through `openRetroOn`, `workflow/retro.go:428-452` on main), and the
+  loader drops a waiter below place 1 (`settle_inputs.go:113-116`).
 
 `controls`: the migrated states meet the contract and are backed, and the agent-available fact releases the migrated
-wait, while the unconverted state stays as it is over the same fact; the refusal names the place-0 wait and passes the
-retro at a place its line holds, which the copy's migration keeps, held, and the fact releases
-(`LegacyWaitsTable.retro_held_released`). `copy_backs` (`migrated_backed`) and `copy_keeps` (`migrate_keeps`) are the
-rules.
+wait, while the unconverted state stays as it is over the same fact; the copy's migration writes nothing at the
+place-0 retro and migrates the retro at a place its line holds, held, which the fact releases
+(`LegacyWaitsTable.retro_held_released`). `copy_backs` (`migrated_backed`), `copy_keeps` (`migrate_keeps`) and
+`copy_refuses` (`migrate_refuses`) are the rules.
 -/
 
 namespace Workflow.Faults.LegacyWaitUnconverted
@@ -75,16 +77,18 @@ theorem never_released (s : State) (h : s.agentWaiters = []) :
 
 /-! ## The cleared retro -/
 
-/-- The migration's (B) at a56b9307 (`up.sql:124-129`) on one row: a converted row at a retro has its wait cleared. -/
+/-- The migration's (B) at a56b9307 (its `up.sql:124-129`) on one row: a converted row at a retro has its wait
+cleared. -/
 def clearRetro (s : State) (t : Task) : Task :=
   if legacyAt s t && (stepAt t t.«at»).1.phase == Retro then { t with wait := "" } else t
 
 /-- The migration's (B) at a56b9307 on a retro at a place its line holds: each converted row at a retro has its wait
 cleared, and the rest are migrated as the copy reads it (`migrateWaits`). -/
-def clearRetroWaits (s : State) : State := migrateWaits { s with tasks := s.tasks.map (clearRetro s) }
+def clearRetroState (s : State) : State := migrateWaits { s with tasks := s.tasks.map (clearRetro s) }
+def clearRetroWaits (s : State) : Option State := some (clearRetroState s)
 
 /-- The cleared retro of `LegacyWaitsTable.retroLegacy`. -/
-def retroCleared : State := clearRetroWaits retroLegacy
+def retroCleared : State := clearRetroState retroLegacy
 
 /-- The planted output is stuck: it meets the contract and is backed, yet no agent-available fact, settle or start
 work point moves it or emits anything, and it keeps its agent from another task's start. -/
@@ -95,13 +99,33 @@ theorem retro_cleared_stuck :
       agentBusy retroCleared q implStep "LEG-7/i" = true := by
   decide +kernel
 
+/-! ## The place-0 retro, let through or cleared -/
+
+/-- The place-0 wait let through: the held starts written, with neither the refusal nor the clear. -/
+def letThrough (s : State) : Option State := some (migrateWaits s)
+
+/-- The place-0 retro cleared: the migration at a56b9307, which reads no record place as a retro to raise at. -/
+def clearPlace0 : State → Option State := migrateRows fun _ => false
+
+/-- The cleared place-0 retro of `LegacyWaitsTable.retro`. -/
+def place0Cleared : State := migrateWaits { retro with tasks := retro.tasks.map clearOffLine }
+
+/-- The planted output is stuck: task `r` runs at place 0 waiting for nothing, and no agent-available fact, settle or
+start work point moves it or emits anything. -/
+theorem place0_cleared_stuck :
+    clearPlace0 retro = some place0Cleared ∧ taskWaits place0Cleared = [("x", "done", ""), ("r", "running", "")] ∧
+      step place0Cleared avail = (place0Cleared, []) ∧ step place0Cleared (NewSettle 600) = (place0Cleared, []) ∧
+      step place0Cleared startPoint = (place0Cleared, []) := by
+  decide +kernel
+
 /-! ## The rules, the facts, the controls and the refutations -/
 
 /-- The rule under the contract: `migrated_backed`. -/
 theorem copy_backs : ContractBacks := migrated_backed
 
-/-- The migration's rule: `migrate_keeps`. -/
-theorem copy_keeps : MigrationKeeps migrateWaits := migrate_keeps
+/-- The migration's rules: `migrate_keeps` and `migrate_refuses`, whatever the record's places. -/
+theorem copy_keeps : ∀ retroAt : Task → Bool, MigrationKeeps (migrateRows retroAt) := migrate_keeps
+theorem copy_refuses : ∀ retroAt : Task → Bool, MigrationRefuses retroAt (migrateRows retroAt) := migrate_refuses
 
 /-- `HoldContract.backed` without the contract on migrated rows. -/
 def BackedWithoutContract : Prop := ∀ s : State, (s.tasks.map (·.id)).Nodup → Backed s
@@ -117,21 +141,23 @@ theorem facts :
       (retroHeld.tasks.map (·.id)).Nodup ∧ ¬ Migrated retroHeld ∧ ¬ Backed retroHeld ∧
       (∀ t ∈ retroHeld.tasks, t.state = TaskRunning → t.wait = WaitAgent →
         ∃ w ∈ retroHeld.agentWaiters, MigratedHold retroHeld t w) ∧
-      (retroLegacy.tasks.map (·.id)).Nodup ∧ retroLegacy.lastEffect + 1 ≠ 0 ∧ ¬ WaitOffLine retroLegacy ∧
+      (retroLegacy.tasks.map (·.id)).Nodup ∧ retroLegacy.lastEffect + 1 ≠ 0 ∧
       { c with wait := WaitAgent } ∈ retroLegacy.tasks ∧ AgentWaiting { c with wait := WaitAgent } ∧
-      { c with wait := WaitAgent } ∉ (clearRetroWaits retroLegacy).tasks ∧
-      (retro.tasks.map (·.id)).Nodup ∧ retro.lastEffect + 1 ≠ 0 ∧ r ∈ retro.tasks ∧ AgentWaiting r ∧
-      ¬ ∃ j < (migrateWaits retro).agentWaiters.length, HeldStartOf (migrateWaits retro) r j := by
+      (stepAt { c with wait := WaitAgent } c.«at»).2 = true ∧
+      { c with wait := WaitAgent } ∉ (clearRetroState retroLegacy).tasks ∧
+      (retro.tasks.map (·.id)).Nodup ∧ retro.lastEffect + 1 ≠ 0 ∧ WaitOffLine (migrateWaits retro) ∧
+      r ∈ retro.tasks ∧ AgentWaiting r ∧ (stepAt r r.«at»).2 = false ∧ retroKind r = true ∧
+      clearPlace0 retro ≠ none := by
   decide +kernel
 
 /-- The controls: the migrated states meet the contract and are backed; the agent-available fact releases the migrated
-wait and leaves the unconverted state as it is; the refusal names the place-0 wait and passes the retro at a place its
-line holds, which the copy's migration keeps waiting, held, and the fact releases. -/
+wait and leaves the unconverted state as it is; the copy's migration writes nothing at the place-0 retro, and migrates
+the retro at a place its line holds, which it keeps waiting, held, and the fact releases. -/
 theorem controls :
     Migrated freeM ∧ Backed freeM ∧ kinds (run step freeM [avail]) = released ∧ run step free [avail] = (free, []) ∧
-      WaitOffLine retro ∧ ¬ WaitOffLine retroLegacy ∧ { c with wait := WaitAgent } ∈ (migrateWaits retroLegacy).tasks ∧
-      Migrated (migrateWaits retroLegacy) ∧ Backed (migrateWaits retroLegacy) ∧
-      kinds (run step (migrateWaits retroLegacy) [avail]) =
+      migrateRows retroKind retro = none ∧ migrateRows retroKind retroLegacy = some retroHeldAtPlace ∧
+      { c with wait := WaitAgent } ∈ retroHeldAtPlace.tasks ∧ Migrated retroHeldAtPlace ∧ Backed retroHeldAtPlace ∧
+      kinds (run step retroHeldAtPlace [avail]) =
         [("close", "LEG-7/c/2/implementer/agent-wait", "started"), ("owe_task", "c", ""),
           ("open", "LEG-7/c/2/implementer/1", "")] := by
   decide +kernel
@@ -141,26 +167,34 @@ theorem refutes_unconverted : ¬ BackedWithoutContract := fun h => facts.2.2.2.1
 theorem refutes_held_no_step : ¬ BackedWithoutStep :=
   fun h => facts.2.2.2.2.2.2.1 (h retroHeld facts.2.2.2.2.1 facts.2.2.2.2.2.2.2.1)
 
-/-- The cleared retro breaks the migration's statement: the retro at a place its line holds, which the migration does
-not refuse, no longer waits. -/
+/-- The cleared retro breaks the migration's statement: the retro at a place its line holds no longer waits. -/
 theorem refutes_retro_cleared : ¬ MigrationKeeps clearRetroWaits := by
-  obtain ⟨-, -, -, -, -, -, -, -, hN, h0, hoff, hmem, hw, hgone, -⟩ := facts
-  exact fun h => hgone (h retroLegacy hN h0 hoff _ hmem hw).1
+  obtain ⟨-, -, -, -, -, -, -, -, hN, h0, hmem, hw, hst, hgone, -⟩ := facts
+  exact fun h => hgone ((h retroLegacy _ hN h0 rfl).2 _ hmem hw hst).1
 
-/-- The place-0 wait let through breaks the statement without the refusal, even for the copy's own migration: no hold
-of a wait at no place its line holds is valid. -/
-theorem refutes_place0_unrefused : ¬ MigrationKeepsUnrefused migrateWaits := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, hN, h0, hmem, hw, hnone⟩ := facts
-  exact fun h => hnone (h retro hN h0 r hmem hw).2
+/-- The place-0 wait let through breaks the migration's statement: its output keeps a wait at no place its line
+holds. -/
+theorem refutes_place0_unrefused : ¬ MigrationKeeps letThrough := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, hN, h0, hoff, -⟩ := facts
+  exact fun h => (h retro _ hN h0 rfl).1 hoff
+
+/-- The place-0 retro cleared breaks the refusal: the migration writes at a retro wait its line holds no place for. -/
+theorem refutes_place0_cleared : ¬ MigrationRefuses retroKind clearPlace0 := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hmem, hw, hst, hr, hsome⟩ := facts
+  exact fun h => hsome (h retro ⟨r, hmem, hw, hst, hr⟩)
 
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_backs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_backs
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_keeps
+/-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms copy_refuses
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.never_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms never_released
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_cleared_stuck
+/-- info: 'Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms place0_cleared_stuck
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.facts' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms facts
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -173,5 +207,7 @@ theorem refutes_place0_unrefused : ¬ MigrationKeepsUnrefused migrateWaits := by
 #guard_msgs in #print axioms refutes_retro_cleared
 /-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms refutes_place0_unrefused
+/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms refutes_place0_cleared
 
 end Workflow.Faults.LegacyWaitUnconverted
