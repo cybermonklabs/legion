@@ -31,8 +31,9 @@ each closed by `Settle` and `AgentAvailable`.
 - `refutes : ¬ FactKeepsProgress stepWith`: from the state the first fact leaves (`planted1`, which keeps `Inv` and
   where `c` waits for attestation with its read due, M4), the read's answer leaves `c` open with no next move
   (`stuck`). `run_refutes : ¬ RunKeepsProgress stepWith`: the same over the run of both facts from `b1`.
-- `control`: the copy's step on the same facts writes no fail of `a`, tells the reviewer the failure is main's, and
-  leaves `c` at its reviewing step with its report taken: after each fact the round's notice is its next move (M7).
+- `control`: the copy's step on the reviewer's report writes no fail of `a`, tells the reviewer the failure is main's,
+  and leaves `c` at its reviewing step with its report taken, asking no read (`copied1_unread`, so the read's answer is
+  no write it allows); after that fact and after the next (its close alone) the round's notice is `c`'s next move (M7).
 -/
 
 namespace Workflow.Faults.ProgressLinkedRejection
@@ -517,10 +518,12 @@ def planted1 : State := factOf stepWith b1 acts1 210
 /-- The state the second fact leaves with the plant. -/
 def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300
 
-/-- The same facts with the copy's step. -/
+/-- The first fact with the copy's step. -/
 def copied1 : State := factOf step b1 acts1 210
 
-def copied2 : State := factOf step copied1 (acts2 copied1) 300
+/-- The copy asks no read of `c`'s head (`c` does not wait for attestation, `copied1_unread`), so no answer comes: the
+copy's next fact is its close alone. -/
+def copied2 : State := factOf step copied1 [] 300
 
 /-- The plan's needs: `a` below `c`. -/
 def rank (id : String) : Nat := if id == "c" then 1 else 0
@@ -555,11 +558,16 @@ theorem planted1_waits (reaches : Notice → Prop) :
 
 theorem acts2_plant : FactActs stepWith 300 planted1 [] (acts2 planted1) := by
   simp only [acts2, FactActs]
-  refine ⟨[], [], .readAnswer planted1 1 answer, ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_⟩⟩ <;> inv_decide
+  refine ⟨[], [], .readAnswer planted1 1 answer (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_⟩⟩ <;> inv_decide
 
-theorem acts2_copy : FactActs step 300 copied1 [] (acts2 copied1) := by
-  simp only [acts2, FactActs]
-  refine ⟨[], [], .readAnswer copied1 1 answer, ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, ?_, ?_⟩⟩ <;> inv_decide
+/-- With the copy's step, after the first fact `c` neither passed nor waits for attestation, so no read of its head is
+asked and none can be answered (`EngineWrite.readAnswer` needs one due): the next fact is the close alone. -/
+theorem copied1_unread : ¬ Attesting (copied1.tasks.getD 1 default) := by decide +kernel
+
+theorem acts2_copy : FactActs step 300 copied1 [] [] := by
+  simp only [FactActs]
+  refine ⟨?_, ?_, ?_⟩ <;> inv_decide
 
 /-- With the plant, after the read's answer `c` is open and has no next move, whatever notices reach: it waits for
 attestation, so it is neither idle nor waiting for its agent or a join; the read of its head stands, so none is due;
@@ -588,16 +596,17 @@ theorem run_refutes : ¬ RunKeepsProgress stepWith := by
   exact hn (h (fun _ => True) b1 [(acts1, 210), (acts2 planted1, 300)] b1_inv ⟨acts1_plant, acts2_plant, trivial⟩ 2
     (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
 
-/-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix` 5b3f7bdd) meets the same facts' contract;
+/-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix` 5b3f7bdd) meets the first fact's contract;
 on the reviewer's report it writes no fail of `a` and tells the reviewer that the failure is main's (`tellRejection`,
-a role message); `c` stays at its reviewing step, its run open and its report taken, so after each fact the round's
-notice is its next move (M7), wherever the notices owed reach. -/
+a role message); `c` stays at its reviewing step, its run open and its report taken, so after the first fact and after
+the next one (the close alone: no read is asked) the round's notice is its next move (M7), wherever the notices owed
+reach. -/
 theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t n → reaches n)
     (h2 : ∀ t n, NoticeOwed copied2 t n → reaches n) :
     FactActs step 210 b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       NextMove reaches copied1 (copied1.tasks.getD 1 default) ∧
-      FactActs step 300 copied1 [] (acts2 copied1) ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
+      FactActs step 300 copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
   have n1 : NoticeOwed copied1 (copied1.tasks.getD 1 default) _ :=
     .reviewRound (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have n2 : NoticeOwed copied2 (copied2.tasks.getD 1 default) _ :=

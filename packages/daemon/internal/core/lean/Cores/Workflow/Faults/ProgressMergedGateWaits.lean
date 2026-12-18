@@ -541,8 +541,8 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 before [] acts := by
   simp only [acts, FactActs]
-  refine ⟨[], [], .readAnswer before 1 lackingRead, ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, h1, h2⟩⟩ <;>
-    inv_decide
+  refine ⟨[], [], .readAnswer before 1 lackingRead (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ⟨?_, h1, h2⟩⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for
 attestation, so it is neither idle nor waiting for its agent or a join; its head's read stands, so none is due; `a`, the
