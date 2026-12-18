@@ -10,7 +10,12 @@ body: |-
   the same token may write the document through `POST /api/v1/artifacts/{id}/edits`: the token
   names a person, and a token that names a project writes a document of every public project and
   of each private project it names, and no document of no project. Every other token's
-  connection is read-only.
+  connection is read-only. A token's socket whose credential does not hold the `person` scope may
+  not take an answered ask's block out of the document or retype it, as the edits route refuses
+  the same token's write with `409 ANSWERED_ASK_KEPT`: the room refuses such an update whole,
+  stores and relays none of it, and closes the socket with `4413` and the reason
+  `DOC_ANSWERED_ASK_KEPT`. Moving the block is not refused, and a person's browser and a socket
+  whose token holds the `person` scope take the block out as that person's removal.
 
   A token's socket reads its room's project as `GET /api/v1/artifacts/{id}` reads it for the same
   token: with the token's own list, never as the browser of the token's person. A room the token

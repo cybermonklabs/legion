@@ -75,22 +75,7 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 	if by.remover == "" || !graphstore.AddressFits(by.remover) || ledger == nil {
 		return nil
 	}
-	rows, err := q.Query(ctx, `
-		select k.id::text, k.block_id from asks k
-		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
-		  and (not $2 or exists (
-			select 1 from document_blocks d
-			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = any($3::text[])))
-		order by k.block_id
-	`, artifactID, standing, pmdoc.WaitingTypes())
-	if err != nil {
-		return fmt.Errorf("read the answered asks a person's write removes: %w", err)
-	}
-	asks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var ask [2]string
-		err := row.Scan(&ask[0], &ask[1])
-		return ask, err
-	})
+	asks, err := answeredAskBlocks(ctx, q, artifactID, standing)
 	if err != nil {
 		return fmt.Errorf("read the answered asks a person's write removes: %w", err)
 	}
@@ -113,15 +98,39 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 	return nil
 }
 
+// answeredAskBlocks is each answered ask of document artifactID that names a block, as the ask's id
+// and its block's id, in block id order. standing narrows it to the asks whose block the
+// document's block index holds as an ask block (answerDroppedAnsweredAsks).
+func answeredAskBlocks(ctx context.Context, q store.Queryer, artifactID string, standing bool) ([][2]string, error) {
+	rows, err := q.Query(ctx, `
+		select k.id::text, k.block_id from asks k
+		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
+		  and (not $2 or exists (
+			select 1 from document_blocks d
+			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = any($3::text[])))
+		order by k.block_id
+	`, artifactID, standing, pmdoc.WaitingTypes())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var ask [2]string
+		err := row.Scan(&ask[0], &ask[1])
+		return ask, err
+	})
+}
+
 // holdRoomRemovals holds, for a version that takes room's live text, the removal of each answered
 // ask whose block the document's block index holds and live, the room as that version reads it,
 // does not hold as an ask block, as the person authors names (versionPerson): the authors of the
 // room's edits no version has listed, which a settlement's version lists. No writer but a
-// person's own editor takes an answered ask's block out of a document in the room: every other
-// write comes through a route that refuses it (refuseDroppedAnsweredAsks) and writes a version of
-// its own. So the browser's deletion is that person's removal, as the same deletion over HTTP is
-// at once (answerDroppedAnsweredAsks), and it stays taken: the version's index pass states it on
-// the ask's node (removalsOf), which the restore then declines (R6).
+// person's own editor - a person's browser, or a socket whose broker-issued token holds the person
+// scope, whose edits name its person (versionPerson) - takes an answered ask's block out of a
+// document in the room: the room refuses that update from every other socket (keptAnswersCheck),
+// and every other write comes through a route that refuses it (refuseDroppedAnsweredAsks) and
+// writes a version of its own. So the editor's deletion is that person's removal, as the same
+// deletion over HTTP is at once (answerDroppedAnsweredAsks), and it stays taken: the version's
+// index pass states it on the ask's node (removalsOf), which the restore then declines (R6).
 //
 // The settlement that versions the room holds it (settlement.go), and so does each write that
 // versions the room in a settlement's place, before the settlement runs: an upload (ReplaceText),

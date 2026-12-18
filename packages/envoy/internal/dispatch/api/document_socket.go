@@ -197,6 +197,11 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // so no connection is admitted writable on a read that did not answer. The document service's own
 // conditions, an open issue and a live fleet that admits the page, still decide beside this one
 // (docs.SocketCaller.MayWrite).
+//
+// Whether the connection's writes are the person's own is read as the edits route reads it of the
+// same token (personScoped): its credential holds the person scope. A connection whose writes are
+// not may not take an answered ask's block out of the document or retype it, which the room
+// refuses as the edits route refuses it with 409 ANSWERED_ASK_KEPT (docs.SocketCaller.PersonScoped).
 func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -225,7 +230,8 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 				return
 			}
 		}
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded, MayWrite: mayWrite}, caller)))
+		handed := docs.SocketCaller{Actor: recorded, MayWrite: mayWrite, PersonScoped: s.personScoped(r, recorded)}
+		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), handed, caller)))
 	}
 }
 
