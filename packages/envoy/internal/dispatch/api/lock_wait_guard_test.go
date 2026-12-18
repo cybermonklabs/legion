@@ -51,6 +51,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/api/state.go":                       {"lockPersonMarks"},
 	"internal/dispatch/dashboard/dashboard.go":             {"lockAssets", "lockAssetsShared"},
 	"internal/dispatch/delivery/changes.go":                {"lockChangesStatement", "queueLockChanges"},
+	"internal/dispatch/delivery/ci_merged_heads.go":        {"lockMergedHeadCI"},
 	"internal/dispatch/delivery/deploys.go":                {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                 {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkReadOf"},
@@ -77,19 +78,17 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/processes/processes.go":             {"lockRegistry"},
 	"internal/dispatch/refs/excerpts.go":                   {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                {"queueStateLock"},
+	"internal/dispatch/refs/pull_request_lock.go":          {"PullRequestHeadLock", "PullRequestHeadsLock"},
 	"internal/dispatch/store/accessrule/access_rule.go":    {"lockSessionOwnersSQL"},
 	"internal/dispatch/store/cursor_fill.go":               {"lockPriorityMembers", "lockPriorityMembersQuery"},
+	"internal/dispatch/store/github_link_flow.go":          {"lockPendingLink"},
+	"internal/dispatch/store/github_snippets.go":           {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go": {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
 	"internal/dispatch/store/search_items.go":   {"lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
-
-	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequests"},
-	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"StartStaging"},
-	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"RetireStagingHalf"},
-	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
@@ -143,7 +142,11 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/asks/settle.go": {
 		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
+		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/stored_attribution.go": {
+		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
+		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
 		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/window_checks.go": {
@@ -189,6 +192,15 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/staging.go": {
+		"StartStaging": {{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer}},
+		"transition":   {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {
+		"RetireStagingHalf": {
+			{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer},
+			{"select xmin::text from pull_request_heads where repo=$1 and number=$2 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/staging_halves.go": {
+		"consumeStartedHalfTx": {{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/store.go": {
 		"RecordGroup": {{"select judgement from merge_bot_judgements where repo = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergewindow/cancel/calls.go": {
@@ -206,9 +218,24 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
 		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/people.go": {
-		"EndSubject":    {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"SignInSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/github_connection_refresh.go": {
+		"refreshStands": {{"select state = 'connected' and access_token is not distinct from $3 from github_connections", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/github_connections.go": {
+		"Unlink": {{"and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/github_link_flow.go": {
+		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/github_snippets.go": {
+		"Publish": {
+			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
+			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
+			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {
+		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/store/peoplestore/browser_principals.go": {
+		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/peoplestore/people.go": {
+		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
+		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},

@@ -98,7 +98,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		return fmt.Errorf("open the write of the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha); err != nil {
+	if err := lockMergedHeadCI(ctx, tx, repo, sha); err != nil {
 		return fmt.Errorf("lock the kept CI runs of %s at %s: %w", repo, sha, err)
 	}
 	merged, err := mergedHeadHeld(ctx, tx, repo, number, sha)
@@ -145,6 +145,13 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	return nil
+}
+
+// lockMergedHeadCI takes the lock that serializes the writes of the kept CI runs of repo at sha,
+// waiting past the role's default statement_timeout (store.ExecLockWait): another write of the
+// same head holds it through its whole transaction.
+func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha)
 }
 
 // MergedHeadCI is the runs ci_merged_head_runs keeps of repo at sha, read under any spelling of
