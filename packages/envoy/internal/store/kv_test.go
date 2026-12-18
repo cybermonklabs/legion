@@ -3284,7 +3284,7 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	}
 
 	base := reg.watcher.KV()
-	newest := &newestFailRead{KeyValue: kv, err: errors.New("injected newest-entry read failure")}
+	newest := &newestFailRead{KeyValue: kv, read: base.NewestFromLeader, err: errors.New("injected newest-entry read failure")}
 	useHandle(t, reg, bus.NewKeyValue(newest, base.WatchHandle(), base.Streams()))
 	reg.watcher.Stop()
 	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
@@ -3307,16 +3307,22 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 }
 
 // newestFailRead is a bucket's legacy handle whose reads of a key's newest entry from the stream's
-// leader (bus.LeaderReads, which bus.KeyValue.NewestFromLeader takes from the handle's bucket) fail
-// with err, counted in refused; every other call reaches the bucket.
+// leader (bus.LeaderReads, which bus.KeyValue.NewestFromLeader takes from the handle's bucket) go
+// to read for the first one, the read the delete fences on (bus.KeyValue.DeleteAtRead), and fail
+// with err after it, counted in refused; every other call reaches the bucket.
 type newestFailRead struct {
 	natsgo.KeyValue
 
+	read    func(context.Context, string) (natsgo.KeyValueEntry, error)
 	err     error
+	reads   atomic.Int64
 	refused atomic.Int64
 }
 
-func (kv *newestFailRead) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+func (kv *newestFailRead) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.reads.Add(1) == 1 {
+		return kv.read(ctx, key)
+	}
 	kv.refused.Add(1)
 	return nil, kv.err
 }
