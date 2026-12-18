@@ -7,6 +7,7 @@
 // root can give a file away.
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -31,6 +32,20 @@ async function settingsAt(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text, { mode: 0o600 });
 }
+
+// The keys the file takes are one list, `packages/envoy/cmd/cipher/testdata/settings-file-keys.json`,
+// which `agent-secrets`' suite holds Go's `clientConfigKeys` to (`config_test.go`): a key Go took
+// and this reader did not would have it refuse a whole file `agent-secrets` reads.
+test("the keys the file takes are the list agent-secrets' suite reads", () => {
+  const shared = JSON.parse(
+    readFileSync(
+      new URL("../../../envoy/cmd/cipher/testdata/settings-file-keys.json", import.meta.url),
+      "utf8"
+    )
+  ) as { readonly keys: readonly string[] };
+  const keys: readonly string[] = SETTINGS_FILE_KEYS;
+  expect(keys).toEqual(shared.keys);
+});
 
 test("no HOME, or no file under it, is no settings and no refusal", async () => {
   expect([...(await readSettingsFile({}))]).toEqual([]);

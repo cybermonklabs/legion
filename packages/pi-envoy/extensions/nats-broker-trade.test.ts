@@ -8,10 +8,10 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
-import { signedIn, stubIssuer, writeSignIn } from "@legion/envoy-client/test/sign-ins";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { ErrorCode, NatsError } from "nats";

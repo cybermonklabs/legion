@@ -332,6 +332,20 @@ async function signInSettings(
 }
 
 /**
+ * A sign-in client the environment or the settings file names, and this client cannot use: one
+ * of {@link SIGNIN_CLIENT_ID_VAR} and {@link SIGNIN_CLIENT_SECRET_FILE_VAR} without the other, a
+ * secret file that could not be read, or an issuer that is no http or https URL
+ * ({@link signInFlow}). Its message is fixed text, naming the settings, the read's error code and
+ * no value, so a log may print it whole.
+ */
+export class SignInClientError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SignInClientError";
+  }
+}
+
+/**
  * The sign-in client this machine configures, or undefined where it configures none (Go's
  * `SignInFlow`). Where the environment names no client, it is the one the machine's settings file
  * names, which `agent-secrets` reads too, so a session whose launcher handed it no client renews
@@ -342,14 +356,15 @@ async function signInSettings(
  * here, so a refusal names the variable rather than failing at the first renewal, and no refusal
  * carries the secret, nor the file's path, which a secret pasted into the variable would be. The
  * issuer is {@link SIGNIN_ISSUER_VAR}, else {@link DEFAULT_SIGNIN_ISSUER}, without its trailing
- * slashes; one that is no http or https URL is refused naming the variable alone. A settings file
- * that cannot be read or that its rules refuse is that file's `SettingsFileError`.
+ * slashes; one that is no http or https URL is refused naming the variable alone. Each of those
+ * refusals is a {@link SignInClientError}. A settings file that cannot be read or that its rules
+ * refuse is that file's `SettingsFileError`.
  */
 export async function signInFlow(env: Environment): Promise<SignInFlow | undefined> {
   const { clientId, secretFile, issuer } = await signInSettings(env);
   if (clientId === "" && secretFile === "") return undefined;
   if (clientId === "" || secretFile === "") {
-    throw new Error(
+    throw new SignInClientError(
       `a person's sign-in needs both ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}; this machine has one of them`
     );
   }
@@ -358,13 +373,13 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
     secret = await readFile(secretFile, "utf8");
   } catch (error) {
     // No `cause`: the runtime's read error repeats the path.
-    throw new Error(
+    throw new SignInClientError(
       `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${readErrorCode(error)})`
     );
   }
   // Not quoted: a value that is no URL may be a secret pasted into the variable.
   if (issuer !== "" && !isHttpUrl(issuer))
-    throw new Error(`${SIGNIN_ISSUER_VAR} is not an http or https URL`);
+    throw new SignInClientError(`${SIGNIN_ISSUER_VAR} is not an http or https URL`);
   return {
     issuer: withoutTrailingSlashes(issuer === "" ? DEFAULT_SIGNIN_ISSUER : issuer),
     clientId,

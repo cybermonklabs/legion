@@ -258,10 +258,6 @@
       "types": "./test/route-answers.ts",
       "bun": "./test/route-answers.ts"
     },
-    "./test/sign-ins": {
-      "types": "./test/sign-ins.ts",
-      "bun": "./test/sign-ins.ts"
-    },
     "./test/stall-proxy": {
       "types": "./test/stall-proxy.ts",
       "bun": "./test/stall-proxy.ts"

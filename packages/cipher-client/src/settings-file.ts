@@ -32,7 +32,8 @@ import { join } from "node:path";
 import { readErrorCode } from "./error-text";
 
 /** The keys the settings file takes, as Go's `clientConfigKeys` names them, in its order. A line
- *  that sets any other key is refused, though this client reads three of them. */
+ *  that sets any other key is refused, though this client reads three of them. Both suites hold
+ *  their list to `packages/envoy/cmd/cipher/testdata/settings-file-keys.json`. */
 export const SETTINGS_FILE_KEYS = [
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_SIGNIN_ISSUER",
@@ -79,9 +80,15 @@ function trimGoSpace(text: string): string {
  *  (`bufio.MaxScanTokenSize`); a longer one fails the read with `bufio.ErrTooLong`. */
 const MAX_LINE_BYTES = 64 * 1024;
 
+/** An environment HOME is read from: a process's own, or a caller's record of one. HOME is named,
+ *  so it reads as a property under every package's compiler settings. */
+type HomeEnvironment = Readonly<Record<string, string | undefined>> & {
+  readonly HOME?: string | undefined;
+};
+
 /** `$HOME/.config/agent-secrets/config` of `env`, or "" where `env` names no HOME. */
-export function settingsFilePath(env: Readonly<Record<string, string | undefined>>): string {
-  const home = env["HOME"] ?? "";
+export function settingsFilePath(env: HomeEnvironment): string {
+  const home = env.HOME ?? "";
   return home === "" ? "" : join(home, ".config", "agent-secrets", "config");
 }
 
@@ -100,9 +107,7 @@ function kindOf(named: Stats): string {
  * whitespace trimmed: none where `env` names no HOME or no file is there. A file that cannot be
  * read, or that the file's rules refuse, is a {@link SettingsFileError}.
  */
-export async function readSettingsFile(
-  env: Readonly<Record<string, string | undefined>>
-): Promise<ReadonlyMap<string, string>> {
+export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMap<string, string>> {
   const path = settingsFilePath(env);
   if (path === "") return new Map();
   const refuse = (message: string) =>

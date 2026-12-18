@@ -6,8 +6,8 @@ import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { brokerTokenClient } from "@legion/cipher-client/environment";
 import { KNOWN_BROKER_REFUSALS } from "@legion/cipher-client/refusal-text";
-import { readSettingsFile, SettingsFileError } from "@legion/cipher-client/settings-file";
-import { NoSignInClientError } from "@legion/cipher-client/signins";
+import { SettingsFileError } from "@legion/cipher-client/settings-file";
+import { NoSignInClientError, SignInClientError } from "@legion/cipher-client/signins";
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import {
@@ -164,38 +164,58 @@ describe("tradeFailureReason", () => {
     }
   });
 
-  // A person signed in with no sign-in client to renew the sign-in with, and a settings file its
-  // rules refuse, name what to set and where, which the person at the session acts on. The NATS
-  // line printed the first as "Error (message withheld)". Each prints whole because its words are
-  // fixed: neither names the person a sign-in record holds nor the HOME the file is under, either
-  // of which a secret pasted into it would be.
-  test("a sign-in with no client to renew it, or a refused settings file, prints whole and holds no value it read", async () => {
+  // A person signed in with no sign-in client to renew the sign-in with, a sign-in client that
+  // cannot be used, and a settings file its rules refuse, name what to set and where, which the
+  // person at the session acts on. The NATS line printed each as "Error (message withheld)". Each
+  // prints whole because its words are fixed: none names the person a sign-in record holds, the
+  // HOME the file is under, or a value the file holds, any of which a secret pasted into it would
+  // be.
+  test("a sign-in with no usable client, or a refused settings file, prints whole and holds no value it read", async () => {
     const canary = `canary${randomBytes(9).toString("hex")}`;
     const home = join(makeDirectory(), canary);
     const signins = join(home, "signins");
     await writeSignIn(signins, await signedIn(`${canary}@example.com`));
-    const refusal = await brokerTokenClient({
-      HOME: home,
-      AGENT_SECRETS_URL: "http://127.0.0.1:1",
-      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-      AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "token"),
-      AGENT_SECRETS_SIGNIN_DIR: signins,
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
-    expect(refusal).toBeInstanceOf(NoSignInClientError);
+    const settings = join(home, ".config", "agent-secrets", "config");
     mkdirSync(join(home, ".config", "agent-secrets"), { recursive: true });
-    writeFileSync(join(home, ".config", "agent-secrets", "config"), `${canary}\n`, { mode: 0o600 });
-    const unread = await readSettingsFile({ HOME: home }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
-    expect(unread).toBeInstanceOf(SettingsFileError);
-    for (const error of [refusal, unread] as Error[]) {
+    // A readable secret file, for the row whose issuer is the refusal.
+    writeFileSync(join(home, "token"), `${canary}\n`, { mode: 0o600 });
+    const refusalWith = async (file: string): Promise<unknown> => {
+      writeFileSync(settings, file, { mode: 0o600 });
+      return await brokerTokenClient({
+        HOME: home,
+        AGENT_SECRETS_URL: "http://127.0.0.1:1",
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "token"),
+        AGENT_SECRETS_SIGNIN_DIR: signins,
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    };
+    const refused: [unknown, new (...args: never[]) => Error][] = [
+      [await refusalWith("AGENT_SECRETS_URL=http://127.0.0.1:1\n"), NoSignInClientError],
+      // A file that names the client by half, a secret file that cannot be read, and an issuer
+      // that is no URL.
+      [await refusalWith(`AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\n`), SignInClientError],
+      [
+        await refusalWith(
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${join(home, canary)}\n`
+        ),
+        SignInClientError,
+      ],
+      [
+        await refusalWith(
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${join(home, "token")}\nAGENT_SECRETS_SIGNIN_ISSUER=${canary}\n`
+        ),
+        SignInClientError,
+      ],
+      [await refusalWith(`${canary}\n`), SettingsFileError],
+    ];
+    for (const [error, kind] of refused) {
+      expect(error).toBeInstanceOf(kind);
       const reason = tradeFailureReason(error);
-      expect(reason, error.name).toBe(error.message);
-      expect(reason, error.name).not.toContain(canary);
+      expect(reason, kind.name).toBe((error as Error).message);
+      expect(reason, kind.name).not.toContain(canary);
     }
   });
 });
