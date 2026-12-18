@@ -282,9 +282,17 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes. When runtime is replaced, nil is
+	// none. With the Agent Sandbox runtime, nil is the real probe, and a probe replaces it while
+	// boot still builds the real runtime and hands it to the probe.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// sandboxOptions adjusts a test's configured Sandbox runtime before boot builds it. Nil
+	// leaves the production options unchanged, including its launch hooks.
+	sandboxOptions func(*sandbox.Options)
+	// wrapRuntime decorates a test's runtime after the worker-image probe of its concrete runtime,
+	// real or stood in for (probe), before any claim is restored. Nil keeps the configured runtime
+	// throughout supervision.
+	wrapRuntime func(runtime.Runtime) runtime.Runtime
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
@@ -959,6 +967,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterModelFallback context.CancelFunc
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
+	}
+	if o.wrapRuntime != nil {
+		s.runtime = o.wrapRuntime(s.runtime)
+		s.supervisor.deps.Runtime = s.runtime
 	}
 	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
@@ -3734,7 +3746,7 @@ func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Dura
 // (supervise's letGo calls clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
 // after this boot — a turn that was in flight when the daemon restarted — is refused as
 // supervise's podUpdateSignalled already refuses an answer for a round its claim is not in:
-// nothing is recorded, and the claim is neither failed nor retired for it.
+// nothing is recorded, and the claim does not fail for it.
 //
 // One line is written for the pass, with the number of claims it found, because that number is
 // what an operator reads this boot's inheritance by; a daemon that finds none writes nothing,

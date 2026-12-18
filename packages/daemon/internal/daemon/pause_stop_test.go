@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // pauseIssue is the one issue of the pause rigs: LEGION-208, its own tree's root, in implementing
@@ -402,7 +400,11 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // The `pause_stop` executor ends the pause's stop row by what the claim answers: a row whose
 // pause has ended finishes and asks nothing; a role with no machine ends `failed`; a queued claim,
 // which runs nothing and launches nothing while the pause holds its start, ends `stopped` with no
-// launch owed; and a launch whose outcome is uncertain asks again after the bounded wait.
+// launch owed; and a launch under way is ended at once, as the daemon's end ends every launch
+// whose agent has not come ready (supervise's endSession), and ends `stopped` too. Before the
+// claim words (INFRA-3570) a launch the previous daemon left unfinished stood launch_uncertain, the
+// end left it to the boot's reconciliation, and its stop row waited; no claim is launch_uncertain
+// now (supervise.Claim.UnfinishedLaunch is restored launching, a launch under way).
 func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleMerger}
@@ -432,24 +434,23 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 			t.Fatalf("the %s's stops = %+v, want one ended %s and owed no launch", role, got, want)
 		}
 	}
-	err := stopOf(held.ID, claim.RoleMerger)
-	if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || !at.Equal(now.UTC().Add(pauseStopWait)) {
-		t.Fatalf("the merger's stop = %v, want a wait until %s", err, now.UTC().Add(pauseStopWait))
+	if err := stopOf(held.ID, claim.RoleMerger); err != nil {
+		t.Fatalf("the merger's stop: %v", err)
 	}
-	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0].end != "" {
-		t.Fatalf("the merger's stops = %+v, want its stop still open", got)
+	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
+		t.Fatalf("the merger's stops = %+v, want one ended %s and owed no launch: the end of a launch under way lands at once", got, store.PauseStopStopped)
+	}
+	m, _ := sup.Machine(mustClaimToken(t, pauseIssue, claim.RoleMerger))
+	if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
+		t.Fatalf("the merger after its stop is %s with process %+v, want queued with no process", c.State, c.Locator)
 	}
 
 	ended := r.resume()
 	if err := stopOf(ended.ID, claim.RoleMerger); err != nil {
 		t.Fatalf("the merger's stop once the pause ended: %v", err)
 	}
-	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0].end != store.PauseStopCancelled {
-		t.Fatalf("the merger's stops after the resume = %+v, want the resume's cancel alone", got)
-	}
-	m, _ := sup.Machine(mustClaimToken(t, pauseIssue, claim.RoleMerger))
-	if state := m.Claim().State; state != supervise.StateLaunching {
-		t.Fatalf("the merger is %s after its ended pause's stop, want it untouched", state)
+	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
+		t.Fatalf("the merger's stops after the resume = %+v, want its one stop as it ended: a row of an ended pause asks nothing", got)
 	}
 }
 

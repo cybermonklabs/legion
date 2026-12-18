@@ -77,7 +77,7 @@ func runNothing(context.Context, pgx.Tx) error { return nil }
 // ended while a retro after a close of the tree was open, which reserves no cleanup
 // (ReserveWorkflowTreeCleanup), so the start runs in the epoch the tree holds. A cleanup reserved
 // and not yet confirmed is a wait (treelifecycle.ErrCleanupReserved): the release that confirms it
-// retires the claims a reopen would launch into, so the reopen follows the confirmation, on the
+// ends the sessions of the claims a reopen would launch into, so the reopen follows the confirmation, on the
 // start row's backoff. A tree the operator holds is refused (treelifecycle.ErrAuthorityHeld): the
 // workflow records nothing that acts on such a tree's claims.
 //
@@ -172,9 +172,9 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
 // tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
-// retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
-// pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
-// to retire (pendingTreeClaims), so the agent an idle release took, and the root architect a
+// ends its claim's session through the outbox's ordinary fences, but the retro keeps its agent and
+// its pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that
+// agent to run nothing (pendingTreeClaims), so the agent an idle release took, and the root architect a
 // finding of it wakes, could not come back while the retro runs. The workflow writes the close of
 // what that end left once the tree's last open retro has ended, and its tree_close reserves the
 // cleanup then.

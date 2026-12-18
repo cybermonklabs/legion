@@ -138,7 +138,7 @@ type PauseRequest struct {
 // daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that is not failed or retired (goneStates), the controller's
+// claims — every claim of the project that has not failed (goneStates), the controller's
 // claim only under a pause that holds it (Pause.HoldsController) — and writes for each one stop row and one `pause_stop`
 // outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
 // answers the pause and the claims it asked to stop, in token order.
@@ -242,7 +242,7 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 }
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
-// table holds it in the same transaction (liveClaimsOf: not failed or retired, the
+// table holds it in the same transaction (liveClaimsOf: not failed, the
 // controller's only under a pause that holds it): the boot's pass while the project is paused (decision 18 and R5 of
 // dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.

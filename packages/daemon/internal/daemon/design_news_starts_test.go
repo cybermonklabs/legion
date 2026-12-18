@@ -52,11 +52,12 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 
 // A news-only start goes only where nothing else will carry the news, and never where the record
 // says nothing may: not to a claim owed its phase start (that start carries the news), not to a
-// retired or failed claim (the phase's own repair revives it with a start that carries the news),
-// and not into a tree that lingers or to an issue not at work, which are owed nothing. The
-// reconcile queues none for such a claim, and a
-// news-only start that meets one when it runs finishes without acting. The live claim is the
-// control: the same reconcile queues its start, and the same start hands it the news.
+// failed claim (the phase's own repair revives it with a start that carries the news), and not
+// into a tree that lingers or to an issue not at work, which are owed nothing. The reconcile queues
+// none for such a claim, and a news-only start that meets one when it runs finishes without acting.
+// The live claim is the control: the same reconcile queues its start, and the same start hands it
+// the news. A queued claim, whose session ended and was kept, takes the news as a live one does
+// (record.NewsClaimTakes), so it is no case here.
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -69,7 +70,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	}{
 		{name: "a live claim", state: supervise.StateIdle, given: 1, queued: true},
 		{name: "a claim owed its phase start", state: supervise.StateIdle, given: 0},
-		{name: "a retired claim", state: supervise.StateQueued, given: 1},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
 		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},

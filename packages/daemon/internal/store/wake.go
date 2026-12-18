@@ -150,7 +150,7 @@ func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row in
 // (supervise.Claim.SignOffMarked): its last start row can be ahead of the store's where its own
 // write of that row is still owed.
 //
-// A retired claim takes the mark too, since the start that brings it back is the row the mark is
+// An over claim takes the mark too, since the start that brings it back is the row the mark is
 // of, and the outbox marks it before that start launches anything. A token of no claim takes none.
 //
 // A machine writes the whole claim it holds in memory (PutClaim), so a mark written with the claim
@@ -187,9 +187,9 @@ type ClaimRoleState struct {
 }
 
 // ClaimStates is every claim of one issue, in role order, in the one shape a log line renders:
-// `architect=retired implementer=failed`. The release of a pod no role can use logs it beside
+// `architect=queued implementer=failed`. The release of a pod no role can use logs it beside
 // the issue and the Sandbox it deleted (outbox.releaseIssue), since the whole case for that
-// release is that every one of those claims is queued, failed or retired, and the line is
+// release is that every one of those claims is queued or failed, and the line is
 // what lets a reader of the daemon's log check that for themselves.
 type ClaimStates []ClaimRoleState
 

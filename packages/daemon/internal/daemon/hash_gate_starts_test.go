@@ -138,8 +138,11 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 		}},
 	}
 	parent := startsRoot
+	// The root carries Legion's label (HandedOver), as every root admission records does: a root in
+	// the workflow without it stops each issue below it (record.Issue.StopsBelow), and the child's
+	// start would wait for it to come back.
 	for _, issue := range []record.Issue{
-		{Key: startsRoot, Tree: startsRoot, Rank: "U"},
+		{Key: startsRoot, Tree: startsRoot, Rank: "U", HandedOver: true},
 		{Key: startsChild, Tree: startsRoot, Parent: &parent, Rank: "V"},
 	} {
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project = "acme/widgets", "main", "acme/widgets", "LEGION"
