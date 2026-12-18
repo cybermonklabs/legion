@@ -917,7 +917,7 @@ func addSymbolRuns(seen map[uint64]struct{}, text string) {
 // configuration reads each word of letters, and each letter part of a hyphenated word, through
 // the english_stem dictionary, which drops a word of its stop list before it stems, so no vector
 // holds one and keywordEntries counts none. Counted, they were a fifth of the count of the
-// comments of production's text (INFRA-7443's sample, batchEntries): the bound on entries would
+// comments of production's text (the sample batchEntries names): the bound on entries would
 // have stood that much above the index work it bounds.
 var englishStopWords = func() map[uint64]bool {
 	words := strings.Fields(englishStopList)
