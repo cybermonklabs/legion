@@ -4051,22 +4051,28 @@ func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 // nothing more (quietScript), G, the current claude-envoy's Send saved behind that input, C,
 // claude-envoy 7.3.0's card queued once Dispatch's record showed no withdrawal, and P, a plain
 // queued Send, wait when the stop of that turn presses; the stop took G and C out in the batch it
-// made durable before its cancel, and has no result, the quiet Claude Code answering neither.
+// made durable before its cancel, and has no result, the quiet Claude Code answering neither. With
+// legacy, L, claude-envoy 7.3.0's own line of a person's Send, which owes its client no receipt, is
+// saved behind that input after P, and the stop takes it out with G.
 type heldQueue struct {
-	r                   *rig
-	clock               *advanceClock
-	held                *fakeHeld
-	gLine               map[string]any
-	gUUID               string
-	frozen, g, cards, p *inboxClient
-	stop                *inboxClient
-	card                map[string]any
+	r                      *rig
+	clock                  *advanceClock
+	held                   *fakeHeld
+	gLine                  map[string]any
+	gUUID                  string
+	frozen, g, cards, p, l *inboxClient
+	stop                   *inboxClient
+	card                   map[string]any
 }
 
+// legacyLineID is L's Dispatch message, the wire id of claude-envoy 7.3.0's line of it.
+const legacyLineID = "dispatch-l"
+
 // queueBehindFrozen presses a stop of a heldQueue whose journal writes through files, with
-// configure, where set, changing the bridge's Config, and answers that queue once the stop's
-// withdrawals of G and C are durable and its bound has not passed.
-func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config)) *heldQueue {
+// configure, where set, changing the bridge's Config, and L queued where legacy is set, and answers
+// that queue once the stop's withdrawals of G and C, and L's, are durable and its bound has not
+// passed.
+func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config), legacy bool) *heldQueue {
 	t.Helper()
 	q := &heldQueue{held: &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, clock: &advanceClock{}}
 	q.r = quietRig(t, q.clock, func(cfg *Config) {
@@ -4094,9 +4100,16 @@ func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config
 	q.p = r.dialInbox()
 	q.p.writeLine(InboxDelivery{ID: "p", UUID: cancelN, Message: "dispatch-p", Content: "say P ran"})
 	r.logged("Envoy delivery p waits behind an input Claude Code has not decided")
+	withdrawn := []string{q.gUUID, heldTag(releasedCardEvent)}
+	if legacy {
+		q.l = r.dialInbox()
+		q.l.writeLine(InboxDelivery{ID: legacyLineID, Message: legacyLineID, Content: "say L ran"})
+		q.l.deliveryAnswer(legacyLineID, errHeldLine.Error(), "")
+		withdrawn = append(withdrawn, heldTag(legacyLineID))
+	}
 	q.stop = r.requestStop("stop", turn)
 	r.waitFor("Claude Code to read the stop's cancel", func() bool { return strings.Contains(r.recorded(), "cancel_async_message") })
-	for _, uuid := range []string{q.gUUID, heldTag(releasedCardEvent)} {
+	for _, uuid := range withdrawn {
 		if r.journalHolds(JournalWithdrawn, uuid) == nil {
 			t.Fatalf("the stop pressed before the withdrawal of %s was durable:\n%+v", uuid, r.journal())
 		}
@@ -4112,7 +4125,7 @@ func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config
 // taken, with no refused line and no withdrawal reply. A bridge that indexes the withdrawal live
 // once its record is durable answers both lines withdrawn during the wait, and then runs G and C.
 func TestALineOfASendAStopHoldsWaitsForTheStopsOutcome(t *testing.T) {
-	q := queueBehindFrozen(t, &journalFiles{}, nil)
+	q := queueBehindFrozen(t, &journalFiles{}, nil, false)
 	r := q.r
 	gAgain := r.dialInbox()
 	gAgain.writeLine(q.gLine)
@@ -4145,19 +4158,22 @@ func TestALineOfASendAStopHoldsWaitsForTheStopsOutcome(t *testing.T) {
 
 // A journal rewrite during a stop's wait keeps the records of a Send whose withdrawal is still
 // provisional: the journal rewrites itself after each append, so after the batch the stop makes
-// durable before its cancel. The stop has no result by its bound and gives G back, and the bridge
-// crashes before G runs: the journal still holds G's saved frame, so the restart hands G over
-// once. A bridge that settles G's records on its provisional withdrawal drops G's held record at
-// that rewrite, and no restart ever hands G over.
+// durable before its cancel. The stop has no result by its bound and gives G and L back, and the
+// bridge crashes before G runs: the journal still holds G's and L's saved frames, so the restart
+// hands G over once. L owes its client no receipt, so only the withdrawal's being provisional keeps
+// its records: a bridge that settles a Send's records on its provisional withdrawal drops L's held
+// record at that rewrite.
 func TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack(t *testing.T) {
 	files := &journalFiles{}
-	q := queueBehindFrozen(t, files, func(cfg *Config) { cfg.rewriteEvery = 1 })
+	q := queueBehindFrozen(t, files, func(cfg *Config) { cfg.rewriteEvery = 1 }, true)
 	r := q.r
 	q.clock.advance(stopBound)
 	q.stop.stopAnswer("stop", "not_taken")
-	r.waitFor("G's released record", func() bool { return r.journalHolds(JournalReleased, q.gUUID) != nil })
-	if r.journalHolds(JournalHeld, q.gUUID) == nil {
-		t.Fatalf("a rewrite during the stop's wait dropped G's saved frame, which the stop gave back:\n%+v", r.journal())
+	for _, line := range []struct{ name, uuid string }{{"G", q.gUUID}, {"L", heldTag(legacyLineID)}} {
+		r.waitFor(line.name+"'s released record", func() bool { return r.journalHolds(JournalReleased, line.uuid) != nil })
+		if r.journalHolds(JournalHeld, line.uuid) == nil {
+			t.Fatalf("a rewrite during the stop's wait dropped %s's saved frame, which the stop gave back:\n%+v", line.name, r.journal())
+		}
 	}
 	restarted := r.crashed(files, nil, func(cfg *Config) { cfg.Held = &fakeHeld{} })
 	// The restart may hand the frozen frame over once more, ahead of G.
@@ -4190,7 +4206,7 @@ func decided(t *testing.T, r *rig, uuid string) {
 // records for good, never settled by any rewrite.
 func TestARestartAfterACrashDuringAStopsWaitConfirmsItsWithdrawals(t *testing.T) {
 	files := &journalFiles{}
-	q := queueBehindFrozen(t, files, nil)
+	q := queueBehindFrozen(t, files, nil, false)
 	count := func(r *rig, kind JournalKind, provisional bool) int {
 		n := 0
 		for _, record := range r.journal() {

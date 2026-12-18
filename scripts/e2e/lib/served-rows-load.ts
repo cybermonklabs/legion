@@ -3,6 +3,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { UNDECIDED_LINE } from "./served-rows-held";
+import { handoverOf, sendAgentMessage } from "./served-rows-held-kit";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
@@ -358,28 +359,40 @@ function keptOf(journal: Record<string, unknown>[], id: string, line: unknown): 
 
 /**
  * Load (b)'s never-written variant: every append Claude Code makes to its transcript fails while
- * N's turn runs, so N's take rests on its echo and its row is never written; writes then go on.
- * Sends stream until two periodic rewrites have passed, the session is killed and restarted, and
- * Sends stream again until a periodic rewrite after the restart's own. Appends to the transcript
- * fail again from just before the kill to the end of the run, so the start's repair cannot write
- * N's rows back from the bridge's observed rows and N's row stays never written. At every rewrite
- * N's take, its exact frame and its output records survive, in the local file and in the store
- * row, also after the restart, while the journal stays bounded otherwise before the restart: each
- * later take whose row a read found and synced settles its attempt.
+ * N's turn runs, and then A's, another agent's message, so each take rests on its echo and its row
+ * is never written; writes then go on. Sends stream until two periodic rewrites have passed, the
+ * session is killed and restarted, and Sends stream again until a periodic rewrite after the
+ * restart's own. Appends to the transcript fail again from just before the kill to the end of the
+ * run, so the start's repair cannot write N's or A's rows back from the bridge's observed rows and
+ * they stay never written. At every rewrite N's and A's takes, their exact frames and their output
+ * records survive, in the local file and in the store row, also after the restart, while the
+ * journal stays bounded otherwise before the restart: each later take whose row a read found and
+ * synced settles its attempt. N, a person's Send, owes its client a settled line until a sync
+ * covers its row, which keeps its records by itself; A owes no receipt, so only its row's absence
+ * keeps A's.
  */
 export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const n = token("N");
+  const a = token("A");
   const kept = session.failTranscriptWrites();
   let handover: Record<string, unknown> | undefined;
+  let handoverA: Record<string, unknown> | undefined;
   try {
     const sentN = await view.send(`Load never-written row N: reply with ${n}.`);
     await ctx.answeredAndDrawn(view, n);
     await waitFor("N's turn to end", () => session.turnsEnded() >= 2, 60_000, 100);
+    const agent = await sendAgentMessage(
+      ctx,
+      session,
+      `Load never-written row A, another agent's message: reply with ${a}.`
+    );
+    await waitFor("A's turn to end", () => session.turnsEnded() >= 3, 60_000, 100);
     await sleep(3000);
     handover = session
       .journalFile()
       .find((record) => record.kind === "handover" && record.message === sentN.id);
+    handoverA = handoverOf(session, agent.eventId);
   } finally {
     kept();
   }
@@ -388,17 +401,34 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
     "N's take is recorded and its row was never written",
     { handover, rows: session.userRows(n).length }
   );
+  check(
+    handoverA !== undefined && session.userRows(a).length === 0,
+    "A's take is recorded and its row was never written",
+    { handover: handoverA, rows: session.userRows(a).length }
+  );
   const id = String(handover?.id);
   const line = handover?.line;
-  const checks: { phase: string; at: number; file: KeptTake; store: KeptTake; records: number }[] =
-    [];
+  const idA = String(handoverA?.id);
+  const lineA = handoverA?.line;
+  const checks: {
+    phase: string;
+    at: number;
+    file: KeptTake;
+    store: KeptTake;
+    fileA: KeptTake;
+    storeA: KeptTake;
+    records: number;
+  }[] = [];
   const atRewrite = async (phase: string) => {
     const file = session.journalFile();
+    const store = await session.journalStore();
     checks.push({
       phase,
       at: Date.now(),
       file: keptOf(file, id, line),
-      store: keptOf(await session.journalStore(), id, line),
+      store: keptOf(store, id, line),
+      fileA: keptOf(file, idA, lineA),
+      storeA: keptOf(store, idA, lineA),
       records: file.length,
     });
   };
@@ -468,6 +498,11 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   check(
     checks.length > 0 && checks.every((c) => keeps(c.file) && keeps(c.store)),
     "N's take, its exact frame and its output records survive every rewrite, in the file and the store, also after the restart",
+    checks
+  );
+  check(
+    checks.length > 0 && checks.every((c) => keeps(c.fileA) && keeps(c.storeA)),
+    "A's take, its exact frame and its output records survive every rewrite, in the file and the store, also after the restart",
     checks
   );
   const counts = checks.filter((c) => c.phase === "before restart").map((c) => c.records);

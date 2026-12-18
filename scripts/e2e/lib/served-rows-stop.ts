@@ -230,6 +230,13 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
     );
   }
   if (variant === "restart") {
+    // With the journal writable the Stop's whole answer can come before the kill, so the order of
+    // its records and its cancel is judged here as in the writable variant, not by the restart.
+    check(
+      log.durable !== undefined && log.cancel !== undefined && log.durable <= log.cancel,
+      "the Stop's records are durable before its cancel and interrupt go out",
+      log
+    );
     check(ran.handovers === 1, "after the restart F is not handed over again", ran);
   }
   // A Stop settled from lines held behind its pending records answers only once they are acted on

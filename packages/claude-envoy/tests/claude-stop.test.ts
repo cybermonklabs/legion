@@ -743,7 +743,10 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
       cardLine.answer({ ok: true })
       expect(await card).toBe(true)
       for (const sequence of [2, 3, 4]) {
-        const request = await rig.next(sequence + 1)
+        const request = await until(
+          `Send ${sequence}'s line, which a Stop that did not take leaves in the queue`,
+          () => rig.requests[sequence + 1],
+        )
         expect(request.line.message).toBe(messageId(sequence))
         request.answer({ ok: true })
       }

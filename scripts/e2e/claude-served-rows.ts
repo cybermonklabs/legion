@@ -764,7 +764,6 @@ const CONTROLS: Record<string, string[]> = {
   "stop-cancels-only-one": ["stop-past-undecided"],
   "stop-targets-nothing": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-withdraws-queue": ["stop-bound-durable", "stop-bound-durable-intent", "stop-frozen"],
-  "not-taken-plugin-withdraws": ["stop-bound-durable", "stop-bound-durable-intent"],
   "released-ignored-at-restart": [
     "stop-bound-durable",
     "stop-bound-durable-intent",
