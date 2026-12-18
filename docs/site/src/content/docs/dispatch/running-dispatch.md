@@ -744,6 +744,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   App's tokens, so its calls count under the cancel App's installations, which the reading never
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
   group cancel request` lines carry those calls and their rate headers instead.
+  The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
+  to an installation, since its `/user` read spends the person's own limit and its token requests
+  and revocation the App's OAuth client's.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
