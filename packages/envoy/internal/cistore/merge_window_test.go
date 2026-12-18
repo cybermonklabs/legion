@@ -312,9 +312,11 @@ func storedChecksWire(t *testing.T, s *Store) map[string]map[string]any {
 // one settlement (pending); a settled head publishes no settlement again and asks nothing
 // (settled). A later bot run in place of a marked one, as the bot posts one for each staging, is
 // marked and leaves the claim in place too, and each run is logged once however often it is
-// observed (second-run). A run of that name from another App (foreign-App), and every run where
-// the listener names no bot App (unset), is a CI run of the head: it takes the claim away and
-// carries no mark.
+// observed (second-run). The bot's run in place of an unmarked run of its name, which the snapshot
+// held, moves the snapshot, so it re-arms a settled head and clears its verified snapshot as any
+// such change does (in-place-of-unmarked). A run of that name from another App (foreign-App), and
+// every run where the listener names no bot App (unset), is a CI run of the head: it takes the
+// claim away and carries no mark.
 func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
@@ -396,6 +398,35 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 		}
 		if marked := h.botMarkLines(t); len(marked) != 2 {
 			t.Fatalf("the listener logged %d %q lines after run %d was observed again, want 2: %v", len(marked), mergeBotRunMarked, finished.CheckRunID, marked)
+		}
+	})
+
+	t.Run("in-place-of-unmarked", func(t *testing.T) {
+		h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
+		foreign := botRun(4, "success", "2026-11-22T00:07:00Z", foreignApp)
+		h.observe(t, foreign)
+		h.answer(t, h.request, h.ciOK, h.window, foreign)
+		h.pass()
+		h.pass()
+		renewed := asked(t, h.z)
+		h.answer(t, renewed, h.ciOK, h.window, foreign)
+		h.pass()
+		h.pass()
+		if h.pub.count() != 1 {
+			t.Fatalf("the head holding App %s's merge-bot run published %d settlements, want 1", foreignApp, h.pub.count())
+		}
+		settled, _ := recordRunsStored(t, h.s)
+		if !settled.SettledEmitted || settled.SettledHash == "" || settled.Checks[contracts.MergeBotCheck].MergeBot {
+			t.Fatalf("the record before the bot's run is %+v; want it settled and verified with App %s's merge-bot run unmarked", settled, foreignApp)
+		}
+		own := botRun(5, "success", "2026-11-22T00:09:00Z", botApp)
+		h.observe(t, own)
+		st, _ := recordRunsStored(t, h.s)
+		if !st.Checks[contracts.MergeBotCheck].MergeBot || st.Hash() == settled.Hash() {
+			t.Fatalf("the bot's run is held as %+v under snapshot %s (settled %s); want it marked and the snapshot moved", st.Checks[contracts.MergeBotCheck], st.Hash(), settled.Hash())
+		}
+		if st.SettledEmitted || st.SettledHash != "" {
+			t.Fatalf("after the snapshot moved the record is settled %v with verified snapshot %q; want it re-armed, with no verified snapshot", st.SettledEmitted, st.SettledHash)
 		}
 	})
 
