@@ -158,8 +158,9 @@ func (o mergeOutcome) hold() string {
 
 // reviewRound is what the review round of t comes to at time at, row being its reviewer's: the
 // round of the task's own pull request, and for the task that works the issue's links the round of
-// each open linked pull request. A request for changes on any rejects the round; else a stuck one,
-// the own first, makes it stuck; else an open one keeps it open; else it is approved.
+// each open linked pull request that merges in the round, a draft not (mergesInRound). A request
+// for changes on any rejects the round; else a stuck one, the own first, makes it stuck; else an
+// open one keeps it open; else it is approved.
 func reviewRound(s State, t Task, row Row, at core.Time) round {
 	if standing(t) != Reviewing {
 		return round{}
@@ -175,7 +176,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 	}
 	for i := range s.Linked {
 		other := s.Linked[i]
-		if other.State != PullRequestOpen {
+		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
 		o := pullRound(at, row, other.Decision, &other, false)
@@ -189,6 +190,13 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		}
 	}
 	return r
+}
+
+// mergesInRound says whether pr merges in the review round of its task, the engine's rule
+// (workflow's mergesInRound, LEGION 2026-12-17 23:05Z): a linked draft does not, so it neither
+// blocks nor decides the round; the task's own pull request does, draft or not.
+func mergesInRound(pr PullRequest, own bool) bool {
+	return !pr.Draft || own
 }
 
 // worksLinks says whether t works the pull requests its issue links: the task whose line holds the

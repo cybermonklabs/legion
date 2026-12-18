@@ -1192,6 +1192,10 @@ func (g *stepGen) linked() {
 			pr.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
 			g.holdingMergeState(&pr)
 		}
+		// The second linked pull request of a seed is a draft where open, so the comparison holds both
+		// sides to the round's rule for a linked draft without drawing again from r (a draw here moves
+		// every later value of the seed).
+		pr.Draft = pr.State == workflow.PullRequestOpen && i == 1
 		g.s.Linked = append(g.s.Linked, pr)
 	}
 }
@@ -2904,6 +2908,11 @@ func stepCases() []stepCase {
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
+	// The same linked request for changes on a draft: the round leaves the draft out (mergesInRound),
+	// so the approval of the own pull request moves the task on to its retro.
+	draftRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
@@ -3101,6 +3110,20 @@ func stepCases() []stepCase {
 					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
 					t.Fatalf("the rejected round owed %+v, ended %+v and left Pass %d; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, Pass raised by one",
 						owed, ended, s.Tasks[0].Pass)
+				}
+			},
+		},
+		{
+			name:   "review_linked_draft_left_out",
+			start:  draftRejects,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if s, owed := states[0], effects[0][0].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
+					s.Tasks[0].Pass != draftRejects.Tasks[0].Pass {
+					t.Fatalf("the round with a linked draft owed %+v and left a at %d, Pass %d; want the retro owed at place 5, not moved back, Pass unchanged",
+						owed, s.Tasks[0].At, s.Tasks[0].Pass)
 				}
 			},
 		},

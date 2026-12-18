@@ -141,14 +141,14 @@
 //
 // What the review round reads beside these:
 //
-//   - PullRequest and each of Linked, from its pull_requests row (record.PullRequest): Pushes, the
-//     pushes it holds (Before, SHA); MergeState, Mergeability and HeadChecks as GitHub spells them;
-//     ReviewRequests, with ReviewRequestsRead false where the count is unread; NullMergeableReads
-//     and NullMergeableSince; StateReadAt and EvidenceReadAt; ConflictRead, the head of a first
-//     conflicting read waiting for its second; ConflictingHead; Checks, the line naming each check
-//     run GitHub reported on the head (workflow's headChecks), "" for none; and, for a linked pull
-//     request, Decision, the round's decision it holds of its own. Times are the runner's
-//     milliseconds since the Unix epoch.
+//   - PullRequest and each of Linked, from its pull_requests row (record.PullRequest): Draft, GitHub's
+//     draft flag; Pushes, the pushes it holds (Before, SHA); MergeState, Mergeability and HeadChecks
+//     as GitHub spells them; ReviewRequests, with ReviewRequestsRead false where the count is unread;
+//     NullMergeableReads and NullMergeableSince; StateReadAt and EvidenceReadAt; ConflictRead, the
+//     head of a first conflicting read waiting for its second; ConflictingHead; Checks, the line
+//     naming each check run GitHub reported on the head (workflow's headChecks), "" for none; and,
+//     for a linked pull request, Decision, the round's decision it holds of its own. Times are the
+//     runner's milliseconds since the Unix epoch.
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
 //     whether the owner works the step.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
@@ -750,10 +750,11 @@
 // The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
 // row (completed where it holds a Commit or a Record) for T's own pull request, with the row's
 // Decision, and, where T works the issue's links (its line holds the merge, or T is the one task
-// of a run with no plan rows), for each open pull request of Linked, with that one's Decision. A
-// request for changes on any rejects the round (its Body the reason); else a round stuck on any,
-// the own first, is stuck; else an open one keeps it open; else it is approved. One pull request's
-// round, with decision d:
+// of a run with no plan rows), for each open pull request of Linked that merges in the round, with
+// that one's Decision: a linked draft merges in no round, so it neither blocks nor decides it (the
+// engine's mergesInRound). A request for changes on any rejects the round (its Body the reason);
+// else a round stuck on any, the own first, is stuck; else an open one keeps it open; else it is
+// approved. One pull request's round, with decision d:
 //
 //   - d changes_requested: rejected. No pull request: open.
 //   - d approved and the approval stands (d's Head is the pull request's head and no push it holds

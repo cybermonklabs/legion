@@ -4,8 +4,9 @@ import Cores.Workflow.Review
 # The review round, read from doc.go
 
 doc.go "The review round" (lines 706-733) states how the round of a task at reviewing is judged: one pull request's
-round with its decision, the round over the issue's own pull request and the open ones of `Linked`, and the merge
-state at the time. This module states each from those words (`mergeAt`, `pullRule`, `roundRule`) and proves the copy's
+round with its decision, the round over the issue's own pull request and the open ones of `Linked` that merge in the
+round (no linked draft, the engine's `mergesInRound`, LEGION 2026-12-17 23:05Z), and the merge state at the time. This
+module states each from those words (`mergeAt`, `pullRule`, `roundRule`) and proves the copy's
 `mergeOutcomeOf`, `pullRound` and `reviewRound` classify as they say (`mergeOutcomeOf_eq`, `pullRound_rule`,
 `reviewRound_rule`), so the case predicates of `valid_report_advances` read the rule rather than the copy.
 -/
@@ -244,17 +245,24 @@ instance (T : Task) : Decidable (WorksLinks T) := by unfold WorksLinks; infer_in
 is, 0 the issue's own and `i + 1` the one at index `i` of `Linked`. -/
 abbrev Judged := RoundOutcome × StuckCause × Nat
 
-/-- The rounds of the open pull requests of `prs`, the first at index `i` of `Linked`. -/
+/-- A linked pull request merges in the round where it is open and not a draft: the engine's `mergesInRound` leaves a
+linked draft out of the round (`workflow/review.go`, LEGION 2026-12-17 23:05Z), so a draft neither blocks nor decides
+it. -/
+def InRound (pr : PullRequest) : Prop := pr.state = PullRequestOpen ∧ pr.draft = false
+
+instance (pr : PullRequest) : Decidable (InRound pr) := by unfold InRound; infer_instance
+
+/-- The rounds of the pull requests of `prs` that merge in the round, the first at index `i` of `Linked`. -/
 def linkedRounds (t : Core.Time) (row : Row) : List PullRequest → Nat → List Judged
   | [], _ => []
   | pr :: prs, i =>
-    if pr.state = PullRequestOpen then
+    if InRound pr then
       ((pullRule t row pr.decision (some pr) false).1, (pullRule t row pr.decision (some pr) false).2, i + 1) ::
         linkedRounds t row prs (i + 1)
     else linkedRounds t row prs (i + 1)
 
 /-- doc.go lines 709-711: the rounds the round of `T` is judged on: the issue's own pull request first, then, where
-`T` works the issue's links, each open one of `Linked`. -/
+`T` works the issue's links, each one of `Linked` that merges in the round (`InRound`). -/
 def pullRounds (s : State) (T : Task) (row : Row) (t : Core.Time) : List Judged :=
   let own := pullRule t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
   (own.1, own.2, 0) :: (if WorksLinks T then linkedRounds t row s.linked 0 else [])
@@ -358,11 +366,18 @@ theorem worksLinks_iff (T : Task) : worksLinks T = true ↔ WorksLinks T := by
   unfold worksLinks WorksLinks
   simp [List.any_eq_true, beq_iff_eq]
 
-/-- The copy's loop body over `Linked`, stepped on a running round with no rejected one found. -/
+/-- The copy's test of a linked pull request it passes over: not open, or a draft (`mergesInRound`). -/
+theorem leftOut_iff (pr : PullRequest) :
+    (pr.state != PullRequestOpen || !mergesInRound pr false) = true ↔ ¬ InRound pr := by
+  unfold InRound mergesInRound
+  cases pr.draft <;> simp
+
+/-- The copy's loop body over `Linked`, stepped on a running round with no rejected one found: a pull request that
+does not merge in the round is passed over. -/
 abbrev BodySteps (t : Core.Time) (row : Row)
     (body : PullRequest → Option Round × Round × Nat → Id (ForInStep (Option Round × Round × Nat))) : Prop :=
   ∀ pr r i, body pr (none, r, i) =
-      if pr.state ≠ PullRequestOpen then .yield (none, r, i + 1)
+      if (pr.state != PullRequestOpen || !mergesInRound pr false) = true then .yield (none, r, i + 1)
       else if (pullRound t row pr.decision (some pr) false).outcome = .roundRejected then
         .done (some { pullRound t row pr.decision (some pr) false with other := i + 1 }, r, i)
       else if (pullRound t row pr.decision (some pr) false).outcome = .roundStuck ∧ r.outcome ≠ .roundStuck ∨
@@ -380,14 +395,14 @@ theorem loop_none (t : Core.Time) (row : Row)
   | pr :: L, r, i, hn => by
     rw [List.forIn_cons, hb]
     have hp := pullRound_rule t row pr.decision (some pr) false
-    by_cases ho : pr.state = PullRequestOpen
+    by_cases ho : InRound pr
     · have hn' := hn ((pullRule t row pr.decision (some pr) false).1, (pullRule t row pr.decision (some pr) false).2,
         i + 1) (by simp [linkedRounds, ho])
       have hnr : ¬ (pullRound t row pr.decision (some pr) false).outcome = .roundRejected := by
         intro h; apply hn'; rw [← hp]; exact h
       have hrest : ∀ x ∈ linkedRounds t row L (i + 1), x.1 ≠ .roundRejected := fun x hx =>
         hn x (by simp [linkedRounds, ho, hx])
-      rw [ite_f (fun h => h ho), ite_f hnr]
+      rw [ite_f (fun h => (leftOut_iff pr).mp h ho), ite_f hnr]
       simp only [linkedRounds, ho, ite_true, List.foldl_cons]
       split
       · rename_i hc
@@ -404,7 +419,7 @@ theorem loop_none (t : Core.Time) (row : Row)
         unfold keep judged
         rw [← hp]
         simp only [hc, ite_false]
-    · rw [ite_t ho]
+    · rw [ite_t ((leftOut_iff pr).mpr ho)]
       have hrest : ∀ x ∈ linkedRounds t row L (i + 1), x.1 ≠ .roundRejected := fun x hx =>
         hn x (by simp [linkedRounds, ho, hx])
       simp only [linkedRounds, ho, ite_false]
@@ -420,8 +435,8 @@ theorem loop_some (t : Core.Time) (row : Row)
   | pr :: L, r, i, x, h => by
     rw [List.forIn_cons, hb]
     have hp := pullRound_rule t row pr.decision (some pr) false
-    by_cases ho : pr.state = PullRequestOpen
-    · rw [ite_f (fun h => h ho)]
+    by_cases ho : InRound pr
+    · rw [ite_f (fun h => (leftOut_iff pr).mp h ho)]
       simp only [linkedRounds, ho, ite_true, List.find?_cons] at h
       by_cases hr : (pullRound t row pr.decision (some pr) false).outcome = .roundRejected
       · rw [ite_t hr]
@@ -437,7 +452,7 @@ theorem loop_some (t : Core.Time) (row : Row)
         split
         · exact loop_some t row body hb L _ (i + 1) x h
         · exact loop_some t row body hb L r (i + 1) x h
-    · rw [ite_t ho]
+    · rw [ite_t ((leftOut_iff pr).mpr ho)]
       simp only [linkedRounds, ho, ite_false] at h
       exact loop_some t row body hb L r (i + 1) x h
 
@@ -564,11 +579,172 @@ theorem copy_other {s : State} {T : Task} {row : Row} {t : Core.Time} {n : Nat}
     (h : (roundRule s T row t).2.2 = n) : (reviewRound s T row t).other = n := by
   rw [← roundRule_other]; exact h
 
+/-! ## A linked draft neither blocks nor decides the round (LEGION, 2026-12-17 23:05Z)
+
+The engine leaves a linked draft out of the review round (`mergesInRound`, `workflow/review.go`), and LEGION ruled at
+2026-12-17 23:05Z (INFRA-3570) that the core keeps the engine's rule. Before it the copy judged every open linked pull
+request, a draft among them, so a linked draft no review decided held a round the own pull request approved stuck
+undecided at the reviewer's completion (`Witnesses/DraftLinked.lean`, `Faults/DraftJudged.lean`). The guarantee: the
+round decides only on the pull requests that merge in it, so a linked draft neither blocks nor decides it
+(`drafts_decide_nothing`, `drafts_alone_judge_nothing`), and the round names only a pull request that merges in it
+(`round_names_a_member`), so the reviewer's completion, which settles the round the copy's `reviewRound` gives
+(`settleRound`), is never told it is stuck undecided because of a pull request outside the round. -/
+
+/-- Two lists of linked pull requests that differ only where both hold a draft. -/
+def DraftsOnly : List PullRequest → List PullRequest → Prop
+  | [], [] => True
+  | a :: L, b :: L' => (a = b ∨ a.draft = true ∧ b.draft = true) ∧ DraftsOnly L L'
+  | _, _ => False
+
+/-- Over a round function: two states whose linked pull requests differ only where both hold a draft come to the
+same round, every field of it. -/
+def DraftsDecideNothing (round : State → Task → Row → Core.Time → Round) : Prop :=
+  ∀ (s : State) (T : Task) (row : Row) (t : Core.Time) (L' : List PullRequest), DraftsOnly s.linked L' →
+    round { s with linked := L' } T row t = round s T row t
+
+/-- Over a round function: where every linked pull request is a draft, the round is the round with none. -/
+def DraftsAloneJudgeNothing (round : State → Task → Row → Core.Time → Round) : Prop :=
+  ∀ (s : State) (T : Task) (row : Row) (t : Core.Time), (∀ pr ∈ s.linked, pr.draft = true) →
+    round s T row t = round { s with linked := [] } T row t
+
+theorem body_yield (t : Core.Time) (row : Row)
+    (body : PullRequest → Option Round × Round × Nat → Id (ForInStep (Option Round × Round × Nat)))
+    (hb : BodySteps t row body) {pr : PullRequest} {r : Round} {i : Nat} {x : Option Round × Round × Nat}
+    (h : body pr (none, r, i) = .yield x) : ∃ r' i', x = (none, r', i') := by
+  rw [hb] at h
+  split at h
+  · cases h; exact ⟨_, _, rfl⟩
+  · split at h
+    · cases h
+    · split at h <;> (cases h; exact ⟨_, _, rfl⟩)
+
+theorem body_draft (t : Core.Time) (row : Row)
+    (body : PullRequest → Option Round × Round × Nat → Id (ForInStep (Option Round × Round × Nat)))
+    (hb : BodySteps t row body) {pr : PullRequest} (hd : pr.draft = true) (r : Round) (i : Nat) :
+    body pr (none, r, i) = .yield (none, r, i + 1) := by
+  rw [hb, ite_t ((leftOut_iff pr).mpr fun h => by simp [h.2] at hd)]
+
+theorem loop_drafts (t : Core.Time) (row : Row)
+    (body : PullRequest → Option Round × Round × Nat → Id (ForInStep (Option Round × Round × Nat)))
+    (hb : BodySteps t row body) :
+    ∀ (L L' : List PullRequest), DraftsOnly L L' → ∀ (r : Round) (i : Nat),
+      (forIn L' (none, r, i) body : Id _) = forIn L (none, r, i) body
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, h, _, _ => by simp [DraftsOnly] at h
+  | _ :: _, [], h, _, _ => by simp [DraftsOnly] at h
+  | a :: L, b :: L', h, r, i => by
+    obtain ⟨hab, hrest⟩ : (a = b ∨ a.draft = true ∧ b.draft = true) ∧ DraftsOnly L L' := h
+    have hsame : body b (none, r, i) = body a (none, r, i) := by
+      rcases hab with rfl | ⟨ha, hb'⟩
+      · rfl
+      · rw [body_draft t row body hb ha, body_draft t row body hb hb']
+    rw [List.forIn_cons, List.forIn_cons, hsame]
+    cases hx : body a (none, r, i) with
+    | done x => rfl
+    | yield x =>
+      obtain ⟨r', i', rfl⟩ := body_yield t row body hb hx
+      exact loop_drafts t row body hb L L' hrest r' i'
+
+theorem loop_skips (t : Core.Time) (row : Row)
+    (body : PullRequest → Option Round × Round × Nat → Id (ForInStep (Option Round × Round × Nat)))
+    (hb : BodySteps t row body) :
+    ∀ (L : List PullRequest), (∀ pr ∈ L, pr.draft = true) → ∀ (r : Round) (i : Nat),
+      (forIn L (none, r, i) body : Id _) = (none, r, i + L.length)
+  | [], _, _, _ => rfl
+  | pr :: L, h, r, i => by
+    rw [List.forIn_cons, body_draft t row body hb (h pr List.mem_cons_self)]
+    show (forIn L (none, r, i + 1) body : Id _) = _
+    rw [loop_skips t row body hb L (fun p hp => h p (List.mem_cons_of_mem _ hp)) r (i + 1)]
+    rw [List.length_cons, Nat.add_assoc, Nat.add_comm 1 L.length]
+
+/-- A linked draft neither blocks nor decides the round: the copy's round is the same, every field of it, whatever
+the linked drafts hold, their state and decision among it. -/
+theorem drafts_decide_nothing : DraftsDecideNothing reviewRound := by
+  intro s T row t L' h
+  unfold reviewRound
+  simp only [Id.run, pure, bind_id, bne_iff_ne, ne_eq]
+  by_cases hp : s.pullRequest.state = "" <;>
+    simp only [hp, not_true_eq_false, not_false_eq_true, ite_true, ite_false]
+  all_goals
+    rw [loop_drafts t row _ ?_ s.linked L' h]
+    body_steps
+
+/-- The run of LEGION's ruling and its control: where every linked pull request is a draft, the copy's round is the
+round with no linked pull request. -/
+theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
+  intro s T row t h
+  unfold reviewRound
+  simp only [Id.run, pure, bind_id, bne_iff_ne, ne_eq]
+  by_cases hp : s.pullRequest.state = "" <;>
+    simp only [hp, not_true_eq_false, not_false_eq_true, ite_true, ite_false]
+  all_goals
+    rw [loop_skips t row _ ?_ s.linked h]
+    all_goals first | rfl | body_steps
+
+theorem pick_mem (xs : List Judged) : pick xs ∈ xs ∨ pick xs = (.roundApproved, .stuckNone, 0) := by
+  unfold pick
+  split
+  next x hx => exact Or.inl (List.mem_of_find?_eq_some hx)
+  next =>
+    split
+    next x hx => exact Or.inl (List.mem_of_find?_eq_some hx)
+    next =>
+      split
+      next x hx => exact Or.inl (List.mem_of_find?_eq_some hx)
+      next => exact Or.inr rfl
+
+theorem linkedRounds_mem (t : Core.Time) (row : Row) :
+    ∀ (L : List PullRequest) (i : Nat) (x : Judged), x ∈ linkedRounds t row L i →
+      ∃ k, x.2.2 = i + k + 1 ∧ InRound (L.getD k default)
+  | [], _, _, h => by simp [linkedRounds] at h
+  | pr :: L, i, x, h => by
+    by_cases ho : InRound pr
+    · simp only [linkedRounds, ho, ite_true, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact ⟨0, rfl, by simpa using ho⟩
+      · obtain ⟨k, hk, hin⟩ := linkedRounds_mem t row L (i + 1) x h
+        exact ⟨k + 1, by rw [hk]; omega, by simpa using hin⟩
+    · simp only [linkedRounds, ho, ite_false] at h
+      obtain ⟨k, hk, hin⟩ := linkedRounds_mem t row L (i + 1) x h
+      exact ⟨k + 1, by rw [hk]; omega, by simpa using hin⟩
+
+/-- The round names only a pull request that merges in it: where it is of a linked pull request (`other`, counted
+from 1), that one is open and no draft. So a round stuck undecided is never of a linked pull request outside the
+round, and the review-stuck notice the reviewer's completion tells (`settleRound`, `why` the round's reason) is
+never of one. -/
+theorem round_names_a_member (s : State) (T : Task) (row : Row) (t : Core.Time) (n : Nat)
+    (h : (reviewRound s T row t).other = n + 1) : InRound (s.linked.getD n default) := by
+  rw [← roundRule_other] at h
+  unfold roundRule at h
+  split at h
+  · simp at h
+  · have hm := pick_mem (pullRounds s T row t)
+    generalize pick (pullRounds s T row t) = p at h hm
+    rcases hm with hm | rfl
+    · simp only [pullRounds, List.mem_cons] at hm
+      rcases hm with rfl | hm
+      · simp at h
+      · split at hm
+        · obtain ⟨k, hk, hin⟩ := linkedRounds_mem t row s.linked 0 p hm
+          have : k = n := by omega
+          subst this
+          exact hin
+        · simp at hm
+    · simp at h
+
 /-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeOutcomeOf_eq
 /-- info: 'Workflow.RoundRules.pullRound_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRound_rule
 /-- info: 'Workflow.RoundRules.reviewRound_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reviewRound_rule
+/-- info: 'Workflow.RoundRules.drafts_decide_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms drafts_decide_nothing
+/--
+info: 'Workflow.RoundRules.drafts_alone_judge_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms drafts_alone_judge_nothing
+/-- info: 'Workflow.RoundRules.round_names_a_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms round_names_a_member
 
 end Workflow.RoundRules
