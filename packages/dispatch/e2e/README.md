@@ -562,20 +562,23 @@ The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
 On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
 The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+The harness does not enable RUM for the OIDC sign-in specs or when B runs a release's server binary.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
-both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
+both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only the
+sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`,
+and the verified GitHub specs run then.
 Both servers admit the Workspace domain `example.com` (`DISPATCH_SIGNIN_DOMAIN`), as production does, with the issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`).
 `e2e/refused-sign-in.ts` makes the issuer refuse one person, as Google refuses a suspended or deleted account: `refuseRefresh` has it refuse every refresh token it issued that person so far, and `ageConfirmation` dates the person's last confirmation back, so Dispatch asks the issuer about them at their next request.
 The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
-The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
+`e2e/refused-sign-in.multiprocess.e2e.ts` has that person make a personal token in Settings and sign out: once the issuer refuses her, the token answers `401 MEMBERSHIP_HELD`, and it answers again once she signs in again.
+The command names the sign-in specs alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
 ```bash
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts
+  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts \
+  e2e/refused-sign-in.multiprocess.e2e.ts
 ```
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
@@ -1445,14 +1448,15 @@ leave the row in `chromium`, where its phone assertions fail at the desktop widt
 than passing unseen.
 
 `signInSpecs`:
-The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
-people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
-spec, which signs in through dev sign-in, runs only without it.
+The two sign-in specs of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts),
+`signin.multiprocess.e2e.ts` and `refused-sign-in.multiprocess.e2e.ts`, whose servers sign
+people in through the dev OIDC issuer alone: they run only then, and every other multiprocess
+spec, which signs in through dev sign-in, runs only without them.
 
 `verifiedGithubSpecs`:
 The UI, ACCOUNT and CACHE specs of the verified GitHub profile (above, "The verified GitHub
 profile"): they run in the chromium project of DISPATCH_E2E_SIGNIN=oidc alone, beside the
-sign-in spec, and every other project ignores them, so none of their rows runs, or is skipped,
+sign-in specs, and every other project ignores them, so none of their rows runs, or is skipped,
 in an ordinary profile.
 
 `twoProcessWitnessSpecs`:

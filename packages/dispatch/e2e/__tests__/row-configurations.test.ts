@@ -385,6 +385,7 @@ test(
     expect(new Set(verified.map((row) => row.file.replace(/^.*\//, "")))).toEqual(
       new Set([
         "signin.multiprocess.e2e.ts",
+        "refused-sign-in.multiprocess.e2e.ts",
         "github-line-snippets.e2e.ts",
         "github-account-link.multiprocess.e2e.ts",
         "github-snippet-cache.multiprocess.e2e.ts",

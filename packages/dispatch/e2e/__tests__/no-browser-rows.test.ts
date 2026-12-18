@@ -22,10 +22,11 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // awaits them: the second, third and fourth collect while the first does, and the two scans
 // below run while all four do, which is most of this file's cost. All four are needed. The
 // default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those, ignores
-// `signin.multiprocess.e2e.ts`, takes `two-builds.multiprocess.e2e.ts` only where it names a
-// build B of its own, and `concurrent-witness.multiprocess.e2e.ts` only where it names that file
+// the sign-in specs (`signin.multiprocess.e2e.ts` and `refused-sign-in.multiprocess.e2e.ts`),
+// takes `two-builds.multiprocess.e2e.ts` only where it names a build B of its own, and
+// `concurrent-witness.multiprocess.e2e.ts` only where it names that file
 // (DISPATCH_E2E_TWO_PROCESS_WITNESS=1), both of which this one does; and only
-// DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers
+// DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2 lists those sign-in specs, whose servers
 // sign people in through the dev OIDC issuer alone (e2e/playwright.config.ts's project lists,
 // e2e/harness-signin.ts:20-40).
 // The fourth names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
